@@ -1,0 +1,628 @@
+#!/usr/bin/env node
+// Packages GOAT 2 Linux (x64/arm64) and Windows (x64/arm64) release artifacts:
+//   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip
+//   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
+//                        | GOAT-2-<channel>-<ver>-<sha12>-win-<arch>-setup.exe
+import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as rt from "./release-types.ts";
+import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
+import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
+
+export interface PackagePlatformReleaseOptions {
+  readonly platform: CrossPlatform;
+  readonly arch: CrossArch;
+  readonly channel: ReleaseChannel;
+  readonly version: string;
+  readonly sha: string;
+  readonly binDir: string;
+  readonly outputDir: string;
+  readonly publicKeyFile?: string;
+  readonly repoRoot?: string;
+  readonly electronDist?: string;
+  readonly branch?: string;
+  readonly builtAt?: string;
+}
+
+export interface PackagePlatformReleaseResult {
+  readonly platform: CrossPlatform;
+  readonly arch: CrossArch;
+  readonly shortSha: string;
+  readonly hostArchivePath: string;
+  readonly desktopPackagePath: string;
+}
+
+export function expectedBinariesForPlatform(platform: CrossPlatform): readonly string[] {
+  return platform === "windows" ? rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`) : [...rt.GOAT2_CLI_BINARIES];
+}
+
+async function assertRegularFile(filePath: string, label: string): Promise<void> {
+  let info;
+  try {
+    info = await lstat(filePath);
+  } catch {
+    throw new Error(`Missing required file for ${label}: ${filePath}`);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error(`Expected regular file (not symlink) for ${label}: ${filePath}`);
+  }
+}
+
+async function assertPlatformBinaryArch(
+  filePath: string,
+  platform: CrossPlatform,
+  arch: CrossArch,
+  label: string,
+): Promise<void> {
+  if (platform === "linux") {
+    const res = await inspectElfArch(filePath);
+    if (!res.ok) throw new Error(`Invalid ELF binary for ${label}: ${res.error}`);
+    if (res.arch !== arch) {
+      throw new Error(`ELF architecture mismatch for ${label}: expected ${arch}, got ${res.arch}`);
+    }
+    return;
+  }
+  const res = await inspectPeMachine(filePath);
+  if (!res.ok) throw new Error(`Invalid PE binary for ${label}: ${res.error}`);
+  if (res.machine !== arch) {
+    throw new Error(`PE architecture mismatch for ${label}: expected ${arch}, got ${res.machine}`);
+  }
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await stat(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveElectronDistDir(repoRoot: string, override?: string): Promise<string> {
+  if (override !== undefined) {
+    const resolved = resolve(override);
+    if (!(await pathExists(resolved))) {
+      throw new Error(`Specified --electron-dist directory does not exist: ${resolved}`);
+    }
+    return resolved;
+  }
+  const candidates = [
+    join(repoRoot, "apps", "desktop", "node_modules", "electron", "dist"),
+    join(repoRoot, "node_modules", "electron", "dist"),
+  ];
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return candidate;
+  }
+  throw new Error(`Could not locate Electron dist/ directory under ${repoRoot}`);
+}
+
+function isPathInsideBoundary(targetPath: string, boundaryRoot: string): boolean {
+  return targetPath === boundaryRoot || targetPath.startsWith(`${boundaryRoot}${sep}`);
+}
+
+export async function copyLinkFreeHelperTree(
+  srcDir: string,
+  destDir: string,
+  boundaryRoot: string,
+  label: string,
+): Promise<void> {
+  const canonicalBoundary = await realpath(boundaryRoot);
+  const canonicalStart = await realpath(srcDir);
+  if (!isPathInsideBoundary(canonicalStart, canonicalBoundary)) {
+    throw new Error(`${label}: source directory escapes helper root: ${srcDir}`);
+  }
+  const walk = async (curSrc: string, curDest: string, inDotBin: boolean): Promise<void> => {
+    await mkdir(curDest, { recursive: true });
+    const entries = await readdir(curSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcPath = join(curSrc, entry.name);
+      const destPath = join(curDest, entry.name);
+      const rel = relative(canonicalBoundary, srcPath);
+      if (entry.isSymbolicLink()) {
+        let resolved: string;
+        try {
+          resolved = await realpath(srcPath);
+        } catch {
+          throw new Error(`${label}: broken symlink in Windows helper tree: ${rel}`);
+        }
+        if (!isPathInsideBoundary(resolved, canonicalBoundary)) {
+          throw new Error(`${label}: symlink escape outside helper root in Windows helper tree: ${rel}`);
+        }
+        const targetInfo = await stat(resolved);
+        // Reject package/directory symlinks (isolated pnpm store layouts) because dereferencing
+        // them breaks Node sibling module resolution; Windows helpers must be staged hoisted.
+        if (!inDotBin || !targetInfo.isFile()) {
+          throw new Error(
+            `${label}: Windows helper deploy must be link-free (stage with GOAT2_HELPER_NODE_LINKER=hoisted); found symlink: ${rel}`,
+          );
+        }
+        await copyFile(resolved, destPath);
+      } else if (entry.isDirectory()) {
+        await walk(srcPath, destPath, inDotBin || entry.name === ".bin");
+      } else if (entry.isFile()) {
+        await copyFile(srcPath, destPath);
+      } else {
+        throw new Error(`${label}: unsupported entry type in Windows helper tree: ${rel}`);
+      }
+    }
+  };
+  await walk(srcDir, destDir, basename(srcDir) === ".bin");
+}
+
+async function copyHelperDeploy(
+  srcDir: string,
+  destDir: string,
+  label: string,
+  requireLinkFree: boolean,
+): Promise<void> {
+  if (!(await pathExists(srcDir))) {
+    throw new Error(`Missing staged ${label} directory: ${srcDir}`);
+  }
+  await mkdir(destDir, { recursive: true });
+  await assertRegularFile(join(srcDir, "package.json"), `${label}/package.json`);
+  await copyFile(join(srcDir, "package.json"), join(destDir, "package.json"));
+  for (const sub of ["dist", "node_modules"] as const) {
+    const srcSub = join(srcDir, sub);
+    if (!(await pathExists(srcSub))) {
+      throw new Error(`Missing ${label}/${sub}: ${srcSub}`);
+    }
+    if (requireLinkFree) {
+      await copyLinkFreeHelperTree(srcSub, join(destDir, sub), srcDir, label);
+    } else {
+      await cp(srcSub, join(destDir, sub), { recursive: true, verbatimSymlinks: true });
+    }
+  }
+}
+
+function escapeNsisString(value: string): string {
+  return value.replaceAll("$", "$$").replaceAll('"', "$\\\"").replaceAll("\r", "").replaceAll("\n", "");
+}
+
+export interface WindowsUninstallInventory {
+  readonly files: readonly string[];
+  readonly dirs: readonly string[];
+}
+
+export async function collectWindowsUninstallInventory(stageDir: string): Promise<WindowsUninstallInventory> {
+  const root = resolve(stageDir);
+  const files: string[] = [];
+  const dirs: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name);
+      const rel = relative(root, fullPath).split("/").join("\\");
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Windows staging directory contains unsupported symlink: ${rel}`);
+      }
+      if (entry.isDirectory()) {
+        dirs.push(rel);
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        files.push(rel);
+      }
+    }
+  };
+  await walk(root);
+  files.sort((a, b) => a.localeCompare(b));
+  // Remove deepest subdirectories first so non-recursive RMDir only deletes empty owned dirs.
+  dirs.sort((a, b) => {
+    const depthDiff = b.split("\\").length - a.split("\\").length;
+    return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+  });
+  return { files, dirs };
+}
+
+export function buildWindowsNsisScript(params: {
+  readonly appName: string;
+  readonly exeName: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly stageDir: string;
+  readonly outputExePath: string;
+  readonly uninstallInventory: WindowsUninstallInventory;
+}): string {
+  const appName = escapeNsisString(params.appName);
+  const exeName = escapeNsisString(params.exeName);
+  const version = escapeNsisString(params.version);
+  const stageDir = escapeNsisString(params.stageDir);
+  const outputExePath = escapeNsisString(params.outputExePath);
+  const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
+  const deleteFileLines = params.uninstallInventory.files.map(
+    (rel) => `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
+  );
+  const removeDirLines = params.uninstallInventory.dirs.map(
+    (rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
+  );
+  return [
+    "Unicode True",
+    `Name "${appName}"`,
+    `OutFile "${outputExePath}"`,
+    `InstallDir "$LOCALAPPDATA\\Programs\\${appName}"`,
+    "RequestExecutionLevel user",
+    "SetCompressor /SOLID lzma",
+    "",
+    'Section "Install"',
+    '  SetOutPath "$INSTDIR"',
+    `  File /r "${stageDir}\\*.*"`,
+    '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
+    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayName" "${appName}"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayVersion" "${version}"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "Publisher" "GOAT"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "UninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\""`,
+    "SectionEnd",
+    "",
+    'Section "Uninstall"',
+    `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
+    '  Delete "$INSTDIR\\Uninstall.exe"',
+    ...deleteFileLines,
+    ...removeDirLines,
+    '  RMDir "$INSTDIR"',
+    `  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}"`,
+    "SectionEnd",
+    "",
+  ].join("\n");
+}
+
+export function linuxDesktopWrapperName(channel: ReleaseChannel): string {
+  return channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
+}
+
+export function buildLinuxDesktopWrapper(exeName: string): string {
+  return [
+    "#!/usr/bin/env sh",
+    `exec "$(CDPATH= cd "$(dirname "$0")" && pwd)/${exeName}" "$@"`,
+    "",
+  ].join("\n");
+}
+
+export function buildLinuxDesktopEntry(params: {
+  readonly appName: string;
+  readonly exeName: string;
+  readonly channel: ReleaseChannel;
+}): string {
+  const wrapperName = linuxDesktopWrapperName(params.channel);
+  return [
+    `# Extract the tarball and add its directory to PATH, or replace Exec=/TryExec= with the full path to ${wrapperName}.`,
+    "[Desktop Entry]",
+    "Type=Application",
+    `Name=${params.appName}`,
+    "Comment=GOAT 2 Desktop",
+    `Exec=${wrapperName} %U`,
+    `TryExec=${wrapperName}`,
+    "Icon=icon",
+    "Terminal=false",
+    "Categories=Development;Utility;",
+    `StartupWMClass=${params.appName}`,
+    `X-GOAT2-Binary=${params.exeName}`,
+    `X-GOAT2-Channel=${params.channel}`,
+    "",
+  ].join("\n");
+}
+
+async function buildPlatformHostArchive(
+  options: {
+    readonly platform: CrossPlatform;
+    readonly arch: CrossArch;
+    readonly channel: ReleaseChannel;
+    readonly version: string;
+    readonly sha: string;
+    readonly binDir: string;
+    readonly repoRoot: string;
+    readonly outputDir: string;
+  },
+  runner: CommandRunner,
+): Promise<string> {
+  const stem = rt.cliArchiveStem(options.platform, options.arch);
+  const archiveName = rt.cliArchiveFileName(options.platform, options.arch);
+  const archivePath = join(options.outputDir, archiveName);
+  const expectedBins = expectedBinariesForPlatform(options.platform);
+
+  const tempParent = await mkdtemp(join(tmpdir(), `goat2-${options.platform}-host-`));
+  try {
+    const stageDir = join(tempParent, stem);
+    await mkdir(stageDir, { recursive: true });
+
+    for (const binaryName of expectedBins) {
+      const srcPath = join(options.binDir, binaryName);
+      await assertRegularFile(srcPath, `host binary ${binaryName}`);
+      await assertPlatformBinaryArch(srcPath, options.platform, options.arch, `host binary ${binaryName}`);
+      const destPath = join(stageDir, binaryName);
+      await copyFile(srcPath, destPath);
+      if (options.platform === "linux") {
+        await chmod(destPath, 0o755);
+      }
+    }
+
+    for (const legalFile of ["LICENSE", "NOTICE"] as const) {
+      const srcLegal = join(options.repoRoot, legalFile);
+      await assertRegularFile(srcLegal, legalFile);
+      await copyFile(srcLegal, join(stageDir, legalFile));
+    }
+
+    const runtimeManifest: RuntimeManifest = {
+      schemaVersion: 1,
+      version: options.version,
+      channel: options.channel,
+      commit: options.sha,
+      platform: options.platform,
+      arch: options.arch,
+      binaries: [...expectedBins],
+    };
+    await writeFile(
+      join(stageDir, "runtime-manifest.json"),
+      `${JSON.stringify(runtimeManifest, null, 2)}\n`,
+      "utf8",
+    );
+
+    const dsyms = await rt.findDsymEntries(stageDir);
+    if (dsyms.length > 0) {
+      throw new Error(`Host staging directory contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
+    }
+
+    await mkdir(options.outputDir, { recursive: true });
+    await rm(archivePath, { force: true });
+    if (options.platform === "linux") {
+      await rt.requireCommand(runner, "tar", ["-czf", archivePath, "-C", tempParent, stem], {
+        env: { COPYFILE_DISABLE: "1" },
+      });
+    } else {
+      await rt.requireCommand(
+        runner,
+        "pwsh",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Compress-Archive -LiteralPath $env:GOAT2_ZIP_SRC -DestinationPath $env:GOAT2_ZIP_DST -Force",
+        ],
+        { env: { GOAT2_ZIP_SRC: stageDir, GOAT2_ZIP_DST: archivePath } },
+      );
+    }
+    return archivePath;
+  } finally {
+    await rm(tempParent, { recursive: true, force: true });
+  }
+}
+
+export async function packagePlatformRelease(
+  options: PackagePlatformReleaseOptions,
+  runner: CommandRunner = rt.defaultCommandRunner,
+): Promise<PackagePlatformReleaseResult> {
+  const platform = rt.validateCrossPlatform(options.platform);
+  const arch = rt.validateCrossArch(options.arch);
+  const version = rt.validateVersionForChannel(options.version, options.channel);
+  const sha = rt.validateFullSha(options.sha);
+  const shortSha = rt.shortShaOf(sha);
+
+  const binDir = resolve(options.binDir);
+  const outputDir = resolve(options.outputDir);
+  const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const repoRoot = resolve(options.repoRoot ?? defaultRepoRoot);
+  const builtAt = options.builtAt ?? new Date().toISOString();
+  const branch = options.branch ?? "goat2";
+
+  const hostArchivePath = await buildPlatformHostArchive(
+    { platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir },
+    runner,
+  );
+
+  const electronDistDir = await resolveElectronDistDir(repoRoot, options.electronDist);
+  const desktopFileName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
+  const desktopPackagePath = join(outputDir, desktopFileName);
+  const appName = options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
+  const expectedBins = expectedBinariesForPlatform(platform);
+
+  const workDir = await mkdtemp(join(tmpdir(), `goat2-${platform}-desktop-`));
+  try {
+    const desktopStem = basename(desktopFileName, ".tar.gz");
+    const appDir = join(workDir, "stage", desktopStem);
+    await mkdir(dirname(appDir), { recursive: true });
+    await cp(electronDistDir, appDir, { recursive: true, verbatimSymlinks: true });
+
+    const resourcesDir = join(appDir, "resources");
+    await mkdir(resourcesDir, { recursive: true });
+    await rm(join(resourcesDir, "default_app.asar"), { force: true });
+
+    // Stage app.asar contents matching apps/desktop layout.
+    const asarStage = join(workDir, "app-stage");
+    await mkdir(asarStage, { recursive: true });
+    const iconSrc = join(repoRoot, "assets", "goat2", "goat2-512.png");
+    if (await pathExists(iconSrc)) {
+      await copyFile(iconSrc, join(asarStage, "icon.png"));
+    }
+    const desktopDist = join(repoRoot, "apps", "desktop", "dist");
+    const webDist = join(repoRoot, "apps", "web", "dist");
+    if (!(await pathExists(desktopDist))) throw new Error(`Missing apps/desktop/dist: ${desktopDist}`);
+    if (!(await pathExists(webDist))) throw new Error(`Missing apps/web/dist: ${webDist}`);
+    await cp(desktopDist, join(asarStage, "dist"), { recursive: true });
+    await cp(webDist, join(asarStage, "web"), { recursive: true });
+
+    await writeFile(
+      join(asarStage, "package.json"),
+      `${JSON.stringify({ name: `goat2-${options.channel}`, productName: appName, version, type: "module", main: "dist/main.js" }, null, 2)}\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(asarStage, "build-info.json"),
+      `${JSON.stringify({ commit: shortSha, sha, branch, dirty: false, builtAt, inspect: false, channel: options.channel }, null, 2)}\n`,
+      "utf8",
+    );
+
+    const packAsarScript = join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts");
+    await rt.requireCommand(runner, process.execPath, [packAsarScript, asarStage, join(resourcesDir, "app.asar")]);
+
+    const resBinDir = join(resourcesDir, "bin");
+    await mkdir(resBinDir, { recursive: true });
+    for (const binaryName of expectedBins) {
+      const srcBin = join(binDir, binaryName);
+      await assertRegularFile(srcBin, `desktop resource binary ${binaryName}`);
+      const destBin = join(resBinDir, binaryName);
+      await copyFile(srcBin, destBin);
+      if (platform === "linux") await chmod(destBin, 0o755);
+    }
+
+    const materializeHelperSymlinks = platform === "windows";
+    await copyHelperDeploy(
+      join(repoRoot, "build", "engine-helper-deploy"),
+      join(resourcesDir, "engine-helper"),
+      "engine-helper",
+      materializeHelperSymlinks,
+    );
+    await copyHelperDeploy(
+      join(repoRoot, "build", "forge-helper-deploy"),
+      join(resourcesDir, "forge-helper"),
+      "forge-helper",
+      materializeHelperSymlinks,
+    );
+
+    const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
+    const pubKeySrc =
+      options.publicKeyFile !== undefined
+        ? resolve(options.publicKeyFile)
+        : (await pathExists(defaultPubKey))
+          ? defaultPubKey
+          : undefined;
+    if (pubKeySrc !== undefined) {
+      const normalized = rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
+      await writeFile(join(resourcesDir, "release-public-key.pem"), `${normalized}\n`, "utf8");
+    }
+
+    const dsyms = await rt.findDsymEntries(appDir);
+    if (dsyms.length > 0) {
+      throw new Error(`Desktop staging directory contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
+    }
+
+    await mkdir(outputDir, { recursive: true });
+    await rm(desktopPackagePath, { force: true });
+
+    if (platform === "linux") {
+      const linuxExe = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
+      const electronBin = join(appDir, "electron");
+      await assertRegularFile(electronBin, "Electron Linux executable");
+      await assertPlatformBinaryArch(electronBin, "linux", arch, "Electron Linux executable");
+      await rename(electronBin, join(appDir, linuxExe));
+      await chmod(join(appDir, linuxExe), 0o755);
+      const wrapperName = linuxDesktopWrapperName(options.channel);
+      const wrapperPath = join(appDir, wrapperName);
+      await writeFile(wrapperPath, buildLinuxDesktopWrapper(linuxExe), "utf8");
+      await chmod(wrapperPath, 0o755);
+      if (await pathExists(iconSrc)) await copyFile(iconSrc, join(appDir, "icon.png"));
+      await writeFile(
+        join(appDir, `${linuxExe}.desktop`),
+        buildLinuxDesktopEntry({ appName, exeName: linuxExe, channel: options.channel }),
+        "utf8",
+      );
+      await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem], {
+        env: { COPYFILE_DISABLE: "1" },
+      });
+    } else {
+      const winExe = `${appName}.exe`;
+      const electronExe = join(appDir, "electron.exe");
+      await assertRegularFile(electronExe, "Electron Windows executable");
+      await assertPlatformBinaryArch(electronExe, "windows", arch, "Electron Windows executable");
+      await rename(electronExe, join(appDir, winExe));
+      const uninstallInventory = await collectWindowsUninstallInventory(appDir);
+      const nsiPath = join(workDir, "installer.nsi");
+      await writeFile(
+        nsiPath,
+        buildWindowsNsisScript({
+          appName,
+          exeName: winExe,
+          version,
+          channel: options.channel,
+          stageDir: appDir,
+          outputExePath: desktopPackagePath,
+          uninstallInventory,
+        }),
+        "utf8",
+      );
+      await rt.requireCommand(runner, "makensis", [nsiPath]);
+    }
+
+    return { platform, arch, shortSha, hostArchivePath, desktopPackagePath };
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+function readRequiredArg(argv: readonly string[], index: number, flag: string): string {
+  const value = argv[index];
+  if (value === undefined || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+  return value;
+}
+
+export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatformReleaseOptions {
+  let platform: CrossPlatform | "" = "";
+  let arch: CrossArch | "" = "";
+  let channel: ReleaseChannel | "" = "";
+  let version = "";
+  let sha = "";
+  let binDir = "";
+  let outputDir = "";
+  let publicKeyFile: string | undefined;
+  let repoRoot: string | undefined;
+  let electronDist: string | undefined;
+  let branch: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--platform") platform = rt.validateCrossPlatform(readRequiredArg(argv, ++i, "--platform"));
+    else if (arg === "--arch") arch = rt.validateCrossArch(readRequiredArg(argv, ++i, "--arch"));
+    else if (arg === "--channel") {
+      const val = readRequiredArg(argv, ++i, "--channel");
+      if (val !== "nightly" && val !== "stable") throw new Error(`--channel must be nightly or stable, got: ${val}`);
+      channel = val;
+    } else if (arg === "--version") version = readRequiredArg(argv, ++i, "--version");
+    else if (arg === "--sha") sha = readRequiredArg(argv, ++i, "--sha");
+    else if (arg === "--bin-dir") binDir = readRequiredArg(argv, ++i, "--bin-dir");
+    else if (arg === "--output-dir") outputDir = readRequiredArg(argv, ++i, "--output-dir");
+    else if (arg === "--public-key-file") publicKeyFile = readRequiredArg(argv, ++i, "--public-key-file");
+    else if (arg === "--repo-root") repoRoot = readRequiredArg(argv, ++i, "--repo-root");
+    else if (arg === "--electron-dist") electronDist = readRequiredArg(argv, ++i, "--electron-dist");
+    else if (arg === "--branch") branch = readRequiredArg(argv, ++i, "--branch");
+    else throw new Error(`Unknown option: ${String(arg)}`);
+  }
+
+  if (!platform) throw new Error("Missing required flag: --platform");
+  if (!arch) throw new Error("Missing required flag: --arch");
+  if (!channel) throw new Error("Missing required flag: --channel");
+  if (!version) throw new Error("Missing required flag: --version");
+  if (!sha) throw new Error("Missing required flag: --sha");
+  if (!binDir) throw new Error("Missing required flag: --bin-dir");
+  if (!outputDir) throw new Error("Missing required flag: --output-dir");
+
+  return {
+    platform,
+    arch,
+    channel,
+    version,
+    sha,
+    binDir,
+    outputDir,
+    ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
+    ...(repoRoot !== undefined ? { repoRoot } : {}),
+    ...(electronDist !== undefined ? { electronDist } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+  };
+}
+
+if (rt.isMainModule(import.meta.url)) {
+  try {
+    const options = parsePackagePlatformArgs(process.argv.slice(2));
+    const result = await packagePlatformRelease(options);
+    process.stdout.write(
+      `Packaged GOAT 2 ${result.platform}-${result.arch} release (${result.shortSha}):\n` +
+        `  Desktop: ${result.desktopPackagePath}\n` +
+        `  Host:    ${result.hostArchivePath}\n`,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `package-platform-release: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exit(1);
+  }
+}

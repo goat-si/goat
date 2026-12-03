@@ -5,6 +5,8 @@
 param(
   [string]$Archive = '', [string]$Binary = '', [string]$Sha256 = '',
   [string]$BaseUrl = $env:GOAT2_RELEASE_BASE_URL, [string]$Version = 'latest',
+  [string]$Repo = $(if ($env:GOAT2_RELEASE_REPO) { $env:GOAT2_RELEASE_REPO } else { 'goat-si/goat2-releases' }),
+  [string]$Channel = $(if ($env:GOAT2_RELEASE_CHANNEL) { $env:GOAT2_RELEASE_CHANNEL } else { 'stable' }),
   [string]$DataDir = (Join-Path $env:USERPROFILE '.goat2'),
   [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'goat2-host'),
   [switch]$NoService, [switch]$AllowUnverified, [switch]$EnableServicePreview, [switch]$SelfCheckShim, [string]$Join = '', [switch]$Yes
@@ -16,20 +18,33 @@ function Fail([string]$message) { throw "goat2 install: $message" }
 # This exercises cmd.exe's actual relative-path resolution and compares the host's version output.
 function Test-InstalledShim([string]$dir, [string]$v) {
   if ($v -notmatch '^[A-Za-z0-9_+.-]+$' -or $v -in @('.', '..')) { Fail 'invalid version' }
-  $exe = Join-Path $dir "versions\$v\goat2-host.exe"
+  $hostExe = Join-Path $dir "versions\$v\goat2-host.exe"
+  $cliExe = Join-Path $dir "versions\$v\goat2.exe"
+  $hasCli = Test-Path -LiteralPath $cliExe
   foreach ($name in @('goat2-host', 'goat2')) {
     $shim = Join-Path $dir "bin\$name.cmd"
+    $exe = if ($name -eq 'goat2' -and $hasCli) { $cliExe } else { $hostExe }
+    $probeArg = if ($name -eq 'goat2' -and $hasCli) { '--help' } else { 'version' }
     if (-not (Test-Path -LiteralPath $shim) -or -not (Test-Path -LiteralPath $exe)) { Fail 'shim or version executable is missing' }
-    $expected = & $exe version
+    $expected = & $exe $probeArg
     if ($LASTEXITCODE -ne 0) { Fail 'version executable failed' }
-    $actual = & $shim version
+    $actual = & $shim $probeArg
     if ($LASTEXITCODE -ne 0 -or (($actual | Out-String) -cne ($expected | Out-String))) { Fail "$name shim did not run the expected executable" }
   }
-  Write-Host 'Both shims ran the selected host successfully.'
+  Write-Host 'Both shims ran the selected binaries successfully.'
 }
 if ($SelfCheckShim) { Test-InstalledShim $Prefix $Version; return }
 if ($Archive -and $Binary) { Fail 'choose either -Archive or -Binary' }
-if (-not ($Archive -or $Binary -or $BaseUrl)) { Fail 'provide -Archive, -Binary, -BaseUrl, or GOAT2_RELEASE_BASE_URL' }
+if ($Channel -notin @('stable', 'nightly')) { Fail "invalid -Channel '$Channel' (expected stable or nightly)" }
+if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $Repo.Contains('..')) { Fail "invalid -Repo '$Repo' (expected owner/repo)" }
+function Assert-SafeDownloadUrl([string]$url) {
+  if ($url -match '^https://') { return }
+  if (($env:GOAT2_RELEASE_FEED_BASE_URL -or $env:GOAT2_GITHUB_API_BASE) -and $url -match '^(http://(127\.0\.0\.1|localhost)(:|/)|file://)') { return }
+  Fail "unsafe or non-HTTPS download URL: $url"
+}
+function Assert-SafeAssetName([string]$name) {
+  if ($name -notmatch '^[A-Za-z0-9._-]+$' -or $name -in @('.', '..') -or $name.Contains('..')) { Fail "unsafe asset name: $name" }
+}
 $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { Fail "unsupported CPU $cpu" } }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -39,13 +54,59 @@ $work = Join-Path $versions ('.install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
   if (-not ($Archive -or $Binary)) {
-    $base = $BaseUrl.TrimEnd('/')
-    if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
-    if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
-    $asset = "goat2-host-windows-$arch.zip"
-    $Archive = Join-Path $work $asset
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$Version/$asset" -OutFile $Archive
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$Version/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+    if ($BaseUrl) {
+      $base = $BaseUrl.TrimEnd('/')
+      if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
+      if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+      if ($base.EndsWith('/releases/latest/download')) {
+        $dlBase = $base.Substring(0, $base.Length - '/releases/latest/download'.Length) + "/releases/download/$Version"
+      } else {
+        $dlBase = "$base/$Version"
+      }
+      $asset = "goat2-host-windows-$arch.zip"
+      $Archive = Join-Path $work $asset
+      Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
+      Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+    } elseif ($Version -eq 'latest') {
+      $feedChannel = if ($Channel -eq 'nightly') { 'nightly' } else { 'latest' }
+      $feedBase = if ($env:GOAT2_RELEASE_FEED_BASE_URL) { $env:GOAT2_RELEASE_FEED_BASE_URL.TrimEnd('/') } else { "https://raw.githubusercontent.com/$Repo/main/feeds" }
+      $feedUrl = "$feedBase/host-$feedChannel.json"
+      $feedObj = (Invoke-WebRequest -UseBasicParsing -Uri $feedUrl).Content | ConvertFrom-Json
+      if (-not $feedObj.tag -or -not $feedObj.sha256sumsUrl -or -not $feedObj.archives) { Fail "invalid release feed JSON ($feedUrl)" }
+      $platformKey = "windows-$arch"
+      $entry = $feedObj.archives.$platformKey
+      if (-not $entry) { Fail "platform $platformKey is not published in $Channel feed ($feedUrl)" }
+      $Version = [string]$feedObj.tag
+      $asset = [string]$entry.fileName
+      $assetUrl = [string]$entry.url
+      $sumsUrl = [string]$feedObj.sha256sumsUrl
+      if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version in release feed' }
+      Assert-SafeAssetName $asset
+      Assert-SafeDownloadUrl $assetUrl
+      Assert-SafeDownloadUrl $sumsUrl
+      $Archive = Join-Path $work $asset
+      Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
+      Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+    } else {
+      if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
+      $apiBase = if ($env:GOAT2_GITHUB_API_BASE) { $env:GOAT2_GITHUB_API_BASE.TrimEnd('/') } else { 'https://api.github.com' }
+      $relObj = (Invoke-WebRequest -UseBasicParsing -Uri "$apiBase/repos/$Repo/releases/tags/$Version").Content | ConvertFrom-Json
+      $exact = "goat2-host-windows-$arch.zip"
+      $suffix = "-windows-$arch.zip"
+      $matched = @($relObj.assets | Where-Object { $_.name -eq $exact -or ($_.name -like "goat2-host*$suffix") })
+      $sumsAssets = @($relObj.assets | Where-Object { $_.name -eq 'SHA256SUMS' })
+      if ($matched.Count -eq 0) { Fail "platform windows-$arch asset is not published in release $Version" }
+      if ($matched.Count -ne 1 -or $sumsAssets.Count -ne 1) { Fail "invalid or ambiguous assets in release $Version" }
+      $asset = [string]$matched[0].name
+      $assetUrl = [string]$matched[0].browser_download_url
+      $sumsUrl = [string]$sumsAssets[0].browser_download_url
+      Assert-SafeAssetName $asset
+      Assert-SafeDownloadUrl $assetUrl
+      Assert-SafeDownloadUrl $sumsUrl
+      $Archive = Join-Path $work $asset
+      Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
+      Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+    }
   }
   if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
   $file = if ($Archive) { $Archive } else { $Binary }
@@ -80,12 +141,32 @@ try {
   & $built version | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
   Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe')
+  if ($Archive) {
+    foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe')) {
+      $extra = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $binName)
+      if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
+      if ($extra.Count -eq 1) {
+        Copy-Item -LiteralPath $extra[0].FullName -Destination (Join-Path $stage $binName)
+      }
+    }
+  }
   $target = Join-Path $versions $Version
   if (Test-Path -LiteralPath $target) {
-    $existing = Join-Path $target 'goat2-host.exe'
-    if (-not (Test-Path -LiteralPath $existing) -or (Get-FileHash $existing).Hash -ne (Get-FileHash $built).Hash) { Fail "version $Version already exists with different contents; choose a new version" }
+    foreach ($binName in @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe')) {
+      $stagedBin = Join-Path $stage $binName
+      $existingBin = Join-Path $target $binName
+      $hasStaged = Test-Path -LiteralPath $stagedBin
+      $hasExisting = Test-Path -LiteralPath $existingBin
+      if ($hasStaged -ne $hasExisting) {
+        Fail "version $Version already exists with different contents; choose a new version"
+      }
+      if ($hasStaged -and (Get-FileHash -LiteralPath $existingBin -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $stagedBin -Algorithm SHA256).Hash) {
+        Fail "version $Version already exists with different contents; choose a new version"
+      }
+    }
   } else { Move-Item -LiteralPath $stage -Destination $target }
   $hostExe = Join-Path $target 'goat2-host.exe'
+  $hasCliExe = Test-Path -LiteralPath (Join-Path $target 'goat2.exe')
   $bin = Join-Path $Prefix 'bin'; New-Item -ItemType Directory -Force -Path $bin | Out-Null
   # Only our marked regular shims may be replaced. Check both slots first so a
   # foreign second launcher cannot leave the first launcher switched on refusal.
@@ -101,8 +182,9 @@ try {
   foreach ($name in @('goat2-host', 'goat2')) { Assert-OwnedShim (Join-Path $bin "$name.cmd") }
   foreach ($name in @('goat2-host', 'goat2')) {
     $shim = Join-Path $bin "$name.cmd"; $new = Join-Path $bin ('.' + $name + '-' + [Guid]::NewGuid().ToString('N') + '.cmd')
+    $targetExeName = if ($name -eq 'goat2' -and $hasCliExe) { 'goat2.exe' } else { 'goat2-host.exe' }
     # The validated version is ASCII, while %~dp0 expands the Unicode prefix at runtime.
-    [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\goat2-host.exe`" %*`r`n", [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\$targetExeName`" %*`r`n", [Text.Encoding]::ASCII)
     try {
       Assert-OwnedShim $shim
       if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, $null) } else { [IO.File]::Move($new, $shim) }

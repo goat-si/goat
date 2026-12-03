@@ -404,9 +404,15 @@ pub(crate) fn require_open_files(need: u64) {
     );
 }
 
-/// This binary's version: the crate version, plus the build commit when the build set
-/// `GOAT2_BUILD_COMMIT` (scripts/build-dev-app.sh).
+/// This binary's version: `GOAT2_BUILD_VERSION` when stamped by a release build (matching the
+/// release tag / `latest` pointer, e.g. `goat2-v0.1.0`), otherwise the crate version plus the
+/// build commit when `GOAT2_BUILD_COMMIT` is set (scripts/build-dev-app.sh).
 pub fn version() -> String {
+    if let Some(ver) = option_env!("GOAT2_BUILD_VERSION")
+        && !ver.is_empty()
+    {
+        return ver.to_owned();
+    }
     let base = env!("CARGO_PKG_VERSION");
     match option_env!("GOAT2_BUILD_COMMIT") {
         Some(commit) if !commit.is_empty() => {

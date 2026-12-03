@@ -316,6 +316,12 @@ fn stage_archive_verified(
     } else {
         "goat2-host"
     };
+    let cli_name = if cfg!(windows) { "goat2.exe" } else { "goat2" };
+    let sidecar_names: &[&str] = if cfg!(windows) {
+        &["goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe"]
+    } else {
+        &["goat2-acp-mcp-bridge", "goat2-screen-cell"]
+    };
     let hosts: Vec<_> = files
         .iter()
         .filter(|p| p.file_name().is_some_and(|n| n == wanted))
@@ -325,32 +331,52 @@ fn stage_archive_verified(
     }
     let version_dir = stage.root.join("version");
     fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
-    let staged_host = version_dir.join(wanted);
-    let extracted_digest = digest(hosts[0])?;
-    fs::copy(hosts[0], &staged_host).map_err(|e| e.to_string())?;
-    let staged_digest = digest(&staged_host)?;
-    if staged_digest != extracted_digest {
-        return Err("staged host binary checksum mismatch after copy".into());
-    }
-    stage.host_binary_sha256 = Some(staged_digest);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        fs::set_permissions(&staged_host, fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
-        let aliases: Vec<_> = files
-            .iter()
-            .filter(|p| p.file_name().is_some_and(|n| n == "goat2"))
-            .collect();
-        if aliases.len() > 1 {
-            return Err("archive contains multiple goat2 binaries".into());
+    let copy_verified_bin = |src: &Path, dest: &Path, label: &str| -> Result<String, String> {
+        let extracted_digest = digest(src)?;
+        fs::copy(src, dest).map_err(|e| e.to_string())?;
+        let staged_digest = digest(dest)?;
+        if staged_digest != extracted_digest {
+            return Err(format!("staged {label} checksum mismatch after copy"));
         }
-        if let Some(alias) = aliases.first() {
-            fs::copy(alias, version_dir.join("goat2")).map_err(|e| e.to_string())?;
-            fs::set_permissions(version_dir.join("goat2"), fs::Permissions::from_mode(0o755))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dest, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
-        } else {
+        }
+        Ok(staged_digest)
+    };
+    let staged_host = version_dir.join(wanted);
+    let staged_digest = copy_verified_bin(hosts[0], &staged_host, "host binary")?;
+    stage.host_binary_sha256 = Some(staged_digest);
+
+    let aliases: Vec<_> = files
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == cli_name))
+        .collect();
+    if aliases.len() > 1 {
+        return Err(format!("archive contains multiple {cli_name} binaries"));
+    }
+    if let Some(alias) = aliases.first() {
+        copy_verified_bin(alias, &version_dir.join(cli_name), cli_name)?;
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
             symlink("goat2-host", version_dir.join("goat2")).map_err(|e| e.to_string())?;
+        }
+    }
+
+    for sidecar in sidecar_names {
+        let matches: Vec<_> = files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == *sidecar))
+            .collect();
+        if matches.len() > 1 {
+            return Err(format!("archive contains multiple {sidecar} binaries"));
+        }
+        if let Some(src) = matches.first() {
+            copy_verified_bin(src, &version_dir.join(sidecar), sidecar)?;
         }
     }
     Ok(stage)
@@ -469,6 +495,43 @@ pub fn publish_version(stage: &Stage, versions: &Path, version: &str) -> Result<
                     }
                 } else if !meta.is_file() || digest(&alias)? != digest(&source.join("goat2"))? {
                     return Err("existing version has a different goat2 alias".into());
+                }
+            }
+            let optional_bins: &[&str] = if cfg!(windows) {
+                &[
+                    "goat2.exe",
+                    "goat2-acp-mcp-bridge.exe",
+                    "goat2-screen-cell.exe",
+                ]
+            } else {
+                &["goat2-acp-mcp-bridge", "goat2-screen-cell"]
+            };
+            for bin in optional_bins {
+                let staged_bin = source.join(bin);
+                let existing_bin = target.join(bin);
+                match (
+                    fs::symlink_metadata(&staged_bin),
+                    fs::symlink_metadata(&existing_bin),
+                ) {
+                    (Ok(_), Ok(meta)) => {
+                        if !meta.is_file()
+                            || meta.file_type().is_symlink()
+                            || digest(&existing_bin)? != digest(&staged_bin)?
+                        {
+                            return Err(format!(
+                                "version {version} already exists with different {bin}"
+                            ));
+                        }
+                    }
+                    (Ok(_), Err(_)) => {
+                        return Err(format!("version {version} already exists without {bin}"));
+                    }
+                    (Err(_), Ok(_)) => {
+                        return Err(format!(
+                            "version {version} already exists with unexpected {bin}"
+                        ));
+                    }
+                    (Err(_), Err(_)) => {}
                 }
             }
             Ok(target)
@@ -624,6 +687,15 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
     Ok(())
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_launcher_target(launcher_name: &str, has_cli_exe: bool) -> &'static str {
+    if launcher_name == "goat2" && has_cli_exe {
+        "goat2.exe"
+    } else {
+        "goat2-host.exe"
+    }
+}
+
 #[cfg(windows)]
 pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(), String> {
     use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
@@ -640,6 +712,8 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
     if !valid_version(version) {
         return Err("invalid version".into());
     }
+    let has_cli_exe = fs::symlink_metadata(target.join("goat2.exe"))
+        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
     let bin = prefix.join("bin");
     fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     let check = |path: &Path| -> Result<(), String> {
@@ -672,9 +746,10 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
             .create_new(true)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
+        let exe = windows_launcher_target(name, has_cli_exe);
         write!(
             f,
-            "{MARKER}\r\n@echo off\r\n\"%~dp0..\\versions\\{version}\\goat2-host.exe\" %*\r\n"
+            "{MARKER}\r\n@echo off\r\n\"%~dp0..\\versions\\{version}\\{exe}\" %*\r\n"
         )
         .map_err(|e| e.to_string())?;
         drop(f);
@@ -955,6 +1030,18 @@ struct DownloadedRelease {
     sig_path: PathBuf,
 }
 
+/// Rewrites a GitHub Releases `.../releases/latest/download/` base URL to the immutable
+/// tag-pinned `.../releases/download/` base URL so `{version}/{asset}`, `{version}/SHA256SUMS`,
+/// and `{version}/SHA256SUMS.sig` resolve to `.../releases/download/<version>/...` with no
+/// TOCTOU race after reading `latest`. Generic custom mirror URLs are returned unchanged.
+fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
+    let mut download_base = base_url.clone();
+    if let Some(prefix) = base_url.path().strip_suffix("/releases/latest/download/") {
+        download_base.set_path(&format!("{prefix}/releases/download/"));
+    }
+    validate_release_base_url(download_base.as_str())
+}
+
 fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
     let base = options.base_url.as_deref().ok_or("no release base URL")?;
     let mut url = validate_release_base_url(base)?;
@@ -962,6 +1049,7 @@ fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, Str
         let path = format!("{}/", url.path());
         url.set_path(&path);
     }
+    let download_base = release_tag_download_base(&url)?;
     fs::create_dir_all(versions).map_err(|e| e.to_string())?;
     let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
     let mut mkdir = fs::DirBuilder::new();
@@ -1009,13 +1097,15 @@ fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, Str
     let asset = format!("goat2-host-{os}-{arch}.{extension}");
     let archive = stage.root.join(&asset);
     fetch(
-        &url.join(&format!("{version}/{asset}"))
+        &download_base
+            .join(&format!("{version}/{asset}"))
             .map_err(|_| "invalid release URL")?,
         &archive,
     )?;
     let sums = stage.root.join("SHA256SUMS");
     fetch(
-        &url.join(&format!("{version}/SHA256SUMS"))
+        &download_base
+            .join(&format!("{version}/SHA256SUMS"))
             .map_err(|_| "invalid release URL")?,
         &sums,
     )?;
@@ -1024,7 +1114,8 @@ fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, Str
     }
     let sig = stage.root.join("SHA256SUMS.sig");
     fetch(
-        &url.join(&format!("{version}/SHA256SUMS.sig"))
+        &download_base
+            .join(&format!("{version}/SHA256SUMS.sig"))
             .map_err(|_| "invalid release URL")?,
         &sig,
     )?;
@@ -1868,5 +1959,394 @@ mod tests {
         assert!(verify_release_signature_bytes(b"tampered", sig.as_ref(), pk_raw).is_err());
         assert!(verify_release_signature_bytes(payload, b"short", pk_raw).is_err());
         assert!(verify_release_signature_bytes(payload, sig.as_ref(), b"badkey").is_err());
+    }
+
+    #[test]
+    fn update_release_tag_download_base_rewrites_github_latest_and_preserves_custom_mirrors() {
+        let gh_latest =
+            url::Url::parse("https://github.com/goat-si/goat2-releases/releases/latest/download/")
+                .unwrap();
+        let gh_tag_base = release_tag_download_base(&gh_latest).unwrap();
+        assert_eq!(
+            gh_tag_base.as_str(),
+            "https://github.com/goat-si/goat2-releases/releases/download/"
+        );
+        assert_eq!(
+            gh_tag_base
+                .join("goat2-v1.2.3/goat2-host-linux-x64.tar.gz")
+                .unwrap()
+                .as_str(),
+            "https://github.com/goat-si/goat2-releases/releases/download/goat2-v1.2.3/goat2-host-linux-x64.tar.gz"
+        );
+        assert_eq!(
+            gh_tag_base
+                .join("goat2-v1.2.3/SHA256SUMS")
+                .unwrap()
+                .as_str(),
+            "https://github.com/goat-si/goat2-releases/releases/download/goat2-v1.2.3/SHA256SUMS"
+        );
+        assert_eq!(
+            gh_tag_base
+                .join("goat2-v1.2.3/SHA256SUMS.sig")
+                .unwrap()
+                .as_str(),
+            "https://github.com/goat-si/goat2-releases/releases/download/goat2-v1.2.3/SHA256SUMS.sig"
+        );
+
+        let mirror = url::Url::parse("https://releases.example.com/goat2/").unwrap();
+        let mirror_base = release_tag_download_base(&mirror).unwrap();
+        assert_eq!(mirror_base.as_str(), "https://releases.example.com/goat2/");
+        assert_eq!(
+            mirror_base.join("1.2.3/SHA256SUMS").unwrap().as_str(),
+            "https://releases.example.com/goat2/1.2.3/SHA256SUMS"
+        );
+
+        let insecure_gh =
+            url::Url::parse("http://github.com/goat-si/goat2-releases/releases/latest/download/")
+                .unwrap();
+        assert!(release_tag_download_base(&insecure_gh).is_err());
+    }
+
+    #[test]
+    fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_tampered_sums() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("goat2-host-linux-x64.tar.gz");
+        archive(&archive_path, false);
+        let sum = digest(&archive_path).unwrap();
+
+        let sums_path = dir.path().join("SHA256SUMS");
+        let sums_content = format!("{sum}  goat2-host-linux-x64.tar.gz\n");
+        fs::write(&sums_path, &sums_content).unwrap();
+
+        let (keypair, pub_key_path) = generate_ed25519_keypair(dir.path(), "release-spki");
+        let pub_key_pem = fs::read(&pub_key_path).unwrap();
+
+        let sig = keypair.sign(sums_content.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        let sig_path = dir.path().join("SHA256SUMS.sig");
+        fs::write(&sig_path, format!("{sig_b64}\n")).unwrap();
+
+        let verified =
+            verify_signed_sums_once(&sums_path, &sig_path, &archive_path, None, &pub_key_pem)
+                .unwrap();
+        assert_eq!(verified, sum);
+
+        let prefix = dir.path().join("prefix");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let staged = stage_and_publish(&Options {
+            archive: Some(archive_path.clone()),
+            sha256: None,
+            signature: None,
+            public_key: Some(pub_key_path.clone()),
+            base_url: None,
+            version: "latest".into(),
+            prefix: prefix.clone(),
+            data_dir: data_dir.clone(),
+            yes: false,
+            stage_only: true,
+        })
+        .unwrap();
+        assert_eq!(staged.version, "1");
+        assert_eq!(staged.target, prefix.join("versions/1"));
+
+        // Tamper SHA256SUMS without re-signing; both verify_signed_sums_once and stage_and_publish
+        // must fail closed.
+        fs::write(
+            &sums_path,
+            format!(
+                "{sum}  goat2-host-linux-x64.tar.gz\n{}  extra.tar.gz\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let err = verify_signed_sums_once(&sums_path, &sig_path, &archive_path, None, &pub_key_pem)
+            .unwrap_err();
+        assert!(err.contains("signature verification failed"), "{err}");
+
+        let bad_prefix = dir.path().join("bad-prefix");
+        assert!(
+            stage_and_publish(&Options {
+                archive: Some(archive_path),
+                sha256: None,
+                signature: None,
+                public_key: Some(pub_key_path),
+                base_url: None,
+                version: "latest".into(),
+                prefix: bad_prefix.clone(),
+                data_dir,
+                yes: false,
+                stage_only: true,
+            })
+            .is_err()
+        );
+        assert!(!bad_prefix.join("versions/1").exists());
+    }
+
+    #[test]
+    fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift() {
+        use base64::Engine as _;
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let release_tag = "goat2-v0.1.0-nightly.20261203.1";
+        let os = match std::env::consts::OS {
+            "linux" => "linux",
+            "macos" => "darwin",
+            other => panic!("unexpected unix OS in test: {other}"),
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => panic!("unexpected arch in test: {other}"),
+        };
+        let asset_name = format!("goat2-host-{os}-{arch}.tar.gz");
+        let build_full_archive = |out: &Path, reported_ver: &str, bridge_body: &[u8]| {
+            let root = out
+                .parent()
+                .unwrap()
+                .join(format!("full-src-{}", uuid::Uuid::new_v4().simple()));
+            let stem = root.join(format!("goat2-host-{os}-{arch}"));
+            fs::create_dir_all(&stem).unwrap();
+            fs::write(
+                stem.join("goat2-host"),
+                format!("#!/bin/sh\necho '{{\"version\":\"{reported_ver}\"}}'\n"),
+            )
+            .unwrap();
+            fs::write(stem.join("goat2"), b"#!/bin/sh\necho cli\n").unwrap();
+            fs::write(stem.join("goat2-acp-mcp-bridge"), bridge_body).unwrap();
+            fs::write(stem.join("goat2-screen-cell"), b"#!/bin/sh\necho screen\n").unwrap();
+            let status = std::process::Command::new("tar")
+                .args([
+                    "-czf",
+                    out.to_str().unwrap(),
+                    "-C",
+                    root.to_str().unwrap(),
+                    &format!("goat2-host-{os}-{arch}"),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+
+        let good_archive = dir.path().join(&asset_name);
+        build_full_archive(&good_archive, release_tag, b"#!/bin/sh\necho bridge-v1\n");
+        let good_bytes = fs::read(&good_archive).unwrap();
+        let good_sum = digest(&good_archive).unwrap();
+
+        let (keypair, pub_key_path) = generate_ed25519_keypair(dir.path(), "remote-release");
+        let sums_body = format!("{good_sum}  {asset_name}\n");
+        let sig_b64 = format!(
+            "{}\n",
+            base64::engine::general_purpose::STANDARD.encode(keypair.sign(sums_body.as_bytes()))
+        );
+
+        // Also build a second release whose binary reports a mismatched version (0.0.0+abcdef123456).
+        let drift_tag = "goat2-v0.1.0";
+        let drift_archive = dir.path().join("drift.tar.gz");
+        build_full_archive(
+            &drift_archive,
+            "0.0.0+abcdef123456",
+            b"#!/bin/sh\necho bridge-v1\n",
+        );
+        let drift_bytes = fs::read(&drift_archive).unwrap();
+        let drift_sum = digest(&drift_archive).unwrap();
+        let drift_sums_body = format!("{drift_sum}  {asset_name}\n");
+        let drift_sig_b64 = format!(
+            "{}\n",
+            base64::engine::general_purpose::STANDARD
+                .encode(keypair.sign(drift_sums_body.as_bytes()))
+        );
+
+        let routes: Arc<std::collections::HashMap<String, Vec<u8>>> = Arc::new(
+            [
+                (
+                    "/releases/latest/download/latest".to_owned(),
+                    format!("{release_tag}\n").into_bytes(),
+                ),
+                (
+                    format!("/releases/download/{release_tag}/{asset_name}"),
+                    good_bytes,
+                ),
+                (
+                    format!("/releases/download/{release_tag}/SHA256SUMS"),
+                    sums_body.into_bytes(),
+                ),
+                (
+                    format!("/releases/download/{release_tag}/SHA256SUMS.sig"),
+                    sig_b64.into_bytes(),
+                ),
+                (
+                    format!("/releases/download/{drift_tag}/{asset_name}"),
+                    drift_bytes,
+                ),
+                (
+                    format!("/releases/download/{drift_tag}/SHA256SUMS"),
+                    drift_sums_body.into_bytes(),
+                ),
+                (
+                    format!("/releases/download/{drift_tag}/SHA256SUMS.sig"),
+                    drift_sig_b64.into_bytes(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let routes_ref = Arc::clone(&routes);
+        let server = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("");
+                        if let Some(body) = routes_ref.get(path) {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(body);
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let base_url = format!("http://{addr}/releases/latest/download");
+        let prefix = dir.path().join("remote-prefix");
+        let data_dir = dir.path().join("remote-data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        // 1. Remote download + signature verification + tag-matching `goat2-host version` succeeds
+        //    and preserves all 4 runtime binaries (host + cli + 2 sidecars).
+        let staged = stage_and_publish(&Options {
+            archive: None,
+            sha256: None,
+            signature: None,
+            public_key: Some(pub_key_path.clone()),
+            base_url: Some(base_url.clone()),
+            version: "latest".into(),
+            prefix: prefix.clone(),
+            data_dir: data_dir.clone(),
+            yes: false,
+            stage_only: true,
+        })
+        .unwrap();
+        assert_eq!(staged.version, release_tag);
+        assert_eq!(staged.target, prefix.join("versions").join(release_tag));
+        for bin in [
+            "goat2-host",
+            "goat2",
+            "goat2-acp-mcp-bridge",
+            "goat2-screen-cell",
+        ] {
+            let p = staged.target.join(bin);
+            let meta = fs::symlink_metadata(&p).unwrap();
+            assert!(meta.is_file() && !meta.file_type().is_symlink(), "{bin}");
+        }
+        assert_eq!(
+            fs::read(staged.target.join("goat2-acp-mcp-bridge")).unwrap(),
+            b"#!/bin/sh\necho bridge-v1\n"
+        );
+
+        // 2. Re-publishing the same version with a different sidecar fails closed.
+        let tampered_dir = dir.path().join("tampered");
+        fs::create_dir_all(&tampered_dir).unwrap();
+        let tampered_archive = tampered_dir.join(&asset_name);
+        build_full_archive(
+            &tampered_archive,
+            release_tag,
+            b"#!/bin/sh\necho bridge-v2\n",
+        );
+        let tampered_sum = digest(&tampered_archive).unwrap();
+        let tampered_sums = format!("{tampered_sum}  {asset_name}\n");
+        fs::write(tampered_dir.join("SHA256SUMS"), &tampered_sums).unwrap();
+        fs::write(
+            tampered_dir.join("SHA256SUMS.sig"),
+            format!(
+                "{}\n",
+                base64::engine::general_purpose::STANDARD
+                    .encode(keypair.sign(tampered_sums.as_bytes()))
+            ),
+        )
+        .unwrap();
+        let err = stage_and_publish(&Options {
+            archive: Some(tampered_archive),
+            sha256: None,
+            signature: None,
+            public_key: Some(pub_key_path.clone()),
+            base_url: None,
+            version: "latest".into(),
+            prefix: prefix.clone(),
+            data_dir: data_dir.clone(),
+            yes: false,
+            stage_only: true,
+        })
+        .unwrap_err();
+        assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
+
+        // 3. Remote release whose host binary reports a drifted version (e.g. 0.0.0+<sha>) fails.
+        let drift_err = stage_and_publish(&Options {
+            archive: None,
+            sha256: None,
+            signature: None,
+            public_key: Some(pub_key_path),
+            base_url: Some(base_url),
+            version: drift_tag.into(),
+            prefix: dir.path().join("drift-prefix"),
+            data_dir,
+            yes: false,
+            stage_only: true,
+        })
+        .unwrap_err();
+        assert!(
+            drift_err.contains("staged host version differs from downloaded release"),
+            "{drift_err}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn windows_launcher_target_prefers_cli_exe_for_goat2_when_present() {
+        assert_eq!(windows_launcher_target("goat2", true), "goat2.exe");
+        assert_eq!(windows_launcher_target("goat2", false), "goat2-host.exe");
+        assert_eq!(
+            windows_launcher_target("goat2-host", true),
+            "goat2-host.exe"
+        );
+        assert_eq!(
+            windows_launcher_target("goat2-host", false),
+            "goat2-host.exe"
+        );
     }
 }

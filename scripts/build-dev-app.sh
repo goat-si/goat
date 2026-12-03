@@ -5,11 +5,15 @@
 # Identity (docs/structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 # --channel nightly builds "GOAT 2 (Nightly)" instead (owner 2026-12-03): bundle id si.goat.goat2.nightly, data
 # ~/.goat2 (Release Pen channel, the existing ~/.goat2/pen node), host port 3874, renderer scheme goat2-nightly,
-# its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required. The channel is
-# stamped into build-info.json, so the app needs no environment variable (apps/desktop/src/app/desktopChannel.ts).
+# its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required.
+# --channel stable builds "GOAT 2": bundle id si.goat.goat2, data ~/.goat2-release (Release Pen channel), host
+# port 3875, renderer scheme goat2, its own computer use helper (si.goat.goat2.computer-use), Developer ID
+# signing required. The channel is stamped into build-info.json, so the app needs no environment variable
+# (apps/desktop/src/app/desktopChannel.ts).
 #
-# Usage: scripts/build-dev-app.sh [--channel dev|nightly] [--no-install] [--no-open] [--allow-self-replace] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
-#   --channel     dev (default) or nightly; both apps install and run side by side
+# Usage: scripts/build-dev-app.sh [--channel dev|nightly|stable] [--version <semver>] [--no-install] [--no-open] [--allow-self-replace] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
+#   --channel     dev (default), nightly, or stable; all three apps install and run side by side
+#   --version     override CFBundleShortVersionString and package.json version (default 0.0.$BUILD_NUMBER)
 #   (default)     build origin/goat2 and install it here
 #   --no-install  build the checkout this script lives in, into build/goat2-<channel>/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
@@ -41,6 +45,7 @@
 set -euo pipefail
 
 CHANNEL="dev"
+VERSION_ARG=""
 INSTALL_DIR="/Applications"
 INSTALL=1
 OPEN=1
@@ -49,11 +54,21 @@ RUN_TESTS=0
 BUILD_SHA=""
 OUT_TAG_ARG=""
 SIGN_IDENTITY_ARG="${GOAT2_MAC_SIGN_IDENTITY:-}"
+RELEASE_KEY_FILE="${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}"
+if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
+  RELEASE_KEY_FILE="$(realpath "$RELEASE_KEY_FILE")"
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --channel)
       CHANNEL="${2:-}"
-      [[ "$CHANNEL" == "dev" || "$CHANNEL" == "nightly" ]] || { echo "--channel needs dev or nightly" >&2; exit 2; }
+      [[ "$CHANNEL" == "dev" || "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]] || { echo "--channel needs dev, nightly, or stable" >&2; exit 2; }
+      shift
+      ;;
+    --version)
+      VERSION_ARG="${2:-}"
+      VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+      [[ "$VERSION_ARG" =~ $VERSION_RE ]] || { echo "--version needs a valid semver (e.g. 2.0.0 or 2.0.0-nightly.20261203.1)" >&2; exit 2; }
       shift
       ;;
     --no-install) INSTALL=0 ;;
@@ -100,6 +115,17 @@ case "$CHANNEL" in
     # computer use helper refuses ad-hoc signing (build-computer-use-helper.sh).
     if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
       echo "GOAT 2 (Nightly) needs a Developer ID signature; --ad-hoc is Dev only" >&2
+      exit 2
+    fi
+    ;;
+  stable)
+    APP_NAME="GOAT 2"
+    BUNDLE_ID="si.goat.goat2"
+    APP_SCHEME="goat2"
+    CU_HELPER_ID="si.goat.goat2.computer-use"
+    # Release builds require the GOAT Developer ID team and refuse ad-hoc signing.
+    if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+      echo "GOAT 2 needs a Developer ID signature; --ad-hoc is Dev only" >&2
       exit 2
     fi
     ;;
@@ -520,6 +546,7 @@ if [[ $INSTALL == 1 ]]; then
     {
       printf 'GOAT2_DEV_INSPECT=%q\n' "$GOAT2_DEV_INSPECT"
       printf 'CHANNEL=%q\n' "$CHANNEL"
+      printf 'VERSION_ARG=%q\n' "$VERSION_ARG"
       printf 'REMOTE_SCRIPT=%q\n' "$REMOTE_SCRIPT"
       printf 'SHA=%q\n' "$SHA"
       printf 'OUT_TAG=%q\n' "$OUT_TAG"
@@ -527,6 +554,9 @@ if [[ $INSTALL == 1 ]]; then
       printf 'SIGN_IDENTITY_ARG=%q\n' "$SIGN_IDENTITY_ARG"
       cat <<'REMOTE_BUILD_EOF'
 args=(--channel "$CHANNEL" --build-sha "$SHA" --out-tag "$OUT_TAG" "$TEST_FLAG")
+if [[ -n "$VERSION_ARG" ]]; then
+  args+=(--version "$VERSION_ARG")
+fi
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   args+=(--ad-hoc)
 elif [[ -n "$SIGN_IDENTITY_ARG" ]]; then
@@ -547,6 +577,13 @@ REMOTE_BUILD_EOF
     # Files copied off another machine can carry quarantine; macOS would then refuse the ad-hoc app.
     xattr -cr "$FETCHED"
     codesign --verify --deep --strict "$FETCHED"
+    if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+      FETCHED_TEAM="$(codesign -dvvv "$FETCHED" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+      if [[ "$FETCHED_TEAM" != "U9ATA49N28" ]]; then
+        echo "$APP_NAME ($CHANNEL) from $BUILD_HOST has TeamIdentifier '${FETCHED_TEAM:-none}', expected U9ATA49N28: not installing" >&2
+        exit 1
+      fi
+    fi
     cu_helper_check "$FETCHED" || exit 1
     STAMP="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Commit' "$FETCHED/Contents/Info.plist")"
     STAMP_DIRTY="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Dirty' "$FETCHED/Contents/Info.plist")"
@@ -588,6 +625,7 @@ DIRTY=false
 DIRTY_MARK=""
 [[ $DIRTY == true ]] && DIRTY_MARK="+dirty"
 BUILD_NUMBER="$(git rev-list --count HEAD)"
+APP_VERSION="${VERSION_ARG:-0.0.$BUILD_NUMBER}"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
 
@@ -649,9 +687,14 @@ else
 fi
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
-# GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
-# running service host of another build from its own (lane R-L, PRD /lifecycle).
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+# GOAT2_BUILD_VERSION stamps release builds to the exact release tag (matching `latest` for
+# `goat2-host update` remote staging). Local Dev builds leave it empty so `server::version()`
+# keeps `0.0.0+<sha12>` via GOAT2_BUILD_COMMIT (lane R-L, PRD /lifecycle).
+BUILD_VERSION_ENV="${GOAT2_BUILD_VERSION:-}"
+if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; then
+  BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
+fi
+GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
 HOST_BIN="$REPO/target/release/goat2-host"
 # Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).
 CLI_BIN="$REPO/target/release/goat2"
@@ -765,7 +808,7 @@ plist "Set :CFBundleExecutable $APP_NAME" "$INFO"
 plist "Set :CFBundleIdentifier $BUNDLE_ID" "$INFO"
 plist "Set :CFBundleName $APP_NAME" "$INFO"
 plist "Set :CFBundleDisplayName $APP_NAME" "$INFO"
-plist "Set :CFBundleShortVersionString 0.0.$BUILD_NUMBER" "$INFO"
+plist "Set :CFBundleShortVersionString $APP_VERSION" "$INFO"
 plist "Set :CFBundleVersion $BUILD_NUMBER" "$INFO"
 plist "Delete :ElectronAsarIntegrity" "$INFO" 2>/dev/null || true
 # Full SHA (review devbuild-3); the 12-character form is for display only.
@@ -785,7 +828,10 @@ plist_set NSCalendarsUsageDescription "Commands you run in GOAT 2 may need acces
 plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may need to read and write your calendar events." "$INFO"
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
-# Links to the app's own origin (goat2-dev://app/... or goat2-nightly://app/...) open in this app (apps/desktop/src/main.ts).
+# Lifted from v1 scripts/mac-after-pack.ts:27-32: Electron's default Info.plist declares camera usage,
+# which GOAT never claims (verified by scripts/release/verify-release-artifacts.ts).
+plist "Delete :NSCameraUsageDescription" "$INFO" 2>/dev/null || true
+# Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
 plist "Add :CFBundleURLTypes:0 dict" "$INFO"
@@ -823,7 +869,7 @@ cp assets/goat2/goat2-512.png "$APP_STAGE/icon.png"
 cp -R apps/desktop/dist "$APP_STAGE/dist"
 cp -R apps/web/dist "$APP_STAGE/web"
 cat > "$APP_STAGE/package.json" <<EOF
-{ "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
+{ "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "$APP_VERSION", "type": "module", "main": "dist/main.js" }
 EOF
 cat > "$APP_STAGE/build-info.json" <<EOF
 { "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false), "channel": "$CHANNEL" }
@@ -857,6 +903,12 @@ ditto "$FORGE_HELPER_DEPLOY/node_modules" "$RES/forge-helper/node_modules"
 echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
+if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
+  cp "$RELEASE_KEY_FILE" "$RES/release-public-key.pem"
+elif [[ -f "apps/desktop/resources/release-public-key.pem" ]]; then
+  cp "apps/desktop/resources/release-public-key.pem" "$RES/release-public-key.pem"
+fi
+
 echo "==> macOS signing (@electron/osx-sign + goat2-host, Developer ID U9ATA49N28 auto with ad-hoc fallback, 4-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
@@ -870,6 +922,12 @@ codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+  if [[ "$APP_TEAM" != "U9ATA49N28" ]]; then
+    echo "$APP_NAME ($CHANNEL) requires Developer ID team U9ATA49N28, got TeamIdentifier '${APP_TEAM:-none}': refusing ad-hoc or unsigned build" >&2
+    exit 1
+  fi
+fi
 PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-passkey-helper TeamIdentifier '$PASSKEY_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2

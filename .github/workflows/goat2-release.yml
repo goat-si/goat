@@ -1,0 +1,1133 @@
+name: GOAT 2 Release
+
+# GOAT 2 cross-platform (macOS, Linux, Windows) release and distribution workflow
+# (publishes to goat-si/goat2-releases).
+#
+# Provenance (v1 origin/dev):
+# - Stable rebuild from exact commit: .github/workflows/goat-nightly.yml:9-15
+# - Desktop macOS / other matrix & unsigned Linux/Windows policy: .github/workflows/goat-nightly.yml:379,683-913
+# - Lidge self-hosted x64 fallback rule: .github/workflows/goat-ci.yml:117
+# - RUSTFLAGS path remapping (with cygpath -w on Windows): .github/workflows/goat-nightly.yml:812-824
+#
+# Trigger notes (GitHub Docs):
+# - Tag pushes (`goat2-v*`, `goat2-dryrun-v*`) execute the workflow file at the tagged `goat2`
+#   commit without committing anything on `dev`
+#   (https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#push).
+# - `workflow_dispatch` requires the workflow file to exist on the repository's default branch
+#   (`dev`) and becomes active once `goat2` becomes the default branch
+#   (https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch).
+#
+# Security & secret isolation:
+# - Never interpolate `${{ github.ref_name }}` or `${{ inputs.* }}` inside `run:` blocks; pass all
+#   event inputs through step `env:` and validate them strictly.
+# - Hosted `prepare` enforces `goat2` branch ancestry, an exact-commit green `CI` run across all 5
+#   required jobs, and stable promotion provenance BEFORE scheduling any build runner.
+# - Both `nightly` and `stable` run `desktop_mac` + `desktop_other` (linux-x64, linux-arm64,
+#   win-x64, win-arm64) -> `assemble` -> `publish` from the immutable git commit SHA. Stable builds
+#   `GOAT 2.app` (`si.goat.goat2`, port 3875, `~/.goat2-release`, unlocked `latest` feed) with fresh
+#   Developer ID signing and Apple notarization instead of reusing mutable GitHub Release assets.
+# - `GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` are read ONLY in the hosted
+#   `ubuntu-24.04` `publish` job (bound to environment `goat2-release-publish`), minted via
+#   `actions/create-github-app-token@v2` scoped solely to `goat-si/goat2-releases`.
+# - `GOAT2_RELEASE_ED25519_PRIVATE_KEY` is passed ONLY to the hosted `assemble` job (bound to
+#   environment `goat2-release-assemble`) and is REQUIRED for all production releases to sign
+#   desktop update feeds and emit `SHA256SUMS.sig`.
+# - macOS signing/notarization runs ONLY on the self-hosted Mac Studio runner using its local
+#   keychain and notary profile validated by `scripts/release/mac-runner-preflight.sh --ci`.
+# - Linux and Windows desktop installers are unsigned (`GOAT_DESKTOP_SIGNED: "false"`), matching v1.
+on:
+  push:
+    tags:
+      - "goat2-v*"
+      - "goat2-dryrun-v*"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit SHA on goat2 to build (defaults to goat2 HEAD)
+        required: false
+        type: string
+      channel:
+        description: Release channel (stable builds from the promoted nightly's exact commit)
+        required: false
+        default: nightly
+        type: choice
+        options:
+          - nightly
+          - stable
+      version:
+        description: Optional explicit semver matching the selected channel
+        required: false
+        type: string
+      nightly_tag:
+        description: Optional explicit published nightly tag (goat2-v<X.Y.Z>-nightly.<...>) when promoting to stable
+        required: false
+        type: string
+      publish:
+        description: Publish to goat-si/goat2-releases (also requires repo var GOAT2_RELEASES_PUBLISH=true)
+        required: false
+        default: false
+        type: boolean
+      highlights:
+        description: Optional plain-text release highlights rendered in GitHub Release notes
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      release_name: ${{ steps.resolve.outputs.release_name }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+      feed_channel: ${{ steps.resolve.outputs.feed_channel }}
+      promoted_nightly_tag: ${{ steps.resolve.outputs.promoted_nightly_tag }}
+    steps:
+      - name: Validate release trigger and metadata
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+        run: |
+          set -euo pipefail
+
+          nightly_ver_re='^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
+          nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
+          stable_ver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          sha40_re='^[0-9a-f]{40}$'
+
+          dry_run="false"
+          channel=""
+          version=""
+          tag=""
+          sha=""
+          explicit_nightly_tag=""
+          promoted_nightly_tag=""
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            if [[ "$REF_NAME" =~ ^goat2-(dryrun-)?v(.+)$ ]]; then
+              if [ -n "${BASH_REMATCH[1]}" ]; then
+                dry_run="true"
+              fi
+              version="${BASH_REMATCH[2]}"
+              tag="$REF_NAME"
+            else
+              echo "::error::Unsupported tag format: $REF_NAME"
+              exit 1
+            fi
+
+            if [[ "$version" =~ $nightly_ver_re ]]; then
+              channel="nightly"
+            elif [[ "$version" =~ $stable_ver_re ]]; then
+              channel="stable"
+            else
+              echo "::error::Tag version '$version' is neither a valid nightly nor stable semver"
+              exit 1
+            fi
+
+            sha="$EVENT_SHA"
+
+            if [ "$channel" = "stable" ]; then
+              ref_json="$(gh api "repos/goat-si/goat/git/ref/tags/${REF_NAME}")"
+              ref_obj_type="$(printf '%s' "$ref_json" | jq -r '.object.type // empty')"
+              ref_obj_sha="$(printf '%s' "$ref_json" | jq -r '.object.sha // empty')"
+              if [ "$ref_obj_type" = "tag" ]; then
+                if [ -z "$ref_obj_sha" ]; then
+                  echo "::error::Tag $REF_NAME missing annotated tag object SHA"
+                  exit 1
+                fi
+                tag_obj_json="$(gh api "repos/goat-si/goat/git/tags/${ref_obj_sha}")"
+                tag_target_type="$(printf '%s' "$tag_obj_json" | jq -r '.object.type // empty')"
+                tag_target_sha="$(printf '%s' "$tag_obj_json" | jq -r '.object.sha // empty')"
+                if [ "$tag_target_type" != "commit" ] || [ "$tag_target_sha" != "$EVENT_SHA" ]; then
+                  echo "::error::Annotated tag $REF_NAME target mismatch (type=$tag_target_type, sha=$tag_target_sha, expected commit $EVENT_SHA)"
+                  exit 1
+                fi
+                tag_message="$(printf '%s' "$tag_obj_json" | jq -r '.message // empty')"
+                trailer_matches=()
+                while IFS= read -r line; do
+                  line="${line%$'\r'}"
+                  if [[ "$line" =~ ^Promoted-From:[[:space:]]*(.*)$ ]]; then
+                    raw_trailer="$(printf '%s' "${BASH_REMATCH[1]}" | sed -e 's/[[:space:]]*$//')"
+                    if [[ ! "$raw_trailer" =~ ^goat2-v[^[:space:]]+$ ]]; then
+                      echo "::error::Tag $REF_NAME has malformed Promoted-From trailer: '$raw_trailer'"
+                      exit 1
+                    fi
+                    trailer_matches+=("$raw_trailer")
+                  fi
+                done <<< "$tag_message"
+                if [ "${#trailer_matches[@]}" -gt 1 ]; then
+                  echo "::error::Tag $REF_NAME contains multiple Promoted-From trailers"
+                  exit 1
+                elif [ "${#trailer_matches[@]}" -eq 1 ]; then
+                  explicit_nightly_tag="${trailer_matches[0]}"
+                fi
+              elif [ "$ref_obj_type" = "commit" ]; then
+                if [ "$ref_obj_sha" != "$EVENT_SHA" ]; then
+                  echo "::error::Tag $REF_NAME commit mismatch (got $ref_obj_sha, expected $EVENT_SHA)"
+                  exit 1
+                fi
+              else
+                echo "::error::Unsupported tag object type '$ref_obj_type' for $REF_NAME"
+                exit 1
+              fi
+            fi
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            channel="${INPUT_CHANNEL:-nightly}"
+            if [ "$channel" != "nightly" ] && [ "$channel" != "stable" ]; then
+              echo "::error::Invalid channel '$channel'"
+              exit 1
+            fi
+
+            if [ "$INPUT_PUBLISH" = "true" ]; then
+              dry_run="false"
+            else
+              dry_run="true"
+            fi
+
+            if [ -n "${INPUT_NIGHTLY_TAG:-}" ]; then
+              if [ "$channel" != "stable" ]; then
+                echo "::error::nightly_tag input is only valid when channel is 'stable'"
+                exit 1
+              fi
+              explicit_nightly_tag="$INPUT_NIGHTLY_TAG"
+            fi
+
+            if [ -n "$INPUT_SHA" ]; then
+              if [[ ! "$INPUT_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+                echo "::error::Invalid sha input '$INPUT_SHA'"
+                exit 1
+              fi
+              sha="$(gh api "repos/goat-si/goat/commits/$INPUT_SHA" --jq .sha)"
+            else
+              sha="$(gh api "repos/goat-si/goat/commits/goat2" --jq .sha)"
+            fi
+
+            if [ -n "$INPUT_VERSION" ]; then
+              version="$INPUT_VERSION"
+              if [ "$channel" = "nightly" ] && [[ ! "$version" =~ $nightly_ver_re ]]; then
+                echo "::error::Invalid nightly version '$version'"
+                exit 1
+              fi
+              if [ "$channel" = "stable" ] && [[ ! "$version" =~ $stable_ver_re ]]; then
+                echo "::error::Invalid stable version '$version'"
+                exit 1
+              fi
+            elif [ "$channel" = "nightly" ]; then
+              version="0.1.0-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+            fi
+
+            if [ -n "$version" ]; then
+              if [ "$dry_run" = "true" ]; then
+                tag="goat2-dryrun-v${version}"
+              else
+                tag="goat2-v${version}"
+              fi
+            fi
+          else
+            echo "::error::Unsupported event '$EVENT_NAME'"
+            exit 1
+          fi
+
+          if [[ ! "$sha" =~ $sha40_re ]]; then
+            echo "::error::Resolved commit '$sha' is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+
+          # Verify commit is on goat2 (compare/goat2...<sha> => identical or behind with ahead_by == 0).
+          compare_json="$(gh api "repos/goat-si/goat/compare/goat2...${sha}")"
+          compare_status="$(printf '%s' "$compare_json" | jq -r '.status')"
+          ahead_by="$(printf '%s' "$compare_json" | jq -r '.ahead_by')"
+          if { [ "$compare_status" != "identical" ] && [ "$compare_status" != "behind" ]; } || [ "$ahead_by" != "0" ]; then
+            echo "::error::Commit $sha is not on goat2 (status=$compare_status, ahead_by=$ahead_by)"
+            exit 1
+          fi
+
+          # Enforce exact-commit green CI (all 5 required jobs) before scheduling any self-hosted runner.
+          ci_runs_json="$(gh api "repos/goat-si/goat/actions/workflows/ci.yml/runs?head_sha=${sha}&status=completed&per_page=100")"
+          mapfile -t green_run_ids < <(
+            printf '%s' "$ci_runs_json" | TARGET_SHA="$sha" jq -r \
+              '.workflow_runs[] | select((.head_sha | ascii_downcase) == env.TARGET_SHA and .status == "completed" and .conclusion == "success") | .id'
+          )
+          if [ "${#green_run_ids[@]}" -eq 0 ]; then
+            echo "::error::Release blocked: no completed successful CI workflow run found for commit $sha"
+            exit 1
+          fi
+
+          verified_ci_run_id=""
+          last_missing_jobs="Rust, Pen (Go), Web & Desktop, Mobile, Repo Hygiene"
+          for run_id in "${green_run_ids[@]}"; do
+            missing_jobs="$(
+              gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
+                ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
+                | ["Rust", "Pen (Go)", "Web & Desktop", "Mobile", "Repo Hygiene"]
+                | map(select(. as $req | ($passed | index($req)) | not))
+                | join(", ")
+              '
+            )"
+            if [ -z "$missing_jobs" ]; then
+              verified_ci_run_id="$run_id"
+              break
+            fi
+            last_missing_jobs="$missing_jobs"
+          done
+          if [ -z "$verified_ci_run_id" ]; then
+            echo "::error::Release blocked: no green CI run for commit $sha passed all required jobs (missing: $last_missing_jobs)"
+            exit 1
+          fi
+
+          short_sha="${sha:0:12}"
+
+          # Stable promotion provenance resolution and hold/blocker gates.
+          if [ "$channel" = "stable" ]; then
+            if [ -n "$explicit_nightly_tag" ]; then
+              if [[ ! "$explicit_nightly_tag" =~ $nightly_tag_re ]]; then
+                echo "::error::Invalid promoted nightly tag '$explicit_nightly_tag'"
+                exit 1
+              fi
+              promoted_nightly_tag="$explicit_nightly_tag"
+            else
+              mapfile -t matched_nightlies < <(
+                gh api --paginate --slurp 'repos/goat-si/goat2-releases/releases?per_page=100' \
+                  | MARKER="($short_sha)" TAG_RE="$nightly_tag_re" jq -r \
+                  '[.[][] | select((.draft | not) and (.prerelease == true) and (.tag_name | test(env.TAG_RE)) and ((.name // "") | contains(env.MARKER))) | .tag_name][]'
+              )
+              if [ "${#matched_nightlies[@]}" -eq 0 ]; then
+                echo "::error::Stable release blocked: no published nightly found on goat-si/goat2-releases for commit $short_sha"
+                exit 1
+              fi
+              if [ "${#matched_nightlies[@]}" -gt 1 ]; then
+                echo "::error::Stable release blocked: multiple published nightlies (${matched_nightlies[*]}) match commit $short_sha; specify a Promoted-From tag trailer or nightly_tag input"
+                exit 1
+              fi
+              promoted_nightly_tag="${matched_nightlies[0]}"
+            fi
+
+            nightly_rel_json="$(gh api "repos/goat-si/goat2-releases/releases/tags/${promoted_nightly_tag}")"
+            nightly_ok="$(printf '%s' "$nightly_rel_json" | MARKER="($short_sha)" jq -r \
+              'if (.draft == false) and (.prerelease == true) and ((.name // "") | contains(env.MARKER)) then "ok" else empty end')"
+            if [ "$nightly_ok" != "ok" ]; then
+              echo "::error::Stable release blocked: nightly release '$promoted_nightly_tag' is not a published prerelease matching commit $short_sha"
+              exit 1
+            fi
+            expected_manifest="goat2-release-manifest-nightly-${promoted_nightly_tag#goat2-v}-${short_sha}.json"
+            manifest_urls=()
+            while IFS= read -r url; do
+              [ -n "$url" ] && manifest_urls+=("$url")
+            done < <(
+              printf '%s' "$nightly_rel_json" | MANIFEST_NAME="$expected_manifest" jq -r \
+                '[.assets[]? | select(.name == env.MANIFEST_NAME) | .browser_download_url // empty][]'
+            )
+            if [ "${#manifest_urls[@]}" -ne 1 ]; then
+              echo "::error::Stable release blocked: expected exactly 1 manifest asset '$expected_manifest' on '$promoted_nightly_tag' (found ${#manifest_urls[@]})"
+              exit 1
+            fi
+            manifest_url="${manifest_urls[0]}"
+            if [[ ! "$manifest_url" =~ ^https:// ]]; then
+              echo "::error::Stable release blocked: nightly manifest download URL must be HTTPS"
+              exit 1
+            fi
+            manifest_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$manifest_url")"
+            manifest_ok="$(printf '%s' "$manifest_json" | TARGET_SHA="$sha" TARGET_TAG="$promoted_nightly_tag" jq -r \
+              'if (.commit == env.TARGET_SHA) and (.channel == "nightly") and (.tag == env.TARGET_TAG) then "ok" else empty end')"
+            if [ "$manifest_ok" != "ok" ]; then
+              echo "::error::Stable release blocked: nightly manifest '$expected_manifest' commit/tag does not match $sha / $promoted_nightly_tag"
+              exit 1
+            fi
+
+            if [ -z "$version" ]; then
+              nightly_ver="${promoted_nightly_tag#goat2-v}"
+              version="${nightly_ver%%-nightly.*}"
+              if [[ ! "$version" =~ $stable_ver_re ]]; then
+                echo "::error::Failed to infer valid stable version from '$promoted_nightly_tag'"
+                exit 1
+              fi
+              if [ "$dry_run" = "true" ]; then
+                tag="goat2-dryrun-v${version}"
+              else
+                tag="goat2-v${version}"
+              fi
+            fi
+
+            if [ "$dry_run" = "false" ]; then
+              if [ "${GOAT2_STABLE_HOLD:-}" = "true" ]; then
+                echo "::error::Stable release blocked: GOAT2_STABLE_HOLD is true"
+                exit 1
+              fi
+
+              blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
+                --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
+              if [ "$blockers" -gt 0 ]; then
+                echo "::error::Stable release blocked: $blockers open release-blocker issue(s) on goat-si/goat"
+                exit 1
+              fi
+            fi
+          fi
+
+          if [ "$channel" = "nightly" ]; then
+            feed_channel="nightly"
+            release_name="GOAT 2 Nightly ${version} (${short_sha})"
+          else
+            feed_channel="latest"
+            release_name="GOAT 2 ${version} (${short_sha})"
+          fi
+
+          {
+            echo "sha=$sha"
+            echo "short_sha=$short_sha"
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "tag=$tag"
+            echo "release_name=$release_name"
+            echo "dry_run=$dry_run"
+            echo "feed_channel=$feed_channel"
+            echo "promoted_nightly_tag=$promoted_nightly_tag"
+          } >> "$GITHUB_OUTPUT"
+
+  desktop_mac:
+    name: Desktop macOS arm64
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
+    environment: goat2-release-mac
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    concurrency:
+      group: goat2-release-mac-${{ needs.prepare.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      GOAT_APPLE_TEAM_ID: U9ATA49N28
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Provision release updater public key
+        shell: bash
+        env:
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_path="$RUNNER_TEMP/release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_path"
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=$pub_path" >> "$GITHUB_ENV"
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=apps/desktop/resources/release-public-key.pem" >> "$GITHUB_ENV"
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires vars.GOAT2_RELEASE_PUBLIC_KEY or apps/desktop/resources/release-public-key.pem before building/notarizing macOS app"
+            exit 1
+          fi
+
+      - name: Mac runner preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "::error::Expected arm64 macOS runner (got $(uname -m))"
+            exit 1
+          fi
+          bash scripts/release/mac-runner-preflight.sh --ci
+
+      # Rust embeds dependency source paths (~/.cargo/registry/...) in its binaries;
+      # remap them out while keeping kache and release profile defaults intact.
+      - name: Keep build paths out of Rust binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags="--remap-path-prefix=${HOME}=~"
+          cargo_bin="$(command -v cargo || true)"
+          for cargo_home in "${CARGO_HOME:-$HOME/.cargo}" ${cargo_bin:+"$(dirname "$(dirname "$cargo_bin")")"}; do
+            flags="$flags --remap-path-prefix=${cargo_home}=/cargo"
+          done
+          flags="$flags --remap-path-prefix=${GITHUB_WORKSPACE}=/goat2-build"
+          echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
+
+      - name: Build signed macOS application
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
+          GOAT2_BUILD_VERSION="$TAG" bash scripts/build-dev-app.sh \
+            --channel "$CHANNEL" \
+            --version "$VERSION" \
+            --no-install \
+            --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      - name: Package, sign, and notarize macOS release
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
+          : "${APPLE_KEYCHAIN_PROFILE:?mac-runner-preflight.sh must export APPLE_KEYCHAIN_PROFILE}"
+          : "${APPLE_KEYCHAIN:?mac-runner-preflight.sh must export APPLE_KEYCHAIN}"
+          case "$CHANNEL" in
+            nightly) APP_NAME="GOAT 2 (Nightly)" ;;
+            stable) APP_NAME="GOAT 2" ;;
+            *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
+          esac
+          node scripts/release/package-mac-release.ts \
+            --app "build/goat2-$CHANNEL/$APP_NAME.app" \
+            --channel "$CHANNEL" \
+            --version "$VERSION" \
+            --sha "$SHA" \
+            --output-dir release-mac \
+            --identity "$GOAT2_MAC_SIGN_IDENTITY" \
+            --notary-profile "$APPLE_KEYCHAIN_PROFILE" \
+            --keychain "$APPLE_KEYCHAIN" \
+            --require-notarization
+
+      - name: Verify macOS release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          verify_args=(
+            scripts/release/verify-release-artifacts.ts mac
+            --dir release-mac
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+            --team "$GOAT_APPLE_TEAM_ID"
+            --require-signing
+            --expect-host-version "$TAG"
+            --report reports/verify-mac-arm64.json
+          )
+          if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
+            verify_args+=(--expect-public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            verify_args+=(--expect-public-key-file "apps/desktop/resources/release-public-key.pem")
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires packaged Ed25519 updater public key verification"
+            exit 1
+          fi
+          node "${verify_args[@]}"
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64-assets
+          path: release-mac/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload macOS verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64-reports
+          path: reports/*
+          retention-days: 3
+          if-no-files-found: error
+
+  # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
+  desktop_other:
+    name: Desktop ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
+    runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            key: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
+            runner_default: ubuntu-24.04
+          - platform: linux
+            arch: arm64
+            key: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            runner_default: ubuntu-24.04-arm
+          - platform: windows
+            arch: x64
+            key: win-x64
+            rust_target: x86_64-pc-windows-msvc
+            runner_default: windows-2025
+          - platform: windows
+            arch: arm64
+            key: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            runner_default: windows-11-arm
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      MATRIX_KEY: ${{ matrix.key }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      # Windows and Linux desktop artifacts are unsigned, matching v1 goat-nightly.yml:379,722.
+      GOAT_DESKTOP_SIGNED: "false"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Provision release updater public key
+        env:
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_path="$RUNNER_TEMP/release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_path"
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=$pub_path" >> "$GITHUB_ENV"
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=apps/desktop/resources/release-public-key.pem" >> "$GITHUB_ENV"
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires vars.GOAT2_RELEASE_PUBLIC_KEY or apps/desktop/resources/release-public-key.pem before building $MATRIX_KEY"
+            exit 1
+          fi
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Ensure NSIS makensis on Windows
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          if ! command -v makensis >/dev/null 2>&1; then
+            choco install nsis -y
+          fi
+          if [ -d "/c/Program Files (x86)/NSIS" ]; then
+            echo "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+          fi
+
+      - name: Ensure xvfb on hosted Linux runners
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] && ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xvfb
+          fi
+
+      # Lifted from v1 .github/workflows/goat-nightly.yml:812-824 (cygpath -w on Windows).
+      - name: Keep build paths out of Rust binaries
+        run: |
+          set -euo pipefail
+          native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+          # The last matching prefix wins, so the cargo homes come after the home.
+          flags="--remap-path-prefix=$(native "$HOME")=~"
+          cargo_bin="$(command -v cargo || true)"
+          for cargo_home in "${CARGO_HOME:-$HOME/.cargo}" ${cargo_bin:+"$(dirname "$(dirname "$cargo_bin")")"}; do
+            flags="$flags --remap-path-prefix=$(native "$cargo_home")=/cargo"
+          done
+          flags="$flags --remap-path-prefix=$(native "$GITHUB_WORKSPACE")=/goat2-build"
+          echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
+
+      # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.
+      - name: Install workspace dependencies
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          electron_pkg="$(cd apps/desktop && node -p 'require("path").dirname(require.resolve("electron/package.json"))')"
+          if [ ! -d "$electron_pkg/dist" ]; then
+            (cd "$electron_pkg" && node install.js)
+          fi
+
+      - name: Build Rust host binaries
+        run: |
+          set -euo pipefail
+          GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
+            --target "$RUST_TARGET" \
+            -p goat2-host \
+            -p goat2-acp-mcp-bridge \
+            -p goat2-screen-cell
+
+      - name: Build web, desktop, and stage helpers
+        run: |
+          set -euo pipefail
+          pnpm --filter @goat2/web build --base=./
+          pnpm --filter @goat2/desktop build
+          if [ "$PLATFORM" = "windows" ]; then
+            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
+            GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+          else
+            bash scripts/stage-engine-helper.sh build/engine-helper-deploy
+            bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+          fi
+
+      - name: Package platform desktop and server release
+        run: |
+          set -euo pipefail
+          pkg_args=(
+            scripts/release/package-platform-release.ts
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --channel "$CHANNEL"
+            --version "$VERSION"
+            --sha "$SHA"
+            --bin-dir "target/${RUST_TARGET}/release"
+            --output-dir release-platform
+          )
+          if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
+            pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            pkg_args+=(--public-key-file "apps/desktop/resources/release-public-key.pem")
+          fi
+          node "${pkg_args[@]}"
+
+      - name: Verify platform desktop and server release
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          verify_args=(
+            scripts/release/verify-release-artifacts.ts platform
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --dir release-platform
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+            --expect-host-version "$TAG"
+            --report "reports/verify-${MATRIX_KEY}.json"
+          )
+          if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
+            verify_args+=(--expect-public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            verify_args+=(--expect-public-key-file "apps/desktop/resources/release-public-key.pem")
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires packaged Ed25519 updater public key verification on $MATRIX_KEY"
+            exit 1
+          fi
+
+          if [ "$PLATFORM" = "windows" ]; then
+            setup_exe="release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+            install_dir="$(mktemp -d "${RUNNER_TEMP}/goat2-win-install.XXXXXX")"
+            win_install_dir="$(cygpath -w "$install_dir")"
+            win_setup_exe="$(cygpath -w "$setup_exe")"
+            cleanup_win_install() {
+              if [ -f "$install_dir/Uninstall.exe" ]; then
+                # shellcheck disable=SC2016
+                GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
+                  pwsh -NoProfile -NonInteractive -Command '
+                    $p = Start-Process -FilePath $env:GOAT2_UNINST -ArgumentList "/S _?=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                    exit $p.ExitCode
+                  ' || true
+              fi
+              rm -rf "$install_dir"
+            }
+            trap cleanup_win_install EXIT
+
+            # shellcheck disable=SC2016
+            GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
+              pwsh -NoProfile -NonInteractive -Command '
+                $p = Start-Process -FilePath $env:GOAT2_SETUP_EXE -ArgumentList "/S /D=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "NSIS silent install failed with exit code $($p.ExitCode)" }
+              '
+
+            verify_args+=(--staged-app-dir "$install_dir")
+            node "${verify_args[@]}"
+
+            "$install_dir/resources/bin/goat2-host.exe" version
+            "$install_dir/resources/bin/goat2.exe" --help >/dev/null
+
+            case "$CHANNEL" in
+              nightly) win_app_exe="GOAT 2 (Nightly).exe" ;;
+              stable) win_app_exe="GOAT 2.exe" ;;
+              *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
+            esac
+            (
+              cd "$install_dir/resources/engine-helper"
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
+                const { engineLoaders } = await import("./dist/engines.js");
+                for (const name of ["cursor", "opencode", "muse"]) {
+                  const engine = await engineLoaders[name]();
+                  if (typeof engine !== "object" || engine === null) throw new Error(name + " did not load");
+                }
+                for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) {
+                  await import(sdk);
+                }
+                console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
+              '
+            )
+            forge_out="$(
+              printf '%s\n%s\n' \
+                '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
+                '{"id":2,"method":"shutdown"}' | \
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" "$install_dir/resources/forge-helper/dist/main.js"
+            )"
+            if [[ "$forge_out" != *'"driver":"v1"'* ]]; then
+              echo "::error::Windows installed forge-helper failed to initialize driver v1"
+              exit 1
+            fi
+
+            # shellcheck disable=SC2016
+            GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
+              pwsh -NoProfile -NonInteractive -Command '
+                $p = Start-Process -FilePath $env:GOAT2_UNINST -ArgumentList "/S _?=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "NSIS silent uninstall failed with exit code $($p.ExitCode)" }
+              '
+            if [ -e "$install_dir/resources/bin/goat2-host.exe" ] || [ -e "$install_dir/resources/engine-helper/package.json" ]; then
+              echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
+              exit 1
+            fi
+            rm -rf "$install_dir"
+            trap - EXIT
+          else
+            node "${verify_args[@]}"
+          fi
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}-assets
+          path: release-platform/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload platform verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}-reports
+          path: reports/*
+          retention-days: 3
+          if-no-files-found: error
+
+  assemble:
+    name: Assemble and verify bundle
+    needs: [prepare, desktop_mac, desktop_other]
+    if: needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success'
+    environment: goat2-release-assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+
+      - name: Download macOS arm64 release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-arm64-assets
+          path: release
+
+      - name: Download Linux x64 release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-x64-assets
+          path: release
+
+      - name: Download Linux arm64 release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-arm64-assets
+          path: release
+
+      - name: Download Windows x64 release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: win-x64-assets
+          path: release
+
+      - name: Download Windows arm64 release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: win-arm64-assets
+          path: release
+
+      - name: Download macOS arm64 verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-arm64-reports
+          path: reports
+
+      - name: Download Linux x64 verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-x64-reports
+          path: reports
+
+      - name: Download Linux arm64 verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-arm64-reports
+          path: reports
+
+      - name: Download Windows x64 verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: win-x64-reports
+          path: reports
+
+      - name: Download Windows arm64 verification report
+        uses: actions/download-artifact@v4
+        with:
+          name: win-arm64-reports
+          path: reports
+
+      - name: Copy installers and legal notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install-goat2-server.sh scripts/install-goat2-server.ps1 LICENSE NOTICE release/
+
+      - name: Assemble release manifest, update feeds, and SHA256SUMS
+        shell: bash
+        env:
+          GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          assemble_args=(
+            scripts/release/verify-release-artifacts.ts assemble
+            --dir release
+            --reports reports
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+            --tag "$TAG"
+            --repo goat-si/goat2-releases
+            --signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY
+          )
+          if [ -n "${PROMOTED_NIGHTLY_TAG:-}" ]; then
+            assemble_args+=(--promoted-from-tag "$PROMOTED_NIGHTLY_TAG")
+          fi
+          pub_key_file=""
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            pub_key_file="apps/desktop/resources/release-public-key.pem"
+          fi
+          if [ "$DRY_RUN" = "false" ]; then
+            if [ -z "$pub_key_file" ]; then
+              echo "::error::Production release requires GOAT2_RELEASE_PUBLIC_KEY variable or apps/desktop/resources/release-public-key.pem"
+              exit 1
+            fi
+            assemble_args+=(--public-key-file "$pub_key_file" --require-feed-signature)
+          elif [ -n "$pub_key_file" ]; then
+            assemble_args+=(--public-key-file "$pub_key_file")
+          fi
+          node "${assemble_args[@]}"
+
+      - name: Upload assembled release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: goat2-release-bundle
+          path: release/*
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    name: Publish to goat-si/goat2-releases
+    needs: [prepare, assemble]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.assemble.result == 'success' &&
+      needs.prepare.outputs.dry_run == 'false' &&
+      vars.GOAT2_RELEASES_PUBLISH == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish == true) &&
+      (needs.prepare.outputs.channel != 'stable' || vars.GOAT2_STABLE_HOLD != 'true')
+    environment: goat2-release-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+    concurrency:
+      group: goat2-release-publish
+      cancel-in-progress: false
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+
+      - name: Download assembled release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: goat2-release-bundle
+          path: release
+
+      - name: Recheck stable promotion gates
+        if: needs.prepare.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GOAT2_STABLE_HOLD:-}" = "true" ]; then
+            echo "::error::Stable release blocked at publish: GOAT2_STABLE_HOLD is true"
+            exit 1
+          fi
+          nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
+          if [[ ! "${PROMOTED_NIGHTLY_TAG:-}" =~ $nightly_tag_re ]]; then
+            echo "::error::Stable release blocked at publish: invalid promoted nightly tag '${PROMOTED_NIGHTLY_TAG:-}'"
+            exit 1
+          fi
+          nightly_rel_json="$(gh api "repos/goat-si/goat2-releases/releases/tags/${PROMOTED_NIGHTLY_TAG}")"
+          nightly_ok="$(printf '%s' "$nightly_rel_json" | MARKER="($SHORT_SHA)" jq -r \
+            'if (.draft == false) and (.prerelease == true) and ((.name // "") | contains(env.MARKER)) then "ok" else empty end')"
+          if [ "$nightly_ok" != "ok" ]; then
+            echo "::error::Stable release blocked at publish: promoted nightly $PROMOTED_NIGHTLY_TAG is not a published prerelease for commit $SHORT_SHA"
+            exit 1
+          fi
+          expected_manifest="goat2-release-manifest-nightly-${PROMOTED_NIGHTLY_TAG#goat2-v}-${SHORT_SHA}.json"
+          manifest_urls=()
+          while IFS= read -r url; do
+            [ -n "$url" ] && manifest_urls+=("$url")
+          done < <(
+            printf '%s' "$nightly_rel_json" | MANIFEST_NAME="$expected_manifest" jq -r \
+              '[.assets[]? | select(.name == env.MANIFEST_NAME) | .browser_download_url // empty][]'
+          )
+          if [ "${#manifest_urls[@]}" -ne 1 ]; then
+            echo "::error::Stable release blocked at publish: expected exactly 1 manifest asset '$expected_manifest' on '$PROMOTED_NIGHTLY_TAG' (found ${#manifest_urls[@]})"
+            exit 1
+          fi
+          manifest_url="${manifest_urls[0]}"
+          if [[ ! "$manifest_url" =~ ^https:// ]]; then
+            echo "::error::Stable release blocked at publish: nightly manifest download URL must be HTTPS"
+            exit 1
+          fi
+          manifest_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 "$manifest_url")"
+          manifest_ok="$(printf '%s' "$manifest_json" | TARGET_SHA="$SHA" TARGET_TAG="$PROMOTED_NIGHTLY_TAG" jq -r \
+            'if (.commit == env.TARGET_SHA) and (.channel == "nightly") and (.tag == env.TARGET_TAG) then "ok" else empty end')"
+          if [ "$manifest_ok" != "ok" ]; then
+            echo "::error::Stable release blocked at publish: nightly manifest '$expected_manifest' commit/tag does not match $SHA / $PROMOTED_NIGHTLY_TAG"
+            exit 1
+          fi
+          blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
+            --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
+          if [ "$blockers" -gt 0 ]; then
+            echo "::error::Stable release blocked at publish: $blockers open release-blocker issue(s)"
+            exit 1
+          fi
+
+      - name: Create goat2-releases App token
+        id: app_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: goat-si
+          repositories: goat2-releases
+
+      - name: Publish release and sync feeds
+        id: publish
+        shell: bash
+        env:
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+          GOAT2_RELEASE_HIGHLIGHTS: ${{ inputs.highlights }}
+        run: |
+          set -euo pipefail
+          node scripts/release/publish-release.ts \
+            --repo goat-si/goat2-releases \
+            --dir release \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --channel "$CHANNEL" \
+            --name "$RELEASE_NAME" \
+            --sha "$SHA"
+
+      - name: Write release summary
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.publish.outputs.outcome }}
+          RELEASE_URL: ${{ steps.publish.outputs.release_url }}
+          PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## GOAT 2 Release Published"
+            echo ""
+            echo "- **Release**: ${RELEASE_NAME}"
+            echo "- **Tag**: \`${TAG}\`"
+            echo "- **Channel**: \`${CHANNEL}\`"
+            echo "- **Commit**: \`${SHA}\`"
+            if [ -n "${PROMOTED_NIGHTLY_TAG:-}" ]; then
+              echo "- **Promoted From**: \`${PROMOTED_NIGHTLY_TAG}\`"
+            fi
+            echo "- **Outcome**: \`${OUTCOME}\`"
+            echo "- **URL**: ${RELEASE_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"

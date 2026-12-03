@@ -13,7 +13,7 @@ packages/*/dist
 .env.local
 build/
 .logs/
-release/
+/release/
 release-mock/
 .t3
 .goat

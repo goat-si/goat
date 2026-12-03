@@ -5,22 +5,29 @@ set -eu
 fail() { printf 'goat2 install: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*" >&2; }
 archive= binary= sha= join=; base=${GOAT2_RELEASE_BASE_URL:-}; version=latest
+repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 while [ "$#" -gt 0 ]; do
  case $1 in
-  --archive|--binary|--sha256|--base-url|--version|--data-dir|--prefix|--join)
+  --archive|--binary|--sha256|--base-url|--version|--repo|--channel|--data-dir|--prefix|--join)
    [ "$#" -ge 2 ] || fail "$1 needs a value"
    case $1 in
     --archive) archive=$2;; --binary) binary=$2;; --sha256) sha=$2;; --base-url) base=$2;;
-    --version) version=$2;; --data-dir) data=$2;; --prefix) prefix=$2;; --join) join=$2;;
+    --version) version=$2;; --repo) repo=$2;; --channel) channel=$2;;
+    --data-dir) data=$2;; --prefix) prefix=$2;; --join) join=$2;;
    esac; shift 2;;
   --no-service) service=0; shift;; --enable-service-preview) preview=1; shift;; --allow-unverified) unverified=1; shift;; --yes) shift;;
-  --help|-h) say 'Options: --archive FILE | --binary FILE | --base-url URL; --sha256 HEX; --allow-unverified (binary only); --version V; --data-dir DIR; --prefix DIR; --no-service; --enable-service-preview; --join CODE; --yes'; exit 0;;
+  --help|-h) say 'Options: [--archive FILE | --binary FILE | --base-url URL]; --repo OWNER/REPO; --channel stable|nightly; --sha256 HEX; --allow-unverified (binary only); --version V; --data-dir DIR; --prefix DIR; --no-service; --enable-service-preview; --join CODE; --yes'; exit 0;;
   *) fail "unknown option $1";;
  esac
 done
 [ -z "$archive" ] || [ -z "$binary" ] || fail 'choose either --archive or --binary'
-[ -n "$archive$binary$base" ] || fail 'provide --archive, --binary, --base-url, or GOAT2_RELEASE_BASE_URL'
+case $channel in stable|nightly) ;; *) fail "invalid --channel '$channel' (expected stable or nightly)";; esac
+case $repo in
+ ''|/*|*/|*/*/*|*..*|*[!A-Za-z0-9._/-]*) fail "invalid --repo '$repo' (expected owner/repo)";;
+ */*) ;;
+ *) fail "invalid --repo '$repo' (expected owner/repo)";;
+esac
 case $(uname -s) in Linux) os=linux;; Darwin) os=darwin;; *) fail 'unsupported OS';; esac
 case $(uname -m) in x86_64|amd64) arch=x64;; arm64|aarch64) arch=arm64;; *) fail 'unsupported architecture';; esac
 if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cut -d ' ' -f 1; }
@@ -33,14 +40,134 @@ work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create st
 trap '[ -z "${link:-}" ] || rm -f "$link"; rm -rf "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+validate_download_url() {
+ case $1 in
+  https://*) return 0;;
+  http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*)
+   [ -n "${GOAT2_RELEASE_FEED_BASE_URL:-}${GOAT2_GITHUB_API_BASE:-}" ] && return 0
+   fail "refusing non-HTTPS download URL: $1";;
+  *) fail "unsafe download URL: $1";;
+ esac
+}
+validate_asset_name() {
+ case $1 in ''|.|..|*/*|*\\*|*..*|*[!A-Za-z0-9._-]*) fail "unsafe asset name: $1";; esac
+}
+parse_host_feed() {
+ if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json,sys
+key=sys.argv[1]
+try:
+ d=json.load(sys.stdin)
+ tag=d.get("tag"); sums=d.get("sha256sumsUrl"); archs=d.get("archives")
+ assert isinstance(tag,str) and tag and isinstance(sums,str) and sums and isinstance(archs,dict)
+except Exception: sys.exit(2)
+entry=archs.get(key)
+if not isinstance(entry,dict): sys.exit(3)
+fname=entry.get("fileName"); url=entry.get("url")
+if not isinstance(fname,str) or not fname or not isinstance(url,str) or not url: sys.exit(2)
+for v in (tag,fname,url,sums):
+ if any(c in v for c in ("\n","\r","\t")): sys.exit(2)
+print(tag); print(fname); print(url); print(sums)' "$1"
+ elif command -v jq >/dev/null 2>&1; then
+  out=$(jq -er --arg key "$1" '
+   if (.tag|type)!="string" or (.sha256sumsUrl|type)!="string" or (.archives|type)!="object" then error("bad")
+   elif (.archives[$key]|type)!="object" then "MISSING_PLATFORM"
+   elif (.archives[$key].fileName|type)!="string" or (.archives[$key].url|type)!="string" then error("bad")
+   else .tag, .archives[$key].fileName, .archives[$key].url, .sha256sumsUrl end') || return 2
+  [ "$out" = MISSING_PLATFORM ] && return 3
+  printf '%s\n' "$out"
+ else fail 'python3 or jq is required to parse release feed JSON'; fi
+}
+parse_release_assets() {
+ if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import fnmatch,json,sys
+os_name,arch_name=sys.argv[1],sys.argv[2]
+exact=f"goat2-host-{os_name}-{arch_name}.tar.gz"
+pat=f"goat2-host-*-{os_name}-{arch_name}.tar.gz"
+try:
+ d=json.load(sys.stdin); assets=d.get("assets"); assert isinstance(assets,list)
+except Exception: sys.exit(2)
+matched=[]; sums=[]
+for a in assets:
+ if not isinstance(a,dict): continue
+ n=a.get("name"); u=a.get("browser_download_url")
+ if not isinstance(n,str) or not isinstance(u,str): continue
+ if n == exact or fnmatch.fnmatchcase(n, pat): matched.append((n,u))
+ elif n == "SHA256SUMS": sums.append(u)
+if len(matched) == 0: sys.exit(3)
+if len(matched) != 1 or len(sums) != 1: sys.exit(2)
+for v in (matched[0][0],matched[0][1],sums[0]):
+ if any(c in v for c in ("\n","\r","\t")): sys.exit(2)
+print(matched[0][0]); print(matched[0][1]); print(sums[0])' "$1" "$2"
+ elif command -v jq >/dev/null 2>&1; then
+  out=$(jq -er --arg exact "goat2-host-$1-$2.tar.gz" --arg suffix "-$1-$2.tar.gz" '
+   if (.assets|type)!="array" then error("bad")
+   else
+    ([.assets[] | select((.name|type)=="string" and (.browser_download_url|type)=="string" and (.name==$exact or ((.name|startswith("goat2-host-")) and (.name|endswith($suffix)))))]) as $m |
+    ([.assets[] | select(.name=="SHA256SUMS" and (.browser_download_url|type)=="string")]) as $s |
+    if ($m|length)==0 then "MISSING_PLATFORM"
+    elif ($m|length)!=1 or ($s|length)!=1 then error("bad")
+    else $m[0].name, $m[0].browser_download_url, $s[0].browser_download_url end
+   end') || return 2
+  [ "$out" = MISSING_PLATFORM ] && return 3
+  printf '%s\n' "$out"
+ else fail 'python3 or jq is required to parse GitHub release JSON'; fi
+}
 if [ -z "$archive$binary" ]; then
- base=${base%/}
- if [ "$version" = latest ]; then fetch "$base/latest" "$work/latest" || fail 'could not resolve latest version'; version=$(cat "$work/latest"); fi
- case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
- asset=goat2-host-$os-$arch.tar.gz
- fetch "$base/$version/$asset" "$work/$asset" || fail 'archive download failed'
- fetch "$base/$version/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
- archive=$work/$asset
+ if [ -n "$base" ]; then
+  base=${base%/}
+  if [ "$version" = latest ]; then
+   fetch "$base/latest" "$work/latest" || fail 'could not resolve latest version'
+   version=$(tr -d '\r\n' < "$work/latest")
+  fi
+  case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
+  case $base in
+   */releases/latest/download) dl_base=${base%/releases/latest/download}/releases/download/$version;;
+   *) dl_base=$base/$version;;
+  esac
+  asset=goat2-host-$os-$arch.tar.gz
+  fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
+  fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
+  archive=$work/$asset
+ elif [ "$version" = latest ]; then
+  feed_channel=latest; [ "$channel" = nightly ] && feed_channel=nightly
+  feed_base=${GOAT2_RELEASE_FEED_BASE_URL:-https://raw.githubusercontent.com/$repo/main/feeds}
+  feed_base=${feed_base%/}
+  feed_url=$feed_base/host-$feed_channel.json
+  fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
+  [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in $channel feed ($feed_url)"
+  [ "$parse_code" -eq 0 ] || fail "invalid release feed JSON ($feed_url)"
+  version=$(printf '%s\n' "$parsed" | sed -n '1p')
+  asset=$(printf '%s\n' "$parsed" | sed -n '2p')
+  asset_url=$(printf '%s\n' "$parsed" | sed -n '3p')
+  sums_url=$(printf '%s\n' "$parsed" | sed -n '4p')
+  case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version in release feed';; esac
+  validate_asset_name "$asset"
+  validate_download_url "$asset_url"
+  validate_download_url "$sums_url"
+  fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
+  fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
+  archive=$work/$asset
+ else
+  case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
+  api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
+  api_base=${api_base%/}
+  rel_url=$api_base/repos/$repo/releases/tags/$version
+  fetch "$rel_url" "$work/release.json" || fail "could not fetch release metadata for $version"
+  parse_code=0; parsed=$(parse_release_assets "$os" "$arch" < "$work/release.json") || parse_code=$?
+  [ "$parse_code" -ne 3 ] || fail "platform $os-$arch asset is not published in release $version"
+  [ "$parse_code" -eq 0 ] || fail "invalid or ambiguous assets in release $version"
+  asset=$(printf '%s\n' "$parsed" | sed -n '1p')
+  asset_url=$(printf '%s\n' "$parsed" | sed -n '2p')
+  sums_url=$(printf '%s\n' "$parsed" | sed -n '3p')
+  validate_asset_name "$asset"
+  validate_download_url "$asset_url"
+  validate_download_url "$sums_url"
+  fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
+  fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
+  archive=$work/$asset
+ fi
 fi
 case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
 file=${archive:-$binary}; [ -f "$file" ] || fail "file not found: $file"
@@ -71,12 +198,26 @@ else cp "$binary" "$work/host"; fi
 chmod 755 "$work/host"; "$work/host" version >/dev/null 2>&1 || fail 'host binary does not run'
 mkdir "$work/version"; cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"
 if [ -n "$archive" ]; then
- other=$(find "$work/files" -type f -name goat2); if [ -n "$other" ]; then [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail 'multiple goat2 binaries'; cp "$other" "$work/version/goat2"; chmod 755 "$work/version/goat2"; fi
+ for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+  other=$(find "$work/files" -type f -name "$bin_name")
+  if [ -n "$other" ]; then
+   [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
+   cp "$other" "$work/version/$bin_name"
+   chmod 755 "$work/version/$bin_name"
+  fi
+ done
 fi
 [ -f "$work/version/goat2" ] || ln -s goat2-host "$work/version/goat2"
 target=$prefix/versions/$version
 if [ -e "$target" ]; then
- [ -f "$target/goat2-host" ] && cmp -s "$work/version/goat2-host" "$target/goat2-host" && cmp -s "$work/version/goat2" "$target/goat2" || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+ [ -d "$target" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+  if [ -e "$work/version/$bin_name" ] || [ -L "$work/version/$bin_name" ]; then
+   [ -f "$target/$bin_name" ] && cmp -s "$work/version/$bin_name" "$target/$bin_name" || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+  elif [ -e "$target/$bin_name" ] || [ -L "$target/$bin_name" ]; then
+   fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+  fi
+ done
 else mv "$work/version" "$target" || fail 'cannot install version'; fi
 # Resolve relative prefixes before linking from a different directory.
 target=$(CDPATH= cd "$target" && pwd -P)

@@ -1,0 +1,697 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
+
+import {
+  computeBaseVersionFromReleases,
+  computeNextNightlyVersion,
+  DEFAULT_RELEASES_REPO,
+  DEFAULT_SOURCE_REPO,
+  LOCAL_RELEASE_GATES,
+  parseReleaseCliArgs,
+  parseTagSpec,
+  planReleaseCut,
+  REQUIRED_CI_JOBS,
+  runReleaseCut,
+  validateReleaseGates,
+  type LocalGateSpec,
+  type PublishedReleaseSummary,
+  type ReleaseCutInput,
+  type ReleaseGatePorts,
+} from "./goat2-release.ts";
+
+const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
+const SHORT_SHA = TARGET_SHA.slice(0, 12);
+
+function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
+  readonly ports: ReleaseGatePorts;
+  readonly ranGates: string[];
+  readonly createdTags: Array<{ tag: string; sha: string; message: string }>;
+  readonly pushedTags: string[];
+} {
+  const ranGates: string[] = [];
+  const createdTags: Array<{ tag: string; sha: string; message: string }> = [];
+  const pushedTags: string[] = [];
+
+  const defaultReleases: PublishedReleaseSummary[] = [
+    {
+      tagName: "goat2-v0.1.0-nightly.20261203.1",
+      name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+      draft: false,
+      prerelease: true,
+    },
+  ];
+
+  const ports: ReleaseGatePorts = {
+    resolveCommit: async () => TARGET_SHA,
+    compareWithGoat2: async () => ({ status: "identical", aheadBy: 0, behindBy: 0 }),
+    isLocalAncestorOfOriginGoat2: async () => true,
+    listCiRunsForSha: async () => [
+      { id: 9001, headSha: TARGET_SHA, status: "completed", conclusion: "success" },
+    ],
+    listJobsForRun: async () =>
+      REQUIRED_CI_JOBS.map((name) => ({
+        name,
+        status: "completed",
+        conclusion: "success",
+      })),
+    getLocalCheckoutState: async () => ({ headSha: TARGET_SHA, dirty: false }),
+    runLocalGate: async (gate: LocalGateSpec) => {
+      ranGates.push(gate.id);
+      return { ok: true };
+    },
+    listPublishedReleases: async () => defaultReleases,
+    listExistingTags: async () => ["goat2-v0.1.0-nightly.20261203.1"],
+    getRepoVariable: async () => null,
+    countOpenReleaseBlockers: async () => 0,
+    tagExistsLocally: async () => false,
+    tagExistsOnOrigin: async () => false,
+    createAnnotatedTag: async (tag, sha, message) => {
+      createdTags.push({ tag, sha, message });
+    },
+    pushTag: async (tag) => {
+      pushedTags.push(tag);
+    },
+    nowUtc: () => new Date(Date.UTC(2026, 11, 3, 9, 0, 0)),
+    ...overrides,
+  };
+
+  return { ports, ranGates, createdTags, pushedTags };
+}
+
+function makeInput(overrides: Partial<ReleaseCutInput> = {}): ReleaseCutInput {
+  return {
+    sha: TARGET_SHA,
+    channel: "nightly",
+    dryRun: false,
+    push: false,
+    checkOnly: false,
+    repo: DEFAULT_SOURCE_REPO,
+    releasesRepo: DEFAULT_RELEASES_REPO,
+    ...overrides,
+  };
+}
+
+NodeTest.test("parseTagSpec parses nightly, stable, and dry-run tags and rejects invalid tags", () => {
+  NodeAssert.deepEqual(parseTagSpec("goat2-v0.1.0-nightly.20261203.1"), {
+    tag: "goat2-v0.1.0-nightly.20261203.1",
+    channel: "nightly",
+    feedChannel: "nightly",
+    version: "0.1.0-nightly.20261203.1",
+    baseVersion: "0.1.0",
+    dryRun: false,
+  });
+
+  NodeAssert.deepEqual(parseTagSpec("goat2-v0.1.0-nightly.7"), {
+    tag: "goat2-v0.1.0-nightly.7",
+    channel: "nightly",
+    feedChannel: "nightly",
+    version: "0.1.0-nightly.7",
+    baseVersion: "0.1.0",
+    dryRun: false,
+  });
+
+  NodeAssert.deepEqual(parseTagSpec("goat2-v0.1.0"), {
+    tag: "goat2-v0.1.0",
+    channel: "stable",
+    feedChannel: "latest",
+    version: "0.1.0",
+    baseVersion: "0.1.0",
+    dryRun: false,
+  });
+
+  NodeAssert.deepEqual(parseTagSpec("goat2-dryrun-v0.1.0-nightly.20261203.2"), {
+    tag: "goat2-dryrun-v0.1.0-nightly.20261203.2",
+    channel: "nightly",
+    feedChannel: "nightly",
+    version: "0.1.0-nightly.20261203.2",
+    baseVersion: "0.1.0",
+    dryRun: true,
+  });
+
+  NodeAssert.deepEqual(parseTagSpec("goat2-dryrun-v0.1.0"), {
+    tag: "goat2-dryrun-v0.1.0",
+    channel: "stable",
+    feedChannel: "latest",
+    version: "0.1.0",
+    baseVersion: "0.1.0",
+    dryRun: true,
+  });
+
+  for (const invalid of [
+    "v0.1.0",
+    "goat-v0.1.0",
+    "goat2-v0.1.0-alpha.1",
+    "goat2-v01.0.0",
+    "goat2-v0.1.0;whoami",
+    "",
+  ]) {
+    NodeAssert.equal(parseTagSpec(invalid), null, `expected ${invalid} to be rejected`);
+  }
+});
+
+NodeTest.test("computeNextNightlyVersion and computeBaseVersionFromReleases increment cleanly", () => {
+  NodeAssert.equal(
+    computeNextNightlyVersion({
+      baseVersion: "0.1.0",
+      dateUtc: "20261203",
+      existingTags: [],
+    }),
+    "0.1.0-nightly.20261203.1",
+  );
+
+  NodeAssert.equal(
+    computeNextNightlyVersion({
+      baseVersion: "0.1.0",
+      dateUtc: "20261203",
+      existingTags: [
+        "goat2-v0.1.0-nightly.20261202.9",
+        "goat2-v0.1.0-nightly.20261203.1",
+        "goat2-dryrun-v0.1.0-nightly.20261203.3",
+      ],
+    }),
+    "0.1.0-nightly.20261203.4",
+  );
+
+  NodeAssert.equal(computeBaseVersionFromReleases([]), "0.1.0");
+  NodeAssert.equal(
+    computeBaseVersionFromReleases([
+      { tagName: "goat2-v0.1.0", name: "GOAT 2 0.1.0 (aaa)", draft: false, prerelease: false },
+      { tagName: "goat2-v0.1.2", name: "GOAT 2 0.1.2 (bbb)", draft: false, prerelease: false },
+      { tagName: "goat2-v0.2.0", name: "GOAT 2 0.2.0 (ccc)", draft: true, prerelease: false },
+    ]),
+    "0.1.3",
+  );
+});
+
+NodeTest.test("validateReleaseGates refuses commits not on goat2 (compare and local ancestry)", async () => {
+  const ahead = makePassingPorts({
+    compareWithGoat2: async () => ({ status: "ahead", aheadBy: 1, behindBy: 0 }),
+  });
+  await NodeAssert.rejects(
+    () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, ahead.ports),
+    /is not on goat2/,
+  );
+
+  const diverged = makePassingPorts({
+    compareWithGoat2: async () => ({ status: "diverged", aheadBy: 2, behindBy: 3 }),
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, diverged.ports),
+    /is not on goat2/,
+  );
+
+  const notLocalAncestor = makePassingPorts({
+    isLocalAncestorOfOriginGoat2: async () => false,
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates(
+        { sha: TARGET_SHA, channel: "nightly", dryRun: false },
+        notLocalAncestor.ports,
+      ),
+    /not an ancestor of local origin\/goat2/,
+  );
+
+  // Behind goat2 with aheadBy=0 IS valid (releasing an earlier commit on goat2).
+  const behind = makePassingPorts({
+    compareWithGoat2: async () => ({ status: "behind", aheadBy: 0, behindBy: 4 }),
+  });
+  const ok = await validateReleaseGates(
+    { sha: TARGET_SHA, channel: "nightly", dryRun: false },
+    behind.ports,
+  );
+  NodeAssert.equal(ok.resolvedSha, TARGET_SHA);
+});
+
+NodeTest.test("validateReleaseGates refuses missing or incomplete CI runs", async () => {
+  const noRuns = makePassingPorts({
+    listCiRunsForSha: async () => [],
+  });
+  await NodeAssert.rejects(
+    () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, noRuns.ports),
+    /No green GitHub Actions CI/,
+  );
+
+  const failedJob = makePassingPorts({
+    listJobsForRun: async () =>
+      REQUIRED_CI_JOBS.map((name) => ({
+        name,
+        status: "completed",
+        conclusion: name === "Mobile" ? "failure" : "success",
+      })),
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, failedJob.ports),
+    /missing passing required job\(s\): Mobile/,
+  );
+
+  const missingJob = makePassingPorts({
+    listJobsForRun: async () =>
+      REQUIRED_CI_JOBS.filter((name) => name !== "Repo Hygiene").map((name) => ({
+        name,
+        status: "completed",
+        conclusion: "success",
+      })),
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates(
+        { sha: TARGET_SHA, channel: "nightly", dryRun: false },
+        missingJob.ports,
+      ),
+    /missing passing required job\(s\): Repo Hygiene/,
+  );
+});
+
+NodeTest.test("validateReleaseGates refuses mismatched HEAD, dirty tree, and failing local gates", async () => {
+  const wrongHead = makePassingPorts({
+    getLocalCheckoutState: async () => ({
+      headSha: "1111111111111111111111111111111111111111",
+      dirty: false,
+    }),
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, wrongHead.ports),
+    /does not match target commit/,
+  );
+
+  const dirtyTree = makePassingPorts({
+    getLocalCheckoutState: async () => ({ headSha: TARGET_SHA, dirty: true }),
+  });
+  await NodeAssert.rejects(
+    () =>
+      validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, dirtyTree.ports),
+    /uncommitted changes/,
+  );
+
+  for (const failingGate of LOCAL_RELEASE_GATES) {
+    const failedLocal = makePassingPorts({
+      runLocalGate: async (gate) =>
+        gate.id === failingGate.id ? { ok: false, detail: "boom" } : { ok: true },
+    });
+    await NodeAssert.rejects(
+      () =>
+        validateReleaseGates(
+          { sha: TARGET_SHA, channel: "nightly", dryRun: false },
+          failedLocal.ports,
+        ),
+      new RegExp(`Required local gate "${failingGate.id}"`),
+    );
+  }
+});
+
+NodeTest.test("validateReleaseGates and planReleaseCut enforce all stable promotion gates", async () => {
+  const holdSet = makePassingPorts({
+    getRepoVariable: async (name) => (name === "GOAT2_STABLE_HOLD" ? "true" : null),
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), holdSet.ports),
+    /GOAT2_STABLE_HOLD is 'true'/,
+  );
+
+  const withBlocker = makePassingPorts({
+    countOpenReleaseBlockers: async () => 2,
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), withBlocker.ports),
+    /2 open release-blocker issue/,
+  );
+
+  const noNightly = makePassingPorts({
+    listPublishedReleases: async () => [
+      {
+        tagName: "goat2-v0.1.0-nightly.20261203.1",
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+        draft: true,
+        prerelease: true,
+      },
+    ],
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), noNightly.ports),
+    /no published nightly release found/,
+  );
+
+  const mismatchedBase = makePassingPorts();
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable", version: "0.2.0" }), mismatchedBase.ports),
+    /does not match promoted nightly base version "0.1.0"/,
+  );
+});
+
+NodeTest.test("planReleaseCut refuses existing local, remote, or published tag collisions", async () => {
+  const localExists = makePassingPorts({ tagExistsLocally: async () => true });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput(), localExists.ports),
+    /already exists locally/,
+  );
+
+  const remoteExists = makePassingPorts({ tagExistsOnOrigin: async () => true });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput(), remoteExists.ports),
+    /already exists on origin/,
+  );
+
+  const alreadyPublished = makePassingPorts({
+    listPublishedReleases: async () => [
+      {
+        tagName: "goat2-v0.1.0-nightly.20261203.2",
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.2 (${SHORT_SHA})`,
+        draft: false,
+        prerelease: true,
+      },
+    ],
+  });
+  await NodeAssert.rejects(
+    () =>
+      planReleaseCut(
+        makeInput({ version: "0.1.0-nightly.20261203.2" }),
+        alreadyPublished.ports,
+      ),
+    /already published/,
+  );
+});
+
+NodeTest.test("runReleaseCut computes plans cleanly and only tags/pushes when --push is set", async () => {
+  // Nightly preview without --push: runs all gates, mutates nothing.
+  const preview = makePassingPorts();
+  const previewResult = await runReleaseCut(makeInput({ push: false }), preview.ports);
+  NodeAssert.equal(previewResult.pushed, false);
+  NodeAssert.equal(previewResult.plan.version, "0.1.0-nightly.20261203.2");
+  NodeAssert.equal(previewResult.plan.tag, "goat2-v0.1.0-nightly.20261203.2");
+  NodeAssert.equal(
+    previewResult.plan.releaseName,
+    `GOAT 2 Nightly 0.1.0-nightly.20261203.2 (${SHORT_SHA})`,
+  );
+  NodeAssert.deepEqual(
+    preview.ranGates,
+    LOCAL_RELEASE_GATES.map((g) => g.id),
+  );
+  NodeAssert.equal(preview.createdTags.length, 0);
+  NodeAssert.equal(preview.pushedTags.length, 0);
+
+  // Dry-run with --push: uses goat2-dryrun-v* tag prefix.
+  const dryRunPush = makePassingPorts();
+  const dryRunResult = await runReleaseCut(
+    makeInput({ dryRun: true, push: true }),
+    dryRunPush.ports,
+  );
+  NodeAssert.equal(dryRunResult.pushed, true);
+  NodeAssert.equal(dryRunResult.plan.tag, "goat2-dryrun-v0.1.0-nightly.20261203.2");
+  NodeAssert.deepEqual(dryRunPush.pushedTags, ["goat2-dryrun-v0.1.0-nightly.20261203.2"]);
+  NodeAssert.match(dryRunPush.createdTags[0]?.message ?? "", /dry-run/);
+
+  // Stable promotion with --push: infers 0.1.0 from nightly, pushes goat2-v0.1.0.
+  const stablePush = makePassingPorts();
+  const stableResult = await runReleaseCut(
+    makeInput({ channel: "stable", push: true }),
+    stablePush.ports,
+  );
+  NodeAssert.equal(stableResult.pushed, true);
+  NodeAssert.equal(stableResult.plan.version, "0.1.0");
+  NodeAssert.equal(stableResult.plan.tag, "goat2-v0.1.0");
+  NodeAssert.equal(stableResult.plan.feedChannel, "latest");
+  NodeAssert.equal(stableResult.plan.releaseName, `GOAT 2 0.1.0 (${SHORT_SHA})`);
+  NodeAssert.equal(stableResult.plan.promotedNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.equal(stableResult.plan.promotedFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.deepEqual(stablePush.pushedTags, ["goat2-v0.1.0"]);
+  NodeAssert.match(
+    stablePush.createdTags[0]?.message ?? "",
+    new RegExp(
+      `^GOAT 2 stable 0\\.1\\.0 \\(${SHORT_SHA}\\), promoted from goat2-v0\\.1\\.0-nightly\\.20261203\\.1`,
+    ),
+  );
+  NodeAssert.match(
+    stablePush.createdTags[0]?.message ?? "",
+    /^Promoted-From: goat2-v0\.1\.0-nightly\.20261203\.1$/m,
+  );
+});
+
+NodeTest.test("parseReleaseCliArgs rejects gate-bypass flags and conflicting options", () => {
+  NodeAssert.throws(
+    () =>
+      parseReleaseCliArgs([
+        "--sha",
+        TARGET_SHA,
+        "--channel",
+        "nightly",
+        "--allow-local-only",
+      ]),
+    /Unknown argument/,
+  );
+
+  NodeAssert.throws(
+    () =>
+      parseReleaseCliArgs([
+        "--sha",
+        TARGET_SHA,
+        "--channel",
+        "nightly",
+        "--check-only",
+        "--push",
+      ]),
+    /--check-only cannot be combined with --push/,
+  );
+
+  const parsed = parseReleaseCliArgs([
+    "--sha",
+    TARGET_SHA,
+    "--channel",
+    "stable",
+    "--check-only",
+  ]);
+  NodeAssert.equal(parsed.channel, "stable");
+  NodeAssert.equal(parsed.checkOnly, true);
+  NodeAssert.equal(parsed.push, false);
+});
+
+NodeTest.test("parseReleaseCliArgs supports promote <nightly-tag> syntax and rejects invalid targets", () => {
+  const withToStable = parseReleaseCliArgs([
+    "promote",
+    "goat2-v0.1.0-nightly.20261203.1",
+    "to",
+    "stable",
+    "--dry-run",
+    "--push",
+  ]);
+  NodeAssert.equal(withToStable.channel, "stable");
+  NodeAssert.equal(withToStable.promoteFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.equal(withToStable.sha, undefined);
+  NodeAssert.equal(withToStable.dryRun, true);
+  NodeAssert.equal(withToStable.push, true);
+
+  const withFlagTo = parseReleaseCliArgs([
+    "promote",
+    "goat2-v0.1.0-nightly.20261203.1",
+    "--to",
+    "stable",
+    "--version",
+    "0.2.0",
+    "--check-only",
+  ]);
+  NodeAssert.equal(withFlagTo.channel, "stable");
+  NodeAssert.equal(withFlagTo.promoteFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.equal(withFlagTo.version, "0.2.0");
+  NodeAssert.equal(withFlagTo.checkOnly, true);
+
+  const defaultTarget = parseReleaseCliArgs(["promote", "goat2-v0.1.0-nightly.20261203.1"]);
+  NodeAssert.equal(defaultTarget.channel, "stable");
+  NodeAssert.equal(defaultTarget.promoteFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.equal(defaultTarget.dryRun, false);
+  NodeAssert.equal(defaultTarget.push, false);
+
+  NodeAssert.throws(
+    () => parseReleaseCliArgs(["promote", "goat2-v0.1.0-nightly.20261203.1", "to", "nightly"]),
+    /Only promotion to "stable" is supported/,
+  );
+  NodeAssert.throws(
+    () => parseReleaseCliArgs(["promote", "goat2-v0.1.0-nightly.20261203.1", "--to", "beta"]),
+    /Only promotion to "stable" is supported/,
+  );
+  NodeAssert.throws(
+    () => parseReleaseCliArgs(["promote", "goat2-dryrun-v0.1.0-nightly.20261203.1", "to", "stable"]),
+    /must be a non-dry-run nightly tag/,
+  );
+  NodeAssert.throws(
+    () => parseReleaseCliArgs(["promote", "goat2-v0.1.0", "to", "stable"]),
+    /must be a non-dry-run nightly tag/,
+  );
+  NodeAssert.throws(
+    () =>
+      parseReleaseCliArgs([
+        "promote",
+        "goat2-v0.1.0-nightly.20261203.1",
+        "to",
+        "stable",
+        "--sha",
+        TARGET_SHA,
+      ]),
+    /--sha cannot be combined with promote/,
+  );
+  NodeAssert.throws(
+    () =>
+      parseReleaseCliArgs([
+        "promote",
+        "goat2-v0.1.0-nightly.20261203.1",
+        "to",
+        "stable",
+        "--check-only",
+        "--push",
+      ]),
+    /--check-only cannot be combined with --push/,
+  );
+});
+
+NodeTest.test("runReleaseCut promotes a published nightly tag end-to-end with gates and tag message", async () => {
+  const resolvedRefs: string[] = [];
+  const happy = makePassingPorts({
+    resolveCommit: async (ref) => {
+      resolvedRefs.push(ref);
+      return TARGET_SHA;
+    },
+  });
+
+  const input = parseReleaseCliArgs([
+    "promote",
+    "goat2-v0.1.0-nightly.20261203.1",
+    "to",
+    "stable",
+    "--push",
+  ]);
+  const result = await runReleaseCut(input, happy.ports);
+
+  NodeAssert.deepEqual(resolvedRefs, [SHORT_SHA]);
+  NodeAssert.equal(result.pushed, true);
+  NodeAssert.equal(result.plan.sha, TARGET_SHA);
+  NodeAssert.equal(result.plan.shortSha, SHORT_SHA);
+  NodeAssert.equal(result.plan.channel, "stable");
+  NodeAssert.equal(result.plan.version, "0.1.0");
+  NodeAssert.equal(result.plan.tag, "goat2-v0.1.0");
+  NodeAssert.equal(result.plan.releaseName, `GOAT 2 0.1.0 (${SHORT_SHA})`);
+  NodeAssert.equal(result.plan.promotedFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.deepEqual(
+    happy.ranGates,
+    LOCAL_RELEASE_GATES.map((g) => g.id),
+  );
+  NodeAssert.deepEqual(happy.pushedTags, ["goat2-v0.1.0"]);
+  NodeAssert.equal(happy.createdTags.length, 1);
+  NodeAssert.equal(happy.createdTags[0]?.sha, TARGET_SHA);
+  NodeAssert.match(
+    happy.createdTags[0]?.message ?? "",
+    new RegExp(
+      `^GOAT 2 stable 0\\.1\\.0 \\(${SHORT_SHA}\\), promoted from goat2-v0\\.1\\.0-nightly\\.20261203\\.1\\n`,
+    ),
+  );
+  NodeAssert.match(
+    happy.createdTags[0]?.message ?? "",
+    /^Promoted-From: goat2-v0\.1\.0-nightly\.20261203\.1$/m,
+  );
+
+  // Explicit --version override with --dry-run (no --push mutates nothing; with --push uses dryrun tag).
+  const dryRun = makePassingPorts();
+  const dryRunInput = parseReleaseCliArgs([
+    "promote",
+    "goat2-v0.1.0-nightly.20261203.1",
+    "to",
+    "stable",
+    "--version",
+    "0.2.0",
+    "--dry-run",
+  ]);
+  const dryRunResult = await runReleaseCut(dryRunInput, dryRun.ports);
+  NodeAssert.equal(dryRunResult.pushed, false);
+  NodeAssert.equal(dryRunResult.plan.version, "0.2.0");
+  NodeAssert.equal(dryRunResult.plan.tag, "goat2-dryrun-v0.2.0");
+  NodeAssert.equal(dryRunResult.plan.promotedFromNightlyTag, "goat2-v0.1.0-nightly.20261203.1");
+  NodeAssert.equal(dryRun.createdTags.length, 0);
+  NodeAssert.equal(dryRun.pushedTags.length, 0);
+
+  const dryRunPush = makePassingPorts();
+  const dryRunPushResult = await runReleaseCut(
+    parseReleaseCliArgs([
+      "promote",
+      "goat2-v0.1.0-nightly.20261203.1",
+      "to",
+      "stable",
+      "--dry-run",
+      "--push",
+    ]),
+    dryRunPush.ports,
+  );
+  NodeAssert.equal(dryRunPushResult.pushed, true);
+  NodeAssert.equal(dryRunPushResult.plan.tag, "goat2-dryrun-v0.1.0");
+  NodeAssert.match(
+    dryRunPush.createdTags[0]?.message ?? "",
+    new RegExp(
+      `^GOAT 2 stable 0\\.1\\.0 \\(${SHORT_SHA}\\), promoted from goat2-v0\\.1\\.0-nightly\\.20261203\\.1`,
+    ),
+  );
+  NodeAssert.match(
+    dryRunPush.createdTags[0]?.message ?? "",
+    /^Promoted-From: goat2-v0\.1\.0-nightly\.20261203\.1$/m,
+  );
+  NodeAssert.match(dryRunPush.createdTags[0]?.message ?? "", /Mode: dry-run/);
+});
+
+NodeTest.test("promote refuses missing, draft, non-prerelease, or unparseable nightly releases", async () => {
+  const input = parseReleaseCliArgs([
+    "promote",
+    "goat2-v0.1.0-nightly.20261203.1",
+    "to",
+    "stable",
+  ]);
+
+  const missing = makePassingPorts({ listPublishedReleases: async () => [] });
+  await NodeAssert.rejects(() => planReleaseCut(input, missing.ports), /was not found/);
+
+  const draft = makePassingPorts({
+    listPublishedReleases: async () => [
+      {
+        tagName: "goat2-v0.1.0-nightly.20261203.1",
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+        draft: true,
+        prerelease: true,
+      },
+    ],
+  });
+  await NodeAssert.rejects(() => planReleaseCut(input, draft.ports), /is a draft/);
+
+  const notPrerelease = makePassingPorts({
+    listPublishedReleases: async () => [
+      {
+        tagName: "goat2-v0.1.0-nightly.20261203.1",
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+        draft: false,
+        prerelease: false,
+      },
+    ],
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(input, notPrerelease.ports),
+    /not marked as a prerelease/,
+  );
+
+  const badTitle = makePassingPorts({
+    listPublishedReleases: async () => [
+      {
+        tagName: "goat2-v0.1.0-nightly.20261203.1",
+        name: "GOAT 2 Nightly 0.1.0-nightly.20261203.1",
+        draft: false,
+        prerelease: true,
+      },
+    ],
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(input, badTitle.ports),
+    /Could not extract 12-character commit SHA/,
+  );
+
+  // Also still enforces stable gates (hold, blockers, tag collision).
+  const held = makePassingPorts({
+    getRepoVariable: async (name) => (name === "GOAT2_STABLE_HOLD" ? "true" : null),
+  });
+  await NodeAssert.rejects(() => planReleaseCut(input, held.ports), /GOAT2_STABLE_HOLD/);
+});

@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+// Packages a signed GOAT 2 macOS .app bundle into notarized & stapled distributables:
+//   - GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip
+//   - GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg
+//   - goat2-host-darwin-arm64.tar.gz
+// Lifted from v1 scripts/finalize-macos-dmg.ts and CLI archive packaging concepts.
+import { chmod, copyFile, lstat, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  GOAT2_APPLE_TEAM_ID,
+  GOAT2_CLI_BINARIES,
+  cliArchiveFileName,
+  cliArchiveStem,
+  defaultCommandRunner,
+  hasHardenedRuntimeFlag,
+  isMainModule,
+  macDmgFileName,
+  macZipFileName,
+  parseTeamIdentifier,
+  requireCommand,
+  shortShaOf,
+  validateAppleTeamId,
+  validateFullSha,
+  validateVersionForChannel,
+  type CommandRunner,
+  type ReleaseChannel,
+  type RuntimeManifest,
+} from "./release-types.ts";
+
+const DEFAULT_NOTARY_PROFILE = "goat-notary";
+const SAFE_IDENTITY_RE = /^[A-Za-z0-9.,:_()/+\s@-]+$/u;
+const SAFE_PROFILE_RE = /^[A-Za-z0-9._-]+$/u;
+
+export interface NotaryConfig {
+  readonly profile: string;
+  readonly keychain?: string;
+}
+
+export interface NotaryResult {
+  readonly status: string;
+  readonly id?: string;
+}
+
+export interface CreateSignedDmgOptions {
+  readonly appPath: string;
+  readonly dmgPath: string;
+  readonly identity: string;
+  readonly keychain?: string;
+  readonly notaryProfile?: string;
+  readonly requireNotarization: boolean;
+}
+
+export interface BuildCliArchiveOptions {
+  readonly appPath: string;
+  readonly outputDir: string;
+  readonly repoRoot: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly sha: string;
+  readonly teamId?: string;
+  readonly notaryProfile?: string;
+  readonly keychain?: string;
+  readonly requireNotarization: boolean;
+}
+
+export interface PackageMacReleaseOptions {
+  readonly appPath: string;
+  readonly channel: ReleaseChannel;
+  readonly version: string;
+  readonly sha: string;
+  readonly outputDir: string;
+  readonly identity: string;
+  readonly notaryProfile: string;
+  readonly keychain?: string;
+  readonly teamId?: string;
+  readonly repoRoot?: string;
+  readonly requireNotarization: boolean;
+}
+
+export interface PackageMacReleaseResult {
+  readonly shortSha: string;
+  readonly dmgPath: string;
+  readonly zipPath: string;
+  readonly cliArchivePath: string;
+  readonly notarized: boolean;
+}
+
+function validateIdentity(identity: string): string {
+  const trimmed = identity.trim();
+  if (trimmed.length === 0 || trimmed === "-") {
+    throw new Error("Mac release packaging requires a Developer ID signing identity (not empty or '-').");
+  }
+  if (!SAFE_IDENTITY_RE.test(trimmed)) {
+    throw new Error("Signing identity contains unsupported characters.");
+  }
+  return trimmed;
+}
+
+function validateNotaryProfile(profile: string): string {
+  const trimmed = profile.trim();
+  if (trimmed.length === 0 || !SAFE_PROFILE_RE.test(trimmed)) {
+    throw new Error(`Invalid notarytool keychain profile name: ${JSON.stringify(profile)}`);
+  }
+  return trimmed;
+}
+
+function parseNotarySubmissionJson(stdout: string, artifactLabel: string): NotaryResult {
+  const trimmed = stdout.trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${artifactLabel}: notarytool did not return valid JSON.`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${artifactLabel}: notarytool JSON payload is not an object.`);
+  }
+  const record = parsed as Record<string, unknown>;
+  const status = record["status"];
+  if (typeof status !== "string" || status.trim().length === 0) {
+    throw new Error(`${artifactLabel}: notarytool JSON response missing status.`);
+  }
+  const id = typeof record["id"] === "string" ? record["id"] : undefined;
+  return id !== undefined ? { status, id } : { status };
+}
+
+export async function notarizeArtifact(
+  artifactPath: string,
+  config: NotaryConfig,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<NotaryResult> {
+  const profile = validateNotaryProfile(config.profile);
+  const args = [
+    "notarytool",
+    "submit",
+    artifactPath,
+    "--keychain-profile",
+    profile,
+    ...(config.keychain ? ["--keychain", config.keychain] : []),
+    "--wait",
+    "--output-format",
+    "json",
+  ];
+  const submitted = await requireCommand(runner, "xcrun", args);
+  const label = basename(artifactPath);
+  const parsed = parseNotarySubmissionJson(submitted.stdout, label);
+  if (parsed.status !== "Accepted") {
+    const idSuffix = parsed.id ? ` (id=${parsed.id})` : "";
+    throw new Error(`${label}: notarization rejected with status ${parsed.status}${idSuffix}`);
+  }
+  return parsed;
+}
+
+async function verifyCodeSignature(
+  targetPath: string,
+  expectedTeamId: string,
+  options: { readonly deep: boolean; readonly requireRuntime: boolean },
+  runner: CommandRunner,
+): Promise<void> {
+  const verifyArgs = options.deep
+    ? ["--verify", "--deep", "--strict", targetPath]
+    : ["--verify", "--strict", targetPath];
+  await requireCommand(runner, "codesign", verifyArgs);
+  const details = await requireCommand(runner, "codesign", ["-dvv", targetPath]);
+  const combined = `${details.stdout}\n${details.stderr}`;
+  const team = parseTeamIdentifier(combined);
+  if (team !== expectedTeamId) {
+    throw new Error(
+      `${basename(targetPath)}: expected TeamIdentifier=${expectedTeamId}, got ${team ?? "none"}`,
+    );
+  }
+  if (options.requireRuntime && !hasHardenedRuntimeFlag(combined)) {
+    throw new Error(`${basename(targetPath)}: binary is missing hardened runtime (--options runtime)`);
+  }
+}
+
+export async function createSignedDmg(
+  options: CreateSignedDmgOptions,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<string> {
+  const identity = validateIdentity(options.identity);
+  const appPath = resolve(options.appPath);
+  const dmgPath = resolve(options.dmgPath);
+  const appBaseName = basename(appPath);
+  if (!appBaseName.endsWith(".app")) {
+    throw new Error(`Expected a .app bundle path, got: ${appPath}`);
+  }
+  const volumeName = appBaseName.slice(0, -".app".length);
+
+  const stageParent = await mkdtemp(join(tmpdir(), "goat2-dmg-stage-"));
+  try {
+    const stageDir = join(stageParent, "stage");
+    await mkdir(stageDir, { recursive: true });
+    await requireCommand(runner, "ditto", [appPath, join(stageDir, appBaseName)]);
+    await symlink("/Applications", join(stageDir, "Applications"));
+
+    await mkdir(dirname(dmgPath), { recursive: true });
+    await requireCommand(runner, "hdiutil", [
+      "create",
+      "-volname",
+      volumeName,
+      "-srcfolder",
+      stageDir,
+      "-ov",
+      "-format",
+      "UDZO",
+      dmgPath,
+    ]);
+
+    const signArgs = [
+      "--force",
+      "--sign",
+      identity,
+      "--timestamp",
+      ...(options.keychain ? ["--keychain", options.keychain] : []),
+      dmgPath,
+    ];
+    await requireCommand(runner, "codesign", signArgs);
+
+    if (options.requireNotarization) {
+      const profile = validateNotaryProfile(options.notaryProfile ?? DEFAULT_NOTARY_PROFILE);
+      await notarizeArtifact(
+        dmgPath,
+        { profile, ...(options.keychain ? { keychain: options.keychain } : {}) },
+        runner,
+      );
+      await requireCommand(runner, "xcrun", ["stapler", "staple", dmgPath]);
+      await requireCommand(runner, "xcrun", ["stapler", "validate", dmgPath]);
+      await requireCommand(runner, "spctl", [
+        "-a",
+        "-t",
+        "open",
+        "--context",
+        "context:primary-signature",
+        "-v",
+        dmgPath,
+      ]);
+    }
+    return dmgPath;
+  } finally {
+    await rm(stageParent, { recursive: true, force: true });
+  }
+}
+
+async function assertRegularFile(filePath: string, label: string): Promise<void> {
+  let info;
+  try {
+    info = await lstat(filePath);
+  } catch {
+    throw new Error(`Missing required file for ${label}: ${filePath}`);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error(`Expected regular file (not symlink) for ${label}: ${filePath}`);
+  }
+}
+
+export async function buildCliArchive(
+  options: BuildCliArchiveOptions,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<string> {
+  const version = validateVersionForChannel(options.version, options.channel);
+  const sha = validateFullSha(options.sha);
+  const shortSha = shortShaOf(sha);
+  const teamId = validateAppleTeamId(options.teamId ?? GOAT2_APPLE_TEAM_ID);
+
+  const appPath = resolve(options.appPath);
+  const binDir = join(appPath, "Contents", "Resources", "bin");
+  const repoRoot = resolve(options.repoRoot);
+  const outputDir = resolve(options.outputDir);
+
+  const stem = cliArchiveStem("darwin", "arm64");
+  const archiveName = cliArchiveFileName("darwin", "arm64");
+  const archivePath = join(outputDir, archiveName);
+
+  const tempParent = await mkdtemp(join(tmpdir(), "goat2-cli-stage-"));
+  try {
+    const stageDir = join(tempParent, stem);
+    await mkdir(stageDir, { recursive: true });
+
+    for (const binaryName of GOAT2_CLI_BINARIES) {
+      const srcPath = join(binDir, binaryName);
+      await assertRegularFile(srcPath, `CLI binary ${binaryName}`);
+      const destPath = join(stageDir, binaryName);
+      await copyFile(srcPath, destPath);
+      await chmod(destPath, 0o755);
+      await verifyCodeSignature(
+        destPath,
+        teamId,
+        { deep: false, requireRuntime: true },
+        runner,
+      );
+    }
+
+    for (const legalFile of ["LICENSE", "NOTICE"] as const) {
+      const srcLegal = join(repoRoot, legalFile);
+      await assertRegularFile(srcLegal, legalFile);
+      await copyFile(srcLegal, join(stageDir, legalFile));
+    }
+
+    const runtimeManifest: RuntimeManifest = {
+      schemaVersion: 1,
+      version,
+      channel: options.channel,
+      commit: sha,
+      platform: "darwin",
+      arch: "arm64",
+      binaries: [...GOAT2_CLI_BINARIES],
+    };
+    await writeFile(
+      join(stageDir, "runtime-manifest.json"),
+      `${JSON.stringify(runtimeManifest, null, 2)}\n`,
+      "utf8",
+    );
+
+    if (options.requireNotarization) {
+      const profile = validateNotaryProfile(options.notaryProfile ?? DEFAULT_NOTARY_PROFILE);
+      const notaryZip = join(tempParent, `${stem}-notary.zip`);
+      await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", stageDir, notaryZip]);
+      await notarizeArtifact(
+        notaryZip,
+        { profile, ...(options.keychain ? { keychain: options.keychain } : {}) },
+        runner,
+      );
+    }
+
+    await mkdir(outputDir, { recursive: true });
+    await rm(archivePath, { force: true });
+    await requireCommand(
+      runner,
+      "tar",
+      ["-czf", archivePath, "-C", tempParent, stem],
+      { env: { COPYFILE_DISABLE: "1" } },
+    );
+    return archivePath;
+  } finally {
+    await rm(tempParent, { recursive: true, force: true });
+  }
+}
+
+export async function packageMacRelease(
+  options: PackageMacReleaseOptions,
+  runner: CommandRunner = defaultCommandRunner,
+): Promise<PackageMacReleaseResult> {
+  const version = validateVersionForChannel(options.version, options.channel);
+  const sha = validateFullSha(options.sha);
+  const shortSha = shortShaOf(sha);
+  const identity = validateIdentity(options.identity);
+  const teamId = validateAppleTeamId(options.teamId ?? GOAT2_APPLE_TEAM_ID);
+  const notaryProfile = options.requireNotarization
+    ? validateNotaryProfile(options.notaryProfile)
+    : options.notaryProfile;
+
+  const appPath = resolve(options.appPath);
+  if (!basename(appPath).endsWith(".app")) {
+    throw new Error(`--app must point to a .app bundle: ${appPath}`);
+  }
+  let appStat;
+  try {
+    appStat = await stat(appPath);
+  } catch {
+    throw new Error(`--app bundle does not exist: ${appPath}`);
+  }
+  if (!appStat.isDirectory()) {
+    throw new Error(`--app is not a directory: ${appPath}`);
+  }
+
+  const outputDir = resolve(options.outputDir);
+  const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const repoRoot = resolve(options.repoRoot ?? defaultRepoRoot);
+
+  // Verify the built .app is already signed with the expected Apple Team ID.
+  await verifyCodeSignature(appPath, teamId, { deep: true, requireRuntime: false }, runner);
+
+  await mkdir(outputDir, { recursive: true });
+
+  const workDir = await mkdtemp(join(tmpdir(), "goat2-pkg-mac-"));
+  try {
+    if (options.requireNotarization) {
+      const appNotaryZip = join(workDir, "app-notary.zip");
+      await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", appPath, appNotaryZip]);
+      await notarizeArtifact(
+        appNotaryZip,
+        {
+          profile: notaryProfile,
+          ...(options.keychain ? { keychain: options.keychain } : {}),
+        },
+        runner,
+      );
+      await requireCommand(runner, "xcrun", ["stapler", "staple", appPath]);
+      await requireCommand(runner, "xcrun", ["stapler", "validate", appPath]);
+    }
+
+    const zipPath = join(outputDir, macZipFileName(options.channel, version, shortSha));
+    await rm(zipPath, { force: true });
+    await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", appPath, zipPath]);
+
+    const dmgPath = await createSignedDmg(
+      {
+        appPath,
+        dmgPath: join(outputDir, macDmgFileName(options.channel, version, shortSha)),
+        identity,
+        ...(options.keychain ? { keychain: options.keychain } : {}),
+        notaryProfile,
+        requireNotarization: options.requireNotarization,
+      },
+      runner,
+    );
+
+    const cliArchivePath = await buildCliArchive(
+      {
+        appPath,
+        outputDir,
+        repoRoot,
+        version,
+        channel: options.channel,
+        sha,
+        teamId,
+        notaryProfile,
+        ...(options.keychain ? { keychain: options.keychain } : {}),
+        requireNotarization: options.requireNotarization,
+      },
+      runner,
+    );
+
+    return {
+      shortSha,
+      dmgPath,
+      zipPath,
+      cliArchivePath,
+      notarized: options.requireNotarization,
+    };
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}
+
+function readRequiredArg(argv: readonly string[], index: number, flag: string): string {
+  const value = argv[index];
+  if (value === undefined || value.startsWith("--")) {
+    throw new Error(`${flag} requires a value.`);
+  }
+  return value;
+}
+
+export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOptions {
+  let appPath = "";
+  let channel: ReleaseChannel | "" = "";
+  let version = "";
+  let sha = "";
+  let outputDir = "";
+  let identity = "";
+  let notaryProfile = DEFAULT_NOTARY_PROFILE;
+  let keychain: string | undefined;
+  let repoRoot: string | undefined;
+  let requireNotarization = true;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--app") {
+      appPath = readRequiredArg(argv, ++i, "--app");
+    } else if (arg === "--channel") {
+      const val = readRequiredArg(argv, ++i, "--channel");
+      if (val !== "nightly" && val !== "stable") {
+        throw new Error(`--channel must be nightly or stable, got: ${val}`);
+      }
+      channel = val;
+    } else if (arg === "--version") {
+      version = readRequiredArg(argv, ++i, "--version");
+    } else if (arg === "--sha") {
+      sha = readRequiredArg(argv, ++i, "--sha");
+    } else if (arg === "--output-dir") {
+      outputDir = readRequiredArg(argv, ++i, "--output-dir");
+    } else if (arg === "--identity") {
+      identity = readRequiredArg(argv, ++i, "--identity");
+    } else if (arg === "--notary-profile") {
+      notaryProfile = readRequiredArg(argv, ++i, "--notary-profile");
+    } else if (arg === "--keychain") {
+      keychain = readRequiredArg(argv, ++i, "--keychain");
+    } else if (arg === "--repo-root") {
+      repoRoot = readRequiredArg(argv, ++i, "--repo-root");
+    } else if (arg === "--require-notarization") {
+      requireNotarization = true;
+    } else if (arg === "--skip-notarization") {
+      requireNotarization = false;
+    } else {
+      throw new Error(`Unknown option: ${String(arg)}`);
+    }
+  }
+
+  if (!appPath) throw new Error("Missing required flag: --app");
+  if (!channel) throw new Error("Missing required flag: --channel");
+  if (!version) throw new Error("Missing required flag: --version");
+  if (!sha) throw new Error("Missing required flag: --sha");
+  if (!outputDir) throw new Error("Missing required flag: --output-dir");
+  if (!identity) throw new Error("Missing required flag: --identity");
+
+  return {
+    appPath,
+    channel,
+    version,
+    sha,
+    outputDir,
+    identity,
+    notaryProfile,
+    ...(keychain !== undefined ? { keychain } : {}),
+    ...(repoRoot !== undefined ? { repoRoot } : {}),
+    requireNotarization,
+  };
+}
+
+if (isMainModule(import.meta.url)) {
+  try {
+    const options = parsePackageArgs(process.argv.slice(2));
+    const result = await packageMacRelease(options);
+    process.stdout.write(
+      `Packaged GOAT 2 Mac release (${result.shortSha}, notarized=${result.notarized}):\n` +
+        `  DMG: ${result.dmgPath}\n` +
+        `  ZIP: ${result.zipPath}\n` +
+        `  CLI: ${result.cliArchivePath}\n`,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `package-mac-release: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exit(1);
+  }
+}

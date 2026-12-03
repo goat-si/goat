@@ -1,0 +1,947 @@
+#!/usr/bin/env node
+// Verifies GOAT 2 release artifacts (macOS, Linux, Windows) and assembles the final release
+// directory (manifest, desktop feed, host feed, latest tag pointer, SHA256SUMS).
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import * as rt from "./release-types.ts";
+import type {
+  AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
+  MacVerifyInput, MacVerifyReport, PlatformVerifyReport, ReleaseChannel, ReleaseManifest,
+  UpdateFeedArtifact, UpdateFeedManifest,
+} from "./release-types.ts";
+import {
+  assertCommonReportMatch, checkEntitlementsProblems, checkExpectedBundledKey,
+  checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
+  inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
+  isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
+  validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
+  validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
+} from "./verify-binary-format.ts";
+
+export { parseXmlPlist } from "./release-types.ts";
+export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
+
+const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
+const CROSS_TARGETS: ReadonlyArray<{ readonly platform: CrossPlatform; readonly arch: CrossArch }> = [
+  { platform: "linux", arch: "x64" },
+  { platform: "linux", arch: "arm64" },
+  { platform: "windows", arch: "x64" },
+  { platform: "windows", arch: "arm64" },
+];
+const WIN_ZIP_LIST_PS =
+  "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:GOAT2_ZIP_PATH); try { foreach ($e in $z.Entries) { $m=(($e.ExternalAttributes -shr 16) -band 61440); $k=if ($m -eq 40960) {'L'} elseif ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\\')) {'D'} else {'F'}; Write-Output \"$k`t$($e.FullName)\" } } finally { $z.Dispose() }";
+const WIN_ZIP_EXPAND_PS =
+  "Expand-Archive -LiteralPath $env:GOAT2_ZIP_PATH -DestinationPath $env:GOAT2_ZIP_DEST -Force";
+
+async function collectExpectedArtifacts(
+  dir: string,
+  names: readonly string[],
+  problems: string[],
+  checks: string[],
+): Promise<{ readonly inputs: MacVerifyInput[]; readonly present: Set<string> }> {
+  const inputs: MacVerifyInput[] = [];
+  const present = new Set<string>();
+  for (const name of names) {
+    const filePath = join(dir, name);
+    try {
+      const st = await lstat(filePath);
+      if (!st.isFile() || st.isSymbolicLink() || st.size === 0) {
+        problems.push(`${name}: expected non-empty regular file`);
+        continue;
+      }
+      const hashed = await rt.hashFile(filePath);
+      inputs.push({ name, size: hashed.size, sha256: hashed.sha256 });
+      present.add(name);
+      checks.push(`present: ${name}`);
+    } catch {
+      problems.push(`missing expected artifact: ${name}`);
+    }
+  }
+  return { inputs, present };
+}
+
+async function checkRegularFile(filePath: string, label: string, item: string, problems: string[]): Promise<boolean> {
+  try {
+    const st = await lstat(filePath);
+    if (!st.isFile() || st.isSymbolicLink()) {
+      problems.push(`${label}: ${item} is not a regular file`);
+      return false;
+    }
+    return true;
+  } catch {
+    problems.push(`${label}: missing ${item}`);
+    return false;
+  }
+}
+
+async function readXmlDict(
+  runner: CommandRunner,
+  program: string,
+  args: readonly string[],
+): Promise<{ readonly ok: true; readonly dict: Record<string, unknown> } | { readonly ok: false; readonly error: string }> {
+  const res = await runner(program, args);
+  if (res.exitCode !== 0) return { ok: false, error: (res.stderr || res.stdout).trim() || `exit ${res.exitCode}` };
+  try {
+    const parsed = rt.parseXmlPlist(res.stdout);
+    return isPlainObject(parsed) ? { ok: true, dict: parsed } : { ok: false, error: "plist root is not a dict" };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function writeReportAndThrowIfFailed<T extends { readonly problems: readonly string[] }>(
+  reportPath: string,
+  report: T,
+  label: string,
+): Promise<T> {
+  const resolved = resolve(reportPath);
+  await mkdir(dirname(resolved), { recursive: true });
+  await writeFile(resolved, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  if (report.problems.length > 0) {
+    throw new Error(`${label} verification failed with ${report.problems.length} problem(s):\n- ${report.problems.join("\n- ")}`);
+  }
+  return report;
+}
+
+interface SignedCtx {
+  readonly channel: ReleaseChannel;
+  readonly version: string;
+  readonly sha: string;
+  readonly team: string;
+  readonly requireSigning: boolean;
+  readonly runner: CommandRunner;
+  readonly problems: string[];
+  readonly checks: string[];
+}
+
+async function runSignedCheck(ctx: SignedCtx, program: string, args: readonly string[], label: string, validateOutput?: (combined: string) => string | null): Promise<boolean> {
+  const res = await ctx.runner(program, args);
+  const combined = `${res.stdout}\n${res.stderr}`.trim();
+  const extra = res.exitCode === 0 && validateOutput ? validateOutput(combined) : null;
+  if (res.exitCode === 0 && extra === null) { ctx.checks.push(label); return true; }
+  const reason = extra ?? (combined || `exit ${res.exitCode}`);
+  if (ctx.requireSigning) ctx.problems.push(`${label}: ${reason}`);
+  else ctx.checks.push(`unsigned/unverified: ${label}`);
+  return false;
+}
+
+async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, deep: boolean, label: string): Promise<void> {
+  await runSignedCheck(ctx, "codesign", deep ? ["--verify", "--deep", "--strict", targetPath] : ["--verify", "--strict", targetPath], `${label} codesign`);
+  await runSignedCheck(ctx, "codesign", ["-dvvv", targetPath], `${label} team/authority`, (out) => {
+    const found = rt.parseTeamIdentifier(out);
+    if (found !== ctx.team) return `expected TeamIdentifier=${ctx.team}, got ${found ?? "none"}`;
+    return ctx.requireSigning && !rt.hasDeveloperIdAuthority(out) ? "missing Authority=Developer ID Application:" : null;
+  });
+}
+
+async function verifyAppBundle(
+  ctx: SignedCtx,
+  appPath: string,
+  label: string,
+): Promise<{ readonly spctlOk: boolean; readonly staplerOk: boolean; readonly bundledKeySha256: string | null }> {
+  await verifyTeamCodeSign(ctx, appPath, true, label);
+  const staplerOk = await runSignedCheck(ctx, "xcrun", ["stapler", "validate", appPath], `${label}: stapler validate`);
+  const spctlOk = await runSignedCheck(
+    ctx, "spctl", ["-a", "-t", "exec", "-vv", appPath], `${label}: spctl exec (Notarized Developer ID)`,
+    (out) => (/\baccepted\b/iu.test(out) && /Notarized Developer ID/iu.test(out) ? null : `spctl did not report accepted Notarized Developer ID (${out})`),
+  );
+
+  const infoRes = await readXmlDict(ctx.runner, "plutil", ["-convert", "xml1", "-o", "-", join(appPath, "Contents", "Info.plist")]);
+  if (!infoRes.ok) ctx.problems.push(`${label}: Info.plist error: ${infoRes.error}`);
+  else {
+    const issues = checkInfoPlistProblems(infoRes.dict, { version: ctx.version, sha: ctx.sha, bundleId: rt.expectedDesktopBundleId(ctx.channel) });
+    if (issues.length === 0) ctx.checks.push(`${label}: Info.plist metadata and bundle ID`);
+    else for (const issue of issues) ctx.problems.push(`${label}: Info.plist: ${issue}`);
+  }
+
+  const entRes = await readXmlDict(ctx.runner, "codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
+  if (!entRes.ok) {
+    if (ctx.requireSigning) ctx.problems.push(`${label}: entitlements error: ${entRes.error}`);
+    else ctx.checks.push(`unsigned/unverified: ${label}: entitlements`);
+  } else {
+    const issues = checkEntitlementsProblems(entRes.dict);
+    if (issues.length === 0) ctx.checks.push(`${label}: entitlements`);
+    else if (ctx.requireSigning) for (const issue of issues) ctx.problems.push(`${label}: entitlements: ${issue}`);
+    else ctx.checks.push(`unsigned/unverified: ${label}: entitlements`);
+  }
+
+  const resBinDir = join(appPath, "Contents", "Resources", "bin");
+  try {
+    const binFiles = (await readdir(resBinDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.isSymbolicLink());
+    if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
+    for (const entry of binFiles) {
+      const binPath = join(resBinDir, entry.name);
+      await verifyTeamCodeSign(ctx, binPath, false, `${label}: Contents/Resources/bin/${entry.name}`);
+      const machRes = await inspectMachOArch(binPath);
+      if (!machRes.ok) ctx.problems.push(`${label}: Contents/Resources/bin/${entry.name}: ${machRes.error}`);
+      else ctx.checks.push(`${label}: Contents/Resources/bin/${entry.name} Mach-O arm64 (${machRes.format})`);
+    }
+  } catch { ctx.problems.push(`${label}: missing Contents/Resources/bin directory`); }
+
+  const helpersDir = join(appPath, "Contents", "Helpers");
+  try {
+    const expectedHelperId = rt.expectedCuHelperBundleId(ctx.channel);
+    for (const helper of await readdir(helpersDir, { withFileTypes: true })) {
+      if (!helper.isDirectory() || helper.isSymbolicLink() || !helper.name.endsWith(".app")) continue;
+      const helperPath = join(helpersDir, helper.name);
+      const helperLabel = `${label}: Contents/Helpers/${helper.name}`;
+      await verifyTeamCodeSign(ctx, helperPath, true, helperLabel);
+      const hInfo = await readXmlDict(ctx.runner, "plutil", ["-convert", "xml1", "-o", "-", join(helperPath, "Contents", "Info.plist")]);
+      if (!hInfo.ok) ctx.problems.push(`${helperLabel}: Info.plist error: ${hInfo.error}`);
+      else if (hInfo.dict["CFBundleIdentifier"] !== expectedHelperId) {
+        ctx.problems.push(`${helperLabel}: CFBundleIdentifier mismatch (expected ${expectedHelperId}, got ${String(hInfo.dict["CFBundleIdentifier"])})`);
+      } else ctx.checks.push(`${helperLabel}: CFBundleIdentifier`);
+    }
+  } catch { /* Helpers directory may be absent in minimal fixtures. */ }
+
+  let bundledKeySha256: string | null = null;
+  try {
+    const keyRes = await readBundledPublicKeySha256(join(appPath, "Contents", "Resources", "release-public-key.pem"));
+    if (keyRes.present) {
+      bundledKeySha256 = keyRes.sha256;
+      ctx.checks.push(`${label}: Contents/Resources/release-public-key.pem valid`);
+    }
+  } catch (error) {
+    ctx.problems.push(`${label}: invalid Contents/Resources/release-public-key.pem: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const dsyms = await rt.findDsymEntries(appPath);
+  if (dsyms.length > 0) ctx.problems.push(`${label}: contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
+  else ctx.checks.push(`${label}: zero .dSYM`);
+  return { spctlOk, staplerOk, bundledKeySha256 };
+}
+
+async function verifyHostMetadataAndSmoke(params: {
+  readonly rootDir: string; readonly archiveLabel: string; readonly platform: string; readonly arch: string;
+  readonly version: string; readonly channel: ReleaseChannel; readonly sha: string; readonly binaries: readonly string[];
+  readonly expectHostVersion?: string; readonly runSmoke: boolean; readonly skipSmokeReason?: string;
+  readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
+}): Promise<void> {
+  const { rootDir, archiveLabel, problems, checks } = params;
+  for (const legal of ["LICENSE", "NOTICE"] as const) await checkRegularFile(join(rootDir, legal), archiveLabel, legal, problems);
+  if (params.runSmoke) {
+    const cliExe = params.platform === "windows" ? "goat2.exe" : "goat2";
+    const hostExe = params.platform === "windows" ? "goat2-host.exe" : "goat2-host";
+    const cliHelp = await params.runner(join(rootDir, cliExe), ["--help"]);
+    if (cliHelp.exitCode !== 0) problems.push(`${archiveLabel}: ${cliExe} --help failed (exit ${cliHelp.exitCode})`);
+    else checks.push(`${archiveLabel}: ${cliExe} --help`);
+    const hostVer = await params.runner(join(rootDir, hostExe), ["version"]);
+    if (hostVer.exitCode !== 0) problems.push(`${archiveLabel}: ${hostExe} version failed (exit ${hostVer.exitCode})`);
+    else if (params.expectHostVersion !== undefined) {
+      const verErr = validateHostVersionStdout(hostVer.stdout, params.expectHostVersion);
+      if (verErr !== null) problems.push(`${archiveLabel}: ${verErr}`);
+      else checks.push(`${archiveLabel}: ${hostExe} version (${params.expectHostVersion})`);
+    } else checks.push(`${archiveLabel}: ${hostExe} version`);
+  } else if (params.skipSmokeReason) problems.push(`${archiveLabel}: ${params.skipSmokeReason}`);
+
+  const before = problems.length;
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(rootDir, "runtime-manifest.json"), "utf8"));
+    if (!isPlainObject(parsed)) { problems.push(`${archiveLabel}: runtime-manifest.json is not an object`); return; }
+    const bins = parsed["binaries"];
+    const hasAll = Array.isArray(bins) && params.binaries.every((n) => bins.includes(n)) && bins.length === params.binaries.length;
+    if (parsed["schemaVersion"] !== 1) problems.push(`${archiveLabel}: runtime-manifest.json schemaVersion !== 1`);
+    if (parsed["version"] !== params.version) problems.push(`${archiveLabel}: runtime-manifest.json version mismatch`);
+    if (parsed["channel"] !== params.channel) problems.push(`${archiveLabel}: runtime-manifest.json channel mismatch`);
+    if (parsed["commit"] !== params.sha) problems.push(`${archiveLabel}: runtime-manifest.json commit mismatch`);
+    if (parsed["platform"] !== params.platform || parsed["arch"] !== params.arch) problems.push(`${archiveLabel}: runtime-manifest.json platform/arch mismatch`);
+    if (!hasAll) problems.push(`${archiveLabel}: runtime-manifest.json binaries mismatch`);
+    if (problems.length === before) checks.push(`${archiveLabel}: runtime-manifest.json`);
+  } catch (error) {
+    problems.push(`${archiveLabel}: failed to read/parse runtime-manifest.json: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function resolveExpectedPublicKeySha256(expectPublicKeyFile?: string): Promise<string | undefined> {
+  if (expectPublicKeyFile === undefined) return undefined;
+  const res = await readBundledPublicKeySha256(resolve(expectPublicKeyFile));
+  if (!res.present) throw new Error(`Missing --expect-public-key-file: ${expectPublicKeyFile}`);
+  return res.sha256;
+}
+
+export interface VerifyMacOptions {
+  readonly dir: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly sha: string;
+  readonly team: string;
+  readonly requireSigning: boolean;
+  readonly reportPath: string;
+  readonly expectPublicKeyFile?: string;
+  readonly expectHostVersion?: string;
+}
+
+export async function verifyMacArtifacts(
+  options: VerifyMacOptions,
+  runner: CommandRunner = rt.defaultCommandRunner,
+): Promise<MacVerifyReport> {
+  const version = rt.validateVersionForChannel(options.version, options.channel);
+  const sha = rt.validateFullSha(options.sha);
+  const shortSha = rt.shortShaOf(sha);
+  const team = options.requireSigning ? rt.validateAppleTeamId(options.team) : options.team;
+  const expectedPubSha256 = await resolveExpectedPublicKeySha256(options.expectPublicKeyFile);
+
+  const dir = resolve(options.dir);
+  const dmgName = rt.macDmgFileName(options.channel, version, shortSha);
+  const zipName = rt.macZipFileName(options.channel, version, shortSha);
+  const cliStem = rt.cliArchiveStem("darwin", "arm64");
+  const cliName = rt.cliArchiveFileName("darwin", "arm64");
+
+  const problems: string[] = [];
+  const checks: string[] = [];
+  const ctx: SignedCtx = { channel: options.channel, version, sha, team, requireSigning: options.requireSigning, runner, problems, checks };
+  const { inputs, present } = await collectExpectedArtifacts(dir, [dmgName, zipName, cliName], problems, checks);
+
+  let dmgSpctlOk = false;
+  let dmgAppSpctlOk = false;
+  let zipAppSpctlOk = false;
+  let dmgStaplerOk = false;
+  let dmgAppStaplerOk = false;
+  let zipAppStaplerOk = false;
+  let dmgAppInspected = false;
+  let zipAppInspected = false;
+  let dmgKeySha: string | null = null;
+  let zipKeySha: string | null = null;
+
+  if (present.has(dmgName)) {
+    const dmgPath = join(dir, dmgName);
+    await verifyTeamCodeSign(ctx, dmgPath, false, dmgName);
+    dmgStaplerOk = await runSignedCheck(ctx, "xcrun", ["stapler", "validate", dmgPath], `${dmgName}: stapler`);
+    dmgSpctlOk = await runSignedCheck(ctx, "spctl", ["-a", "-t", "open", "--context", "context:primary-signature", "-v", dmgPath], `${dmgName}: spctl`);
+
+    const tempMount = await mkdtemp(join(tmpdir(), "goat2-verify-dmg-"));
+    const mountPoint = join(tempMount, "mnt");
+    await mkdir(mountPoint, { recursive: true });
+    let attached = false;
+    try {
+      const attach = await runner("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mountPoint, dmgPath]);
+      if (attach.exitCode !== 0) problems.push(`${dmgName}: hdiutil attach failed: ${(attach.stderr || attach.stdout).trim()}`);
+      else {
+        attached = true;
+        checks.push(`${dmgName}: hdiutil attach`);
+        const apps = (await readdir(mountPoint, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.isSymbolicLink() && e.name.endsWith(".app"));
+        if (apps.length !== 1) problems.push(`${dmgName}: expected exactly 1 .app bundle in DMG, found ${apps.length}`);
+        else {
+          const appName = apps[0]?.name ?? "";
+          const res = await verifyAppBundle(ctx, join(mountPoint, appName), `${dmgName}: ${appName}`);
+          dmgAppSpctlOk = res.spctlOk;
+          dmgAppStaplerOk = res.staplerOk;
+          dmgAppInspected = true;
+          dmgKeySha = res.bundledKeySha256;
+        }
+      }
+    } finally {
+      if (attached) {
+        const detach = await runner("hdiutil", ["detach", mountPoint]);
+        if (detach.exitCode !== 0) problems.push(`${dmgName}: hdiutil detach failed: ${(detach.stderr || detach.stdout).trim()}`);
+      }
+      await rm(tempMount, { recursive: true, force: true });
+    }
+  }
+
+  if (present.has(zipName)) {
+    const zipPath = join(dir, zipName);
+    const listing = await runner("unzip", ["-Z1", zipPath]);
+    let safeToExtract = false;
+    if (listing.exitCode !== 0) {
+      problems.push(`${zipName}: unzip -Z1 failed: ${(listing.stderr || listing.stdout).trim()}`);
+    } else {
+      const entries = listing.stdout.split(/\r?\n/u).map((l) => l.trim()).filter((l) => l.length > 0);
+      safeToExtract = validateMacZipListingEntries(entries, zipName, problems);
+      if (!problems.some((p) => p.startsWith(`${zipName}:`))) checks.push(`${zipName}: zip listing structure and zero .dSYM`);
+    }
+
+    if (safeToExtract) {
+      const tempZip = await mkdtemp(join(tmpdir(), "goat2-verify-zip-"));
+      try {
+        const extracted = await runner("ditto", ["-x", "-k", zipPath, tempZip]);
+        if (extracted.exitCode !== 0) {
+          problems.push(`${zipName}: ditto -x -k failed: ${(extracted.stderr || extracted.stdout).trim()}`);
+        } else {
+          const escapes = await rt.findSymlinkEscapes(tempZip);
+          if (escapes.length > 0) problems.push(`${zipName}: symlink escape detected: ${escapes.join(", ")}`);
+          else checks.push(`${zipName}: zero symlink escapes`);
+          const zipDsyms = await rt.findDsymEntries(tempZip);
+          if (zipDsyms.length > 0) problems.push(`${zipName}: extracted tree contains forbidden .dSYM entries: ${zipDsyms.join(", ")}`);
+          if (escapes.length === 0) {
+            const apps = (await readdir(tempZip, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.isSymbolicLink() && e.name.endsWith(".app"));
+            if (apps.length !== 1) problems.push(`${zipName}: expected exactly 1 extracted .app bundle, found ${apps.length}`);
+            else {
+              const appName = apps[0]?.name ?? "";
+              const res = await verifyAppBundle(ctx, join(tempZip, appName), `${zipName}: ${appName}`);
+              zipAppSpctlOk = res.spctlOk;
+              zipAppStaplerOk = res.staplerOk;
+              zipAppInspected = true;
+              zipKeySha = res.bundledKeySha256;
+            }
+          }
+        }
+      } finally {
+        await rm(tempZip, { recursive: true, force: true });
+      }
+    }
+  }
+
+  let bundledPublicKeySha256: string | null = null;
+  if (dmgAppInspected && zipAppInspected && dmgKeySha !== zipKeySha) {
+    problems.push(`bundled release-public-key.pem mismatch between DMG (${dmgKeySha ?? "absent"}) and ZIP (${zipKeySha ?? "absent"})`);
+  } else {
+    bundledPublicKeySha256 = dmgAppInspected ? dmgKeySha : zipAppInspected ? zipKeySha : null;
+  }
+  checkExpectedBundledKey(bundledPublicKeySha256, expectedPubSha256, problems, checks);
+
+  if (present.has(cliName)) {
+    const cliPath = join(dir, cliName);
+    const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
+    problems.push(...structure.problems);
+    if (structure.ok) {
+      checks.push(`${cliName}: tar entry types and paths`);
+      const tempExtract = await mkdtemp(join(tmpdir(), "goat2-verify-cli-"));
+      try {
+        const extracted = await runner("tar", ["-xzf", cliPath, "-C", tempExtract]);
+        if (extracted.exitCode !== 0) {
+          problems.push(`${cliName}: tar -xzf failed: ${(extracted.stderr || extracted.stdout).trim()}`);
+        } else {
+          const rootDir = join(tempExtract, cliStem);
+          const beforeBins = problems.length;
+          for (const binaryName of rt.GOAT2_CLI_BINARIES) {
+            const binPath = join(rootDir, binaryName);
+            if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
+              await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
+              const machRes = await inspectMachOArch(binPath);
+              if (!machRes.ok) problems.push(`${cliName}: ${binaryName}: ${machRes.error}`);
+              else checks.push(`${cliName}: ${binaryName} Mach-O arm64 (${machRes.format})`);
+            }
+          }
+          const cliSigFailed = problems.length > beforeBins;
+          await verifyHostMetadataAndSmoke({
+            rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
+            sha, binaries: rt.GOAT2_CLI_BINARIES, runSmoke: !cliSigFailed,
+            ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
+            ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
+            runner, problems, checks,
+          });
+        }
+      } finally {
+        await rm(tempExtract, { recursive: true, force: true });
+      }
+    }
+  }
+
+  return writeReportAndThrowIfFailed(
+    options.reportPath,
+    {
+      schemaVersion: 1, mode: "mac", platform: "darwin", arch: "arm64", version, channel: options.channel,
+      sha, shortSha, team, requireSigning: options.requireSigning,
+      notarized: options.requireSigning && dmgSpctlOk && dmgAppSpctlOk && zipAppSpctlOk,
+      stapled: options.requireSigning && dmgStaplerOk && dmgAppStaplerOk && zipAppStaplerOk,
+      bundledPublicKeySha256, ok: problems.length === 0, inputs, checks, problems, verifiedAt: new Date().toISOString(),
+    } satisfies MacVerifyReport,
+    "Mac release",
+  );
+}
+
+export interface VerifyPlatformOptions {
+  readonly platform: CrossPlatform;
+  readonly arch: CrossArch;
+  readonly dir: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly sha: string;
+  readonly reportPath: string;
+  readonly expectPublicKeyFile?: string;
+  readonly expectHostVersion?: string;
+  readonly stagedAppDir?: string;
+}
+
+export async function verifyPlatformArtifacts(
+  options: VerifyPlatformOptions,
+  runner: CommandRunner = rt.defaultCommandRunner,
+): Promise<PlatformVerifyReport> {
+  const platform = rt.validateCrossPlatform(options.platform);
+  const arch = rt.validateCrossArch(options.arch);
+  const version = rt.validateVersionForChannel(options.version, options.channel);
+  const sha = rt.validateFullSha(options.sha);
+  const shortSha = rt.shortShaOf(sha);
+  const key = rt.targetKeyFor(platform, arch);
+  const expectedPubSha256 = await resolveExpectedPublicKeySha256(options.expectPublicKeyFile);
+
+  const dir = resolve(options.dir);
+  const desktopName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
+  const cliStem = rt.cliArchiveStem(platform, arch);
+  const cliName = rt.cliArchiveFileName(platform, arch);
+  const expectedBins = platform === "windows" ? rt.GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...rt.GOAT2_CLI_BINARIES];
+
+  const problems: string[] = [];
+  const checks: string[] = [];
+  let bundledPublicKeySha256: string | null = null;
+  const { inputs, present } = await collectExpectedArtifacts(dir, [desktopName, cliName], problems, checks);
+
+  if (present.has(desktopName)) {
+    const desktopPath = join(dir, desktopName);
+    if (platform === "linux") {
+      const desktopStem = desktopName.slice(0, -".tar.gz".length);
+      const listRes = await runner("tar", ["-tzf", desktopPath]);
+      let safeDesktopExtract = false;
+      if (listRes.exitCode !== 0) {
+        problems.push(`${desktopName}: tar -tzf failed: ${(listRes.stderr || listRes.stdout).trim()}`);
+      } else {
+        const entries = listRes.stdout.split(/\r?\n/u).filter((l) => l.length > 0);
+        safeDesktopExtract = validateLinuxDesktopTarEntries(entries, desktopName, desktopStem, problems);
+      }
+      if (safeDesktopExtract) {
+        const tempDesktop = await mkdtemp(join(tmpdir(), "goat2-verify-linux-app-"));
+        try {
+          const ext = await runner("tar", ["-xzf", desktopPath, "-C", tempDesktop]);
+          if (ext.exitCode !== 0) {
+            problems.push(`${desktopName}: tar -xzf failed: ${(ext.stderr || ext.stdout).trim()}`);
+          } else {
+            const appRoot = join(tempDesktop, desktopStem);
+            const tree = await inspectLinuxDesktopTree({
+              extractRoot: tempDesktop, appRoot, label: desktopName, channel: options.channel, arch, problems, checks,
+            });
+            bundledPublicKeySha256 = tree.bundledPublicKeySha256;
+            if (tree.smokeReady) {
+              const resBin = join(appRoot, "resources", "bin");
+              const hostVer = await runner(join(resBin, "goat2-host"), ["version"]);
+              if (hostVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/goat2-host version failed (exit ${hostVer.exitCode})`);
+              else if (options.expectHostVersion !== undefined) {
+                const verErr = validateHostVersionStdout(hostVer.stdout, options.expectHostVersion);
+                if (verErr !== null) problems.push(`${desktopName}: resources/bin/goat2-host: ${verErr}`);
+                else checks.push(`${desktopName}: resources/bin/goat2-host version (${options.expectHostVersion})`);
+              } else checks.push(`${desktopName}: resources/bin/goat2-host version`);
+              const cliHelp = await runner(join(resBin, "goat2"), ["--help"]);
+              if (cliHelp.exitCode !== 0) problems.push(`${desktopName}: resources/bin/goat2 --help failed (exit ${cliHelp.exitCode})`);
+              else checks.push(`${desktopName}: resources/bin/goat2 --help`);
+            }
+          }
+        } finally {
+          await rm(tempDesktop, { recursive: true, force: true });
+        }
+      }
+    } else {
+      const nsis = await inspectNsisInstaller(desktopPath);
+      if (!nsis.ok) problems.push(`${desktopName}: ${nsis.error}`);
+      else checks.push(`${desktopName}: NSIS PE installer (${nsis.machine}, ${nsis.size} bytes)`);
+      if (options.stagedAppDir !== undefined) {
+        bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
+          stagedAppDir: resolve(options.stagedAppDir), channel: options.channel, arch, problems, checks,
+        });
+      }
+    }
+  }
+
+  checkExpectedBundledKey(bundledPublicKeySha256, expectedPubSha256, problems, checks);
+
+  if (present.has(cliName)) {
+    const cliPath = join(dir, cliName);
+    let safeToExtract = false;
+    if (platform === "linux") {
+      const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
+      problems.push(...structure.problems);
+      safeToExtract = structure.ok;
+      if (structure.ok) checks.push(`${cliName}: tar entry types and paths`);
+    } else {
+      const listRes = await runner("pwsh", ["-NoProfile", "-NonInteractive", "-Command", WIN_ZIP_LIST_PS], {
+        env: { GOAT2_ZIP_PATH: cliPath },
+      });
+      if (listRes.exitCode !== 0) {
+        problems.push(`${cliName}: zip inspection failed: ${(listRes.stderr || listRes.stdout).trim()}`);
+      } else {
+        const lines = listRes.stdout.split(/\r?\n/u).filter((l) => l.length > 0);
+        safeToExtract = validateWindowsZipListingLines(lines, cliName, cliStem, problems);
+        if (safeToExtract) checks.push(`${cliName}: zip entry types and paths`);
+      }
+    }
+
+    if (safeToExtract) {
+      const tempExtract = await mkdtemp(join(tmpdir(), `goat2-verify-${platform}-`));
+      try {
+        const extractRes =
+          platform === "linux"
+            ? await runner("tar", ["-xzf", cliPath, "-C", tempExtract])
+            : await runner("pwsh", ["-NoProfile", "-NonInteractive", "-Command", WIN_ZIP_EXPAND_PS], {
+                env: { GOAT2_ZIP_PATH: cliPath, GOAT2_ZIP_DEST: tempExtract },
+              });
+        if (extractRes.exitCode !== 0) {
+          problems.push(`${cliName}: extraction failed: ${(extractRes.stderr || extractRes.stdout).trim()}`);
+        } else {
+          const escapes = await rt.findSymlinkEscapes(tempExtract);
+          if (escapes.length > 0) problems.push(`${cliName}: symlink escape detected: ${escapes.join(", ")}`);
+          const dsyms = await rt.findDsymEntries(tempExtract);
+          if (dsyms.length > 0) problems.push(`${cliName}: contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
+          const rootDir = join(tempExtract, cliStem);
+          const binsOk = await inspectHostBinariesArch({
+            rootDir, cliName, platform, arch, binaries: expectedBins, problems, checks,
+          });
+          await verifyHostMetadataAndSmoke({
+            rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
+            sha, binaries: expectedBins, runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
+          });
+        }
+      } finally {
+        await rm(tempExtract, { recursive: true, force: true });
+      }
+    }
+  }
+
+  return writeReportAndThrowIfFailed(
+    options.reportPath,
+    {
+      schemaVersion: 1, mode: "platform", key, platform, arch, version, channel: options.channel,
+      sha, shortSha, bundledPublicKeySha256, ok: problems.length === 0, inputs, checks, problems,
+      verifiedAt: new Date().toISOString(),
+    } satisfies PlatformVerifyReport,
+    key,
+  );
+}
+
+export interface AssembleReleaseOptions {
+  readonly dir: string;
+  readonly reportsDir: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly sha: string;
+  readonly tag: string;
+  readonly repo: string;
+  readonly signingKeyEnv?: string;
+  readonly publicKeyFile?: string;
+  readonly requireFeedSignature?: boolean;
+  readonly promotedFromTag?: string;
+  readonly allowPartialPlatforms?: boolean;
+  readonly builtAt?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface AssembleReleaseResult {
+  readonly manifestPath: string;
+  readonly feedPath: string;
+  readonly hostFeedPath: string;
+  readonly latestPath: string;
+  readonly sha256SumsPath: string;
+  readonly sha256SumsSigPath?: string;
+  readonly signedFeed: boolean;
+  readonly manifest: ReleaseManifest;
+  readonly feed: UpdateFeedManifest;
+  readonly hostFeed: HostReleaseFeed;
+}
+
+export async function assembleReleaseArtifacts(options: AssembleReleaseOptions): Promise<AssembleReleaseResult> {
+  const version = rt.validateVersionForChannel(options.version, options.channel);
+  const sha = rt.validateFullSha(options.sha);
+  const shortSha = rt.shortShaOf(sha);
+  const parsedTag = rt.parseReleaseTag(options.tag);
+  if (parsedTag.version !== version || parsedTag.channel !== options.channel) {
+    throw new Error(`Tag ${options.tag} (${parsedTag.channel} ${parsedTag.version}) does not match --channel ${options.channel} --version ${version}.`);
+  }
+  if (!REPO_SLUG_RE.test(options.repo)) throw new Error(`Invalid repository slug: ${JSON.stringify(options.repo)}`);
+
+  let promotedFromTag: string | undefined;
+  let promotedFromVersion: string | undefined;
+  if (options.promotedFromTag !== undefined) {
+    if (options.channel !== "stable") throw new Error("--promoted-from-tag is only valid when assembling a stable release.");
+    const parsedPromoted = rt.parseReleaseTag(options.promotedFromTag);
+    if (parsedPromoted.dryRun || parsedPromoted.channel !== "nightly") {
+      throw new Error(`--promoted-from-tag must be a non-dryrun nightly tag, got: ${options.promotedFromTag}`);
+    }
+    promotedFromTag = parsedPromoted.tag;
+    promotedFromVersion = parsedPromoted.version;
+  }
+
+  const dir = resolve(options.dir);
+  const reportsDir = resolve(options.reportsDir);
+  const macReportName = rt.verifyReportFileName("mac-arm64");
+  const macReportPath = join(reportsDir, macReportName);
+  let macRaw: string;
+  try {
+    macRaw = await readFile(macReportPath, "utf8");
+  } catch {
+    throw new Error(`Missing required verification report: ${macReportPath}`);
+  }
+  const macReport = parseVerifyReport<MacVerifyReport>(macRaw, macReportName, "mac");
+  assertCommonReportMatch(macReport, macReportName, { version, channel: options.channel, sha, shortSha });
+  if (macReport.team !== rt.GOAT2_APPLE_TEAM_ID) throw new Error(`${macReportName} team mismatch (expected ${rt.GOAT2_APPLE_TEAM_ID}, got ${macReport.team}).`);
+  if (!macReport.requireSigning || !macReport.notarized || !macReport.stapled) throw new Error(`${macReportName} must prove signing, notarization, and stapling.`);
+
+  const dmgName = rt.macDmgFileName(options.channel, version, shortSha);
+  const zipName = rt.macZipFileName(options.channel, version, shortSha);
+  const macCliName = rt.cliArchiveFileName("darwin", "arm64");
+  const verifiedInputs: MacVerifyInput[] = [...validateReportInputsExact(macReportName, macReport.inputs, [dmgName, zipName, macCliName])];
+  const desktopPub = [{ feedKey: rt.desktopFeedPlatformKey("darwin", "arm64"), fileName: dmgName }];
+  const hostPub = [{ hostKey: rt.hostFeedPlatformKey("darwin", "arm64"), fileName: macCliName }];
+  const loadedKeyReports: Array<{ readonly fileName: string; readonly bundledPublicKeySha256: string | null }> = [
+    { fileName: macReportName, bundledPublicKeySha256: extractReportBundledKeySha(macReport, macReportName) },
+  ];
+
+  for (const target of CROSS_TARGETS) {
+    const tKey = rt.targetKeyFor(target.platform, target.arch);
+    const reportName = rt.verifyReportFileName(tKey);
+    const reportPath = join(reportsDir, reportName);
+    let raw: string | null = null;
+    try {
+      raw = await readFile(reportPath, "utf8");
+    } catch {
+      if (!options.allowPartialPlatforms) throw new Error(`Missing required verification report: ${reportPath}`);
+      continue;
+    }
+    const platReport = parseVerifyReport<PlatformVerifyReport>(raw, reportName, "platform");
+    assertCommonReportMatch(platReport, reportName, { version, channel: options.channel, sha, shortSha });
+    if (platReport.key !== tKey || platReport.platform !== target.platform || platReport.arch !== target.arch) {
+      throw new Error(`${reportName} platform/arch/key mismatch.`);
+    }
+    const desktopName = rt.desktopPackageFileName(options.channel, version, shortSha, target.platform, target.arch);
+    const cliName = rt.cliArchiveFileName(target.platform, target.arch);
+    verifiedInputs.push(...validateReportInputsExact(reportName, platReport.inputs, [desktopName, cliName]));
+    desktopPub.push({ feedKey: rt.desktopFeedPlatformKey(target.platform, target.arch), fileName: desktopName });
+    hostPub.push({ hostKey: rt.hostFeedPlatformKey(target.platform, target.arch), fileName: cliName });
+    loadedKeyReports.push({ fileName: reportName, bundledPublicKeySha256: extractReportBundledKeySha(platReport, reportName) });
+  }
+
+  const digestByName = new Map<string, AssetDigest>();
+  const assets: AssetDigest[] = [];
+  for (const input of verifiedInputs) {
+    const filePath = join(dir, input.name);
+    let st;
+    try {
+      st = await lstat(filePath);
+    } catch {
+      throw new Error(`Recorded artifact missing on disk: ${input.name}`);
+    }
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error(`Recorded artifact is not a regular file: ${input.name}`);
+    const hashed = await rt.hashFile(filePath);
+    if (hashed.size !== input.size || hashed.sha256 !== input.sha256) {
+      throw new Error(`Artifact ${input.name} on disk does not match verification report (size/SHA-256 mismatch).`);
+    }
+    const digest: AssetDigest = { name: input.name, size: hashed.size, sha256: hashed.sha256, sha512: hashed.sha512 };
+    assets.push(digest);
+    digestByName.set(input.name, digest);
+  }
+  assets.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const env = options.env ?? process.env;
+  const signingKeyEnv = options.signingKeyEnv ?? rt.DEFAULT_ED25519_SIGNING_KEY_ENV;
+  const rawPrivateKey = env[signingKeyEnv]?.trim();
+  const hasPrivateKey = rawPrivateKey !== undefined && rawPrivateKey.length > 0;
+  if (!hasPrivateKey && (options.requireFeedSignature || options.publicKeyFile !== undefined)) {
+    throw new Error(
+      `Missing Ed25519 signing private key in environment variable ${signingKeyEnv} (required by ${options.requireFeedSignature ? "--require-feed-signature" : "--public-key-file"}).`,
+    );
+  }
+  let derivedPubPem: string | undefined;
+  let derivedPubSha256: string | undefined;
+  let bundledPubPem: string | undefined;
+  if (hasPrivateKey) {
+    derivedPubPem = rt.deriveEd25519PublicKeyPem(rawPrivateKey);
+    derivedPubSha256 = publicKeyPemSha256(derivedPubPem);
+    if (options.publicKeyFile !== undefined) {
+      let rawPub: string;
+      try {
+        rawPub = await readFile(resolve(options.publicKeyFile), "utf8");
+      } catch {
+        throw new Error(`Unable to read --public-key-file: ${options.publicKeyFile}`);
+      }
+      bundledPubPem = rt.normalizeEd25519PublicKeyPem(rawPub);
+      if (bundledPubPem !== derivedPubPem) throw new Error("Ed25519 signing private key does not match bundled --public-key-file.");
+    }
+  }
+  verifyBundledKeysMatchSigningPolicy({
+    loadedKeyReports,
+    requireFeedSignature: Boolean(options.requireFeedSignature),
+    derivedPubSha256,
+    signingKeyEnv,
+  });
+
+  const builtAt = options.builtAt ?? new Date().toISOString();
+  const releaseName = rt.formatReleaseName(options.channel, version, sha);
+  const manifest: ReleaseManifest = {
+    schemaVersion: 1, version, channel: options.channel, tag: options.tag, commit: sha, shortSha, releaseName, builtAt,
+    ...(promotedFromTag !== undefined ? { promotedFromTag } : {}),
+    ...(promotedFromVersion !== undefined ? { promotedFromVersion } : {}),
+    desktop: { teamId: rt.GOAT2_APPLE_TEAM_ID, notarized: true, stapled: true }, assets,
+  };
+  const manifestPath = join(dir, rt.releaseManifestFileName(options.channel, version, shortSha));
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+  const dlBase = `https://github.com/${options.repo}/releases/download/${encodeURIComponent(options.tag)}`;
+  const platforms: Record<string, UpdateFeedArtifact> = {};
+  for (const entry of desktopPub) {
+    const digest = digestByName.get(entry.fileName);
+    if (digest === undefined) throw new Error(`Missing digest for desktop artifact ${entry.fileName}`);
+    let signature: string | undefined;
+    if (hasPrivateKey && derivedPubPem !== undefined) {
+      const payload = await readFile(join(dir, entry.fileName));
+      signature = rt.signEd25519Base64(payload, rawPrivateKey);
+      if (!rt.verifyEd25519Base64(payload, signature, derivedPubPem)) throw new Error(`Ed25519 signature self-verification failed for ${entry.fileName}.`);
+      if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(payload, signature, bundledPubPem)) {
+        throw new Error(`Ed25519 signature verification against bundled public key failed for ${entry.fileName}.`);
+      }
+    }
+    platforms[entry.feedKey] = {
+      url: `${dlBase}/${encodeURIComponent(entry.fileName)}`, sha256: digest.sha256, sha512: digest.sha512,
+      size: digest.size, fileName: entry.fileName, ...(signature !== undefined ? { signature, signatureAlgorithm: "ed25519" as const } : {}),
+    };
+  }
+  const feed: UpdateFeedManifest = { version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms };
+  const feedPath = join(dir, rt.feedFileName(options.channel));
+  await writeFile(feedPath, `${JSON.stringify(feed, null, 2)}\n`, "utf8");
+
+  const archives: Record<string, HostReleaseFeedArchive> = {};
+  for (const entry of hostPub) {
+    const digest = digestByName.get(entry.fileName);
+    if (digest === undefined) throw new Error(`Missing digest for host archive ${entry.fileName}`);
+    archives[entry.hostKey] = { fileName: entry.fileName, url: `${dlBase}/${encodeURIComponent(entry.fileName)}`, sha256: digest.sha256, size: digest.size };
+  }
+  const hostFeed: HostReleaseFeed = { schemaVersion: 1, tag: options.tag, version, channel: options.channel, commit: sha, shortSha, sha256sumsUrl: `${dlBase}/SHA256SUMS`, archives };
+  const hostFeedPath = join(dir, rt.hostFeedFileName(options.channel));
+  await writeFile(hostFeedPath, `${JSON.stringify(hostFeed, null, 2)}\n`, "utf8");
+
+  const latestPath = join(dir, "latest");
+  await writeFile(latestPath, `${options.tag}\n`, "utf8");
+
+  const sumEntries: Array<{ readonly name: string; readonly sha256: string }> = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name === "SHA256SUMS" || entry.name === "SHA256SUMS.sig") continue;
+    if (!entry.isFile() || entry.isSymbolicLink()) throw new Error(`Release directory contains non-regular file entry: ${entry.name}`);
+    sumEntries.push({ name: entry.name, sha256: (await rt.hashFile(join(dir, entry.name))).sha256 });
+  }
+  const sha256SumsContent = rt.formatSha256Sums(sumEntries);
+  const sha256SumsPath = join(dir, "SHA256SUMS");
+  await writeFile(sha256SumsPath, sha256SumsContent, "utf8");
+  const readBack = await readFile(sha256SumsPath, "utf8");
+  if (readBack !== sha256SumsContent || rt.parseSha256Sums(readBack).length !== sumEntries.length) {
+    throw new Error("SHA256SUMS read-back verification failed.");
+  }
+
+  const sha256SumsSigPath = join(dir, "SHA256SUMS.sig");
+  if (hasPrivateKey && derivedPubPem !== undefined) {
+    const sumsBytes = Buffer.from(sha256SumsContent, "utf8");
+    const sigBase64 = rt.signEd25519Base64(sumsBytes, rawPrivateKey);
+    await writeFile(sha256SumsSigPath, `${sigBase64}\n`, "utf8");
+    const sigReadBack = (await readFile(sha256SumsSigPath, "utf8")).trim();
+    if (!rt.verifyEd25519Base64(sumsBytes, sigReadBack, derivedPubPem)) {
+      throw new Error("Ed25519 signature self-verification failed for SHA256SUMS.sig.");
+    }
+    if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(sumsBytes, sigReadBack, bundledPubPem)) {
+      throw new Error("Ed25519 signature verification against bundled public key failed for SHA256SUMS.sig.");
+    }
+  } else {
+    await rm(sha256SumsSigPath, { force: true });
+  }
+
+  return {
+    manifestPath, feedPath, hostFeedPath, latestPath, sha256SumsPath,
+    ...(hasPrivateKey ? { sha256SumsSigPath } : {}),
+    signedFeed: hasPrivateKey, manifest, feed, hostFeed,
+  };
+}
+
+export type ParsedVerifyCommand =
+  | { readonly subcommand: "mac"; readonly options: VerifyMacOptions }
+  | { readonly subcommand: "platform"; readonly options: VerifyPlatformOptions }
+  | { readonly subcommand: "assemble"; readonly options: AssembleReleaseOptions };
+
+function readRequiredArg(argv: readonly string[], index: number, flag: string): string {
+  const value = argv[index];
+  if (value === undefined || value.startsWith("--")) throw new Error(`${flag} requires a value.`);
+  return value;
+}
+
+export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
+  const subcommand = argv[0];
+  if (subcommand !== "mac" && subcommand !== "platform" && subcommand !== "assemble") {
+    throw new Error(`Expected subcommand 'mac', 'platform', or 'assemble', got: ${String(subcommand ?? "")}`);
+  }
+  const values: Record<string, string> = {};
+  const flags = new Set<string>();
+  const valueFlags = new Set([
+    "--dir", "--reports", "--version", "--channel", "--sha", "--team", "--platform", "--arch",
+    "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
+    "--expect-public-key-file", "--expect-host-version", "--staged-app-dir",
+  ]);
+  const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms"]);
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (valueFlags.has(arg)) values[arg] = readRequiredArg(argv, ++i, arg);
+    else if (boolFlags.has(arg)) flags.add(arg);
+    else throw new Error(`Unknown option: ${arg}`);
+  }
+
+  const req = (flag: string): string => {
+    const val = values[flag];
+    if (!val) throw new Error(`Missing required flag: ${flag}`);
+    return val;
+  };
+  const dir = req("--dir");
+  const version = req("--version");
+  const rawCh = req("--channel");
+  if (rawCh !== "nightly" && rawCh !== "stable") throw new Error(`--channel must be nightly or stable, got: ${rawCh}`);
+  const channel: ReleaseChannel = rawCh;
+  const sha = req("--sha");
+
+  const expectPublicKeyFile = values["--expect-public-key-file"];
+  const expectHostVersion = values["--expect-host-version"];
+  if (subcommand === "mac") {
+    return {
+      subcommand: "mac",
+      options: {
+        dir, version, channel, sha, team: values["--team"] ?? rt.GOAT2_APPLE_TEAM_ID,
+        requireSigning: flags.has("--require-signing"), reportPath: req("--report"),
+        ...(expectPublicKeyFile !== undefined ? { expectPublicKeyFile } : {}),
+        ...(expectHostVersion !== undefined ? { expectHostVersion } : {}),
+      },
+    };
+  }
+  if (subcommand === "platform") {
+    const stagedAppDir = values["--staged-app-dir"];
+    return {
+      subcommand: "platform",
+      options: {
+        platform: rt.validateCrossPlatform(req("--platform")), arch: rt.validateCrossArch(req("--arch")),
+        dir, version, channel, sha, reportPath: req("--report"),
+        ...(expectPublicKeyFile !== undefined ? { expectPublicKeyFile } : {}),
+        ...(expectHostVersion !== undefined ? { expectHostVersion } : {}),
+        ...(stagedAppDir !== undefined ? { stagedAppDir } : {}),
+      },
+    };
+  }
+  const publicKeyFile = values["--public-key-file"];
+  const promotedFromTag = values["--promoted-from-tag"];
+  return {
+    subcommand: "assemble",
+    options: {
+      dir, reportsDir: req("--reports"), version, channel, sha, tag: req("--tag"),
+      repo: values["--repo"] ?? rt.GOAT2_RELEASES_REPO,
+      signingKeyEnv: values["--signing-key-env"] ?? rt.DEFAULT_ED25519_SIGNING_KEY_ENV,
+      ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
+      ...(flags.has("--require-feed-signature") ? { requireFeedSignature: true } : {}),
+      ...(promotedFromTag !== undefined ? { promotedFromTag } : {}),
+      ...(flags.has("--allow-partial-platforms") ? { allowPartialPlatforms: true } : {}),
+    },
+  };
+}
+
+if (rt.isMainModule(import.meta.url)) {
+  try {
+    const parsed = parseVerifyArgs(process.argv.slice(2));
+    if (parsed.subcommand === "mac") {
+      const report = await verifyMacArtifacts(parsed.options);
+      process.stdout.write(`Verified Mac artifacts (${report.shortSha}): ${report.checks.length} checks passed.\n`);
+    } else if (parsed.subcommand === "platform") {
+      const report = await verifyPlatformArtifacts(parsed.options);
+      process.stdout.write(`Verified ${report.key} artifacts (${report.shortSha}): ${report.checks.length} checks passed.\n`);
+    } else {
+      const assembled = await assembleReleaseArtifacts(parsed.options);
+      process.stdout.write(
+        `Assembled release (${assembled.manifest.shortSha}, signedFeed=${assembled.signedFeed}):\n` +
+          `  Manifest:   ${assembled.manifestPath}\n  Feed:       ${assembled.feedPath}\n` +
+          `  Host feed:  ${assembled.hostFeedPath}\n  Latest:     ${assembled.latestPath}\n  SHA256SUMS: ${assembled.sha256SumsPath}\n` +
+          (assembled.sha256SumsSigPath ? `  SHA256SUMS.sig: ${assembled.sha256SumsSigPath}\n` : ""),
+      );
+    }
+  } catch (error) {
+    process.stderr.write(`verify-release-artifacts: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+}

@@ -1533,8 +1533,12 @@ pub fn parse_signed_update_args_with_policy(
 
     let current_version = current_version.unwrap_or_else(|| {
         let host_ver = crate::server::version();
-        if SemVer::parse(&host_ver).is_ok() {
-            host_ver
+        let candidate = host_ver
+            .strip_prefix("goat2-v")
+            .or_else(|| host_ver.strip_prefix("goat2-dryrun-v"))
+            .unwrap_or(&host_ver);
+        if SemVer::parse(candidate).is_ok() {
+            candidate.to_owned()
         } else {
             "0.0.0".to_owned()
         }

@@ -174,9 +174,9 @@ const DISPLAY_NAME = CHANNEL.displayName;
 // v1 DesktopAppIdentity.configure: the runtime name has no parentheses, because Electron keeps
 // them in its User-Agent token, which breaks Turnstile in browser sessions.
 const RUNTIME_APP_NAME = CHANNEL.runtimeAppName;
-// Dev and Nightly are both pre-release channels: renderer schemes goat2-dev / goat2-nightly, never v1's
-// goat / goat-dev, and neither registers v1's goat-thread links (deepLinks.ts). Only Dev uses the dev
-// update channel; Nightly is locked to the nightly one (updates/updateChannels.ts).
+// Dev, Nightly, and Release (stable) each use their own renderer scheme (goat2-dev / goat2-nightly / goat2),
+// never v1's goat / goat-dev, and none steals v1's goat-thread links while coexisting (deepLinks.ts).
+// Dev uses the dev update channel; Nightly is locked to nightly; Release defaults to latest (updates/updateChannels.ts).
 const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
@@ -1010,6 +1010,7 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   isPackaged: app.isPackaged,
   isDevChannel: IS_DEV_CHANNEL,
   bundleId: CHANNEL.bundleId,
+  packagedFeedBaseUrl: CHANNEL.updateFeedBaseUrl,
   userDataDir: app.getPath("userData"),
   execPath: process.execPath,
   appPath: app.getAppPath(),
@@ -1515,8 +1516,9 @@ if (!app.requestSingleInstanceLock()) {
     });
     registerDesktopProtocol(scheme, webRoot);
     registerDefaultProtocolClients(app, {
-      // Dev and Nightly are pre-release: they register only their own scheme, never v1's goat-thread.
-      // Nightly also ignores GOAT2_REGISTER_THREAD_PROTOCOL=1 (Dev keeps that opt-in).
+      // Dev, Nightly, and Release each register their own scheme (goat2-dev / goat2-nightly / goat2) and
+      // never steal v1's goat-thread:// while coexisting. Nightly and Release also ignore
+      // GOAT2_REGISTER_THREAD_PROTOCOL=1 (Dev keeps that opt-in).
       isDevelopment: true,
       allowThreadProtocol: IS_DEV_CHANNEL,
       isPackaged: app.isPackaged,
