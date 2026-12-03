@@ -857,10 +857,6 @@ fn hidden_home_destinations_are_refused_except_projects_and_explicit_roots() {
         validate_ws_clone_destination(path.to_str().unwrap(), Some(home), &roots, &data, &named)
     };
     for path in [
-        ".ssh/repo",
-        ".goat/repo",
-        ".goat2/repo",
-        ".goat2/threads/repo",
         ".config/repo",
         ".codex/worktrees/repo",
         ".cache/repo",
@@ -889,6 +885,24 @@ fn hidden_home_destinations_are_refused_except_projects_and_explicit_roots() {
             error.detail
         );
     }
+    for path in [
+        ".ssh/repo",
+        ".goat/repo",
+        ".goat2/repo",
+        ".goat2/threads/repo",
+    ] {
+        let error = check(&home.join(path)).unwrap_err();
+        assert_eq!(
+            error.reason,
+            Reason::DestinationOutsideAllowedRoots,
+            "{path}"
+        );
+        assert!(
+            error.detail.contains("refused because it falls inside"),
+            "{path}: {}",
+            error.detail
+        );
+    }
     assert!(check(&named.join("my-repo")).is_ok());
     assert!(check(&home.join("Developer/my-repo")).is_ok());
     #[cfg(unix)]
@@ -900,16 +914,31 @@ fn hidden_home_destinations_are_refused_except_projects_and_explicit_roots() {
             Reason::DestinationOutsideAllowedRoots
         );
     }
-    let explicit = vec![home.join(".ssh")];
+    // Non-denied hidden roots remain usable when explicitly configured.
+    let explicit_hidden = vec![home.join(".custom-hidden-root")];
     assert!(
         validate_ws_clone_destination(
-            home.join(".ssh/repo").to_str().unwrap(),
+            home.join(".custom-hidden-root/repo").to_str().unwrap(),
             Some(home),
-            &explicit,
+            &explicit_hidden,
             &data,
             &named
         )
         .is_ok()
+    );
+    // Hard-denylisted credential stores can NEVER be overridden by explicit allowed roots.
+    let explicit_ssh = vec![home.join(".ssh")];
+    assert_eq!(
+        validate_ws_clone_destination(
+            home.join(".ssh/repo").to_str().unwrap(),
+            Some(home),
+            &explicit_ssh,
+            &data,
+            &named
+        )
+        .unwrap_err()
+        .reason,
+        Reason::DestinationOutsideAllowedRoots
     );
 }
 

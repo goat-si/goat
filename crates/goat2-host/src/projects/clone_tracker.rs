@@ -207,14 +207,22 @@ impl ProjectCloneTracker {
             .roots
             .clone()
             .unwrap_or_else(|| clone::default_clone_allowed_roots(&named, home.as_deref()));
-        let dest = clone::validate_clone_path(
-            req.destination_path.as_str(),
+        let managed_worktrees = crate::worktree::directory::managed_worktrees_directories(
+            "",
+            &[],
+            &self.data_dir.join("worktrees"),
             home.as_deref(),
-            &roots,
-            &self.data_dir,
-            &named,
-        )
-        .map_err(clone_error)?;
+        );
+        let policy = clone::ClonePathPolicy::new(
+            home.clone(),
+            roots.clone(),
+            self.data_dir.clone(),
+            named.clone(),
+            managed_worktrees,
+        );
+        let dest =
+            clone::validate_clone_path_with_policy_struct(req.destination_path.as_str(), &policy)
+                .map_err(clone_error)?;
         let dest_text = dest.to_string_lossy().into_owned();
         let matches_destination = |other: &str| {
             super::paths::same_folder(other, &dest_text)
@@ -244,12 +252,9 @@ impl ProjectCloneTracker {
                 "Destination already belongs to a project.",
             ));
         }
-        clone::validate_ws_clone_destination(
+        clone::validate_ws_clone_destination_with_policy_struct(
             req.destination_path.as_str(),
-            home.as_deref(),
-            &roots,
-            &self.data_dir,
-            &named,
+            &policy,
         )
         .map_err(clone_error)?;
         let input = ProjectCloneInput {
@@ -271,7 +276,7 @@ impl ProjectCloneTracker {
             })?,
             protocol: req.protocol,
         };
-        let permit = clone::admit_clone(&input, home.as_deref()).map_err(clone_error)?;
+        let permit = clone::admit_clone_with_policy(&input, policy).map_err(clone_error)?;
         let id = format!("clone_{}", uuid::Uuid::new_v4().simple());
         state.seq += 1;
         let snapshot = ProjectCloneSnapshot {

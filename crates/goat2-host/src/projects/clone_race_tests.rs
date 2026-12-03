@@ -26,7 +26,7 @@ pub(super) fn pause_at(path: &Path, stage: &'static str) {
         hook.release.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 }
-fn hook(path: &Path, stage: &'static str) -> (mpsc::Receiver<()>, mpsc::SyncSender<()>) {
+pub(super) fn hook(path: &Path, stage: &'static str) -> (mpsc::Receiver<()>, mpsc::SyncSender<()>) {
     let (arrived_tx, arrived_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     HOOKS.lock().unwrap().insert(
