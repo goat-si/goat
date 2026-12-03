@@ -2337,6 +2337,73 @@ mod file_io_tests {
         assert_eq!(std::fs::read_to_string(moved.join("x.txt")).unwrap(), "old");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn held_root_save_refuses_root_substitution_around_publication() {
+        use file_io::publish_hook::Stage;
+        for stage in [Stage::Before, Stage::After] {
+            let base = tempfile::tempdir().unwrap();
+            let root_path = base.path().join("root");
+            let moved = base.path().join("moved");
+            std::fs::create_dir(&root_path).unwrap();
+            std::fs::write(root_path.join("x.txt"), "old").unwrap();
+            let root_path = std::fs::canonicalize(root_path).unwrap();
+            let root = crate::files::anchored::open_root(&root_path).unwrap();
+            let (from, to) = (root_path.clone(), moved.clone());
+            file_io::publish_hook::set(root_path.join("x.txt"), stage, move || {
+                std::fs::rename(&from, &to).unwrap();
+                std::os::unix::fs::symlink(&to, &from).unwrap();
+            });
+            let result = file_io::write_in_held_root(
+                root_path.to_str().unwrap(),
+                "x.txt",
+                "new",
+                Some(&file_io::version_of(b"old")),
+                None,
+                &root,
+                &root_path,
+            );
+            std::fs::remove_file(&root_path).unwrap();
+            std::fs::rename(&moved, &root_path).unwrap();
+            assert!(result.is_err(), "{stage:?}");
+            assert_eq!(
+                std::fs::read_to_string(root_path.join("x.txt")).unwrap(),
+                "old",
+                "{stage:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn held_root_save_refuses_a_root_moved_before_target_resolution() {
+        let base = tempfile::tempdir().unwrap();
+        let root_path = base.path().join("root");
+        let moved = base.path().join("moved");
+        std::fs::create_dir(&root_path).unwrap();
+        std::fs::write(root_path.join("x.txt"), "old").unwrap();
+        let root_path = std::fs::canonicalize(root_path).unwrap();
+        let root = crate::files::anchored::open_root(&root_path).unwrap();
+        std::fs::rename(&root_path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &root_path).unwrap();
+        let result = file_io::write_in_held_root(
+            root_path.to_str().unwrap(),
+            "x.txt",
+            "new",
+            None,
+            None,
+            &root,
+            &root_path,
+        );
+        std::fs::remove_file(&root_path).unwrap();
+        std::fs::rename(&moved, &root_path).unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("x.txt")).unwrap(),
+            "old"
+        );
+    }
+
     /// P5-M workspace.read: the anchored read decodes like [file_io::read] and refuses a link on the
     /// file or any folder on the way, `.git`, escapes, missing files and the host's data folder.
     #[cfg(unix)]

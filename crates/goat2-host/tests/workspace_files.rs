@@ -571,6 +571,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
             .unwrap();
     };
     make_bot_wt("thr-bot-wt", &wt_str, None);
+    make_bot_wt("thr-rebound", &wt_str, None);
     make_bot_wt("thr-preparing", &wt_str, Some("preparing"));
     make_bot_wt("thr-failed", &wt_str, Some("failed"));
     let missing_path = wt_path
@@ -618,17 +619,17 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     };
     let host = Host::open(
         opts,
-        store,
+        store.clone(),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(data.path()).unwrap(),
     )
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    // The supplied root cannot redirect a worktree thread's write.
+    // The worktree thread saves in its own checkout.
     host.command(thread_save(
         "k-main",
-        &main_str,
+        &wt_str,
         "thr-bot-wt",
         "notes/a.md",
         "worktree",
@@ -642,7 +643,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     );
     host.command(thread_save(
         "k-root",
-        &wt_str,
+        &main_str,
         "thr-root",
         "root-only",
         "root",
@@ -673,7 +674,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
     let escaped = host
         .command(thread_save(
             "k-escape",
-            &main_str,
+            &wt_str,
             "thr-bot-wt",
             "../outside",
             "x",
@@ -716,5 +717,52 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         std::fs::read_to_string(wt_path.join("notes/a.md")).unwrap(),
         "in worktree"
     );
+    #[cfg(unix)]
+    {
+        let moved = wt_path.with_extension("moved");
+        std::fs::rename(&wt_path, &moved).unwrap();
+        std::os::unix::fs::symlink(&main_path, &wt_path).unwrap();
+        let result = host
+            .command(thread_save(
+                "replaced",
+                &wt_str,
+                "thr-bot-wt",
+                "redirect.txt",
+                "wrong",
+            ))
+            .await;
+        std::fs::remove_file(&wt_path).unwrap();
+        std::fs::rename(&moved, &wt_path).unwrap();
+        assert!(result.is_err(), "a substituted worktree must refuse");
+        assert!(!main_path.join("redirect.txt").exists());
+    }
+    let workspace = serde_json::from_value(serde_json::json!({"mode":"local", "root":main_str,
+        "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null}))
+    .unwrap();
+    store
+        .append(
+            &goat2_contracts::ThreadId::new("thr-rebound"),
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    workspace: Some(Some(workspace)),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let stale = host
+        .command(thread_save(
+            "stale",
+            &wt_str,
+            "thr-rebound",
+            "stale.txt",
+            "wrong",
+        ))
+        .await;
+    assert!(
+        stale.is_err(),
+        "a save for the previous workspace must refuse"
+    );
+    assert!(!main_path.join("stale.txt").exists());
     host.shutdown().await;
 }

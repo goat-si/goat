@@ -93,6 +93,12 @@ impl FileFailure {
 
 type Outcome<T> = Result<T, FileFailure>;
 
+#[cfg(unix)]
+struct HeldWriteRoot<'a> {
+    fd: &'a std::os::fd::OwnedFd,
+    path: &'a Path,
+}
+
 fn failed<T>(_: impl std::fmt::Debug) -> Outcome<T> {
     Err(FileFailure::OperationFailed)
 }
@@ -1014,7 +1020,40 @@ pub fn write(
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
 ) -> Outcome<WorkspaceFileWritten> {
-    save(cwd, requested, contents, expected_version, format, false)
+    save(
+        cwd,
+        requested,
+        contents,
+        expected_version,
+        format,
+        false,
+        None,
+    )
+}
+
+/// Save using a worktree root held before the request's path was resolved.
+#[cfg(unix)]
+pub(crate) fn write_in_held_root(
+    cwd: &str,
+    requested: &str,
+    contents: &str,
+    expected_version: Option<&str>,
+    format: Option<&WorkspaceTextFormat>,
+    root: &std::os::fd::OwnedFd,
+    root_path: &Path,
+) -> Outcome<WorkspaceFileWritten> {
+    save(
+        cwd,
+        requested,
+        contents,
+        expected_version,
+        format,
+        false,
+        Some(HeldWriteRoot {
+            fd: root,
+            path: root_path,
+        }),
+    )
 }
 
 /// Creates a workspace file that must not exist yet (v1 createOnly, atomicWorkspaceWrite.ts:233,
@@ -1027,7 +1066,7 @@ pub fn create(
     contents: &str,
     format: Option<&WorkspaceTextFormat>,
 ) -> Outcome<WorkspaceFileWritten> {
-    save(cwd, requested, contents, None, format, true)
+    save(cwd, requested, contents, None, format, true, None)
 }
 
 fn save(
@@ -1037,19 +1076,34 @@ fn save(
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
     create_only: bool,
+    #[cfg(unix)] authorized_root: Option<HeldWriteRoot<'_>>,
+    #[cfg(not(unix))] authorized_root: Option<&()>,
 ) -> Outcome<WorkspaceFileWritten> {
     let target = resolve_write_target(cwd, requested)?;
+    #[cfg(unix)]
+    if authorized_root
+        .as_ref()
+        .is_some_and(|root| root.path != target.real_root)
+    {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
     let lock = write_lock(&target.real_target);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let current = resolve_write_target(cwd, requested)?;
-    if current.real_target != target.real_target {
+    if current.real_target != target.real_target || current.real_root != target.real_root {
         return Err(FileFailure::ChangedOnDisk);
     }
     let bytes = encode(contents, format)?;
     if bytes.len() > limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES {
         return Err(FileFailure::UnsupportedTextFormat);
     }
-    atomic_write(&target, &bytes, expected_version, create_only)?;
+    atomic_write(
+        &target,
+        &bytes,
+        expected_version,
+        create_only,
+        authorized_root,
+    )?;
     Ok(WorkspaceFileWritten {
         relative_path: target.relative,
         version: Some(version_of(&bytes)),
@@ -1113,6 +1167,8 @@ fn atomic_write(
     bytes: &[u8],
     expected_version: Option<&str>,
     create_only: bool,
+    #[cfg(unix)] authorized_root: Option<HeldWriteRoot<'_>>,
+    #[cfg(not(unix))] _authorized_root: Option<&()>,
 ) -> Outcome<()> {
     let real_root = &target.real_root;
     let canonical = |p: &Path| -> Outcome<PathBuf> {
@@ -1125,7 +1181,19 @@ fn atomic_write(
     };
     // The root held once for the whole save, walked from `/` without links (review on 0b8e879b3).
     #[cfg(unix)]
-    let held_root = super::anchored::open_root(real_root).or_else(failed)?;
+    let held_root = match authorized_root.as_ref() {
+        Some(root) => {
+            if root.path != real_root {
+                return Err(FileFailure::ResolvedPathOutsideRoot);
+            }
+            let named = super::anchored::open_root(real_root).or_else(failed)?;
+            if !super::anchored::same_folder(root.fd, &named).or_else(failed)? {
+                return Err(FileFailure::ResolvedPathOutsideRoot);
+            }
+            root.fd.try_clone().or_else(failed)?
+        }
+        None => super::anchored::open_root(real_root).or_else(failed)?,
+    };
     // Deletion is detected before any missing parent folder is made.
     if let Some(expected) = expected_version {
         let named = target
@@ -1334,6 +1402,7 @@ fn atomic_write(
             destination_name: &destination_name,
             create_only,
             replaces: existing.is_some(),
+            require_rollback: authorized_root.is_some(),
             still_inside: &still_inside,
             ours: &ours,
             #[cfg(test)]
@@ -1370,6 +1439,7 @@ struct PublishHeld<'a> {
     destination_name: &'a std::ffi::OsStr,
     create_only: bool,
     replaces: bool,
+    require_rollback: bool,
     still_inside: &'a dyn Fn() -> Outcome<()>,
     ours: &'a dyn Fn(&std::ffi::OsStr) -> bool,
     #[cfg(test)]
@@ -1398,7 +1468,7 @@ fn publish_held(p: PublishHeld<'_>) -> Outcome<()> {
         }
         Err(failure)
     };
-    if p.create_only {
+    if p.create_only || (p.require_rollback && !p.replaces) {
         // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
         return match link_at(p.parent_dir, p.temporary_name, p.destination_name) {
             Ok(()) => {
@@ -1429,7 +1499,12 @@ fn publish_held(p: PublishHeld<'_>) -> Outcome<()> {
                 if matches!(
                     e.kind(),
                     io::ErrorKind::Unsupported | io::ErrorKind::NotFound
-                ) => {}
+                ) =>
+            {
+                if p.require_rollback {
+                    return Err(FileFailure::OperationFailed);
+                }
+            }
             Err(e) => return failed(e),
         }
     }

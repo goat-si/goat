@@ -4080,7 +4080,7 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         // A Files tab save resolves the named thread's workspace on this host. The client-supplied
         // cwd cannot select a different checkout.
         Command::WorkspaceWriteFile {
-            cwd: _,
+            cwd: expected_cwd,
             thread_id,
             machine,
             relative_path,
@@ -4125,11 +4125,83 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace is unavailable.",
                 ));
             }
+            let expected = crate::files::paths::lexical_root(expected_cwd.as_str());
+            if expected.is_none() || expected != crate::files::paths::lexical_root(&cwd) {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace changed; reopen the file before saving.",
+                ));
+            }
+            #[cfg(unix)]
+            let held_worktree = if card
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.worktree_path.is_some())
+            {
+                let path = std::path::Path::new(&cwd);
+                let parent = path
+                    .parent()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .ok_or_else(|| {
+                        Refused::passing(
+                            Reason::NotAvailable,
+                            "The thread workspace is unavailable.",
+                        )
+                    })?;
+                let name = path.file_name().ok_or_else(|| {
+                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
+                })?;
+                let named = parent.join(name);
+                Some((
+                    crate::files::anchored::open_root(&named).map_err(|_| {
+                        Refused::passing(
+                            Reason::NotAvailable,
+                            "The thread workspace is unavailable.",
+                        )
+                    })?,
+                    named,
+                ))
+            } else {
+                None
+            };
+            #[cfg(not(unix))]
+            if card
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.worktree_path.is_some())
+                && std::fs::symlink_metadata(&cwd).is_ok_and(|m| m.file_type().is_symlink())
+            {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is unavailable.",
+                ));
+            }
             let written = tokio::task::spawn_blocking(move || {
                 if !crate::files::file_io::known_workspace(&cwd, &[std::path::PathBuf::from(&cwd)])
                 {
                     return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
                 }
+                #[cfg(unix)]
+                let written = if let Some((root, root_path)) = held_worktree.as_ref() {
+                    crate::files::file_io::write_in_held_root(
+                        cwd.as_str(),
+                        &relative_path,
+                        &contents,
+                        expected_version.as_deref(),
+                        text_format.as_ref(),
+                        root,
+                        root_path,
+                    )
+                } else {
+                    crate::files::file_io::write(
+                        cwd.as_str(),
+                        &relative_path,
+                        &contents,
+                        expected_version.as_deref(),
+                        text_format.as_ref(),
+                    )
+                };
+                #[cfg(not(unix))]
                 let written = crate::files::file_io::write(
                     cwd.as_str(),
                     &relative_path,
