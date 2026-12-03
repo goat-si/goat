@@ -2,8 +2,8 @@
 //! - v1 `GOAT_MCP_TOOL_NAMES` (`packages/shared/src/goatMcpToolPresentation.ts:868-872` at
 //!   916b5ccc1b2): the keys of `GOAT_MCP_TOOLS`, `GOAT_MCP_LEGACY_TOOL_ALIASES` and
 //!   `GOAT_MCP_CANONICAL_TOOL_ALIASES`;
-//! - all GOAT 2 agent-surface MCP tool names (`crates/goat2-host/src/mcp/registry.json` and
-//!   `crates/goat2-host/src/mcp/catalog/*.json`: every `name`, `goat_<path>`, and alias).
+//! - all GOAT 2 agent-surface MCP tool names (`crates/goat2-host-mcp-catalog/src/registry.json` and
+//!   `crates/goat2-host-mcp-catalog/src/catalog/*.json`: every `name`, `goat_<path>`, and alias).
 //!
 //! Used by Antigravity auto-approval (`antigravity_protocol.rs`), approval identity resolution
 //! (`approval_identity.rs`), and ACP MCP tool-call identification (`mcp_tool.rs`).
