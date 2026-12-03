@@ -57,6 +57,22 @@ pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
+fn prepare_turn_source(
+    input: &mut crate::engine::EngineInput,
+    original: &str,
+) -> (Option<std::ops::Range<usize>>, bool) {
+    let range = input
+        .source_range
+        .clone()
+        .filter(|range| input.text.get(range.clone()) == Some(original));
+    let can_dispatch = range.is_some() && input.verified_authored_range().ok().flatten().is_some();
+    if !can_dispatch {
+        input.authored_range = None;
+        input.authored_text = None;
+    }
+    (range, can_dispatch)
+}
+
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
@@ -4916,20 +4932,8 @@ impl Actor {
             pairs
                 .into_iter()
                 .map(|(q, mut eng, resolved_threads)| {
-                    let range = eng
-                        .source_range
-                        .clone()
-                        .filter(|range| eng.text.get(range.clone()) == Some(q.text.as_str()));
-                    if range.is_none() {
-                        eng.authored_range = None;
-                        eng.authored_text = None;
-                    }
+                    let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
-                    let can_dispatch = eng.verified_authored_range().ok().flatten().is_some();
-                    if !can_dispatch {
-                        eng.authored_range = None;
-                        eng.authored_text = None;
-                    }
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
                         .into_iter()
                         .filter(|(_, name)| {
@@ -8654,6 +8658,19 @@ mod authored_input_tests {
             assert_eq!(&input.text[range.clone()], expected);
             assert!(range.end < input.text.len());
         }
+    }
+
+    #[test]
+    fn unmapped_source_disables_native_dispatch_without_discarding_the_prompt() {
+        let original = queued(InputSource::User, "ordinary $review");
+        let mut input = crate::core::side_chat::queued_engine_input(&original, "context\n");
+        let prompt = input.text.clone();
+        input.source_range = Some(0..7);
+        let (range, can_dispatch) = prepare_turn_source(&mut input, &original.text);
+        assert_eq!(range, None);
+        assert!(!can_dispatch);
+        assert_eq!(input.text, prompt);
+        assert_eq!(input.verified_authored_range(), Ok(None));
     }
 }
 
