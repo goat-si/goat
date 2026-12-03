@@ -26,3 +26,21 @@ it("places the stack at the right inset below details and scrolls tall cards wit
     expect(host.querySelector<HTMLElement>("[data-composer]")!.getBoundingClientRect().top).toBe(composerTop);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("keeps child state mounted when the pane narrows and widens", async () => {
+  await page.viewport(1530, 900);
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  document.documentElement.style.setProperty("--chat-content-max-width", "700px");
+  const view = (width: number) => <div data-chat-column style={{ width, "--chat-content-max-width": "700px" } as React.CSSProperties}><header data-chat-header style={{ width, height: 40 }}>Header</header><PreviewSessionStackSurface anchorKey="pinned"><input aria-label="pinned state" defaultValue="" /></PreviewSessionStackSurface></div>;
+  try {
+    await act(async () => root.render(view(1400)));
+    const input = host.querySelector<HTMLInputElement>('[aria-label="pinned state"]')!;
+    input.value = "pinned";
+    await act(async () => root.render(view(900)));
+    await expect.poll(() => host.querySelector<HTMLElement>('[data-agent-screen-stack-position]')!.hidden).toBe(true);
+    await act(async () => root.render(view(1400)));
+    await expect.poll(() => host.querySelector<HTMLElement>('[data-agent-screen-stack-position]')!.hidden).toBe(false);
+    expect(host.querySelector<HTMLInputElement>('[aria-label="pinned state"]')).toBe(input);
+    expect(input.value).toBe("pinned");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

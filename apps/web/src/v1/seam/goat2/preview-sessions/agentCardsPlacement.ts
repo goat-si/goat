@@ -119,4 +119,3 @@ export function layoutAgentScreen(input: {
     width <= paneWidth - 2 * AGENT_CARD_GAP_PX;
   return { card, large: fits ? { ...placed, width } : null };
 }
-
