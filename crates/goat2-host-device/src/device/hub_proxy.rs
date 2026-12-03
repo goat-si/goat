@@ -20,7 +20,7 @@ use super::mjpeg::{
     SIGNAL_MAX_BYTES, STILL_FRAME_DELAY, repeat_still_frame_channel, signal_session_id,
 };
 use super::proxy::{
-    ProxyState, VerifiedMediaAuth, attach_origin_cors, authenticate_media_or_bearer,
+    ProxyState, TicketUse, VerifiedMediaAuth, attach_origin_cors, authenticate_media_or_bearer,
     device_error_response, preflight_response, text_response, unauthorized_response,
 };
 
@@ -186,9 +186,23 @@ pub(crate) async fn proxy_device_hub(
     }
 
     let require_origin = is_upgrade || !read_only;
-    let Some(auth) =
-        authenticate_media_or_bearer(&state, &parts.headers, parts.uri.query(), require_origin)
-    else {
+    let closes_own_peer = !is_upgrade
+        && parts.method == Method::POST
+        && webrtc_signal_re()
+            .captures(&hub_path)
+            .is_some_and(|caps| &caps[1] == "close");
+    let ticket_use = if closes_own_peer {
+        TicketUse::CloseOwn
+    } else {
+        TicketUse::Admit
+    };
+    let Some(auth) = authenticate_media_or_bearer(
+        &state,
+        &parts.headers,
+        parts.uri.query(),
+        require_origin,
+        ticket_use,
+    ) else {
         return unauthorized_response(&state.http_guard, &parts.headers);
     };
 
@@ -525,6 +539,7 @@ async fn proxy_http_request(
         let mut resp = upstream_resp;
         loop {
             tokio::select! {
+                () = chunk_tx.closed() => break,
                 changed = pump_stop.changed() => {
                     if changed.is_err() || *pump_stop.borrow() { break; }
                 }
@@ -552,6 +567,7 @@ async fn proxy_http_request(
             let mut rx = chunk_rx;
             loop {
                 tokio::select! {
+                    () = out_tx.closed() => break,
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() { break; }
                     }

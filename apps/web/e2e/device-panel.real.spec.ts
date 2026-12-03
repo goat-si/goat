@@ -126,11 +126,13 @@ test("real macOS iOS Simulator renders live inside the 3D iPhone frame in the De
   if (!existsSync(hostBin)) throw new Error("Build target/debug/goat2-host before running this proof");
 
   const simsBefore = listIosSimulators();
-  const targetSim =
-    simsBefore.find((s) => s.state === "Booted" && s.name === "GOAT Dev iPhone") ??
-    simsBefore.find((s) => s.state === "Booted");
-  // scripts/device-real-e2e.sh boots the shared simulator and sets GOAT2_DEVICE_E2E_REQUIRE=1: there a missing
-  // simulator is a failure, never a silent skip.
+  // scripts/device-real-e2e.sh boots the shared simulator, names it in GOAT2_DEVICE_SIM_UDID and sets
+  // GOAT2_DEVICE_E2E_REQUIRE=1: there the test drives exactly that device, and a missing one is a failure.
+  const pinnedUdid = process.env.GOAT2_DEVICE_SIM_UDID;
+  const targetSim = pinnedUdid
+    ? simsBefore.find((s) => s.state === "Booted" && s.udid === pinnedUdid)
+    : (simsBefore.find((s) => s.state === "Booted" && s.name === "GOAT Dev iPhone") ??
+      simsBefore.find((s) => s.state === "Booted"));
   if (!targetSim && process.env.GOAT2_DEVICE_E2E_REQUIRE === "1") {
     throw new Error("No booted iOS Simulator (scripts/device-real-e2e.sh should have booted GOAT Dev iPhone)");
   }

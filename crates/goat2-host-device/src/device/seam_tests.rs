@@ -11,6 +11,7 @@ use super::agent::agent_device_session;
 use super::host::DeviceHost as _;
 use super::mjpeg::WebRtcPeerRegistry;
 use super::proxy::{MediaTicketStore, router_with_state};
+use super::proxy_tests::{offer_url, post_offer};
 use super::proxy_tests::{proxy_state, spawn_router};
 use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
 use super::{
@@ -101,7 +102,7 @@ async fn ticket_expiry_refuses_new_requests_but_keeps_live_streams_until_revoked
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
     enable_device_support(&svc, false).await;
-    let tickets = MediaTicketStore::new(Duration::from_millis(300));
+    let tickets = MediaTicketStore::default();
     let peers = WebRtcPeerRegistry::new();
     let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
     let client = reqwest::Client::new();
@@ -123,30 +124,23 @@ async fn ticket_expiry_refuses_new_requests_but_keeps_live_streams_until_revoked
     assert_eq!(resp_b.status(), StatusCode::OK);
     let (mut body_a, mut buf_a) = (resp_a.bytes_stream(), String::new());
     let (mut body_b, mut buf_b) = (resp_b.bytes_stream(), String::new());
-    // Both fake streams prove they run before the expiry is awaited.
+    // Both fake streams prove they run before the tickets expire.
     wait_for_frame(&mut body_a, &mut buf_a, 0).await.unwrap();
     wait_for_frame(&mut body_b, &mut buf_b, 0).await.unwrap();
     assert_eq!(fake.hub().active_streams(), 2);
 
-    // Wait (bounded) until both tickets are refused for new requests.
+    // Expired tickets admit no new request.
     for ticket in [&ticket_a, &ticket_b] {
-        let deadline = Instant::now() + DEADLINE;
-        loop {
-            let status = client
-                .get(format!(
-                    "{base}/api/device-hub/api/devices?wsTicket={ticket}"
-                ))
-                .send()
-                .await
-                .unwrap()
-                .status();
-            if status == StatusCode::UNAUTHORIZED {
-                break;
-            }
-            assert_eq!(status, StatusCode::OK);
-            assert!(Instant::now() < deadline, "media ticket never expired");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        tickets.expire_now(ticket);
+        let status = client
+            .get(format!(
+                "{base}/api/device-hub/api/devices?wsTicket={ticket}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     // Live streams keep delivering parts the hub produced after the expiry.
@@ -178,6 +172,101 @@ async fn ticket_expiry_refuses_new_requests_but_keeps_live_streams_until_revoked
 
     server.abort();
     svc.shutdown_all().await;
+}
+
+/// Review P1: the web client closes its WebRTC peer with the ticket it opened it with
+/// (client-runtime device/stream.ts). After expiry that close must still reach the hub and free the peer's slot,
+/// lock and ticket record, while the expired ticket admits nothing new.
+#[tokio::test]
+async fn an_expired_ticket_still_closes_its_own_webrtc_peer_but_admits_nothing_new() {
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "iPhone 16").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake.clone());
+    enable_device_support(&svc, false).await;
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let ticket = tickets.mint(None).unwrap().ticket;
+    let owner = tickets.verify(&ticket, None, false).unwrap().owner;
+
+    let opened = post_offer(&client, &base, &ticket, "peer-1").await;
+    assert_eq!(opened.status(), StatusCode::OK);
+    assert_eq!(peers.active_slots(&owner), 1);
+    assert_eq!(
+        tickets.stream_holds(&ticket),
+        Some(1),
+        "the peer watcher holds the ticket"
+    );
+
+    tickets.expire_now(&ticket);
+    let refused = post_offer(&client, &base, &ticket, "peer-2").await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(fake.hub().log().webrtc_offers.len(), 1);
+
+    let close_url = offer_url(&base, &ticket).replace("/webrtc/offer", "/webrtc/close");
+    let closed = client
+        .post(&close_url)
+        .json(&serde_json::json!({ "sessionId": "peer-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(closed.status(), StatusCode::OK);
+    assert_eq!(
+        fake.hub().log().webrtc_closes,
+        vec![(SIM.to_owned(), "peer-1".to_owned())]
+    );
+    assert_eq!(peers.active_slots(&owner), 0);
+    assert_eq!(peers.lock_count(), 0);
+    assert!(wait_until(|| tickets.stream_holds(&ticket) == Some(0)).await);
+
+    // With nothing left running, the expired ticket closes nothing more and its record goes.
+    let again = client
+        .post(&close_url)
+        .json(&serde_json::json!({ "sessionId": "peer-1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(tickets.stream_holds(&ticket), None);
+
+    server.abort();
+    svc.shutdown_all().await;
+}
+
+/// Review P2: an SSE client that disconnects while no device state changes must release its ticket's stop
+/// receiver, or the expired ticket would stay held forever.
+#[tokio::test]
+async fn an_sse_client_that_disconnects_releases_its_ticket_without_a_state_change() {
+    let fake = FakeDeviceHost::new(Vec::new());
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake);
+    let tickets = MediaTicketStore::default();
+    let peers = WebRtcPeerRegistry::new();
+    let (addr, server) = spawn_router(router_with_state(proxy_state(&svc, &tickets, &peers))).await;
+    let ticket = tickets.mint(None).unwrap().ticket;
+
+    let mut sse = reqwest::Client::new()
+        .get(format!("http://{addr}/api/device/events?wsTicket={ticket}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), StatusCode::OK);
+    let first = tokio::time::timeout(DEADLINE, sse.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("event: state"));
+    assert_eq!(tickets.stream_holds(&ticket), Some(1));
+
+    drop(sse);
+    assert!(
+        wait_until(|| tickets.stream_holds(&ticket) == Some(0)).await,
+        "the SSE task kept its stop receiver after the client left"
+    );
+    server.abort();
 }
 
 #[tokio::test]

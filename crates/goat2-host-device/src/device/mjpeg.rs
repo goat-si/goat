@@ -192,6 +192,7 @@ pub fn repeat_still_frame_channel(
             }
             if tracker.has_still() {
                 tokio::select! {
+                    () = out_tx.closed() => break,
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() { break; }
                     }
@@ -220,6 +221,7 @@ pub fn repeat_still_frame_channel(
                 }
             } else {
                 tokio::select! {
+                    () = out_tx.closed() => break,
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() { break; }
                     }

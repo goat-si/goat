@@ -43,7 +43,7 @@ const MEDIA_TICKET_TTL: Duration = Duration::from_secs(10 * 60);
 const MEDIA_TICKET_ENTROPY_BYTES: usize = 32;
 const MEDIA_TICKET_ENCODED_LEN: usize = 43;
 const MEDIA_TICKET_DOMAIN: &[u8] = b"goat2-device-media-ticket-v1:";
-const MAX_MEDIA_TICKETS: usize = 1024;
+pub(crate) const MAX_MEDIA_TICKETS: usize = 1024;
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 
 /// Response returned by `POST /api/device-hub/ticket`.
@@ -53,6 +53,16 @@ pub struct MintedMediaTicket {
     pub ticket: String,
     pub expires_in_secs: u64,
     pub expires_at_ms: u64,
+}
+
+/// What a ticket is presented for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketUse {
+    /// Open or drive media: the ticket must be unexpired.
+    Admit,
+    /// Close a WebRTC peer the ticket opened. An expired ticket whose streams still run is accepted too (same owner),
+    /// so a client can end a stream that outlived its ticket; it never admits anything new.
+    CloseOwn,
 }
 
 #[derive(Clone)]
@@ -122,6 +132,10 @@ impl MediaTicketStore {
         let mut tickets = self.inner.tickets.lock().unwrap_or_else(|p| p.into_inner());
         tickets.retain(|_, rec| rec.retained_at(now));
         if tickets.len() >= MAX_MEDIA_TICKETS {
+            let excess = tickets.len() + 1 - MAX_MEDIA_TICKETS;
+            evict_expired_streams(&mut tickets, now, excess);
+        }
+        if tickets.len() >= MAX_MEDIA_TICKETS {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
 
@@ -184,6 +198,23 @@ impl MediaTicketStore {
         require_origin: bool,
         now: Instant,
     ) -> Option<VerifiedMediaAuth> {
+        self.verify_for(
+            raw_ticket,
+            presented_origin,
+            require_origin,
+            now,
+            TicketUse::Admit,
+        )
+    }
+
+    pub fn verify_for(
+        &self,
+        raw_ticket: &str,
+        presented_origin: Option<&str>,
+        require_origin: bool,
+        now: Instant,
+        ticket_use: TicketUse,
+    ) -> Option<VerifiedMediaAuth> {
         if raw_ticket.len() != MEDIA_TICKET_ENCODED_LEN
             || !raw_ticket
                 .bytes()
@@ -197,6 +228,7 @@ impl MediaTicketStore {
             .get(&candidate)
             .filter(|rec| now > rec.expires_at)
             .map(|rec| rec.retained_at(now))
+            && !(retained && ticket_use == TicketUse::CloseOwn)
         {
             // Expired: refuse without signalling the streams this ticket already admitted.
             if !retained {
@@ -243,6 +275,36 @@ impl MediaTicketStore {
         }
     }
 
+    /// Expire a ticket now (tests arm expiry only after their streams proved they run).
+    #[cfg(test)]
+    pub(crate) fn expire_now(&self, raw_ticket: &str) {
+        let candidate = self.digest(raw_ticket.as_bytes());
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(Instant::now);
+        if let Some(rec) = self
+            .inner
+            .tickets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(&candidate)
+        {
+            rec.expires_at = past;
+        }
+    }
+
+    /// Stop receivers still held for a ticket's streams (`None` once the record is gone).
+    #[cfg(test)]
+    pub(crate) fn stream_holds(&self, raw_ticket: &str) -> Option<usize> {
+        let candidate = self.digest(raw_ticket.as_bytes());
+        self.inner
+            .tickets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&candidate)
+            .map(|rec| rec.stop_tx.receiver_count())
+    }
+
     /// Ticket records held, live or expired-but-still-streaming.
     #[cfg(test)]
     pub(crate) fn ticket_count(&self) -> usize {
@@ -259,6 +321,26 @@ impl MediaTicketStore {
         mac.update(MEDIA_TICKET_DOMAIN);
         mac.update(raw);
         mac.finalize().into_bytes().into()
+    }
+}
+
+/// At the ticket cap, end the streams of the longest-expired tickets first, so streams a lost client left running
+/// (a WebRTC peer it never closed) can never block new tickets.
+fn evict_expired_streams(
+    tickets: &mut HashMap<[u8; 32], MediaTicketRecord>,
+    now: Instant,
+    count: usize,
+) {
+    let mut expired: Vec<([u8; 32], Instant)> = tickets
+        .iter()
+        .filter(|(_, rec)| now > rec.expires_at)
+        .map(|(digest, rec)| (*digest, rec.expires_at))
+        .collect();
+    expired.sort_by_key(|(_, expires_at)| *expires_at);
+    for (digest, _) in expired.into_iter().take(count) {
+        if let Some(rec) = tickets.remove(&digest) {
+            let _ = rec.stop_tx.send(true);
+        }
     }
 }
 
@@ -386,6 +468,7 @@ pub(crate) fn authenticate_media_or_bearer(
     headers: &HeaderMap,
     query: Option<&str>,
     require_origin: bool,
+    ticket_use: TicketUse,
 ) -> Option<VerifiedMediaAuth> {
     if is_bearer_authorized(&state.service, headers) {
         return Some(VerifiedMediaAuth {
@@ -399,9 +482,13 @@ pub(crate) fn authenticate_media_or_bearer(
             .map(|(_, v)| v.into_owned())
     })?;
     let presented_origin = headers.get(ORIGIN).and_then(|v| v.to_str().ok());
-    state
-        .tickets
-        .verify(&ws_ticket, presented_origin, require_origin)
+    state.tickets.verify_for(
+        &ws_ticket,
+        presented_origin,
+        require_origin,
+        Instant::now(),
+        ticket_use,
+    )
 }
 
 fn json_ok<T: Serialize>(guard: &HttpGuard, headers: &HeaderMap, body: T) -> Response {
@@ -475,7 +562,9 @@ async fn sse_events(
     headers: HeaderMap,
     uri: axum::http::Uri,
 ) -> Response {
-    let Some(auth) = authenticate_media_or_bearer(&state, &headers, uri.query(), false) else {
+    let Some(auth) =
+        authenticate_media_or_bearer(&state, &headers, uri.query(), false, TicketUse::Admit)
+    else {
         return unauthorized_response(&state.http_guard, &headers);
     };
     let mut rx = state.service.subscribe();
@@ -494,6 +583,8 @@ async fn sse_events(
         }
         loop {
             tokio::select! {
+                // A client that disconnects while no state changes must still release its stop receiver.
+                () = tx.closed() => break,
                 changed = stop_rx.changed() => {
                     if changed.is_err() || *stop_rx.borrow() { break; }
                 }

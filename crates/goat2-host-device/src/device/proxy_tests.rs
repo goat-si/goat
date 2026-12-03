@@ -20,7 +20,9 @@ use super::mjpeg::{
     MAX_PEERS_PER_SESSION, MjpegPartTracker, SIGNAL_MAX_BYTES, WebRtcPeerRegistry,
     repeat_still_frame_channel,
 };
-use super::proxy::{MediaTicketStore, MintedMediaTicket, ProxyState, router_with_state};
+use super::proxy::{
+    MAX_MEDIA_TICKETS, MediaTicketStore, MintedMediaTicket, ProxyState, router_with_state,
+};
 use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support, fake_png};
 
 const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
@@ -54,11 +56,11 @@ pub(super) fn proxy_state(
     }
 }
 
-fn offer_url(base: &str, ticket: &str) -> String {
+pub(super) fn offer_url(base: &str, ticket: &str) -> String {
     format!("{base}/api/device-hub/vendor/serve-sim/helper/{SIM}/webrtc/offer?wsTicket={ticket}")
 }
 
-async fn post_offer(
+pub(super) async fn post_offer(
     client: &reqwest::Client,
     base: &str,
     ticket: &str,
@@ -150,6 +152,34 @@ fn media_ticket_store_enforces_origin_ttl_and_revocation() {
     assert!(store.revoke(&minted2.ticket));
     assert!(*auth3.stop_rx.borrow());
     assert!(store.verify_at(&minted2.ticket, None, true, t0).is_none());
+}
+
+/// Streams a lost client left behind keep their expired ticket; at the cap the longest-expired of those are ended
+/// first, so they can never block new tickets, while live tickets still hit the cap.
+#[test]
+fn ticket_cap_evicts_the_longest_expired_streaming_tickets_first() {
+    let store = MediaTicketStore::new(Duration::from_secs(600));
+    let t0 = Instant::now();
+    let held: Vec<_> = (0..MAX_MEDIA_TICKETS as u64)
+        .map(|i| {
+            let at = t0 + Duration::from_millis(i);
+            let minted = store.mint_at(None, at).unwrap();
+            store.verify_at(&minted.ticket, None, false, at).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        store.mint_at(None, t0 + Duration::from_secs(1)).err(),
+        Some(StatusCode::TOO_MANY_REQUESTS)
+    );
+
+    let all_expired = t0 + Duration::from_secs(602);
+    store.mint_at(None, all_expired).unwrap();
+    assert!(
+        *held[0].stop_rx.borrow(),
+        "the longest-expired stream is ended"
+    );
+    assert!(held[1..].iter().all(|auth| !*auth.stop_rx.borrow()));
+    assert_eq!(store.ticket_count(), MAX_MEDIA_TICKETS);
 }
 
 #[tokio::test]
