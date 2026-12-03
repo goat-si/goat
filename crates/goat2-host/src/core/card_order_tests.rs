@@ -86,6 +86,7 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
     use crate::stall::StallRecorder;
     use crate::store::LaneAStore;
     use goat2_contracts::ProviderConfigPatch;
+    use tokio::sync::broadcast::error::TryRecvError;
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
@@ -112,8 +113,30 @@ async fn interaction_mode_provider_launch_change_refreshes_legacy_cards() {
         .providers
         .set_instance(&host, instance, &patch, &[])
         .unwrap();
-    let CardUpdate::Refreshed(card) = updates.try_recv().unwrap() else {
-        panic!("expected a card refresh");
+    // `start_thread`'s creation card can still be relayed by `goat2-cards-forward` after
+    // `watch_cards()` subscribes; drain those (and any unrelated refreshes) until the synchronous
+    // `publish_refreshed` emitted by `set_instance`.
+    let mut skipped = Vec::new();
+    let card = loop {
+        match updates.try_recv() {
+            Ok(CardUpdate::Refreshed(card)) if card.id == id => break card,
+            Ok(update @ (CardUpdate::Changed(_) | CardUpdate::Refreshed(_))) => {
+                skipped.push(update);
+                assert!(
+                    skipped.len() < 128,
+                    "expected a card refresh for {id}; skipped {skipped:?}"
+                );
+            }
+            Ok(other) => panic!("unexpected card update before refresh for {id}: {other:?}"),
+            Err(err @ (TryRecvError::Empty | TryRecvError::Closed)) => {
+                panic!("expected a card refresh for {id} ({err:?}); skipped {skipped:?}");
+            }
+            Err(err @ TryRecvError::Lagged(_)) => {
+                panic!(
+                    "broadcast lagged before card refresh for {id} ({err:?}); skipped {skipped:?}"
+                );
+            }
+        }
     };
     assert_eq!(card.id, id);
     assert!(card.engine.interaction_mode.is_none());

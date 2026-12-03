@@ -2364,9 +2364,10 @@ async fn service_background_pricing_refresh_and_json_overrides_and_bounded_cold_
         Duration::from_secs(60),
         offline_fetcher.clone(),
     );
+    let offline_err = offline_svc.refresh_pricing_if_stale().await;
+    assert!(offline_err.is_err());
+    assert_eq!(offline_fetcher.calls.load(Ordering::SeqCst), 1);
     offline_svc.start_background();
-    let _ = offline_svc.refresh_pricing_if_stale().await;
-    assert!(offline_fetcher.calls.load(Ordering::SeqCst) >= 1);
     let offline_snap = offline_svc.query(true).await;
     assert_eq!(offline_snap.all.totals.event_count, 1);
     assert_eq!(offline_snap.all.totals.unpriced_event_count, 1);

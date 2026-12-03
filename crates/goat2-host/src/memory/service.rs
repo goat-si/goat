@@ -4179,6 +4179,16 @@ mod tests {
         let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
             .expect("open service");
         svc.register_trusted_peer("laptop-peer");
+        // Seed the pre-existing expired episodic shard before starting the watcher so
+        // `seed_from_disk()` tracks it and Step 4 exercises only `prune_expired_episodic`
+        // without an unsuppressed raw external write.
+        let old_dir = svc.memory_root().join("episodic/2025-01-01");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(
+            old_dir.join("home-mac.md"),
+            "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
+        )
+        .unwrap();
         svc.start_watcher(MemoryWatcherConfig {
             debounce: Duration::from_millis(60),
             history_coalesce: Duration::from_secs(300),
@@ -4246,13 +4256,6 @@ mod tests {
         );
 
         // 4. Prune an expired episodic shard via service facade -> suppresses watcher & syncs.
-        let old_dir = svc.memory_root().join("episodic/2025-01-01");
-        fs::create_dir_all(&old_dir).unwrap();
-        fs::write(
-            old_dir.join("home-mac.md"),
-            "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
-        )
-        .unwrap();
         let prune_res = svc
             .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
             .await

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message as ClientMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -333,6 +333,8 @@ async fn speech_ws_enforces_128kib_backpressure_bound_and_recovers_after_drain()
 
     // Push first 64 KiB chunk and wait until consumer holds it in-flight at the gate.
     let notified = entered.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     ws.send(ClientMsg::Binary(vec![0x11; 64 * 1024].into()))
         .await
         .expect("send chunk 1");
@@ -423,6 +425,8 @@ async fn speech_service_shutdown_drains_active_sessions_and_rejects_new_ones() {
     .expect("ws connect");
 
     let notified = entered.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     ws.send(ClientMsg::Binary(vec![0u8; 512].into()))
         .await
         .expect("send pcm16");
@@ -1560,17 +1564,41 @@ async fn speech_http_transcribe_enforces_auth_bounds_honest_503_and_gpu_fallback
     assert_eq!(bad_rate.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // 4. Oversized body (> 22 MiB) -> 413 Payload Too Large
-    let oversized_body = vec![b'A'; SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES + 128];
-    let too_large = client
-        .post(&url)
-        .bearer_auth("tok-http")
-        .header("Content-Type", "audio/pcm")
-        .body(oversized_body)
-        .send()
+    // Send only HTTP/1.1 headers with an oversized Content-Length (zero body bytes) so the
+    // server's immediate 413 rejection before body read never races with unread TCP bytes.
+    let oversized_len = SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES + 128;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
-        .expect("oversized body");
-    assert_eq!(too_large.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
-    let too_large_json: serde_json::Value = too_large.json().await.expect("413 json");
+        .expect("connect for oversized body");
+    let raw_req = format!(
+        "POST {SPEECH_TRANSCRIBE_PATH} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer tok-http\r\n\
+         Content-Type: audio/pcm\r\n\
+         Content-Length: {oversized_len}\r\n\
+         Connection: close\r\n\
+         \r\n"
+    );
+    stream
+        .write_all(raw_req.as_bytes())
+        .await
+        .expect("write oversized request headers");
+    stream
+        .flush()
+        .await
+        .expect("flush oversized request headers");
+    let mut raw_resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut raw_resp))
+        .await
+        .expect("timed out waiting for early 413 response before body bytes")
+        .expect("read 413 response");
+    let resp_str = String::from_utf8(raw_resp).expect("413 response utf8");
+    let (head, body) = resp_str
+        .split_once("\r\n\r\n")
+        .expect("413 response header/body split");
+    let status_line = head.lines().next().expect("413 status line");
+    assert_eq!(status_line, "HTTP/1.1 413 Payload Too Large");
+    let too_large_json: serde_json::Value = serde_json::from_str(body).expect("413 json");
     assert_eq!(too_large_json["ok"], false);
     assert_eq!(too_large_json["code"], "payload_too_large");
 
@@ -1773,6 +1801,7 @@ async fn speech_http_transcribe_enforces_concurrency_limit_and_recovers() {
     for handle in handles {
         let resp = handle.await.expect("join handle");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let _ = resp.bytes().await.expect("drain in-flight response body");
     }
 
     // Subsequent request succeeds once permits have dropped.

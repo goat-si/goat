@@ -844,11 +844,31 @@ mod tests {
         );
     }
 
+    /// Writes the executable script `path` so this process never holds the target inode open for
+    /// writing. On Linux, `execve` fails with `ETXTBSY` if any sibling test thread forks while
+    /// this process holds a writable fd to the executable inode; copying via `cp` creates a fresh
+    /// inode in a child process that exits and closes it before returning.
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let source = path.with_extension("src");
+        let staged = path.with_extension("staged");
+        fs::write(&source, body).unwrap();
+        let status = std::process::Command::new("cp")
+            .arg(&source)
+            .arg(&staged)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cp failed with {status}");
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&staged, path).unwrap();
+        let _ = fs::remove_file(&source);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn native_service_dispatches_via_resolved_host_binary_executable() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
@@ -858,8 +878,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nprintf '{{\"verb\":\"%s\",\"ok\":true}}\\n' \"$2\"\n",
             args_log.display()
         );
-        fs::write(&fake_host, script).unwrap();
-        fs::set_permissions(&fake_host, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable_script(&fake_host, &script);
 
         // `goat2 service install --host-bin <fake_host>` dispatches through the host binary
         // instead of running `crate::service::dispatch` under `goat2`'s own `current_exe()`.

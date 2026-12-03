@@ -2139,6 +2139,9 @@ mod tests {
                         if let Some(reply_line) = handler(wire_req).await {
                             let _ = writer_half.write_all(reply_line.as_bytes()).await;
                             let _ = writer_half.flush().await;
+                            let _ = writer_half.shutdown().await;
+                            let mut eof = [0u8; 1];
+                            let _ = tokio::io::AsyncReadExt::read(&mut reader, &mut eof).await;
                         }
                     });
                 }
@@ -2570,22 +2573,49 @@ mod tests {
 
         #[test]
         fn capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env() {
+            const CHILD_ENV: &str = "GOAT2_TEST_PASSKEY_SCRUB_CHILD";
+            const CHILD_OK_SENTINEL: &str = "GOAT2_PASSKEY_SCRUB_CHILD_ASSERTIONS_OK";
             let test_sock = "/tmp/g2pk-nonexistent-scrub-test.sock";
             let test_token = "scrubbed-session-token-canary";
-            // SAFETY: test-only env mutation for passkey bridge startup scrub verification.
-            unsafe {
-                std::env::set_var(PASSKEY_BRIDGE_SOCKET_ENV, test_sock);
-                std::env::set_var(PASSKEY_BRIDGE_TOKEN_ENV, test_token);
-                std::env::set_var(PASSKEY_HELPER_ENV, "/tmp/fake-helper");
-            }
-            capture_and_scrub_passkey_bridge_env();
-            assert!(std::env::var_os(PASSKEY_BRIDGE_SOCKET_ENV).is_none());
-            assert!(std::env::var_os(PASSKEY_BRIDGE_TOKEN_ENV).is_none());
-            assert!(std::env::var_os(PASSKEY_HELPER_ENV).is_none());
 
-            let bridge = UnixSocketMacPasskeyBridge::from_env();
-            assert_eq!(bridge.socket_path(), Some(Path::new(test_sock)));
-            assert_eq!(bridge.auth_token.as_deref(), Some(test_token));
+            if std::env::var_os(CHILD_ENV).is_some() {
+                capture_and_scrub_passkey_bridge_env();
+                assert!(std::env::var_os(PASSKEY_BRIDGE_SOCKET_ENV).is_none());
+                assert!(std::env::var_os(PASSKEY_BRIDGE_TOKEN_ENV).is_none());
+                assert!(std::env::var_os(PASSKEY_HELPER_ENV).is_none());
+
+                let bridge = UnixSocketMacPasskeyBridge::from_env();
+                assert_eq!(bridge.socket_path(), Some(Path::new(test_sock)));
+                assert_eq!(bridge.auth_token.as_deref(), Some(test_token));
+                println!("{CHILD_OK_SENTINEL}");
+                return;
+            }
+
+            let output = std::process::Command::new(crate::test_self_exe())
+                .args([
+                    "--exact",
+                    "secrets::passkeys::tests::unix_socket_bridge_tests::capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env(PASSKEY_BRIDGE_SOCKET_ENV, test_sock)
+                .env(PASSKEY_BRIDGE_TOKEN_ENV, test_token)
+                .env(PASSKEY_HELPER_ENV, "/tmp/fake-helper")
+                .output()
+                .expect("spawn passkey scrub child");
+
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "passkey scrub child failed (status={:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status,
+            );
+            assert!(
+                stdout.contains(CHILD_OK_SENTINEL),
+                "passkey scrub child exited 0 without executing assertions (empty --exact match?)\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
         }
 
         #[test]
