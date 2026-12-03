@@ -93,7 +93,15 @@ pub async fn capture_html_screenshot(
             "the browser profile must be empty".into(),
         ));
     }
-    let mut command = Command::new(executable);
+    // Chrome's --remote-debugging-pipe reads CDP on fd 3 and writes on fd 4. std places only
+    // fds 0-2 when it uses posix_spawn, and a pre_exec dup2 would make it fork instead (on macOS a
+    // fork can abort the child: goat2_engine_api::process::lower_spawned_priority). So the pipes go
+    // in as stdin and stdout, and /bin/sh moves them onto 3 and 4, puts /dev/null on 0 and 1 and
+    // execs the browser (`$0`) in the same process.
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>/dev/null"#])
+        .arg(executable);
     command.args([
         "--headless=new",
         "--remote-debugging-pipe",
@@ -111,8 +119,7 @@ pub async fn capture_html_screenshot(
     if no_sandbox {
         command.arg("--no-sandbox");
     }
-    // Duplicate the child ends above fd 4 before pre_exec: pipe creation may have
-    // allocated fd 3 or 4, and dup2 must never overwrite the other source.
+    // Blocking copies of the child ends (above fd 4, so never on the numbers they move to).
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let pipe_error = || BrowserCaptureError("could not create the browser pipes".into());
     let (input, child_input) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
@@ -135,28 +142,16 @@ pub async fn capture_html_screenshot(
     let child_output_fd = child_fd(child_output.as_raw_fd()).map_err(|_| pipe_error())?;
     drop(child_input);
     drop(child_output);
-    // SAFETY: the closure uses only async-signal-safe dup2 and error construction.
-    // Both captured fds stay owned through spawn and are CLOEXEC in the child.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::dup2(child_input_fd.as_raw_fd(), 3) < 0
-                || libc::dup2(child_output_fd.as_raw_fd(), 4) < 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
     let mut child = command
         .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdin(Stdio::from(child_input_fd))
+        .stdout(Stdio::from(child_output_fd))
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| BrowserCaptureError("the browser could not be started".into()))?;
 
-    // The pre_exec closure owns the child ends; release the parent's copies now.
+    // The command owns the child ends; release the parent's copies now.
     drop(command);
     let mut stderr = child.stderr.take().expect("stderr was piped");
     let stderr_task = tokio::spawn(async move {
@@ -175,9 +170,18 @@ pub async fn capture_html_screenshot(
     });
     let mut cdp = Cdp::new(output, input, html);
     let result = capture_with_deadline(&mut cdp, width, appearance, Duration::from_secs(20)).await;
-    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+    let status = match timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(status) => status.ok(),
+        Err(_) => {
+            let _ = child.kill().await;
+            child.wait().await.ok()
+        }
+    };
+    // /bin/sh exits 126 or 127 when it cannot exec the browser (spawn failed before /bin/sh).
+    if result.is_err() && matches!(status.and_then(|s| s.code()), Some(126 | 127)) {
+        return Err(BrowserCaptureError(
+            "the browser could not be started".into(),
+        ));
     }
     let mut stderr_task = stderr_task;
     let stderr = match timeout(Duration::from_millis(200), &mut stderr_task).await {
@@ -787,6 +791,44 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("profile must be empty"));
+    }
+
+    /// The browser gets the CDP pipes on fds 3 (requests) and 4 (replies) and /dev/null on 0
+    /// and 1, placed by /bin/sh instead of a pre_exec hook; a missing browser still reads as one
+    /// that could not be started.
+    #[tokio::test]
+    async fn browser_gets_cdp_pipes_on_3_and_4_and_null_stdio() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (dir, profile) = (
+            tempfile::tempdir_in(&scratch).unwrap(),
+            tempfile::tempdir_in(&scratch).unwrap(),
+        );
+        let (report, browser) = (dir.path().join("report"), dir.path().join("fake-browser"));
+        let script = format!(
+            "#!/bin/sh\n[ -p /dev/fd/3 ] && [ -p /dev/fd/4 ] && [ -c /dev/fd/0 ] && [ -c /dev/fd/1 ] \
+             && echo pipes-ok > '{r}'\ndd bs=4096 count=1 <&3 >> '{r}' 2>/dev/null\n",
+            r = report.display()
+        );
+        std::fs::write(&browser, script).unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = |executable: std::path::PathBuf| {
+            let profile = profile.path().to_path_buf();
+            async move {
+                let at = Appearance::Light;
+                capture_html_screenshot(&executable, "", 320, at, 9, &profile, false).await
+            }
+        };
+        let error = start(browser).await.unwrap_err();
+        let seen = std::fs::read_to_string(&report).unwrap();
+        assert!(seen.starts_with("pipes-ok\n"), "{seen:?} {error}");
+        assert!(seen.contains("Target.createBrowserContext"), "{seen:?}");
+        let missing = start(dir.path().join("no-such-browser")).await.unwrap_err();
+        assert!(
+            missing.to_string().contains("could not be started"),
+            "{missing}"
+        );
     }
 
     #[tokio::test]
