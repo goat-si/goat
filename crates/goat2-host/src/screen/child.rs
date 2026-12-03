@@ -2733,6 +2733,22 @@ mod receipt_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    fn cell_request() -> CellRequest<'static> {
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+        }
+    }
     /// A child that speaks the frame protocol directly, so the host's own checks are tested
     /// without the real child's checks in front of them. The handshake (ready line) proves it
     /// started before the cell deadline is armed.
@@ -2780,17 +2796,7 @@ mod tests {
             .unwrap();
         let result = child
             .run_with_engine(
-                CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
-                },
+                cell_request(),
                 "thread",
                 Some(app.clone()),
                 None,
@@ -2822,17 +2828,7 @@ mod tests {
         .unwrap();
         child
             .run_with_engine(
-                CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
-                },
+                cell_request(),
                 "thread",
                 Some(app),
                 None,
@@ -3021,17 +3017,7 @@ read reply
             .unwrap();
         let result = child
             .run_with_engine(
-                CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
-                },
+                cell_request(),
                 "thread",
                 Some(app.clone()),
                 None,
@@ -3086,13 +3072,7 @@ read reply
         let mut child = ScreenChild::spawn(&crate::screen::test_support::ensure_helper())
             .await
             .unwrap();
-        let result = child.run(CellRequest {
-            run_id: "run", turn_id: "turn", cell_id: "cell",
-            code: "try { return await screen.list_apps() } catch (e) { return ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }",
-            reset: false, limits: json!({}), wall_ms: 30_000,
-            mode: super::super::goat_port::CellMode::Screen,
-            code_ctx: None,
-        }).await.unwrap();
+        let result = child.run(CellRequest { code: "try { return await screen.list_apps() } catch (e) { return ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }", ..cell_request() }).await.unwrap();
         assert_eq!(
             result["value"],
             json!({"code":"computer_use_unavailable", "nextStep":"Computer use is not available on this device yet", "nothingSent":true})
@@ -3145,15 +3125,8 @@ read reply
         let result = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
                     limits: json!({"returnBytes": 64, "treeBytes": 512}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
+                    ..cell_request()
                 },
                 "thread",
                 Some(app.clone()),
@@ -3242,15 +3215,8 @@ read reply
         let result = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
                     limits: json!({"imageBytes": 10}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
+                    ..cell_request()
                 },
                 "thread",
                 Some(app.clone()),
@@ -3403,15 +3369,10 @@ read reply
         let out = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3474,15 +3435,10 @@ read reply
         let out = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3539,15 +3495,10 @@ read reply
         let out1 = child1
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx1),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3604,15 +3555,10 @@ read reply
         let out2 = child2
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx2),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3707,15 +3653,10 @@ read reply
         let out1 = child1
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx1),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3751,15 +3692,10 @@ read reply
         let out2 = child2
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx2),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3810,15 +3746,9 @@ read reply
         let landed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
         let run_fut = child1.run_with_engine(
             CellRequest {
-                run_id: "run",
-                turn_id: "turn",
-                cell_id: "cell",
-                code: "",
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
                 mode: super::super::goat_port::CellMode::Code,
                 code_ctx: Some(ctx1),
+                ..cell_request()
             },
             "thread",
             None,
@@ -3907,15 +3837,10 @@ read reply
         let out1 = child1
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx1),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -3946,15 +3871,10 @@ read reply
         let out2 = child2
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx2),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4012,17 +3932,7 @@ read reply
         let mut child = ScreenChild::spawn(&path).await.unwrap();
         let result = child
             .run_with_engine(
-                CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
-                    mode: super::super::goat_port::CellMode::Screen,
-                    code_ctx: None,
-                },
+                cell_request(),
                 "thread",
                 Some(app),
                 None,
@@ -4177,13 +4087,6 @@ read reply
         let result = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
-                    wall_ms: 30_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(super::super::goat_port::CodeCellRunContext {
                         lineage_id: "lineage-plan-1".to_owned(),
@@ -4191,6 +4094,7 @@ read reply
                         journal,
                         turn_task_count: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "plan-thread",
                 Some(app),
@@ -4294,15 +4198,10 @@ read reply
         let out = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4358,12 +4257,6 @@ read reply
         let out1 = child1
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(super::super::goat_port::CodeCellRunContext {
@@ -4372,6 +4265,7 @@ read reply
                         journal: journal.clone(),
                         turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4426,12 +4320,6 @@ read reply
         let out2 = child2
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(super::super::goat_port::CodeCellRunContext {
@@ -4440,6 +4328,7 @@ read reply
                         journal: journal.clone(),
                         turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4480,11 +4369,6 @@ read reply
         let out3 = child3
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
                     limits: json!({"returnBytes": 2048}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
@@ -4494,6 +4378,7 @@ read reply
                         journal: journal.clone(),
                         turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4550,12 +4435,6 @@ read reply
         let out1 = child1
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(super::super::goat_port::CodeCellRunContext {
@@ -4564,6 +4443,7 @@ read reply
                         journal: journal.clone(),
                         turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4620,12 +4500,6 @@ read reply
         let out2 = child2
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(super::super::goat_port::CodeCellRunContext {
@@ -4634,6 +4508,7 @@ read reply
                         journal,
                         turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     }),
+                    ..cell_request()
                 },
                 "thread",
                 None,
@@ -4695,15 +4570,10 @@ read reply
         let out = child
             .run_with_engine(
                 CellRequest {
-                    run_id: "run",
-                    turn_id: "turn",
-                    cell_id: "cell",
-                    code: "",
-                    reset: false,
-                    limits: json!({}),
                     wall_ms: 10_000,
                     mode: super::super::goat_port::CellMode::Code,
                     code_ctx: Some(ctx),
+                    ..cell_request()
                 },
                 "thread",
                 None,
