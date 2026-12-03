@@ -52,15 +52,9 @@ use crate::util::new_id;
 
 /// True when a queued input is locally authored by a person or explicitly sent by an agent via
 /// GOAT tools, and therefore allowed to carry `$skill` expansions and structured composer context.
-fn is_trusted_context_input(q: &QueuedInput) -> bool {
+pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
     matches!(q.source, InputSource::User)
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
-}
-
-fn capture_authored_text(batch: &[QueuedInput], inputs: &mut [crate::engine::EngineInput]) {
-    for (queued, input) in batch.iter().zip(inputs.iter_mut()) {
-        input.authored_text = is_trusted_context_input(queued).then(|| queued.text.clone());
-    }
 }
 
 fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
@@ -843,6 +837,9 @@ fn portable_fork_input(
         .map_err(|err| err.message.clone())?;
     Ok(Some(crate::engine::EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
@@ -4833,7 +4830,29 @@ impl Actor {
         }
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
-        capture_authored_text(batch, inputs);
+        let snapshot = if let Some(session) = self.session.as_ref() {
+            match session.session.native_skill_snapshot().await {
+                Ok(snapshot) => snapshot,
+                Err(_) => {
+                    // The Claude driver validates this boundary before writing a frame.
+                    for input in inputs.iter_mut() {
+                        if input.authored_text.is_some() {
+                            input.authored_range = None;
+                        }
+                    }
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let native_names: Vec<String> = snapshot
+            .as_ref()
+            .map(|s| s.0.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        for input in inputs.iter_mut() {
+            input.native_skills = snapshot.clone();
+        }
         let settings = self.host.inner.settings.get();
         let skills = self.host.inner.skills.clone();
         let data_dir = self.host.inner.opts.data_dir.clone();
@@ -4879,15 +4898,11 @@ impl Actor {
                 &trusted_record_slices,
             )
             .await;
-        let pairs: Vec<(
-            QueuedInput,
-            String,
-            std::collections::HashMap<String, crate::screen::ResolvedRemoteThreadContext>,
-        )> = batch
+        let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| (q.clone(), eng.text.clone(), resolved))
+            .map(|((q, eng), resolved)| (q.clone(), eng.clone(), resolved))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -4908,54 +4923,66 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, eng_text, resolved_threads)| {
-                    let prefix_len = if eng_text.ends_with(&q.text) {
-                        eng_text.len() - q.text.len()
-                    } else {
-                        0
+                .map(|(q, mut eng, resolved_threads)| {
+                    let Some(range) = eng.source_range.clone() else {
+                        eng.authored_range = None;
+                        return eng;
                     };
-                    let leading_prefix = &eng_text[..prefix_len];
-                    // Only locally authored user prompts (`InputSource::User`) or explicit
-                    // agent-sent prompts may trigger `$skill` injection; remote Slack messages
-                    // (`InputSource::Slack`), child completion wakes (`InputSource::Child`), and
-                    // host-generated system wakes (`InputSource::System` with `created_by: None`)
-                    // embed untrusted text and must never expand `$skill` tokens.
-                    let allow_skills = is_trusted_context_input(&q);
-                    let with_skills = if allow_skills {
-                        skills.prepare_turn_text(&q.text, &ctx, crate::mcp::listed)
+                    if eng.text.get(range.clone()) != Some(q.text.as_str()) {
+                        eng.authored_range = None;
+                        return eng;
+                    }
+                    let allow = is_trusted_context_input(&q);
+                    let skill_text = if allow {
+                        skills.turn_skill_prefix_excluding(
+                            &q.text,
+                            &ctx,
+                            crate::mcp::listed,
+                            &native_names,
+                        )
                     } else {
-                        q.text.clone()
+                        String::new()
                     };
-                    let with_context = if allow_skills
+                    let note = super::instructions::with_message_sender_note(
+                        &super::instructions::MessageSender::from_queued(&q),
+                        "",
+                    );
+                    let mut added = String::new();
+                    if !note.is_empty() {
+                        added.push_str(&note);
+                        added.push_str("\n\n");
+                    }
+                    if !skill_text.is_empty() {
+                        added.push_str(&skill_text);
+                        added.push_str("\n\n");
+                    }
+                    eng.text.insert_str(range.start, &added);
+                    if let Some(authored) = &mut eng.authored_range {
+                        authored.start += added.len();
+                        authored.end += added.len();
+                    }
+                    eng.source_range = Some(range.start + added.len()..range.end + added.len());
+                    if allow
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
                                 &q.context_records,
                                 &resolved_threads,
-                            ) {
-                        if with_skills.is_empty() {
-                            block
-                        } else {
-                            format!("{with_skills}\n\n{block}")
+                            )
+                    {
+                        if !eng.text.is_empty() {
+                            eng.text.push_str("\n\n");
                         }
-                    } else {
-                        with_skills
-                    };
-                    let sender = super::instructions::MessageSender::from_queued(&q);
-                    let framed =
-                        super::instructions::with_message_sender_note(&sender, &with_context);
-                    if leading_prefix.is_empty() {
-                        framed
-                    } else {
-                        format!("{leading_prefix}{framed}")
+                        eng.text.push_str(&block);
                     }
+                    eng
                 })
-                .collect::<Vec<String>>()
+                .collect::<Vec<_>>()
         })
         .await;
         if let Ok(texts) = transformed {
-            for (eng, text) in inputs.iter_mut().zip(texts) {
-                eng.text = text;
+            for (eng, updated) in inputs.iter_mut().zip(texts) {
+                *eng = updated;
             }
         }
     }
@@ -5299,7 +5326,7 @@ impl Actor {
                         if inputs[0].text.is_empty() {
                             inputs[0].text = delta_block;
                         } else {
-                            inputs[0].text = format!("{delta_block}\n\n{}", inputs[0].text);
+                            inputs[0].prepend_context(&format!("{delta_block}\n\n"));
                         }
                         pending_caps_update = Some(current_caps);
                     }
@@ -8582,26 +8609,13 @@ mod authored_input_tests {
             "Report $child",
         );
         let mut inputs = vec![
-            crate::engine::EngineInput {
-                input_id: "a".into(),
-                text: "<parent_thread>$reference</parent_thread>\nQuestion $chosen".into(),
-                authored_text: None,
-                attachments: vec![],
-            },
-            crate::engine::EngineInput {
-                input_id: "b".into(),
-                text: "Wake $untrusted".into(),
-                authored_text: Some("stale".into()),
-                attachments: vec![],
-            },
-            crate::engine::EngineInput {
-                input_id: "c".into(),
-                text: "Report $child".into(),
-                authored_text: Some("stale".into()),
-                attachments: vec![],
-            },
+            crate::core::side_chat::queued_engine_input(
+                &user,
+                "<parent_thread>Question $chosen</parent_thread>\n",
+            ),
+            crate::core::side_chat::queued_engine_input(&system, ""),
+            crate::core::side_chat::queued_engine_input(&child, ""),
         ];
-        capture_authored_text(&[user, system, child], &mut inputs);
         assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
         assert_eq!(inputs[1].authored_text, None);
         assert_eq!(inputs[2].authored_text, None);
@@ -8610,6 +8624,30 @@ mod authored_input_tests {
             .text
             .push_str("\n<goat_skill>$injected</goat_skill>");
         assert_eq!(inputs[0].authored_text.as_deref(), Some("Question $chosen"));
+        assert_eq!(
+            inputs[0]
+                .verified_authored_range()
+                .unwrap()
+                .map(|r| &inputs[0].text[r]),
+            Some("Question $chosen")
+        );
+    }
+
+    #[test]
+    fn batched_unicode_ranges_ignore_duplicate_injected_suffix() {
+        let one = queued(InputSource::User, "한글 $review");
+        let two = queued(InputSource::User, "둘 $finish");
+        let mut inputs = [
+            crate::core::side_chat::queued_engine_input(&one, "한글 $review\n"),
+            crate::core::side_chat::queued_engine_input(&two, "둘 $finish\n"),
+        ];
+        inputs[0].text.push_str("\n한글 $review");
+        inputs[1].text.push_str("\n둘 $finish");
+        for (input, expected) in inputs.iter().zip(["한글 $review", "둘 $finish"]) {
+            let range = input.verified_authored_range().unwrap().unwrap();
+            assert_eq!(&input.text[range.clone()], expected);
+            assert!(range.end < input.text.len());
+        }
     }
 }
 

@@ -17,6 +17,9 @@ use support::*;
 fn input(text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
         authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
         input_id: goat2_contracts::InputId::from("input-1"),
         text: text.to_string(),
         attachments: Vec::new(),

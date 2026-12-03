@@ -216,6 +216,9 @@ async fn agent_reaches_goat_mcp_over_acp() {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -308,6 +311,9 @@ async fn interrupt_stops_mcp_calls_in_flight() {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],
@@ -390,6 +396,9 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: InputId::new("i"),
                 text: "go".into(),
                 attachments: vec![],

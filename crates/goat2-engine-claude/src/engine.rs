@@ -824,6 +824,23 @@ async fn start_session(
         .flat_map(ResolvedExternalMcpServer::redactable_secret_values)
         .map(str::to_owned)
         .collect();
+    // Native skill paths may be sent to Claude for earlier user-only skills. Treat the
+    // instance home as sensitive in all diagnostic and tool-output redaction paths.
+    if home_from_instance {
+        if let Some((_, home)) = launch
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+        {
+            if !home.is_empty() {
+                extra_secret_needles.push(home.clone());
+                if let Ok(real) = std::fs::canonicalize(home) {
+                    extra_secret_needles.push(real.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     extra_secret_needles.dedup();
     let tool_redaction = ToolRedaction::new(&spec.mcp.bearer_token, None)
@@ -3275,7 +3292,16 @@ impl Inner {
     /// The user frame content for these inputs: text with attachment paths, then images
     /// (v1 `providerMessageTextWithAttachmentPaths` and the Claude image blocks,
     /// `ClaudeAdapterV2.attachments`).
-    fn content(&self, inputs: &[EngineInput]) -> Result<Value, String> {
+    async fn content(&self, inputs: &[EngineInput]) -> Result<Value, String> {
+        let snapshot = inputs.iter().find_map(|input| input.native_skills.clone());
+        if inputs
+            .iter()
+            .any(|input| input.authored_text.is_some() && input.native_skills.is_none())
+        {
+            return Err("Claude skill inventory is unavailable".into());
+        }
+        let skills = snapshot.as_ref().map(|s| s.0.as_slice()).unwrap_or(&[]);
+        let dispatch = crate::skill_dispatch::dispatch(inputs, skills)?;
         let mut text = inputs
             .iter()
             .map(|input| input.text.as_str())
@@ -3287,7 +3313,7 @@ impl Inner {
         }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
-        if attachments.is_empty() {
+        if attachments.is_empty() && dispatch.is_none() {
             return Ok(json!(text));
         }
         let resolve = |a: &ChatAttachment| {
@@ -3321,7 +3347,41 @@ impl Inner {
                 format!("{text}\n\n{context}")
             };
         }
-        let mut blocks = vec![json!({"type": "text", "text": text})];
+        let mut blocks = if let Some((leading, _)) = &dispatch {
+            let mut leading = leading.clone().unwrap_or_default();
+            if prompt_effort.as_deref() == Some("ultrathink") {
+                leading = crate::catalog::apply_prompt_effort(&leading, prompt_effort.as_deref());
+            }
+            for attachment in &attachments {
+                let kind = if attachment.kind == ChatAttachmentType::Image {
+                    "image"
+                } else {
+                    "file"
+                };
+                let context = match resolve(attachment) {
+                    Some(path) => format!(
+                        "[Attached {kind} \"{}\" is saved at: {}]",
+                        attachment.name,
+                        path.display()
+                    ),
+                    None => format!(
+                        "[Attached {kind} \"{}\" is unavailable: could not resolve a saved path for attachment '{}'.]",
+                        attachment.name, attachment.id
+                    ),
+                };
+                if !leading.is_empty() {
+                    leading.push_str("\n\n");
+                }
+                leading.push_str(&context);
+            }
+            if leading.is_empty() {
+                vec![]
+            } else {
+                vec![json!({"type": "text", "text": leading})]
+            }
+        } else {
+            vec![json!({"type": "text", "text": text})]
+        };
         for attachment in attachments {
             if attachment.kind != ChatAttachmentType::Image
                 || !["image/gif", "image/jpeg", "image/png", "image/webp"]
@@ -3346,6 +3406,9 @@ impl Inner {
                 "media_type": attachment.mime_type,
                 "data": util::base64(&bytes),
             }}));
+        }
+        if let Some((_, command)) = dispatch {
+            blocks.push(json!({"type":"text", "text":command}));
         }
         Ok(Value::Array(blocks))
     }
@@ -3629,6 +3692,30 @@ fn permission_result(
 
 #[async_trait]
 impl EngineSession for ClaudeSession {
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        let options = crate::probe::skill_discovery_options(
+            &self.inner.launch,
+            Some(std::path::Path::new(&self.inner.cwd)),
+        )
+        .ok_or_else(|| EngineError::Unavailable("Claude skill discovery is unavailable".into()))?;
+        tokio::task::spawn_blocking(move || {
+            Some(std::sync::Arc::new(goat2_engine_api::NativeSkillSnapshot(
+                crate::skills::discover(&options)
+                    .into_iter()
+                    .filter(|s| s.enabled && s.user_invocable && !s.name.starts_with("goat:"))
+                    .map(|s| goat2_engine_api::NativeSkill {
+                        name: s.name,
+                        path: s.path,
+                        user_invocation_only: s.user_invocation_only,
+                    })
+                    .collect(),
+            )))
+        })
+        .await
+        .map_err(|_| EngineError::Unavailable("Claude skill discovery failed".into()))
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -3659,7 +3746,7 @@ impl EngineSession for ClaudeSession {
         if let Ok(mut state) = inner.state.lock() {
             state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
         }
-        let content = match inner.content(&inputs) {
+        let content = match inner.content(&inputs).await {
             Ok(content) => content,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
@@ -3779,7 +3866,7 @@ impl EngineSession for ClaudeSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let inner = &self.inner;
-        let content = match inner.content(&inputs) {
+        let content = match inner.content(&inputs).await {
             Ok(content) => content,
             Err(reason) => return SteerResult::Declined { reason },
         };
@@ -4735,6 +4822,9 @@ for line in sys.stdin:
             .start_turn(
                 vec![EngineInput {
                     authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
                     input_id: InputId::from("in-1"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5196,6 +5286,9 @@ for line in sys.stdin:
             .start_turn(
                 vec![EngineInput {
                     authored_text: None,
+                    authored_range: None,
+                    source_range: None,
+                    native_skills: None,
                     input_id: InputId::from("in-live"),
                     text: "ping".into(),
                     attachments: Vec::new(),
@@ -5332,6 +5425,28 @@ for line in sys.stdin:
 #[cfg(test)]
 mod tool_redaction_tests {
     use super::*;
+
+    #[test]
+    fn private_home_is_redacted_from_diagnostics_and_tool_payloads() {
+        let home = "/fixture/private-account";
+        let (inner, mut events) = test_inner_with_events("token", &[home]);
+        let path = format!("{home}/skills/review/SKILL.md");
+        assert!(
+            !inner
+                .redact_secrets(&format!("failed: {path}"))
+                .contains(home)
+        );
+        assert!(
+            !inner
+                .redact_value(json!({"message":path}))
+                .to_string()
+                .contains(home)
+        );
+        inner.emit(EngineEvent::Exited {
+            reason: format!("error at {path}"),
+        });
+        assert!(!format!("{:?}", events.try_recv().unwrap()).contains(home));
+    }
 
     fn test_inner_with_events(
         mcp_token: &str,

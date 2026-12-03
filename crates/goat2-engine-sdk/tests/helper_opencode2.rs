@@ -94,6 +94,9 @@ async fn v2_probe_capabilities_and_turn_cross_the_helper() {
         .start_turn(
             vec![EngineInput {
                 authored_text: None,
+                authored_range: None,
+                source_range: None,
+                native_skills: None,
                 input_id: InputId::from("input"),
                 text: "hello".into(),
                 attachments: vec![],

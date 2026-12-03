@@ -359,10 +359,10 @@ fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
 
 /// Discover using the same selected instance environment as the CLI. Keep private config
 /// paths out of the catalog, including paths named in skill metadata.
-async fn discover_skills(
+pub(crate) fn skill_discovery_options(
     options: &LaunchOptions,
     cwd: Option<&std::path::Path>,
-) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+) -> Option<crate::skills::DiscoveryOptions> {
     let home = std::path::PathBuf::from(env_value(options, "HOME")?);
     let config_override =
         env_value(options, "CLAUDE_CONFIG_DIR").filter(|value| !value.trim().is_empty());
@@ -400,6 +400,15 @@ async fn discover_skills(
     if cfg!(windows) {
         discovery.set_windows_managed_paths();
     }
+    Some(discovery)
+}
+
+async fn discover_skills(
+    options: &LaunchOptions,
+    cwd: Option<&std::path::Path>,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    let discovery = skill_discovery_options(options, cwd)?;
+    let config = discovery.config_dir.clone();
     tokio::task::spawn_blocking(move || {
         let mut private = Vec::new();
         if discovery.private_config {

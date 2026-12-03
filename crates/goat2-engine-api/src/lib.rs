@@ -391,7 +391,56 @@ pub struct EngineInput {
     /// handoff and skill injection. `None` means no text is authorized for skill dispatch;
     /// it must not be inferred from `text`. This is in-process metadata, never a wire field.
     pub authored_text: Option<String>,
+    /// Byte range in `text` belonging to `authored_text`, established during composition.
+    /// Consumers must validate UTF-8 boundaries and exact equality before using it.
+    pub authored_range: Option<std::ops::Range<usize>>,
+    /// Host-composed range of the queued input, including untrusted inputs; never grants trust.
+    pub source_range: Option<std::ops::Range<usize>>,
+    /// Opaque, per-delivery provider inventory; never serialized or logged.
+    pub native_skills: Option<std::sync::Arc<NativeSkillSnapshot>>,
     pub attachments: Vec<ChatAttachment>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeSkillSnapshot(pub Vec<NativeSkill>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeSkill {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub user_invocation_only: bool,
+}
+impl std::fmt::Debug for NativeSkillSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSkillSnapshot")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+impl EngineInput {
+    /// Prepend host context without changing the authenticated authored span.
+    pub fn prepend_context(&mut self, prefix: &str) {
+        if let Some(range) = &mut self.authored_range {
+            range.start += prefix.len();
+            range.end += prefix.len();
+        }
+        if let Some(range) = &mut self.source_range {
+            range.start += prefix.len();
+            range.end += prefix.len();
+        }
+        self.text.insert_str(0, prefix);
+    }
+
+    /// Return the authored span only if it still matches the captured original exactly.
+    pub fn verified_authored_range(&self) -> Result<Option<std::ops::Range<usize>>, &'static str> {
+        match (&self.authored_text, &self.authored_range) {
+            (None, None) => Ok(None),
+            (Some(text), Some(range)) if self.text.get(range.clone()) == Some(text.as_str()) => {
+                Ok(Some(range.clone()))
+            }
+            _ => Err("Authored input boundary is invalid"),
+        }
+    }
 }
 
 /// Per-turn engine settings, read from the card when the run starts.
@@ -1098,6 +1147,13 @@ impl ProbeOptions {
 /// work is idle, and reports a failed send as `TurnFinished` failed).
 #[async_trait]
 pub trait EngineSession: Send + Sync {
+    /// Provider-owned invocable skills that must not be expanded by the host's skill injector.
+    /// Paths remain in the driver. Other drivers retain their existing behavior.
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<std::sync::Arc<NativeSkillSnapshot>>, EngineError> {
+        Ok(None)
+    }
     /// Start a turn. `settings` carries the thread's current model and runtime mode, so a
     /// `change_thread` takes effect from the next run (Codex accepts both per turn).
     async fn start_turn(
