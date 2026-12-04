@@ -3361,6 +3361,11 @@ async fn end_turn_waits_for_native_background_commands_to_report() {
         "title": "Run run_command", "kind": "execute", "status": "completed",
         "content": [{"type": "content", "content": {"type": "text",
             "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}]}});
+    // agy reports on the call that started the task: rawOutput keeps the ACK, content the report.
+    let same_call_report = json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "bg-1",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text",
+            "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}]}});
     let kill_call = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "kill-1",
         "title": "Run manage_task", "kind": "other", "status": "completed",
         "rawInput": {"Action": "kill", "TaskId": "conv-1/task-60"}}});
@@ -3377,6 +3382,11 @@ async fn end_turn_waits_for_native_background_commands_to_report() {
             report_call.clone(),
         ),
         ("report ends completed", completed.clone(), report_call),
+        (
+            "same-call report ends completed",
+            completed.clone(),
+            same_call_report,
+        ),
         ("kill ends in-progress", in_progress, kill_call.clone()),
         ("kill ends completed", completed, kill_call),
     ] {
