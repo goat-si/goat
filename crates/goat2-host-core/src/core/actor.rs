@@ -12613,7 +12613,12 @@ kind: project
             "---\nid: 01JE9ACTOR0000000000000004\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
         )
         .unwrap();
-        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+            // The test finishes each turn itself: a turn that ends on its own (the default
+            // script, after 50 ms) races it under load.
+            auto_finish: false,
+            ..Default::default()
+        }));
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
@@ -12806,7 +12811,12 @@ kind: project
         let mem_root = dir.path().join("memory");
         std::fs::create_dir_all(&mem_root).unwrap();
         std::fs::write(mem_root.join("USER.md"), "- OLD_CEILING_FACT.\n").unwrap();
-        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+            // The test finishes each turn itself: a turn that ends on its own (the default
+            // script, after 50 ms) races it under load.
+            auto_finish: false,
+            ..Default::default()
+        }));
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
@@ -12925,7 +12935,14 @@ kind: project
             "---\nid: 01JE9ACTOR0000000000000005\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
         )
         .unwrap();
-        let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                // The test finishes each turn itself: a turn that ends on its own (the default
+                // script, after 50 ms) races it under load.
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
