@@ -537,6 +537,86 @@ async fn only_a_full_member_archives_or_deletes_a_thread_on_another_machine() {
     mesh.close().await;
 }
 
+const SECRET_CANARY: &str = "R1H5-REMOTE-SECRET-CANARY-5521";
+
+fn secret_answer(req: &str, key: &str, thread: &Value) -> Value {
+    json!({"type":"answer_secret_request","reqId":req,"clientRequestId":key,"threadId":thread,"machine":remote(),
+        "requestId":"no-such-request","answer":{"type":"save","secret":SECRET_CANARY}})
+}
+
+/// Every file under `dir` that contains `needle`.
+fn files_containing(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else if std::fs::read(&path)
+            .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// ui_thread_control.secret_answers/1: a person's answer to a secret request of a thread on
+/// another machine goes to that machine and is judged there (its access rule, its requests), and
+/// the value lands in neither host's files.
+#[tokio::test]
+async fn a_secret_answer_for_a_remote_thread_is_answered_by_its_machine_and_kept_nowhere() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let thread = json!(id);
+    let mut ws = mesh.connect().await;
+
+    // A member the owner does not let control its threads: the owner closes the stream at the
+    // frame (ws/peer.rs ControlThreads gate), which this host reports as an unknown outcome; an
+    // answer handled here would never say that.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, secret_answer("worker", "worker-key", &thread)).await;
+    let refused = command_result(&mut ws, "worker").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "unknown_outcome", "{refused}");
+    assert!(!refused.to_string().contains(SECRET_CANARY), "{refused}");
+
+    // A full member: the owner's own secret path answers (no such request on that thread).
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    send(&mut ws, secret_answer("full", "full-key", &thread)).await;
+    let answered = command_result(&mut ws, "full").await;
+    assert_eq!(answered["ok"], false, "{answered}");
+    for not in [
+        "unknown_outcome",
+        "not_allowed",
+        "thread_not_found",
+        "remote_outdated",
+    ] {
+        assert_ne!(answered["error"]["reason"], not, "{answered}");
+    }
+    assert!(!answered.to_string().contains(SECRET_CANARY), "{answered}");
+
+    // The same request key on another command is not a dedupe conflict on this host: the answer
+    // never entered its dedupe cache.
+    send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"full-key","threadId":id,"machine":remote(),"title":"After the answer"})).await;
+    let renamed = command_result(&mut ws, "rename").await;
+    assert_eq!(renamed["ok"], true, "{renamed}");
+
+    drop(ws);
+    let (a_dir, b_dir) = (
+        mesh.a._dir.path().to_path_buf(),
+        mesh.b._dir.path().to_path_buf(),
+    );
+    mesh.close().await;
+    assert_eq!(
+        files_containing(&a_dir, SECRET_CANARY),
+        Vec::<std::path::PathBuf>::new()
+    );
+    assert_eq!(
+        files_containing(&b_dir, SECRET_CANARY),
+        Vec::<std::path::PathBuf>::new()
+    );
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -608,6 +688,16 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
     let refused = command_result(&mut ws, "rename").await;
     assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor a secret answer (ui_thread_control.secret_answers/1 is missing too).
+    send(
+        &mut ws,
+        secret_answer("secret", "secret-key", &json!("t-remote")),
+    )
+    .await;
+    let refused = command_result(&mut ws, "secret").await;
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");

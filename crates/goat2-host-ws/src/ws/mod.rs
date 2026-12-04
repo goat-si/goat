@@ -2441,6 +2441,7 @@ async fn host_status(
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
+                        remote_secret_answers: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,

@@ -247,7 +247,13 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host sends the answer to that
+ * machine only, over the direct peer link, before any cache (host status
+ * `remoteSecretAnswers`). A host before it refuses the field.
+ */
+machine?: MachineRef, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

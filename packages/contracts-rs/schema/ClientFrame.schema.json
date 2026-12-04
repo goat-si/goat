@@ -4228,6 +4228,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host sends the answer to that\nmachine only, over the direct peer link, before any cache (host status\n`remoteSecretAnswers`). A host before it refuses the field."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

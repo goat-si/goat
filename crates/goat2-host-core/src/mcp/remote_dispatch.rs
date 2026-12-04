@@ -790,6 +790,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_thread_commands: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
     supports_ui_delete_archive: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
+    supports_ui_secret_answers: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -938,6 +940,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
+    let supports_ui_secret_answers = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
 
     Ok(PeerRpcClient {
         socket,
@@ -969,6 +976,7 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
+        supports_ui_secret_answers,
         deadline,
     })
 }
@@ -4479,6 +4487,11 @@ pub(crate) async fn ui_thread_control(
                     &machine.name
                 }
             )));
+        }
+        Some(ThreadCommandKind::SecretAnswer) if !client.supports_ui_secret_answers => {
+            return Err(outdated(
+                "Update the remote machine to answer its secret requests from here",
+            ));
         }
         Some(_) => {}
         None => {
