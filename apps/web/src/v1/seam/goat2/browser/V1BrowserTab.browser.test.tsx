@@ -167,12 +167,13 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
 });
 
 it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask without a composer", async () => {
+  // The Device tab stands in for "another tab shown"; it renders V1DeviceTab since 81e0650c (before: a Planned placeholder).
   openGoat2BrowserTab(ref, "kept-tab", "https://kept.test/");
   const store = useRightPanelStore.getState();
   store.openBrowser(ref, "kept-tab");
   store.open(ref, "device");
   await mount();
-  await expect.poll(() => document.querySelector("[data-planned-surface]")).not.toBeNull();
+  await expect.poll(() => document.querySelector('[data-right-panel="device"]')).not.toBeNull();
   expect(webviews()).toHaveLength(0);
 
   useRightPanelStore.getState().activateSurface(ref, "browser:kept-tab");
@@ -183,7 +184,7 @@ it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask
 
   // Another tab shown keeps the first guest hosted (offscreen), in the same fixed order.
   useRightPanelStore.getState().activateSurface(ref, useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.surfaces.find((surface) => surface.kind === "device")!.id);
-  await expect.poll(() => document.querySelector("[data-planned-surface]")).not.toBeNull();
+  await expect.poll(() => document.querySelector('[data-right-panel="device"]')).not.toBeNull();
   expect(webviews()).toHaveLength(1);
   expect(webviews()[0]!.getAttribute("aria-hidden")).toBe("true");
 });

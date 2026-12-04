@@ -3,6 +3,8 @@ import type * as Socket from "effect/socket/Socket";
 import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { utf8ByteLength } from "./utf8.ts";
+import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
 
 export const PHONE_WIRE_PROTOCOL_VERSION = 1;
@@ -90,6 +92,8 @@ const uuid = () => {
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
 export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
+  // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
+  let self: object | null = null;
   const newId = options.newId ?? uuid;
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
@@ -199,7 +203,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   });
   const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => { const e = sendNow(frame); return e ? Effect.fail(e) : Effect.void; }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (body: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+  const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+    const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
+    if (scoped instanceof Goat2CommandError) { resume(Effect.fail(scoped)); return; }
+    const body = scoped;
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
       if (frame.type !== "command_result" && frame.type !== "error") return;
@@ -330,8 +337,33 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  return { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
+  self = wireObject;
+  return wireObject;
 }), wire => Effect.sync(wire.dispose));
+
+/**
+ * Every command naming a remote thread ('goat2-remote:<node>:<thread>') goes through REMOTE_THREAD_OPS, shared with the
+ * web client: a frame the host forwards leaves with the thread's own id and machine (whatever method built it), any
+ * other one is refused here with the reason, so it never reaches the paired host as a foreign id (which refuses it, or
+ * for a cwd-scoped frame acts on the paired host's own folder).
+ */
+export function scopeRemoteThreadCommand(body: CommandBody, wire?: object): CommandBody | Goat2CommandError {
+  const threadId = (body as { readonly threadId?: unknown }).threadId;
+  if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
+  const target = wireThread(threadId, wire);
+  const op = remoteThreadOp(body.type);
+  if (op?.remote === "owner") {
+    const explicit = (body as { readonly machine?: unknown }).machine;
+    return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as CommandBody;
+  }
+  const machineName = target.machine?.name || target.machine?.nodeId || "another machine";
+  return new Goat2CommandError({
+    code: "failed_precondition",
+    reason: "remote_unsupported",
+    message: op?.remote === "unsupported" ? remoteThreadOpRefusal(op, machineName) : "This action is unavailable on a remote thread.",
+  });
+}

@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { driver } from "../../v1/packages/source-control-forgejo/src/server/driver.ts";
@@ -52,12 +53,16 @@ export const createForgejoAdapter: ProviderAdapterFactory = async (runtime) => {
       throw new ForgeError("transport");
     }
   };
+  const reads = prReaders(api, (effect, key, credential, signal) => { admitted(key, credential); return execute(effect, credential, signal); });
   return {
     kind: "forgejo",
     async writePullRequest(method, key, input, credential, signal) {
       admitted(key, credential);
       return runProviderWrite(api, method, key, input, (effect) => execute(effect, credential, signal, true), (value) => checkLink(key, credential, value));
     },
+    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
+    getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async status(request, signal) {
       if (signal.aborted) throw new ForgeError("cancelled");
       const credential = request.credential;

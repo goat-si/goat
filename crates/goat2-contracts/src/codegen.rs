@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 219] = [
+pub const ROOTS: [&str; 240] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -153,6 +153,25 @@ pub const ROOTS: [&str; 219] = [
     "PullRequestRef",
     "PullRequestDetail",
     "PullRequestCheck",
+    "PullRequestReactionContent",
+    "PullRequestCommentKind",
+    "PullRequestDiffSide",
+    "PullRequestChangeType",
+    "PullRequestReaction",
+    "PullRequestComment",
+    "PullRequestThreadComment",
+    "PullRequestReviewThread",
+    "PullRequestOverviewThread",
+    "PullRequestCommit",
+    "PullRequestActivity",
+    "PullRequestDiffRevision",
+    "PullRequestReadArgs",
+    "PullRequestDiffArgs",
+    "PullRequestOmittedFileStat",
+    "PullRequestDiffResult",
+    "PullRequestDiffFileContentsArgs",
+    "PullRequestDiffFileContentsResult",
+    "PullRequestLinkedThreads",
     "MergeCapabilities",
     "ForgeProviderStatus",
     "ProviderAuth",
@@ -248,6 +267,8 @@ pub const ROOTS: [&str; 219] = [
     "DevImportStatus",
     "DevImportSectionStatus",
     "DevImportReport",
+    "GitPullRequest",
+    "GitPullResult",
 ];
 
 const HEADER: &str =
@@ -438,6 +459,25 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestReviewerCandidateList>(&cfg)?;
         export::<PullRequestLabelCandidateList>(&cfg)?;
         export::<PullRequestCheck>(&cfg)?;
+        export::<PullRequestReactionContent>(&cfg)?;
+        export::<PullRequestCommentKind>(&cfg)?;
+        export::<PullRequestDiffSide>(&cfg)?;
+        export::<PullRequestChangeType>(&cfg)?;
+        export::<PullRequestReaction>(&cfg)?;
+        export::<PullRequestComment>(&cfg)?;
+        export::<PullRequestThreadComment>(&cfg)?;
+        export::<PullRequestReviewThread>(&cfg)?;
+        export::<PullRequestOverviewThread>(&cfg)?;
+        export::<PullRequestCommit>(&cfg)?;
+        export::<PullRequestActivity>(&cfg)?;
+        export::<PullRequestDiffRevision>(&cfg)?;
+        export::<PullRequestReadArgs>(&cfg)?;
+        export::<PullRequestDiffArgs>(&cfg)?;
+        export::<PullRequestOmittedFileStat>(&cfg)?;
+        export::<PullRequestDiffResult>(&cfg)?;
+        export::<PullRequestDiffFileContentsArgs>(&cfg)?;
+        export::<PullRequestDiffFileContentsResult>(&cfg)?;
+        export::<PullRequestLinkedThreads>(&cfg)?;
         export::<MergeCapabilities>(&cfg)?;
         export::<ForgeProviderStatus>(&cfg)?;
         export::<ProviderAuth>(&cfg)?;
@@ -566,6 +606,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
+        export::<GitPullRequest>(&cfg)?;
+        export::<GitPullResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -903,6 +945,28 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestReviewerCandidateList>(&mut files, "PullRequestReviewerCandidateList");
     schema_file::<PullRequestLabelCandidateList>(&mut files, "PullRequestLabelCandidateList");
     schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
+    schema_file::<PullRequestReactionContent>(&mut files, "PullRequestReactionContent");
+    schema_file::<PullRequestCommentKind>(&mut files, "PullRequestCommentKind");
+    schema_file::<PullRequestDiffSide>(&mut files, "PullRequestDiffSide");
+    schema_file::<PullRequestChangeType>(&mut files, "PullRequestChangeType");
+    schema_file::<PullRequestReaction>(&mut files, "PullRequestReaction");
+    schema_file::<PullRequestComment>(&mut files, "PullRequestComment");
+    schema_file::<PullRequestThreadComment>(&mut files, "PullRequestThreadComment");
+    schema_file::<PullRequestReviewThread>(&mut files, "PullRequestReviewThread");
+    schema_file::<PullRequestOverviewThread>(&mut files, "PullRequestOverviewThread");
+    schema_file::<PullRequestCommit>(&mut files, "PullRequestCommit");
+    schema_file::<PullRequestActivity>(&mut files, "PullRequestActivity");
+    schema_file::<PullRequestDiffRevision>(&mut files, "PullRequestDiffRevision");
+    schema_file::<PullRequestReadArgs>(&mut files, "PullRequestReadArgs");
+    schema_file::<PullRequestDiffArgs>(&mut files, "PullRequestDiffArgs");
+    schema_file::<PullRequestOmittedFileStat>(&mut files, "PullRequestOmittedFileStat");
+    schema_file::<PullRequestDiffResult>(&mut files, "PullRequestDiffResult");
+    schema_file::<PullRequestDiffFileContentsArgs>(&mut files, "PullRequestDiffFileContentsArgs");
+    schema_file::<PullRequestDiffFileContentsResult>(
+        &mut files,
+        "PullRequestDiffFileContentsResult",
+    );
+    schema_file::<PullRequestLinkedThreads>(&mut files, "PullRequestLinkedThreads");
     schema_file::<MergeCapabilities>(&mut files, "MergeCapabilities");
     schema_file::<ForgeProviderStatus>(&mut files, "ForgeProviderStatus");
     schema_file::<ProviderAuth>(&mut files, "ProviderAuth");
@@ -1004,6 +1068,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
     schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
+    schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
+    schema_file::<GitPullResult>(&mut files, "GitPullResult");
     files
 }
 
@@ -1172,6 +1238,25 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_ref",
         "pull_request_detail",
         "pull_request_check",
+        "pull_request_reaction_content",
+        "pull_request_comment_kind",
+        "pull_request_diff_side",
+        "pull_request_change_type",
+        "pull_request_reaction",
+        "pull_request_comment",
+        "pull_request_thread_comment",
+        "pull_request_review_thread",
+        "pull_request_overview_thread",
+        "pull_request_commit",
+        "pull_request_activity",
+        "pull_request_diff_revision",
+        "pull_request_read_args",
+        "pull_request_diff_args",
+        "pull_request_omitted_file_stat",
+        "pull_request_diff_result",
+        "pull_request_diff_file_contents_args",
+        "pull_request_diff_file_contents_result",
+        "pull_request_linked_threads",
         "merge_capabilities",
         "forge_provider_status",
         "provider_auth",
@@ -1269,6 +1354,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_status",
         "dev_import_section_status",
         "dev_import_report",
+        "git_pull_request",
+        "git_pull_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

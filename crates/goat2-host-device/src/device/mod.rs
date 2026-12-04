@@ -19,6 +19,8 @@ mod mjpeg;
 mod proxy_tests;
 #[cfg(test)]
 mod seam_tests;
+#[cfg(test)]
+mod test_exec;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod types;

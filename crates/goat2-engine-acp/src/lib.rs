@@ -28,6 +28,7 @@ pub mod text_generation;
 pub mod tool_redaction;
 pub mod usage_antigravity;
 pub mod usage_grok;
+mod wake;
 pub mod wire;
 
 pub use engine::{

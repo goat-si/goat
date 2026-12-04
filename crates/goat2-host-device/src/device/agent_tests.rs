@@ -1,4 +1,5 @@
 use super::*;
+use crate::device::test_exec::output_when_runnable;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -76,11 +77,7 @@ process.stdout.write(JSON.stringify(seen));
     }
 
     if resolve_node_executable().is_some() {
-        let bad = Command::new(&shim_path)
-            .args(["snapshot", "-i"])
-            .output()
-            .await
-            .unwrap();
+        let bad = output_when_runnable(Command::new(&shim_path).args(["snapshot", "-i"])).await;
         assert!(!bad.status.success());
 
         let cfg_a = agent_device_config_path_for(tmp.path(), "local", Some("proj-a"));
@@ -102,20 +99,20 @@ process.stdout.write(JSON.stringify(seen));
         )
         .unwrap();
 
-        let good = Command::new(&shim_path)
-            .args([
-                "snapshot",
-                "--config",
-                &cfg_a.to_string_lossy(),
-                "--session",
-                "t3-abc",
-            ])
-            .env("AGENT_DEVICE_DAEMON_BASE_URL", "http://evil:1")
-            .env("AGENT_DEVICE_DAEMON_AUTH_TOKEN", "leaked")
-            .env("AGENT_DEVICE_CONFIG", "/tmp/override.json")
-            .output()
-            .await
-            .unwrap();
+        let good = output_when_runnable(
+            Command::new(&shim_path)
+                .args([
+                    "snapshot",
+                    "--config",
+                    &cfg_a.to_string_lossy(),
+                    "--session",
+                    "t3-abc",
+                ])
+                .env("AGENT_DEVICE_DAEMON_BASE_URL", "http://evil:1")
+                .env("AGENT_DEVICE_DAEMON_AUTH_TOKEN", "leaked")
+                .env("AGENT_DEVICE_CONFIG", "/tmp/override.json"),
+        )
+        .await;
         assert!(good.status.success());
         let seen: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
         assert!(seen["baseUrl"].is_null());
@@ -128,19 +125,60 @@ process.stdout.write(JSON.stringify(seen));
             r#"{"enableDeviceSupport":true,"enableAgentDeviceAccess":false,"projectAgentAccess":{"proj-a":false}}"#,
         )
         .unwrap();
-        let revoked = Command::new(&shim_path)
-            .args([
-                "snapshot",
-                "--config",
-                &cfg_a.to_string_lossy(),
-                "--session",
-                "t3-abc",
-            ])
-            .output()
-            .await
-            .unwrap();
+        let revoked = output_when_runnable(Command::new(&shim_path).args([
+            "snapshot",
+            "--config",
+            &cfg_a.to_string_lossy(),
+            "--session",
+            "t3-abc",
+        ]))
+        .await;
         assert!(!revoked.status.success());
     }
+}
+
+/// `device.open` refreshes the shim on every agent open while agents may be running it, so the
+/// published files are replaced by rename (a new inode), never rewritten in place, and an unchanged
+/// shim is left untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn shim_refresh_replaces_files_by_rename_and_skips_unchanged() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let entry = tmp.path().join("entry.mjs");
+    let shim = ensure_agent_device_shim(tmp.path(), Path::new("/usr/bin/node-a"), &entry)
+        .await
+        .unwrap();
+    let launcher = shim.with_file_name("agent-device-launcher.mjs");
+    let inode = |p: &Path| std::fs::metadata(p).unwrap().ino();
+    let (shim_ino, launcher_ino) = (inode(&shim), inode(&launcher));
+
+    ensure_agent_device_shim(tmp.path(), Path::new("/usr/bin/node-a"), &entry)
+        .await
+        .unwrap();
+    assert_eq!(
+        inode(&shim),
+        shim_ino,
+        "unchanged shim must not be rewritten"
+    );
+    assert_eq!(inode(&launcher), launcher_ino);
+
+    ensure_agent_device_shim(tmp.path(), Path::new("/usr/bin/node-b"), &entry)
+        .await
+        .unwrap();
+    assert_ne!(inode(&shim), shim_ino, "changed shim must be a new file");
+    assert_ne!(inode(&launcher), launcher_ino);
+    assert!(std::fs::read_to_string(&shim).unwrap().contains("node-b"));
+    assert_eq!(
+        std::fs::metadata(&shim).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(shim.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 }
 
 #[tokio::test]

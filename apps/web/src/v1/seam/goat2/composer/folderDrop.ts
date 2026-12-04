@@ -9,8 +9,8 @@ export function droppedFolderChip(folder: File): ComposerChipInsertion | null {
   return path === null ? null : { type: "composer-mention", attrs: createMentionChipAttrs(path, "directory") };
 }
 
-export function notifyFileAttachmentsUnavailable(): void {
-  toastManager.add({ type: "error", title: "This server does not support file attachments." });
+export function notifyFileAttachmentsUnavailable(reason?: string | null): void {
+  toastManager.add({ type: "error", title: reason || "This server does not support file attachments." });
 }
 
 export function addComposerFolders({ folders, editor, remote }: {

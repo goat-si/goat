@@ -21,6 +21,7 @@ import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
 import { failClosedPermissions, pullRequestHoldReason } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
+import { prReaders } from "./pr-reads.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
@@ -160,6 +161,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     }
   }
 
+  const reads = prReaders(pr, read);
+
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
     const host = normalizeDestination(snapshot.origin);
     if (!host) throw new ForgeError("bad_request");
@@ -220,6 +223,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       return {};
     },
     kind: "github",
+    getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
+    getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
+    getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
     quotaState,
     async pauseUpdates(snapshot, signal) {
       const state = await quotaState(snapshot, signal);

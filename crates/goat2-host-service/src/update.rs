@@ -1,4 +1,8 @@
 //! Verified staging for host updates.
+pub mod release_source;
+mod server_archive;
+pub use server_archive::{required_entries, required_entries_here, write_test_server_pieces};
+
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -41,9 +45,8 @@ impl Options {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from),
-            base_url: std::env::var("GOAT2_RELEASE_BASE_URL")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            // GOAT2_RELEASE_BASE_URL, else this build's channel default (release_source).
+            base_url: release_source::release_base_here(None),
             version: "latest".into(),
             prefix,
             data_dir: crate::config::HostConfig::from_env_and_args(Vec::<String>::new())?.data_dir,
@@ -83,7 +86,10 @@ impl Options {
             return Err("choose --archive or --base-url".into());
         }
         if o.archive.is_none() && o.base_url.as_deref().is_none_or(str::is_empty) {
-            return Err("provide --archive or --base-url (or GOAT2_RELEASE_BASE_URL)".into());
+            return Err(
+                "provide --archive or --base-url (or GOAT2_RELEASE_BASE_URL): this build has no default release source"
+                    .into(),
+            );
         }
         if o.archive.is_none()
             && let Some(ref base) = o.base_url
@@ -329,57 +335,106 @@ fn stage_archive_verified(
     if hosts.len() != 1 {
         return Err("archive must contain one host binary".into());
     }
+    // The folder holding goat2-host is the server archive folder (the packager's stem folder).
+    let archive_root = hosts[0]
+        .parent()
+        .ok_or("archive host binary has no folder")?
+        .to_path_buf();
+    for name in std::iter::once(&cli_name).chain(sidecar_names) {
+        let count = files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == *name))
+            .count();
+        if count > 1 {
+            return Err(format!("archive contains multiple {name} binaries"));
+        }
+    }
+    for sidecar in sidecar_names {
+        // Every sidecar is required: without goat2-acp-mcp-bridge each ACP agent (Antigravity,
+        // Grok, ...) refuses to start, and without goat2-screen-cell screen cells cannot run.
+        if !fs::symlink_metadata(archive_root.join(sidecar))
+            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        {
+            return Err(format!(
+                "archive has no {sidecar}: a GOAT 2 server archive must ship {} beside {wanted}",
+                sidecar_names.join(" and ")
+            ));
+        }
+    }
+    // Linux and Windows server archives must hold every piece the installers require
+    // (release-types.ts requiredServerArchiveEntries).
+    if let Some(entries) = required_entries_here() {
+        server_archive::check_required(&archive_root, &entries)?;
+    }
     let version_dir = stage.root.join("version");
     fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
-    let copy_verified_bin = |src: &Path, dest: &Path, label: &str| -> Result<String, String> {
-        let extracted_digest = digest(src)?;
-        fs::copy(src, dest).map_err(|e| e.to_string())?;
-        let staged_digest = digest(dest)?;
-        if staged_digest != extracted_digest {
-            return Err(format!("staged {label} checksum mismatch after copy"));
+    // The archive folder becomes the version: goat2-host finds the helpers, Node, hc and the
+    // sidecars beside itself (install-goat2-server.sh copies the archive root the same way).
+    server_archive::copy_tree(&archive_root, &version_dir)?;
+    for name in [wanted, cli_name].iter().chain(sidecar_names) {
+        let extracted = archive_root.join(name);
+        if !extracted.is_file() {
+            continue;
+        }
+        let staged = version_dir.join(name);
+        let staged_digest = digest(&staged)?;
+        if staged_digest != digest(&extracted)? {
+            return Err(format!("staged {name} checksum mismatch after copy"));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dest, fs::Permissions::from_mode(0o755))
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
-        Ok(staged_digest)
-    };
-    let staged_host = version_dir.join(wanted);
-    let staged_digest = copy_verified_bin(hosts[0], &staged_host, "host binary")?;
-    stage.host_binary_sha256 = Some(staged_digest);
-
-    let aliases: Vec<_> = files
-        .iter()
-        .filter(|p| p.file_name().is_some_and(|n| n == cli_name))
-        .collect();
-    if aliases.len() > 1 {
-        return Err(format!("archive contains multiple {cli_name} binaries"));
+        if *name == wanted {
+            stage.host_binary_sha256 = Some(staged_digest);
+        }
     }
-    if let Some(alias) = aliases.first() {
-        copy_verified_bin(alias, &version_dir.join(cli_name), cli_name)?;
-    } else {
+    if fs::symlink_metadata(version_dir.join(cli_name)).is_err() {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
             symlink("goat2-host", version_dir.join("goat2")).map_err(|e| e.to_string())?;
         }
     }
-
-    for sidecar in sidecar_names {
-        let matches: Vec<_> = files
-            .iter()
-            .filter(|p| p.file_name().is_some_and(|n| n == *sidecar))
-            .collect();
-        if matches.len() > 1 {
-            return Err(format!("archive contains multiple {sidecar} binaries"));
-        }
-        if let Some(src) = matches.first() {
-            copy_verified_bin(src, &version_dir.join(sidecar), sidecar)?;
-        }
+    // The helpers run on the bundled Node: it must run on this machine (install-goat2-server.sh
+    // runs `node/bin/node --version` the same way).
+    if required_entries_here().is_some() {
+        let node = if cfg!(windows) {
+            "node/node.exe"
+        } else {
+            "node/bin/node"
+        };
+        let program = version_dir.join(node);
+        let program = program.to_str().ok_or("non-UTF-8 staged Node path")?;
+        run_fresh_program(program, &["--version"], std::time::Duration::from_secs(10))
+            .map_err(|_| format!("the bundled Node ({node}) does not run on this machine"))?;
     }
     Ok(stage)
+}
+
+/// Run a program written a moment ago. On Linux a fork by any other thread between that write and
+/// its close keeps the write descriptor open in the child until it execs, and execve then fails
+/// with ETXTBSY ("Text file busy"); retry that one error briefly, as cargo and Go do (lane C saw
+/// it in a parallel test run).
+fn run_fresh_program(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match run_tool(program, args, timeout) {
+            Err(e)
+                if (e.contains("Text file busy") || e.contains("os error 26"))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn valid_version(version: &str) -> bool {
@@ -423,22 +478,7 @@ impl Stage {
             "goat2-host"
         });
         let program = exe.to_str().ok_or("non-UTF-8 host path")?;
-        // The binary was written a moment ago. On Linux a fork by any other thread between that
-        // write and its close keeps the write descriptor open in the child until it execs, and
-        // execve then fails with ETXTBSY ("Text file busy"); retry that one error briefly, as
-        // cargo and Go do (lane C saw it in a parallel test run).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let output = loop {
-            match run_tool(program, &["version"], std::time::Duration::from_secs(10)) {
-                Err(e)
-                    if (e.contains("Text file busy") || e.contains("os error 26"))
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                result => break result?,
-            }
-        };
+        let output = run_fresh_program(program, &["version"], std::time::Duration::from_secs(10))?;
         let body: serde_json::Value = serde_json::from_str(&output)
             .map_err(|_| "staged host returned invalid version JSON")?;
         let version = body["version"]
@@ -464,6 +504,18 @@ pub fn publish_version(stage: &Stage, versions: &Path, version: &str) -> Result<
             let metadata = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
                 return Err("existing version is not a directory".into());
+            }
+            // A Linux or Windows server version is compared whole (install-goat2-server.sh
+            // `diff -r`): a changed, missing or extra file anywhere, helper node_modules included,
+            // means the installed version is not this archive.
+            if required_entries_here().is_some() {
+                if let Some(path) = server_archive::first_difference(&source, &target)? {
+                    return Err(format!(
+                        "version {version} already exists with different contents ({})",
+                        path.display()
+                    ));
+                }
+                return Ok(target);
             }
             let name = if cfg!(windows) {
                 "goat2-host.exe"
@@ -945,7 +997,23 @@ pub fn verify_release_signature(
     verify_release_signature_bytes(&payload, &sig, &key)
 }
 
+/// The release public key the server archive ships at its root beside goat2-host
+/// (release-types.ts requiredServerArchiveEntries), so it sits in the version folder.
+pub const RELEASE_PUBLIC_KEY_FILE: &str = "release-public-key.pem";
+
 fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
+    let exe_dir = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_public_key_bytes_from(options, |name| std::env::var(name).ok(), exe_dir.as_deref())
+}
+
+fn resolve_public_key_bytes_from(
+    options: &Options,
+    env: impl Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+) -> Result<Vec<u8>, String> {
     if let Some(ref key_path) = options.public_key {
         return read_regular_bounded(
             key_path,
@@ -953,7 +1021,7 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
             "trusted release public key file",
         );
     }
-    if let Ok(path) = std::env::var("GOAT2_RELEASE_PUBLIC_KEY_PATH")
+    if let Some(path) = env("GOAT2_RELEASE_PUBLIC_KEY_PATH")
         && !path.trim().is_empty()
     {
         return read_regular_bounded(
@@ -962,7 +1030,7 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
             "trusted release public key file",
         );
     }
-    if let Ok(inline) = std::env::var("GOAT2_RELEASE_PUBLIC_KEY")
+    if let Some(inline) = env("GOAT2_RELEASE_PUBLIC_KEY")
         && !inline.trim().is_empty()
     {
         if inline.len() as u64 > MAX_PUBLIC_KEY_BYTES {
@@ -970,56 +1038,104 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
         }
         return Ok(inline.into_bytes());
     }
-    Err(
-        "trusted release public key is required (--public-key or GOAT2_RELEASE_PUBLIC_KEY_PATH / GOAT2_RELEASE_PUBLIC_KEY)"
-            .into(),
-    )
+    // The key the server archive ships beside goat2-host: as trusted as the running binary.
+    if let Some(dir) = exe_dir {
+        let shipped = dir.join(RELEASE_PUBLIC_KEY_FILE);
+        match fs::symlink_metadata(&shipped) {
+            Ok(_) => {
+                return read_regular_bounded(
+                    &shipped,
+                    MAX_PUBLIC_KEY_BYTES,
+                    "release public key beside goat2-host",
+                );
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("release public key beside goat2-host is unreadable".into()),
+        }
+    }
+    Err(format!(
+        "trusted release public key is required: none beside goat2-host ({RELEASE_PUBLIC_KEY_FILE}); pass --public-key or set GOAT2_RELEASE_PUBLIC_KEY_PATH / GOAT2_RELEASE_PUBLIC_KEY"
+    ))
 }
 
-/// Builds strict `curl` arguments for a validated release URL.
-/// - HTTPS URLs disallow protocol downgrades and cap redirects at 3 hops.
-/// - Loopback HTTP URLs disable redirects (`--max-redirs 0`) so a loopback server can never
-///   redirect off-loopback to a remote cleartext HTTP host.
+/// The largest release file a download accepts (a full server archive is a few hundred MiB).
+const MAX_DOWNLOAD_BYTES: &str = "2147483648";
+
+/// Builds strict `curl` arguments for ONE request to a release URL (https, or http on loopback).
+/// curl follows no redirect itself: `-w` prints the status and the redirect target, and [fetch]
+/// checks each hop against the first URL ([release_source::target_allowed]) before requesting it,
+/// so a release URL can never lead the host to a service on its own loopback or to plain http.
+/// Every download stops past [MAX_DOWNLOAD_BYTES] (`--max-filesize`). `-q` (it must come first)
+/// keeps a `.curlrc` from turning redirects back on (`location`), and `--max-redirs 0` stops any
+/// that would still be followed.
 pub(crate) fn curl_args_for_url(url: &url::Url, output_path: &str) -> Result<Vec<String>, String> {
-    let validated = validate_release_base_url(url.as_str())?;
-    let args: Vec<&str> = if validated.scheme() == "https" {
-        vec![
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "3",
-            "-o",
-            output_path,
-            validated.as_str(),
-        ]
+    if !release_source::target_allowed(url, url) {
+        return Err("release URL must use https:// (http:// only on this machine)".into());
+    }
+    let proto = if url.scheme() == "https" {
+        "=https"
     } else {
-        vec![
-            "-fsSL",
-            "--proto",
-            "=http,https",
-            "--max-redirs",
-            "0",
-            "-o",
-            output_path,
-            validated.as_str(),
-        ]
+        "=http,https"
     };
+    let args = [
+        "-q",
+        "-fsS",
+        "--proto",
+        proto,
+        "--max-redirs",
+        "0",
+        "--max-filesize",
+        MAX_DOWNLOAD_BYTES,
+        "-w",
+        "%{http_code} %{redirect_url}",
+        "-o",
+        output_path,
+        url.as_str(),
+    ];
     Ok(args.into_iter().map(str::to_owned).collect())
+}
+
+/// What one curl request answered (`%{http_code} %{redirect_url}`): None when the body arrived, or
+/// the next URL to request when it is a redirect [release_source::target_allowed] from `origin`.
+fn next_hop(origin: &url::Url, written: &str) -> Result<Option<url::Url>, String> {
+    let written = written.trim();
+    let (code, location) = written.split_once(' ').unwrap_or((written, ""));
+    match code.parse::<u16>() {
+        Ok(200..=299) => Ok(None),
+        Ok(300..=399) => {
+            let next = url::Url::parse(location.trim())
+                .map_err(|_| "release download redirected without a target")?;
+            if !release_source::target_allowed(origin, &next) {
+                return Err(
+                    "release download redirected to a URL that is not https on another host".into(),
+                );
+            }
+            Ok(Some(next))
+        }
+        _ => Err(format!("release download answered HTTP {code}")),
+    }
 }
 
 fn fetch(url: &url::Url, output: &Path) -> Result<(), String> {
     use crate::service::systemd::{ManagerRunner, ProcessRunner};
     let path = output.to_str().ok_or("non-UTF-8 download path")?;
-    let owned_args = curl_args_for_url(url, path)?;
-    let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-    let timeout = std::time::Duration::from_secs(120);
-    ProcessRunner
-        .run("curl", &arg_refs, timeout)
-        .map(|_| ())
-        .map_err(|_| "release download failed (curl unavailable or failed)".into())
+    let origin = validate_release_base_url(url.as_str())?;
+    let mut current = origin.clone();
+    // The first request and at most 3 redirects.
+    for _ in 0..4 {
+        let owned_args = curl_args_for_url(&current, path)?;
+        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+        let timeout = std::time::Duration::from_secs(120);
+        let written = ProcessRunner
+            .run("curl", &arg_refs, timeout)
+            .map(|out| out.stdout)
+            .map_err(|_| "release download failed (curl unavailable or failed)".to_owned())?;
+        match next_hop(&origin, &written)? {
+            None => return Ok(()),
+            Some(next) => current = next,
+        }
+    }
+    Err("too many release redirects".into())
 }
 
 struct DownloadedRelease {
@@ -1028,6 +1144,71 @@ struct DownloadedRelease {
     version: String,
     sums_path: PathBuf,
     sig_path: PathBuf,
+}
+
+/// A private 0700 download folder under `versions` (removed with the [Stage]).
+fn download_stage(versions: &Path) -> Result<Stage, String> {
+    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
+    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    let mut mkdir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        mkdir.mode(0o700);
+    }
+    mkdir.create(&root).map_err(|e| e.to_string())?;
+    Ok(Stage {
+        root,
+        host_binary_sha256: None,
+    })
+}
+
+/// Download the release a host feed names (`host-<feed>.json`, [release_source]): the archive for
+/// this machine, SHA256SUMS and its signature (`SHA256SUMS.sig` beside it). The feed itself is not
+/// signed: the signed SHA256SUMS and the staged goat2-host reporting the tag are what is trusted.
+fn download_from_host_feed(
+    options: &Options,
+    versions: &Path,
+    feed_url: &url::Url,
+) -> Result<DownloadedRelease, String> {
+    let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
+    let stage = download_stage(versions)?;
+    let feed_path = stage.root.join("host-feed.json");
+    fetch(feed_url, &feed_path)?;
+    let feed_bytes = read_regular_bounded(
+        &feed_path,
+        release_source::MAX_HOST_FEED_BYTES,
+        "release feed",
+    )?;
+    let release = release_source::parse_host_feed(&feed_bytes, feed_url, Some((&key, &asset)))?;
+    if options.version != "latest" && options.version != release.tag {
+        return Err(format!(
+            "the release feed names {} only; for {} use a release base URL (--base-url https://github.com/goat-si/goat2-releases/releases/download/)",
+            release.tag, options.version
+        ));
+    }
+    let (file_name, archive_url) = release.archive.ok_or("release feed names no archive")?;
+    let archive = stage.root.join(&file_name);
+    fetch(&archive_url, &archive)?;
+    let sums = stage.root.join("SHA256SUMS");
+    fetch(&release.sums_url, &sums)?;
+    if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
+        return Err("release checksums are too large".into());
+    }
+    let sig_url = validate_release_base_url(&format!("{}.sig", release.sums_url))?;
+    let sig = stage.root.join("SHA256SUMS.sig");
+    fetch(&sig_url, &sig)?;
+    let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
+    if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
+        return Err("release signature is empty or too large".into());
+    }
+    Ok(DownloadedRelease {
+        _stage: stage,
+        archive,
+        version: release.tag,
+        sums_path: sums,
+        sig_path: sig,
+    })
 }
 
 /// Rewrites a GitHub Releases `.../releases/latest/download/` base URL to the immutable
@@ -1045,24 +1226,15 @@ fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
 fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
     let base = options.base_url.as_deref().ok_or("no release base URL")?;
     let mut url = validate_release_base_url(base)?;
+    if release_source::is_host_feed(&url) {
+        return download_from_host_feed(options, versions, &url);
+    }
     if !url.path().ends_with('/') {
         let path = format!("{}/", url.path());
         url.set_path(&path);
     }
     let download_base = release_tag_download_base(&url)?;
-    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
-    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
-    let mut mkdir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        mkdir.mode(0o700);
-    }
-    mkdir.create(&root).map_err(|e| e.to_string())?;
-    let stage = Stage {
-        root,
-        host_binary_sha256: None,
-    };
+    let stage = download_stage(versions)?;
     let version = if options.version == "latest" {
         let path = stage.root.join("latest");
         fetch(
@@ -1177,6 +1349,11 @@ pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     } else {
         None
     };
+    if let Some(release) = &downloaded
+        && options.version == "latest"
+    {
+        release_source::refuse_rollback(&release.version, &goat2_host_kit::build_info::version())?;
+    }
     let archive = options
         .archive
         .as_ref()
@@ -1387,6 +1564,9 @@ fn restart_if_approved(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[path = "release_tests.rs"]
+    mod release_tests;
     use std::io::Write;
 
     fn archive(path: &Path, malicious: bool) {
@@ -1397,6 +1577,7 @@ mod tests {
             b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
         )
         .unwrap();
+        let pieces = write_server_pieces(&source);
         let mut command = std::process::Command::new("tar");
         if malicious {
             fs::write(source.join("escape"), b"bad").unwrap();
@@ -1410,11 +1591,19 @@ mod tests {
             .arg(path)
             .arg("-C")
             .arg(&source)
-            .arg("goat2-host");
+            .arg("goat2-host")
+            .args(&pieces);
         if malicious {
             command.arg("escape");
         }
         assert!(command.status().unwrap().success());
+    }
+
+    /// Stubs of every piece a server archive must hold here beside goat2-host: the sidecars, and on
+    /// Linux every required entry (release-types.ts requiredServerArchiveEntries). Returns the
+    /// top-level names to archive besides goat2-host.
+    fn write_server_pieces(source: &Path) -> Vec<String> {
+        write_test_server_pieces(source).unwrap()
     }
 
     #[test]
@@ -1437,6 +1626,230 @@ mod tests {
         let stage = stage_archive(&dir.path().join("versions"), &file, None).unwrap();
         assert!(stage.root.join("version/goat2-host").is_file());
         assert_eq!(stage.version().unwrap(), "1");
+    }
+
+    /// The Linux server pieces as scripts/install-goat2-server.sh lists them (its own test keeps the
+    /// list equal to scripts/release/release-types.ts requiredServerArchiveEntries).
+    fn installer_linux_pieces() -> Vec<String> {
+        let script = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-goat2-server.sh"),
+        )
+        .unwrap();
+        let line = script
+            .lines()
+            .find_map(|line| line.strip_prefix("linux_server_pieces='"))
+            .expect("install-goat2-server.sh lists linux_server_pieces");
+        line.trim_end_matches('\'')
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A complete server archive (every Linux piece, under one folder as the packager makes it),
+    /// without the pieces in `omit`. Folders get one file inside; the host reports `version`.
+    fn server_archive(path: &Path, version: &str, omit: &[&str]) {
+        server_archive_with(path, version, omit, |_| {});
+    }
+
+    /// [server_archive] with `edit` applied to the archive folder before it is packed.
+    fn server_archive_with(path: &Path, version: &str, omit: &[&str], edit: impl Fn(&Path)) {
+        let parent = path
+            .parent()
+            .unwrap()
+            .join(format!("server-src-{}", uuid::Uuid::new_v4().simple()));
+        let stem = parent.join("goat2-host-linux-x64");
+        for piece in installer_linux_pieces() {
+            if omit.contains(&piece.as_str()) {
+                continue;
+            }
+            let target = stem.join(&piece);
+            if let Some(dir) = piece.strip_suffix('/') {
+                let file = stem.join(dir).join("pkg/index.js");
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, format!("module {dir}")).unwrap();
+                continue;
+            }
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let body = if piece == "goat2-host" {
+                format!("#!/bin/sh\necho '{{\"version\":\"{version}\"}}'\n")
+            } else {
+                format!("#!/bin/sh\necho {piece}\n")
+            };
+            fs::write(&target, body).unwrap();
+            // Programs ship runnable, as in the packager's archive.
+            if matches!(piece.as_str(), "node/bin/node" | "hc") {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        edit(&stem);
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(path)
+            .arg("-C")
+            .arg(&parent)
+            .arg("goat2-host-linux-x64")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn stage_server_archive(dir: &Path, version: &str, omit: &[&str]) -> Result<Stage, String> {
+        let file = dir.join(format!("server-{}.tar.gz", uuid::Uuid::new_v4().simple()));
+        server_archive(&file, version, omit);
+        let sum = digest(&file).unwrap();
+        stage_archive(&dir.join("versions"), &file, Some(&sum))
+    }
+
+    /// The whole archive folder becomes the version: goat2-host finds the helpers, Node and hc
+    /// beside itself (install-goat2-server.sh copies the archive root the same way). Before, the
+    /// updater kept only the four binaries, so an updated host lost the helpers again.
+    #[test]
+    fn update_stages_the_whole_server_archive_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let version = stage.root.join("version");
+        for piece in installer_linux_pieces() {
+            let path = match piece.strip_suffix('/') {
+                Some(folder) => version.join(folder).join("pkg/index.js"),
+                None => version.join(&piece),
+            };
+            let meta = fs::symlink_metadata(&path).unwrap_or_else(|_| panic!("staged {piece}"));
+            assert!(meta.is_file(), "{piece}");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(version.join("node/bin/node"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "the bundled Node stays runnable");
+        assert_eq!(stage.version().unwrap(), "7");
+    }
+
+    /// The bundled Node must run here before the version is used (install-goat2-server.sh runs
+    /// `node/bin/node --version`): a Node that does not run on this machine is refused, naming it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_refuses_a_bundled_node_that_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server-bad-node.tar.gz");
+        server_archive_with(&file, "7", &[], |stem| {
+            fs::write(stem.join("node/bin/node"), b"#!/bin/sh\nexit 1\n").unwrap();
+        });
+        let sum = digest(&file).unwrap();
+        let err = match stage_archive(&dir.path().join("versions"), &file, Some(&sum)) {
+            Ok(_) => panic!("a Node that does not run is refused"),
+            Err(err) => err,
+        };
+        assert!(err.contains("node/bin/node"), "{err}");
+    }
+
+    /// The same version with a program that lost its execute bit is not the same install.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_same_version_compares_execute_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        let first = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let target = publish_version(&first, &versions, "7").unwrap();
+        fs::set_permissions(target.join("hc"), fs::Permissions::from_mode(0o644)).unwrap();
+        let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let err = publish_version(&again, &versions, "7").unwrap_err();
+        assert!(err.contains("hc"), "{err}");
+    }
+
+    /// A Linux server archive missing any required piece is refused, naming it (the installer's
+    /// "is not a complete GOAT 2 server archive").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_refuses_a_server_archive_missing_a_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        for missing in [
+            "forge-helper/dist/main.js",
+            "engine-helper/node_modules/",
+            "node/bin/node",
+            "hc",
+            "runtime-manifest.json",
+        ] {
+            let err = match stage_server_archive(dir.path(), "7", &[missing]) {
+                Ok(_) => panic!("an archive without {missing} is refused"),
+                Err(err) => err,
+            };
+            assert!(err.contains(missing), "{missing}: {err}");
+        }
+    }
+
+    /// Reinstalling the same version compares the whole tree (install-goat2-server.sh `diff -r`):
+    /// the same archive publishes again; a changed, missing or extra file anywhere is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_same_version_compares_the_whole_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        let first = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let target = publish_version(&first, &versions, "7").unwrap();
+        let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert_eq!(publish_version(&again, &versions, "7").unwrap(), target);
+
+        let helper = target.join("engine-helper/dist/main.js");
+        let original = fs::read(&helper).unwrap();
+        fs::write(&helper, b"changed").unwrap();
+        let changed = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let err = publish_version(&changed, &versions, "7").unwrap_err();
+        assert!(err.contains("different contents"), "{err}");
+        fs::write(&helper, &original).unwrap();
+
+        let extra = target.join("forge-helper/node_modules/pkg/extra.js");
+        fs::write(&extra, b"extra").unwrap();
+        let with_extra = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert!(publish_version(&with_extra, &versions, "7").is_err());
+        fs::remove_file(&extra).unwrap();
+
+        fs::remove_file(target.join("herdr-core/LICENSE")).unwrap();
+        let missing = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert!(publish_version(&missing, &versions, "7").is_err());
+    }
+
+    /// A server archive without GOAT's sidecars must not install: the cc fleet ran
+    /// 0.0.0+03ad00b6949b staged from an archive with only goat2 and goat2-host, and every ACP
+    /// agent then failed to start ("GOAT's MCP bridge (goat2-acp-mcp-bridge) was not found next to
+    /// the GOAT executable"). Each missing sidecar is named.
+    #[test]
+    fn update_refuses_an_archive_without_its_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        for (missing, present) in [
+            ("goat2-acp-mcp-bridge", &[][..]),
+            ("goat2-screen-cell", &["goat2-acp-mcp-bridge"][..]),
+        ] {
+            let source = dir.path().join(format!("src-{missing}"));
+            fs::create_dir_all(&source).unwrap();
+            fs::write(
+                source.join("goat2-host"),
+                b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
+            )
+            .unwrap();
+            fs::write(source.join("goat2"), b"#!/bin/sh\necho cli\n").unwrap();
+            let mut members = vec!["goat2-host", "goat2"];
+            for name in present {
+                fs::write(source.join(name), b"#!/bin/sh\necho sidecar\n").unwrap();
+                members.push(name);
+            }
+            let file = dir.path().join(format!("release-{missing}.tar.gz"));
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&source)
+                .args(&members)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let sum = digest(&file).unwrap();
+            let err = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
+                .expect_err("an archive without its sidecars is refused");
+            assert!(err.contains(missing), "{err}");
+        }
     }
 
     #[test]
@@ -1603,12 +2016,14 @@ mod tests {
             .join(format!("archive-script-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("goat2-host"), script).unwrap();
+        let pieces = write_server_pieces(&source);
         let st = std::process::Command::new("tar")
             .arg("-czf")
             .arg(path)
             .arg("-C")
             .arg(&source)
             .arg("goat2-host")
+            .args(&pieces)
             .status()
             .unwrap();
         assert!(st.success());
@@ -1884,44 +2299,66 @@ mod tests {
         );
     }
 
+    /// curl makes one request and follows no redirect itself; every hop is checked against the
+    /// first URL (next_hop), so a remote release URL cannot redirect the host to its own loopback
+    /// or to plain http, while GitHub's signed asset redirects (with a query) are followed.
     #[test]
-    fn update_curl_args_enforce_https_redirects_and_disable_loopback_http_redirects() {
+    fn update_curl_follows_no_redirect_and_each_hop_is_checked() {
         let https_url = url::Url::parse("https://releases.example.com/1.2.0/SHA256SUMS").unwrap();
-        let https_args = curl_args_for_url(&https_url, "/tmp/out").unwrap();
         assert_eq!(
-            https_args,
+            curl_args_for_url(&https_url, "/tmp/out").unwrap(),
             vec![
-                "-fsSL",
+                "-q",
+                "-fsS",
                 "--proto",
                 "=https",
-                "--proto-redir",
-                "=https",
                 "--max-redirs",
-                "3",
+                "0",
+                "--max-filesize",
+                MAX_DOWNLOAD_BYTES,
+                "-w",
+                "%{http_code} %{redirect_url}",
                 "-o",
                 "/tmp/out",
                 "https://releases.example.com/1.2.0/SHA256SUMS",
             ]
         );
-
         let loopback_url = url::Url::parse("http://127.0.0.1:8080/1.2.0/SHA256SUMS").unwrap();
         let loopback_args = curl_args_for_url(&loopback_url, "/tmp/out").unwrap();
-        assert_eq!(
-            loopback_args,
-            vec![
-                "-fsSL",
-                "--proto",
-                "=http,https",
-                "--max-redirs",
-                "0",
-                "-o",
-                "/tmp/out",
-                "http://127.0.0.1:8080/1.2.0/SHA256SUMS",
-            ]
-        );
-
+        assert_eq!(loopback_args[0], "-q", "a .curlrc must not apply");
+        assert_eq!(loopback_args[3], "=http,https");
+        assert!(!loopback_args.iter().any(|a| a == "-L" || a == "-fsSL"));
         let remote_http = url::Url::parse("http://example.com/1.2.0/SHA256SUMS").unwrap();
         assert!(curl_args_for_url(&remote_http, "/tmp/out").is_err());
+
+        let remote = url::Url::parse(
+            "https://github.com/goat-si/goat2-releases/releases/download/goat2-v0.3.0/goat2-host-linux-x64.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(next_hop(&remote, "200 ").unwrap(), None);
+        assert_eq!(
+            next_hop(
+                &remote,
+                "302 https://objects.githubusercontent.com/asset/1?X-Amz-Signature=abc"
+            )
+            .unwrap()
+            .map(|u| u.host_str().unwrap().to_owned()),
+            Some("objects.githubusercontent.com".to_owned())
+        );
+        for bad in [
+            "302 https://127.0.0.1:9999/admin",
+            "302 https://localhost/admin",
+            "301 http://evil.example/x",
+            "302 ",
+        ] {
+            assert!(next_hop(&remote, bad).is_err(), "{bad}");
+        }
+        assert!(next_hop(&remote, "404 ").is_err());
+        assert!(
+            next_hop(&loopback_url, "302 http://127.0.0.1:8080/other")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -2115,6 +2552,8 @@ mod tests {
                 .join(format!("full-src-{}", uuid::Uuid::new_v4().simple()));
             let stem = root.join(format!("goat2-host-{os}-{arch}"));
             fs::create_dir_all(&stem).unwrap();
+            // Stubs first: the files written below replace theirs.
+            write_server_pieces(&stem);
             fs::write(
                 stem.join("goat2-host"),
                 format!("#!/bin/sh\necho '{{\"version\":\"{reported_ver}\"}}'\n"),

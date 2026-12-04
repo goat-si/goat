@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -228,7 +229,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
   };
 
   const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean,
-    write?: { method: import("../pr-writes.ts").WriteMethod; input: Record<string, unknown> }) => {
+    write?: { method: import("../pr-writes.ts").WriteMethod; input: Record<string, unknown> }, raw?: Effect.Effect<unknown, PullRequestProviderError>) => {
     if (!enabled || !binary || !instance.pullRequests) throw new ForgeError("unavailable");
     const credential = await materialize(admitted, key.cwd, signal);
     const host = normalizeDestination(key.host);
@@ -318,11 +319,12 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       }),
     });
     const params = { cwd: key.cwd, host, repository: key.repository, number: key.number };
-    if (!detail && !instance.pullRequests.getChangeRequestSummary) throw new ForgeError("unavailable");
+    if (!raw && !write && !detail && !instance.pullRequests.getChangeRequestSummary) throw new ForgeError("unavailable");
     const provider = instance.pullRequests;
     const args = { ...params, ...write?.input };
     let operation: Effect.Effect<unknown, PullRequestProviderError>;
-    if (!write) operation = detail ? provider.getChangeRequest(params) : provider.getChangeRequestSummary!(params);
+    if (raw) operation = raw;
+    else if (!write) operation = detail ? provider.getChangeRequest(params) : provider.getChangeRequestSummary!(params);
     else switch (write.method) {
       case "pr.capabilities": operation = provider.getViewerPermissions({ ...params, includeUpdateBranch: true }); break;
       case "pr.routing_identity": if (!provider.getRoutingIdentity) throw new ForgeError("unavailable"); operation = provider.getRoutingIdentity(params); break;
@@ -349,6 +351,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         if (reason === "rate-limited") throw new ForgeError("rate_limited", result.failure.retryAt);
         throw new ForgeError(reason === "not-found" ? "not_found" : reason === "missing-tool" || reason === "unauthenticated" ? "unavailable" : "transport");
       }
+      if (raw) { if (containsCredential(result.success, credential.value)) throw new ForgeError("transport"); return result.success; }
       if (write) {
         if (write.method === "pr.capabilities") {
           const viewer = result.success as Parameters<typeof failClosedPermissions>[0];
@@ -382,8 +385,15 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       throw new ForgeError(signal.aborted ? "cancelled" : "transport");
     }
   };
+  const reads = instance.pullRequests && prReaders(instance.pullRequests, async (effect, key, credential, signal) =>
+    await call(key, credential, signal, false, undefined, effect) as never);
   return {
     kind: "gitlab",
+    ...(reads ? {
+      getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
+      getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
+      getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
+    } : {}),
     writePullRequest: (method, key, input, credential, signal) => call(key, credential, signal, false, { method, input }),
     resolveGitLabCliCredential: async (input, signal) => {
       if (!enabled || !binary) throw new ForgeError("unavailable");

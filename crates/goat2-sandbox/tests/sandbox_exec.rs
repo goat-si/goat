@@ -651,3 +651,71 @@ fn status_fd_reports_exec_or_the_failure() {
         }
     }
 }
+
+/// The host's reading of `--status-fd` (goat2_sandbox::LaunchStatus) with the real launcher: a
+/// program that cannot be exec'd is a failed launch even though the launcher said `exec` first, and
+/// a program that runs is a started one.
+#[test]
+fn launch_status_sees_an_exec_failure_after_the_exec_line() {
+    for (program, started) in [
+        ("/nonexistent/goat2-no-such-program", false),
+        ("/bin/sh", true),
+    ] {
+        let mut policy_file = tempfile::tempfile().expect("create policy tempfile");
+        policy_file
+            .write_all(&serde_json::to_vec(&base_shell_policy()).unwrap())
+            .unwrap();
+        let (status, writer) = std::io::pipe().unwrap();
+        // SAFETY: F_DUPFD makes new inheritable descriptors (>= 10) owned by this test.
+        let (policy_fd, status_fd) = unsafe {
+            (
+                libc::fcntl(policy_file.as_raw_fd(), libc::F_DUPFD, 10),
+                libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, 10),
+            )
+        };
+        let mut child = Command::new(sandbox_exec_bin())
+            .args([
+                "--policy-fd",
+                &policy_fd.to_string(),
+                "--status-fd",
+                &status_fd.to_string(),
+            ])
+            .args(["--", program, "-c", "exit 0"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn goat2-sandbox-exec");
+        // SAFETY: closes the descriptors made above, once each.
+        unsafe {
+            libc::close(policy_fd);
+            libc::close(status_fd);
+        }
+        drop(writer);
+        let answer =
+            goat2_sandbox::LaunchStatus::new(Some(status)).wait(std::time::Duration::from_secs(10));
+        child.wait().unwrap();
+        assert_eq!(answer.is_ok(), started, "{program}: {answer:?}");
+        if !started {
+            assert!(answer.unwrap_err().contains("exec failed"));
+        }
+    }
+}
+
+/// After the `exec` line nothing is taken as success but the descriptor closing on exec: a launcher
+/// that stalls longer than any guessed grace and then fails its exec is a failed start.
+#[test]
+fn a_stalled_exec_that_then_fails_is_a_failed_start() {
+    let (status, writer) = std::io::pipe().unwrap();
+    let mut writer_file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let stalled = std::thread::spawn(move || {
+        writer_file.write_all(b"exec\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        writer_file
+            .write_all(b"goat2-sandbox-exec: exec failed: stalled\n")
+            .unwrap();
+    });
+    let answer =
+        goat2_sandbox::LaunchStatus::new(Some(status)).wait(std::time::Duration::from_secs(10));
+    stalled.join().unwrap();
+    assert!(answer.unwrap_err().contains("exec failed: stalled"));
+}

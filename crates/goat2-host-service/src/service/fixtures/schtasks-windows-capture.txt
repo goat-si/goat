@@ -82,3 +82,11 @@ Path=\Microsoft\Windows\Wininet\CacheTask EnginePID=7604 State=4
 ## Get-ScheduledTask -TaskName "\pen-user-2ccbd9f2" (leading backslash) FAILS: CmdletizationQuery_NotFound_TaskName
 ##   (message localized in Korean); use -TaskName without the backslash plus -TaskPath "\".
 
+## COM task state: the scheduler_state query, captured over SSH (Git Bash, code page 949, UI culture ko-KR) on
+## desktop-c795oh4, 2026-12-04, lane goat2_win_join. In the same session schtasks /Query /TN "\GOAT 2\goat2-host"
+## /FO CSV /V printed Korean headers (28 columns) and a "Task To Run" field with the task's quoted arguments unescaped.
+## $t=$s.GetFolder('\').GetTask('\GOAT 2\goat2-host'); '{0} {1}' -f [int]$t.State, $t.Enabled   (exit 0)
+## stdout: 4 True\r\n
+## $t=$s.GetFolder('\').GetTask('\pen-user-2ccbd9f2'); '{0} {1}' -f [int]$t.State, $t.Enabled   (exit 0)
+## stdout: 4 True\r\n
+## GetTask('\GOAT 2\goat2-host.doesnotexist')   (exit 1, stdout empty)

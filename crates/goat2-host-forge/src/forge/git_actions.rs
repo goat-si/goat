@@ -18,6 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod pull;
+#[cfg(test)]
+mod pull_tests;
+pub use pull::pull_current_branch;
+
 use async_trait::async_trait;
 use goat2_contracts::{
     GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
@@ -27,6 +32,21 @@ use goat2_contracts::{
 };
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
+
+mod push;
+#[cfg(test)]
+mod push_tests;
+#[cfg(test)]
+mod text_action_tests;
+mod text_context;
+#[cfg(test)]
+mod text_context_tests;
+pub mod text_generation;
+#[cfg(test)]
+mod text_generation_tests;
+mod upstream;
+#[cfg(test)]
+mod upstream_tests;
 
 /// v1 `COMMIT_TIMEOUT_MS` / push network bound: generous timeout for hooks and network pushes.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -327,45 +347,16 @@ async fn resolve_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionEr
 }
 
 /// Reject partial commits while a merge, cherry-pick, or revert is in progress
-/// (v1 `GitVcsDriverCore.ts:2385-2411`).
+/// (v1 @ 064e2b2814d `GitVcsDriverCore.ts:1840-1892`: state files, reftable operation refs and an
+/// open `sequencer/`, see [`partial_commit::in_progress_operation`]).
 async fn check_no_partial_commit_conflict_state(
     git: &Git,
     cwd: &Path,
 ) -> Result<(), GitActionError> {
-    for (sentinel, label) in [
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        let out = git
-            .run(
-                "git_actions.check_operation_state",
-                cwd,
-                &["rev-parse", "--git-path", sentinel],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    env: non_interactive_env(),
-                    timeout: Some(QUICK_TIMEOUT),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_git_error)?;
-        if out.success() {
-            let raw = out.stdout.trim_end_matches(['\r', '\n']);
-            if !raw.is_empty() {
-                let path = if Path::new(raw).is_absolute() {
-                    PathBuf::from(raw)
-                } else {
-                    cwd.join(raw)
-                };
-                if path.exists() {
-                    return Err(GitActionError::Precondition(format!(
-                        "Cannot commit selected files during a {label}. Commit all files to finish the {label}."
-                    )));
-                }
-            }
-        }
+    if let Some(label) = partial_commit::in_progress_operation(git, cwd).await? {
+        return Err(GitActionError::Precondition(format!(
+            "Cannot commit selected files during a {label}. Commit all files to finish the {label}."
+        )));
     }
     Ok(())
 }
@@ -448,54 +439,11 @@ fn parse_numstat_z(stdout: &str) -> BTreeMap<String, (u32, u32)> {
 }
 
 async fn resolve_default_branch(git: &Git, cwd: &Path) -> Option<String> {
-    let sym = git
-        .run(
-            "git_actions.default_branch.origin_head",
-            cwd,
-            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
+    let remotes = list_remotes(git, cwd).await.ok()?;
+    crate::worktree::default_branch::resolve_primary_default_branch(git, cwd, &remotes)
         .await
-        .ok()?;
-    if sym.success()
-        && let Some(branch) = sym
-            .stdout
-            .trim()
-            .strip_prefix("refs/remotes/origin/")
-            .filter(|b| !b.is_empty() && *b != "HEAD")
-    {
-        return Some(branch.to_owned());
-    }
-    for candidate in ["main", "master"] {
-        for full_ref in [
-            format!("refs/remotes/origin/{candidate}"),
-            format!("refs/heads/{candidate}"),
-        ] {
-            if let Ok(check) = git
-                .run(
-                    "git_actions.default_branch.check",
-                    cwd,
-                    &["show-ref", "--verify", "--quiet", &full_ref],
-                    GitOptions {
-                        allow_non_zero_exit: true,
-                        env: non_interactive_env(),
-                        timeout: Some(QUICK_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                && check.success()
-            {
-                return Some(candidate.to_owned());
-            }
-        }
-    }
-    None
+        .ok()
+        .flatten()
 }
 
 async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
@@ -527,10 +475,7 @@ async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionErr
 
 async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>, GitActionError> {
     let remotes = list_remotes(git, cwd).await?;
-    if remotes.iter().any(|r| r == "origin") {
-        return Ok(Some("origin".to_owned()));
-    }
-    Ok(remotes.into_iter().next())
+    Ok(crate::worktree::default_branch::resolve_primary_remote(&remotes).map(str::to_owned))
 }
 
 /// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
@@ -648,6 +593,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
     let mut upstream_ref: Option<String> = None;
     let mut ahead_count: u32 = 0;
     let mut behind_count: u32 = 0;
+    let mut upstream_live = false;
     let mut has_working_tree_changes = false;
     let mut status_paths: BTreeSet<String> = BTreeSet::new();
     let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
@@ -669,10 +615,14 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
             continue;
         }
         if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            upstream_live = true;
             let (a, b) = parse_branch_ab(rest.trim());
             ahead_count = a;
             behind_count = b;
             continue;
+        }
+        if line == "# branch.oid (initial)" {
+            upstream_live = true;
         }
         if !line.is_empty() && !line.starts_with('#') {
             has_working_tree_changes = true;
@@ -795,44 +745,34 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
 
     let remotes = remotes_res?;
     let has_primary_remote = !remotes.is_empty();
-    let is_default_ref = ref_name.is_some() && default_branch == ref_name;
-
-    let ahead_of_default_count = if let (Some(branch), Some(default_name)) =
-        (ref_name.as_deref(), default_branch.as_deref())
+    // v1 gitPushDestinationChecks.ts:50-56 and GitVcsDriverCore.ts:1678-1710 @ 064e2b2814d.
+    if !upstream_live {
+        upstream_ref = None;
+    }
+    let is_default_ref = ref_name.as_deref().is_some_and(|b| {
+        default_branch.as_deref() == Some(b)
+            || (default_branch.is_none() && matches!(b, "main" | "master"))
+    });
+    let base_ahead = if let Some(branch) = ref_name
+        .as_deref()
+        .filter(|_| !is_default_ref || upstream_ref.is_none())
     {
-        if branch == default_name {
-            ahead_count
-        } else {
-            let mut count = None;
-            for base in [
-                format!("refs/remotes/origin/{default_name}"),
-                format!("refs/heads/{default_name}"),
-            ] {
-                if let Ok(out) = git
-                    .run(
-                        "git_actions.status.ahead_of_default",
-                        cwd,
-                        &["rev-list", "--count", &format!("{base}..HEAD")],
-                        GitOptions {
-                            allow_non_zero_exit: true,
-                            env: non_interactive_env(),
-                            timeout: Some(QUICK_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    && out.success()
-                    && let Ok(n) = out.stdout.trim().parse::<u32>()
-                {
-                    count = Some(n);
-                    break;
-                }
-            }
-            count.unwrap_or(ahead_count)
-        }
+        upstream::ahead_against_base(
+            git,
+            cwd,
+            branch,
+            crate::worktree::default_branch::resolve_primary_remote(&remotes),
+            default_branch.as_deref(),
+        )
+        .await
     } else {
-        ahead_count
+        0
     };
+    if upstream_ref.is_none() && ref_name.is_some() {
+        ahead_count = base_ahead;
+        behind_count = 0;
+    }
+    let ahead_of_default_count = if is_default_ref { 0 } else { base_ahead };
 
     Ok(GitStatusResult {
         is_repo: true,
@@ -943,6 +883,15 @@ pub async fn run_stacked_action(
     pr_driver: &dyn ForgePrDriver,
     input: StackedActionInput,
 ) -> Result<GitActionResult, GitActionFailure> {
+    run_stacked_action_with_text(git, pr_driver, None, input).await
+}
+
+pub async fn run_stacked_action_with_text(
+    git: &Git,
+    pr_driver: &dyn ForgePrDriver,
+    text: Option<&dyn text_generation::GitTextGenerator>,
+    mut input: StackedActionInput,
+) -> Result<GitActionResult, GitActionFailure> {
     let cwd = &input.cwd;
     if !cwd.is_absolute() {
         return Err(GitActionFailure::pre_mutation(
@@ -966,11 +915,15 @@ pub async fn run_stacked_action(
         input.action,
         GitStackedAction::Commit | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
     );
+    // GitManager.ts:2793-2813 @ 064e2b2814d: always check the destination for
+    // CreatePr, because a locally current upstream may have changed remotely.
     let wants_push = matches!(
         input.action,
-        GitStackedAction::Push | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
-    ) || (input.action == GitStackedAction::CreatePr
-        && (!initial.has_upstream || initial.ahead_count > 0));
+        GitStackedAction::Push
+            | GitStackedAction::CommitPush
+            | GitStackedAction::CommitPushPr
+            | GitStackedAction::CreatePr
+    );
     let wants_pr = matches!(
         input.action,
         GitStackedAction::CreatePr | GitStackedAction::CommitPushPr
@@ -1013,6 +966,103 @@ pub async fn run_stacked_action(
     }
     if let Some(base) = &input.pr_base_branch {
         validate_ref_name(base, "base branch").map_err(GitActionFailure::pre_mutation)?;
+    }
+
+    // v1 GitManager.ts:1770-1823,2746-2781 @ 064e2b2814d: resolve one suggestion
+    // before checkout, and derive a branch from a custom subject without a provider.
+    let needs_branch = input.feature_branch
+        && input
+            .branch_name
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty());
+    let needs_message = input
+        .commit_message
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty());
+    let mut skip_selected_commit = false;
+    if wants_commit
+        && initial.has_working_tree_changes
+        && (needs_branch || (needs_message && text.is_some()))
+    {
+        if input.file_paths.is_some() {
+            check_no_partial_commit_conflict_state(git, &repo_root)
+                .await
+                .map_err(GitActionFailure::pre_mutation)?;
+        }
+        let mut preferred = None;
+        if needs_message {
+            if let Some(generator) = text {
+                let context = text_context::prepare_commit_context(
+                    git,
+                    &repo_root,
+                    input.file_paths.as_deref(),
+                )
+                .await
+                .map_err(GitActionFailure::pre_mutation)?;
+                if let Some(context) = context {
+                    let examples = text_context::read_style_examples(git, &repo_root).await;
+                    let suggestion = text_generation::generate_commit(
+                        generator,
+                        &repo_root,
+                        initial.ref_name.as_deref(),
+                        &context.summary,
+                        &context.patch,
+                        needs_branch,
+                        &examples,
+                    )
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+                    preferred = suggestion.branch;
+                    input.commit_message = Some(text_generation::format_commit_message(
+                        &suggestion.subject,
+                        &suggestion.body,
+                    ));
+                } else if input.feature_branch {
+                    return Err(GitActionFailure::pre_mutation(
+                        GitActionError::Precondition("No selected changes to commit.".into()),
+                    ));
+                } else {
+                    // v1 GitManager.ts:1854-1863: no selected changes skips the commit.
+                    skip_selected_commit = true;
+                }
+            }
+        } else if needs_branch {
+            text_context::prepare_commit_context(git, &repo_root, input.file_paths.as_deref())
+                .await
+                .map_err(GitActionFailure::pre_mutation)?
+                .ok_or_else(|| {
+                    GitActionFailure::pre_mutation(GitActionError::Precondition(
+                        "No selected changes to commit.".into(),
+                    ))
+                })?;
+            let (subject, _) =
+                parse_commit_message(input.commit_message.as_deref().unwrap_or_default())
+                    .map_err(GitActionFailure::pre_mutation)?;
+            preferred = Some(text_generation::sanitize_feature_branch_name(&subject));
+        }
+        if needs_branch && let Some(preferred) = preferred {
+            let output = git
+                .run(
+                    "git_actions.local_branches",
+                    &repo_root,
+                    &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
+                    GitOptions {
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_git_error)
+                .map_err(GitActionFailure::pre_mutation)?;
+            crate::worktree::git::complete("git_actions.local_branches", &repo_root, &output)
+                .map_err(map_git_error)
+                .map_err(GitActionFailure::pre_mutation)?;
+            let existing = output.stdout.lines().map(str::to_owned).collect::<Vec<_>>();
+            input.branch_name = Some(text_generation::resolve_auto_feature_branch_name(
+                &existing, &preferred,
+            ));
+        }
     }
 
     // Validate feature-branch preconditions before mutating.
@@ -1086,22 +1136,23 @@ pub async fn run_stacked_action(
     };
 
     // Validate commit message & selective-staging merge/cherry-pick/revert state BEFORE mutating.
-    let parsed_commit_message = if wants_commit && initial.has_working_tree_changes {
-        let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
-            GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
-                "commitMessage is required when committing working tree changes.".to_owned(),
-            ))
-        })?;
-        let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
-        if input.file_paths.is_some() {
-            check_no_partial_commit_conflict_state(git, &repo_root)
-                .await
-                .map_err(GitActionFailure::pre_mutation)?;
-        }
-        Some(parsed)
-    } else {
-        None
-    };
+    let parsed_commit_message =
+        if wants_commit && initial.has_working_tree_changes && !skip_selected_commit {
+            let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
+                    "commitMessage is required when committing working tree changes.".to_owned(),
+                ))
+            })?;
+            let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
+            if input.file_paths.is_some() {
+                check_no_partial_commit_conflict_state(git, &repo_root)
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+            }
+            Some(parsed)
+        } else {
+            None
+        };
 
     // Validate remote availability before mutating when a push will be required.
     if wants_push && (!initial.has_upstream || input.feature_branch) {
@@ -1226,7 +1277,13 @@ pub async fn run_stacked_action(
     }
 
     // Step 2: Commit (v1 GitVcsDriverCore.ts:2361-2430,2518-2553, GitManager.ts:2102-2211).
-    if wants_commit {
+    if wants_commit && skip_selected_commit {
+        commit_step = GitCommitStep {
+            status: GitCommitStepStatus::SkippedNoChanges,
+            commit_sha: None,
+            subject: None,
+        };
+    } else if wants_commit {
         let current = match read_git_status(git, &repo_root).await {
             Ok(s) => s,
             Err(err) => {
@@ -1267,8 +1324,26 @@ pub async fn run_stacked_action(
                 }
             };
             mutated = true;
+            // v1 @ 064e2b2814d GitVcsDriverCore.ts:1893-1903: a conflicted path outside the selection
+            // keeps the index as it is (reset would drop its conflict stages) and the commit takes
+            // only the selected paths (`commit --only`, :2041-2056).
+            let mut keep_unselected_conflicts = false;
             if let Some(paths) = &input.file_paths {
                 // Isolate selected paths from pre-staged index entries (v1 GitVcsDriverCore.ts:2412-2420).
+                keep_unselected_conflicts =
+                    match partial_commit::has_unselected_conflicts(git, &repo_root, paths).await {
+                        Ok(keep) => keep,
+                        Err(err) => {
+                            return Err(fail(
+                                err,
+                                mutated,
+                                &branch_step,
+                                &commit_step,
+                                &push_step,
+                                &pr_step,
+                            ));
+                        }
+                    };
                 let has_head = git
                     .run(
                         "git_actions.has_head",
@@ -1302,19 +1377,20 @@ pub async fn run_stacked_action(
                 } else {
                     &["read-tree", "--empty"]
                 };
-                if let Err(err) = git
-                    .run(
-                        "git_actions.reset_index_for_selected",
-                        &repo_root,
-                        reset_args,
-                        GitOptions {
-                            env: non_interactive_env(),
-                            timeout: Some(QUICK_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_git_error)
+                if !keep_unselected_conflicts
+                    && let Err(err) = git
+                        .run(
+                            "git_actions.reset_index_for_selected",
+                            &repo_root,
+                            reset_args,
+                            GitOptions {
+                                env: non_interactive_env(),
+                                timeout: Some(QUICK_TIMEOUT),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(map_git_error)
                 {
                     return Err(fail(
                         err,
@@ -1420,6 +1496,16 @@ pub async fn run_stacked_action(
                     commit_args.push("-m");
                     commit_args.push(body.as_str());
                 }
+                // v1 GitVcsDriverCore.ts:2041-2056: `--only` with NUL-delimited literal pathspecs.
+                let only_paths = input
+                    .file_paths
+                    .as_ref()
+                    .filter(|_| keep_unselected_conflicts)
+                    .map(|paths| paths.join("\0"));
+                if only_paths.is_some() {
+                    commit_args.insert(0, "--literal-pathspecs");
+                    commit_args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+                }
                 if let Err(err) = git
                     .run(
                         "git_actions.commit",
@@ -1427,6 +1513,7 @@ pub async fn run_stacked_action(
                         &commit_args,
                         GitOptions {
                             env: non_interactive_env(),
+                            stdin: only_paths,
                             timeout: Some(COMMIT_TIMEOUT),
                             ..Default::default()
                         },
@@ -1488,7 +1575,11 @@ pub async fn run_stacked_action(
                 ));
             }
         };
-        let branch = match details.ref_name.or_else(|| branch_step.name.clone()) {
+        let branch = match details
+            .ref_name
+            .clone()
+            .or_else(|| branch_step.name.clone())
+        {
             Some(b) => b,
             None => {
                 return Err(fail(
@@ -1512,161 +1603,27 @@ pub async fn run_stacked_action(
             ));
         }
 
-        if details.has_upstream && details.ahead_count == 0 && details.behind_count == 0 {
-            push_step = GitPushStep {
-                status: GitPushStepStatus::SkippedUpToDate,
-                branch: Some(branch),
-                upstream_branch: details.upstream_ref,
-                set_upstream: None,
-            };
-        } else if !details.has_upstream {
-            let remote = match resolve_primary_remote(git, &repo_root).await {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    return Err(fail(
-                        GitActionError::Precondition(
-                            "Cannot push because no git remote is configured for this repository."
-                                .to_owned(),
-                        ),
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
+        // v1 GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d.
+        // Conservatively mark an attempted push as mutated: it may have reached the remote
+        // or preserved base configuration before an error was returned.
+        match push::execute(git, &repo_root, &branch, &details).await {
+            Ok(step) => {
+                if step.status == GitPushStepStatus::Pushed {
+                    mutated = true;
                 }
-                Err(err) => {
-                    return Err(fail(
-                        err,
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
-                }
-            };
-            if let Err(err) = validate_ref_name(&remote, "remote") {
-                return Err(fail(
-                    err,
-                    mutated,
-                    &branch_step,
-                    &commit_step,
-                    &push_step,
-                    &pr_step,
-                ));
+                push_step = step;
             }
-            mutated = true;
-            let refspec = format!("HEAD:refs/heads/{branch}");
-            if let Err(err) = git
-                .run(
-                    "git_actions.push_set_upstream",
-                    &repo_root,
-                    &["push", "--", remote.as_str(), refspec.as_str()],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            {
+            Err(err) => {
                 push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
                 return Err(fail(
                     err,
-                    mutated,
+                    true,
                     &branch_step,
                     &commit_step,
                     &push_step,
                     &pr_step,
                 ));
             }
-            let set_upstream =
-                match record_pushed_upstream(git, &repo_root, &branch, &remote, &branch).await {
-                    Ok(v) => v,
-                    Err(err) => {
-                        return Err(fail(
-                            err,
-                            mutated,
-                            &branch_step,
-                            &commit_step,
-                            &push_step,
-                            &pr_step,
-                        ));
-                    }
-                };
-            push_step = GitPushStep {
-                status: GitPushStepStatus::Pushed,
-                branch: Some(branch.clone()),
-                upstream_branch: Some(format!("{remote}/{branch}")),
-                set_upstream: Some(set_upstream),
-            };
-        } else {
-            mutated = true;
-            let remote =
-                read_config_value(git, &repo_root, &format!("branch.{branch}.remote")).await;
-            let merge = read_config_value(git, &repo_root, &format!("branch.{branch}.merge")).await;
-            let push_res = if let (Some(remote), Some(merge)) = (remote, merge) {
-                if let Err(err) = validate_ref_name(&remote, "remote") {
-                    return Err(fail(
-                        err,
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
-                }
-                let target_ref = if merge.starts_with("refs/") {
-                    merge
-                } else {
-                    format!("refs/heads/{merge}")
-                };
-                let refspec = format!("HEAD:{target_ref}");
-                git.run(
-                    "git_actions.push_upstream",
-                    &repo_root,
-                    &["push", "--", remote.as_str(), refspec.as_str()],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            } else {
-                git.run(
-                    "git_actions.push_default",
-                    &repo_root,
-                    &["push"],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            };
-            if let Err(err) = push_res {
-                push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
-                return Err(fail(
-                    err,
-                    mutated,
-                    &branch_step,
-                    &commit_step,
-                    &push_step,
-                    &pr_step,
-                ));
-            }
-            push_step = GitPushStep {
-                status: GitPushStepStatus::Pushed,
-                branch: Some(branch),
-                upstream_branch: details.upstream_ref,
-                set_upstream: Some(false),
-            };
         }
     }
 
@@ -1749,7 +1706,125 @@ pub async fn run_stacked_action(
             };
         } else {
             let base_branch = resolved_pr_base.unwrap_or_else(|| "main".to_owned());
-            let title = if let Some(t) = input.pr_title {
+            // v1 GitManager.ts:2022-2048 @ 064e2b2814d: use range and template
+            // context when writing a new change request; generation errors propagate.
+            let generated_pr = if let Some(generator) =
+                text.filter(|_| input.pr_title.is_none() && input.pr_body.is_none())
+            {
+                // v1 GitManager.ts:1758-1769 @ 064e2b2814d: use the remote-tracking
+                // base for the branch's remote, falling back to the primary remote.
+                let branch_remote =
+                    read_config_value(git, &repo_root, &format!("branch.{branch}.remote"))
+                        .await
+                        .filter(|remote| remote != ".");
+                let remote = match branch_remote {
+                    Some(remote) => Some(remote),
+                    None => match resolve_primary_remote(git, &repo_root).await {
+                        Ok(remote) => remote,
+                        Err(err) => {
+                            pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                            return Err(fail(
+                                err,
+                                mutated,
+                                &branch_step,
+                                &commit_step,
+                                &push_step,
+                                &pr_step,
+                            ));
+                        }
+                    },
+                };
+                let remote_base =
+                    remote.map(|remote| format!("refs/remotes/{remote}/{base_branch}"));
+                let candidate = remote_base.as_deref().unwrap_or(&base_branch);
+                let exists = git
+                    .run(
+                        "git_actions.pr_base_ref",
+                        &repo_root,
+                        &["rev-parse", "--verify", "--quiet", candidate],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            env: non_interactive_env(),
+                            timeout: Some(QUICK_TIMEOUT),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(map_git_error);
+                let base_ref = match exists {
+                    Ok(output) if output.success() => candidate,
+                    Ok(_) => base_branch.as_str(),
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                };
+                let range = match text_context::read_range_context(git, &repo_root, base_ref).await
+                {
+                    Ok(context) => context,
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                };
+                let template = text_context::read_pr_template(git, &repo_root, base_ref).await;
+                let (mut prompt, schema) = text_generation::pr_prompt(
+                    &base_branch,
+                    &branch,
+                    &text_generation::limit_context(&range.commits, 20_000),
+                    &text_generation::limit_context(&range.stat, 20_000),
+                    &text_generation::limit_context(&range.patch, 60_000),
+                    template.as_deref(),
+                    None,
+                );
+                let examples = text_context::read_style_examples(git, &repo_root).await;
+                let policy = text_generation::repository_policy(
+                    "Follow the repository's established change request title and body style when examples are available.",
+                    &examples,
+                );
+                text_generation::insert_policy(
+                    &mut prompt,
+                    &[
+                        "\n\nRepository change request template:",
+                        "\n\nBEGIN THREAD REFERENCE",
+                        "\n\nBase branch:",
+                    ],
+                    &policy,
+                );
+                match text_generation::generate_pr(generator, &repo_root, prompt, schema).await {
+                    Ok(result) => Some(result),
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            let title = if let Some((title, _)) = &generated_pr {
+                title.clone()
+            } else if let Some(t) = input.pr_title {
                 t
             } else if let Some(subject) = &commit_step.subject {
                 subject.clone()
@@ -1764,7 +1839,9 @@ pub async fn run_stacked_action(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| branch.clone())
             };
-            let body = input.pr_body.unwrap_or_default();
+            let body = generated_pr
+                .map(|(_, body)| body)
+                .unwrap_or_else(|| input.pr_body.unwrap_or_default());
             mutated = true;
             let created = match pr_driver
                 .create_pr(
@@ -1967,7 +2044,8 @@ async fn read_current_branch(
     }
     Ok(out
         .stdout
-        .trim()
+        // Only the line break: ref names may contain non-ASCII whitespace (v1 GitRefName).
+        .trim_end_matches(['\n', '\r'])
         .strip_prefix("refs/heads/")
         .filter(|b| !b.is_empty())
         .map(str::to_owned))
@@ -2454,3 +2532,7 @@ pub async fn delete_branch(
         deleted_sha,
     })
 }
+
+mod partial_commit;
+#[cfg(test)]
+mod partial_commit_tests;

@@ -204,8 +204,8 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride }: {
-  entriesOverride?: ServerProviderEntry[] | null;
+export function ModelChip({ selection, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null }: {
+  entriesOverride?: ServerProviderEntry[] | null; /** Why the chip cannot change the model (a thread on another machine), shown on the chip. */ lockedReason?: string | null;
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why. */
   applying?: boolean;
@@ -373,7 +373,7 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
-      <button type="button" data-model-chip-trigger="" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+      <button type="button" data-model-chip-trigger="" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off} title={lockedReason ?? undefined}
         onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
           {logo}<span data-model-chip-label="" title={shown} style={nameStyle}>{shown}</span>

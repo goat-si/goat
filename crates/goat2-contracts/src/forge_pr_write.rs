@@ -370,13 +370,13 @@ write_input!(PullRequestLabelChangeInput { labels: Vec<String>, applied: bool })
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
-pub enum PullRequestCommentKind {
+pub enum PullRequestCommentUpdateKind {
     IssueComment,
     ReviewComment,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum PullRequestDiffSide {
+pub enum PullRequestWriteDiffSide {
     Left,
     Right,
 }
@@ -397,7 +397,7 @@ pub enum PullRequestReviewPosition {
     Context {
         old_line: std::num::NonZeroU32,
         new_line: std::num::NonZeroU32,
-        side: PullRequestDiffSide,
+        side: PullRequestWriteDiffSide,
     },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -438,7 +438,7 @@ pub struct PullRequestReviewRevision {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
-pub enum PullRequestReactionContent {
+pub enum PullRequestWriteReactionContent {
     ThumbsUp,
     ThumbsDown,
     Laugh,
@@ -463,7 +463,7 @@ pub struct PullRequestReviewerRequest {
 
 write_input!(PullRequestCommentUpdateInput {
     comment_id: String,
-    kind: PullRequestCommentKind,
+    kind: PullRequestCommentUpdateKind,
     body: String
 });
 write_input!(PullRequestSubmitReviewInput {
@@ -473,7 +473,7 @@ write_input!(PullRequestSubmitReviewInput {
 });
 write_input!(PullRequestReactionInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] subject_id: Option<String>,
-    content: PullRequestReactionContent, reacted: bool,
+    content: PullRequestWriteReactionContent, reacted: bool,
 });
 write_input!(PullRequestReviewerRequestInput { reviewers: Vec<PullRequestReviewerRequest>, requested: bool });
 

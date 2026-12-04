@@ -92,6 +92,9 @@ export function machineLine(
   if (state === "offline") return tr("fleet.status.offline");
   if (state === "update_needed") return tr("fleet.status.updateAvailable");
   if (state === "blocked") return tr("fleet.status.needsAttention");
+  // A machine in a state this build does not know does not answer: its last counters are no run count (GOAT 1 shows a
+  // non-answering machine's connection, "Status unknown", usageFleetRows.tsx:196 / fleetConnection.ts:39 @ 916b5ccc1b2).
+  if (state !== "online") return tr("fleet.status.unknown");
   if (!view.runningKnownIds.has(machine.id)) return tr("fleet.status.syncing");
   return tr("fleet.status.runningCount", { count: machine.running });
 }

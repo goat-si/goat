@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -78,6 +79,7 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
     try { return await runtime.run(effect, { signal, credential }); }
     catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
   };
+  const reads = prReaders(api, execute);
   return {
     kind: "bitbucket",
     async writePullRequest(method, key, input, credential, signal) {
@@ -85,6 +87,9 @@ export const createBitbucketAdapter: ProviderAdapterFactory = async (runtime) =>
       if (isMutationMethod(method)) return bitbucketDirectWrite(method, key, input, admitted, signal);
       return runProviderWrite(api, method, key, input, (effect) => execute(effect, key, credential, signal), (value) => checkLink(key, credential, value));
     },
+    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
+    getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async pauseUpdates(snapshot, signal) {
       return recovery(snapshot, signal, (key) => Effect.gen(function* () {
         const limits = yield* SourceControlRateLimit.SourceControlRateLimit;

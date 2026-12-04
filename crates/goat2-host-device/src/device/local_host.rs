@@ -654,12 +654,13 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let mut child = Command::new(&script)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut child = crate::device::test_exec::spawn_when_runnable(
+            Command::new(&script)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true),
+        )
+        .await;
         let pid = child.id().unwrap();
 
         let start_deadline = Instant::now() + Duration::from_secs(10);

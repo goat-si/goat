@@ -1603,10 +1603,13 @@ fn a_path_belongs_to_the_innermost_project_that_holds_it() {
     assert_eq!(id(&inner.join("src")), Some(pid("inner")));
     assert_eq!(id(&other), None);
     assert_eq!(id(&env.repos.join("missing")), None);
-    // A symlinked spelling resolves to the same project.
-    let link = env.repos.join("web-link");
-    std::os::unix::fs::symlink(&inner, &link).unwrap();
-    assert_eq!(id(&link), Some(pid("inner")));
+    // A symlinked spelling resolves to the same project (Unix: a Windows symlink needs a privilege).
+    #[cfg(unix)]
+    {
+        let link = env.repos.join("web-link");
+        std::os::unix::fs::symlink(&inner, &link).unwrap();
+        assert_eq!(id(&link), Some(pid("inner")));
+    }
 }
 
 #[test]

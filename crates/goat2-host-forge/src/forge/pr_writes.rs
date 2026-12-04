@@ -135,7 +135,8 @@ impl Drop for InvalidateAfterDispatch<'_> {
                     .chain(state.flights.keys().map(|key| &key.request))
                     .chain(state.generations.keys().map(|key| &key.request));
                 for candidate in references {
-                    if let RequestKey::Single(candidate) = candidate
+                    if let RequestKey::Single(candidate) | RequestKey::PrRead(candidate, _) =
+                        candidate
                         && candidate.number == self.request.number
                         && same(&candidate.host, &candidate.repository)
                         && !requests.contains(candidate)
@@ -144,7 +145,7 @@ impl Drop for InvalidateAfterDispatch<'_> {
                     }
                 }
                 invalidate_locked(&mut state, |key| match &key.request {
-                    RequestKey::Single(pr) => {
+                    RequestKey::Single(pr) | RequestKey::PrRead(pr, _) => {
                         pr.number == self.request.number && same(&pr.host, &pr.repository)
                     }
                     RequestKey::List(list) => same(&list.host, &list.repository),

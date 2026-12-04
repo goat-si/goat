@@ -1,0 +1,45 @@
+// v1 shapes: packages/contracts/src/pullRequest.ts:123-206,242-250,698-764.
+import type { PullRequestActivity, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
+import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protocol.ts";
+import { parsePullRequestRequest } from "./validation.ts";
+import { resumeCursor } from "./diff-frame.ts";
+
+type RecordValue = Record<string, unknown>;
+const str = (v: unknown): v is string => typeof v === "string";
+const id = (v: unknown): v is string => str(v) && v.length > 0 && v === v.trim();
+const bool = (v: unknown): v is boolean => typeof v === "boolean";
+const count = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+const nullable = (v: unknown, check: (value: unknown) => boolean) => v === null || check(v);
+const optional = (v: RecordValue, key: string, check: (value: unknown) => boolean) => !Object.hasOwn(v, key) || check(v[key]);
+const array = (v: unknown, check: (value: unknown) => boolean) => Array.isArray(v) && v.every(check);
+const object = (v: unknown, keys: string[]): v is RecordValue => isObject(v) && hasOnlyKeys(v, keys);
+const actor = (v: unknown): boolean => object(v, ["login", "name", "avatarUrl", "isBot"]) && id(v.login) && nullable(v.name, str) && nullable(v.avatarUrl, str) && optional(v, "isBot", bool);
+const reaction = (v: unknown): boolean => object(v, ["content", "count", "actors", "viewerHasReacted"]) && ["thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes"].includes(v.content as string) && count(v.count) && v.count > 0 && array(v.actors, id) && bool(v.viewerHasReacted);
+const comment = (v: unknown, thread: boolean): boolean => {
+  if (!object(v, thread ? ["id", "author", "body", "createdAt", "editedAt", "url", "reviewUrl", "reactions", "canEdit"] : ["id", "kind", "author", "body", "createdAt", "editedAt", "url", "path", "reviewState", "reactions", "canEdit"])) return false;
+  return id(v.id) && nullable(v.author, actor) && str(v.body) && str(v.createdAt) && optional(v, "editedAt", (x) => nullable(x, str)) && nullable(v.url, str) && optional(v, "reactions", (x) => array(x, reaction)) && optional(v, "canEdit", bool) && (thread ? optional(v, "reviewUrl", (x) => nullable(x, str)) : ["issue-comment", "review-comment", "review"].includes(v.kind as string) && nullable(v.path, str) && nullable(v.reviewState, str));
+};
+const thread = (v: unknown, overview: boolean): boolean => object(v, ["id", "path", "line", "side", "isResolved", "isOutdated", "comments", "commentCount", "nextCommentsCursor", "canResolve"]) && id(v.id) && (overview ? v.path === null && v.line === null : id(v.path) && nullable(v.line, (x) => count(x) && x > 0)) && ["left", "right"].includes(v.side as string) && bool(v.isResolved) && bool(v.isOutdated) && array(v.comments, (x) => comment(x, true)) && optional(v, "commentCount", count) && optional(v, "nextCommentsCursor", id) && optional(v, "canResolve", bool);
+const commit = (v: unknown): boolean => object(v, ["oid", "messageHeadline", "committedDate", "additions", "deletions", "authors"]) && id(v.oid) && str(v.messageHeadline) && str(v.committedDate) && optional(v, "additions", count) && optional(v, "deletions", count) && optional(v, "authors", (x) => array(x, actor));
+export const isTimeline = (v: unknown): v is PullRequestActivity => object(v, ["author", "reviewers", "comments", "commentCount", "commentsTruncated", "reviewThreadsTruncated", "reviewThreads", "overviewThreads", "commits", "reactions"]) && optional(v, "author", (x) => nullable(x, actor)) && optional(v, "reviewers", (x) => array(x, actor)) && array(v.comments, (x) => comment(x, false)) && count(v.commentCount) && bool(v.commentsTruncated) && optional(v, "reviewThreadsTruncated", bool) && array(v.reviewThreads, (x) => thread(x, false)) && optional(v, "overviewThreads", (x) => array(x, (y) => thread(y, true))) && array(v.commits, commit) && optional(v, "reactions", (x) => array(x, reaction));
+const revision = (v: unknown): boolean => object(v, ["baseSha", "headSha"]) && id(v.baseSha) && id(v.headSha);
+export const isDiff = (v: unknown): v is PullRequestDiffResult => object(v, ["patch", "truncated", "nextCursor", "omittedFileStats", "revision", "withheldFilesReadable"]) && str(v.patch) && bool(v.truncated) && nullable(v.nextCursor, id) && optional(v, "revision", revision) && optional(v, "withheldFilesReadable", bool) && optional(v, "omittedFileStats", (x) => array(x, (y) => object(y, ["path", "additions", "deletions"]) && id(y.path) && typeof y.additions === "number" && Number.isFinite(y.additions) && typeof y.deletions === "number" && Number.isFinite(y.deletions)));
+export const isContents = (v: unknown): v is PullRequestDiffFileContentsResult => object(v, ["oldContents", "newContents"]) && str(v.oldContents) && str(v.newContents);
+export interface DiffKey extends PullRequestKey { cursor?: string; commit?: string; path?: string; revision?: { baseSha: string; headSha: string } }
+export interface ContentsKey extends PullRequestKey { commit?: string; changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted"; oldPath: string; newPath: string }
+export function parseRead(value: unknown, method: "pr.timeline" | "pr.diff" | "pr.diff_file_contents") {
+  const extra = method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
+  if (!object(value, ["cwd", "host", "repository", "number", "credential", "pauses", ...extra])) throw new ForgeError("bad_request");
+  const base: RecordValue = {};
+  for (const k of ["cwd", "host", "repository", "number", "credential", "pauses"]) if (Object.hasOwn(value, k)) base[k] = value[k];
+  const parsed = parsePullRequestRequest(base);
+  if (!optional(value, "cursor", id) || !optional(value, "commit", id) || !optional(value, "path", (x) => str(x) && x.length >= 1 && x.length <= 4096) || !optional(value, "revision", revision)) throw new ForgeError("bad_request");
+  if (method === "pr.diff_file_contents" && (!["change", "rename-pure", "rename-changed", "new", "deleted"].includes(value.changeType as string) || !id(value.oldPath) || !id(value.newPath))) throw new ForgeError("bad_request");
+  const options: RecordValue = {};
+  for (const k of extra) if (Object.hasOwn(value, k)) options[k] = value[k];
+  if (method === "pr.diff") {
+    const resume = resumeCursor(value);
+    if (resume) { if (resume.source === null) delete options.cursor; else options.cursor = resume.source; }
+  }
+  return { key: { ...parsed.key, ...options }, context: parsed.context };
+}

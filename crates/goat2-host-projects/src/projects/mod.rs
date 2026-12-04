@@ -26,6 +26,7 @@ pub mod commands;
 pub use goat2_host_worktree::projects::goat_file;
 pub mod named;
 pub mod paths;
+pub mod script_lifecycle;
 pub mod service;
 
 pub use clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};

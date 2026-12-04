@@ -207,11 +207,15 @@ describe("HostClient remote panel frame routing", () => {
       await client.workspaceGitStatus("/repo", { threadId: remoteCard.id });
       await client.workspaceSearchEntries({ cwd: "/repo", query: "a", limit: 10 }, { threadId: remoteKey });
       await client.workspaceSearchContents({ cwd: "/repo", query: "a", limit: 10, caseSensitive: false, wholeWord: false, useRegex: false }, { threadId: remoteCard.id });
-      await client.workspaceAssetUrl("/repo", "img.png", { threadId: remoteKey });
+      // Binary previews of another machine are refused by the host's forwarding layer (goat2-host-ws remote_panel/stream.rs
+      // WorkspaceAssetUrl), so the client refuses with the reason instead of sending (REMOTE_THREAD_OPS).
+      const asset = await client.workspaceAssetUrl("/repo", "img.png", { threadId: remoteKey });
+      expect(asset).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
       const wsWatch = client.watchWorkspace("/repo", [""], () => {}, { threadId: remoteCard.id });
       wsWatch.update(["", "src"]);
       wsWatch.close();
 
+      expect(transport.sent.some((f) => f.type === "workspace_asset_url")).toBe(false);
       for (const type of [
         "workspace_list_entries",
         "workspace_read_file",
@@ -219,7 +223,6 @@ describe("HostClient remote panel frame routing", () => {
         "workspace_git_status",
         "workspace_search_entries",
         "workspace_search_contents",
-        "workspace_asset_url",
         "subscribe_workspace",
       ] as const) {
         const frames = transport.sent.filter((f) => f.type === type);
@@ -570,8 +573,9 @@ describe("Remote thread panels and local-only boundaries", () => {
       const prFrames = transport.sent.filter((f) => f.type === "thread_pull_request");
       const termListFrames = transport.sent.filter((f) => f.type === "terminal_list");
 
-      expect(gitStatusFrames.length).toBeGreaterThan(0);
-      expect(prFrames.length).toBeGreaterThan(0);
+      // Git controls no longer mount in the header; remote details show the local-only notice.
+      expect(gitStatusFrames).toHaveLength(0);
+      expect(prFrames).toHaveLength(0);
       expect(termListFrames.length).toBeGreaterThan(0);
 
       for (const frame of [...gitStatusFrames, ...prFrames, ...termListFrames]) {

@@ -1,0 +1,37 @@
+// The provider list of the machine a remote thread runs on. A remote thread's model chip must read its own machine's
+// catalog: the local one can lack the model or describe it differently (another default speed tier, other reasoning
+// steps), and v1 always read the thread's environment (one connection per machine, packages/client-runtime/src/
+// connection/catalogHost.ts:36 @916b5ccc1b2). The list comes from get_machine_new_thread_options, the peer RPC the
+// new-thread machine picker already uses (NewThreadMachinePicker.tsx).
+import { useEffect, useState } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import type { ServerProviderEntry } from "./wire.ts";
+
+export interface MachineProviders {
+  /** The machine's providers, or null while they load, when they could not be read, or without a machine. */
+  readonly entries: ServerProviderEntry[] | null;
+  readonly error: string | null;
+}
+
+const NONE: MachineProviders = { entries: null, error: null };
+
+export function useMachineProviders(machine: MachineRef | null | undefined): MachineProviders {
+  const client = useClient();
+  // A reply lost to a dropped connection (or a refusal) is read again once the host connection is back.
+  const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
+  const nodeId = machine?.nodeId ?? null;
+  const [held, setHeld] = useState<{ client: unknown; nodeId: string; value: MachineProviders } | null>(null);
+  // ratchet-allow react-effect-hooks -- loads the remote machine's catalog over a peer RPC and drops a stale reply
+  useEffect(() => {
+    if (!machine || !connected) return;
+    let active = true;
+    const done = (value: MachineProviders) => { if (active) setHeld({ client, nodeId: machine.nodeId, value }); };
+    client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
+      const providers = result.ok ? result.value?.machineNewThreadOptions?.providers : undefined;
+      done(providers ? { entries: providers, error: null } : { entries: null, error: result.error?.message ?? "Could not read that machine's models." });
+    }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : "Could not read that machine's models." }));
+    return () => { active = false; };
+  }, [client, nodeId, connected]);
+  return held && held.client === client && held.nodeId === nodeId ? held.value : NONE;
+}

@@ -344,8 +344,6 @@ impl Running {
     }
 }
 
-pub(crate) use goat2_host_kit::staging::make_staging_private;
-
 #[cfg(unix)]
 fn own_pgid() -> i32 {
     // SAFETY: getpgrp has no preconditions.

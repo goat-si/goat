@@ -8,6 +8,9 @@ use std::{
 use futures_util::{join, poll};
 use tokio::sync::Semaphore;
 
+#[path = "pr_reads_tests.rs"]
+mod pr_reads_tests;
+
 struct FakeClock {
     base: Instant,
     seconds: AtomicU64,

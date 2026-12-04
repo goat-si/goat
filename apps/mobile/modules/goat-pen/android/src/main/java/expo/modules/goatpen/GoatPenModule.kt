@@ -142,24 +142,35 @@ class GoatPenModule : Module() {
     }
     return result
   }
+  // The direct addresses nodes told this phone live in no-backup storage (hints for this device only). Called when the
+  // module is created and before each dial, since the React context may not exist yet at creation; Go keeps the cache
+  // when the path is unchanged.
+  private fun useDirectAddrCacheFile() {
+    appContext.reactContext?.let { Penbridge.setDirectAddrCacheFile(java.io.File(it.noBackupFilesDir, "goat-pen-direct-addrs.json").path) }
+  }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
-    // Direct candidates come from LAN discovery (the first call starts it); Go drops any that cannot be dialed and the
-    // relays stay in the race.
+    useDirectAddrCacheFile()
+    // Direct candidates come from LAN discovery (the first call starts it) and from what the node itself told this
+    // phone on an earlier session (penbridge's cache, contract "Direct addresses"); Go drops any that cannot be dialed
+    // and the relays stay in the race.
     val discovery = lanDiscovery
     discovery?.start()
     val hints = discovery?.candidates(nodeId) ?: ""
-    val node = Mobile.nodeFromHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
+    val node = Penbridge.nodeWithDirectHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
     OnCreate {
+      useDirectAddrCacheFile()
       lanDiscovery?.startIfUsedBefore()
     }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
+    AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
+    AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -8,6 +8,7 @@ import {
   ALL_TARGET_KEYS,
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
+  GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
   deriveEd25519PublicKeyPem,
@@ -25,6 +26,7 @@ import {
   parseReleaseTag,
   parseSha256Sums,
   releaseManifestFileName,
+  requiredServerArchiveEntries,
   shortShaOf,
   signEd25519Base64,
   verifyEd25519Base64,
@@ -334,6 +336,16 @@ describe("packageMacRelease", () => {
       );
       assert.equal(stapleCalls.length, 2);
 
+      // Every zip (both notary uploads and the shipped zip) leaves extended attributes and resource forks out: ditto
+      // stores them as AppleDouble ._ entries, which the verifier rejects (dry run 47271483870).
+      const zipCalls = calls.filter((c) => c.program === "ditto" && c.args[0] === "-c");
+      assert.equal(zipCalls.length, 3);
+      for (const call of zipCalls) {
+        for (const flag of ["--norsrc", "--noextattr", "--noacl", "--keepParent"]) {
+          assert.ok(call.args.includes(flag), `ditto ${call.args.join(" ")} lacks ${flag}`);
+        }
+      }
+
       // Verify COPYFILE_DISABLE=1 was passed to tar.
       const tarCall = calls.find((c) => c.program === "tar");
       assert.equal(tarCall?.env?.["COPYFILE_DISABLE"], "1");
@@ -448,6 +460,7 @@ async function seedCrossPlatformRepo(
   readonly binDir: string;
   readonly electronDist: string;
   readonly pubKeyFile: string;
+  readonly serverRuntimeDir: string;
 }> {
   const repoRoot = join(baseDir, "repo");
   const binDir = join(baseDir, "target-release");
@@ -456,10 +469,12 @@ async function seedCrossPlatformRepo(
   await mkdir(join(repoRoot, "apps", "desktop", "scripts"), { recursive: true });
   await mkdir(join(repoRoot, "apps", "web", "dist"), { recursive: true });
   await mkdir(join(repoRoot, "assets", "goat2"), { recursive: true });
-  await mkdir(join(repoRoot, "build", "engine-helper-deploy", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "build", "engine-helper-deploy", "node_modules"), { recursive: true });
-  await mkdir(join(repoRoot, "build", "forge-helper-deploy", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "build", "forge-helper-deploy", "node_modules"), { recursive: true });
+  for (const helper of GOAT2_SERVER_HELPERS) {
+    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "dist"), { recursive: true });
+    await mkdir(join(repoRoot, "build", `${helper}-deploy`, "node_modules"), { recursive: true });
+    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "package.json"), "{}");
+    await writeFile(join(repoRoot, "build", `${helper}-deploy`, "dist", "main.js"), "// helper\n");
+  }
   await mkdir(binDir, { recursive: true });
   await mkdir(join(electronDist, "resources"), { recursive: true });
 
@@ -469,8 +484,6 @@ async function seedCrossPlatformRepo(
   await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
   await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
-  await writeFile(join(repoRoot, "build", "engine-helper-deploy", "package.json"), "{}");
-  await writeFile(join(repoRoot, "build", "forge-helper-deploy", "package.json"), "{}");
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");
   const binBytes = platform === "windows" ? buildMinimalPeBuffer(arch) : buildMinimalElfBuffer(arch);
   await writeFile(join(electronDist, platform === "windows" ? "electron.exe" : "electron"), binBytes);
@@ -478,17 +491,89 @@ async function seedCrossPlatformRepo(
     const name = platform === "windows" ? `${bin}.exe` : bin;
     await writeFile(join(binDir, name), binBytes, { mode: 0o755 });
   }
+  // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
+  const serverRuntimeDir = join(baseDir, "server-runtime");
+  const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
+  await mkdir(join(serverRuntimeDir, nodeRel, ".."), { recursive: true });
+  await writeFile(join(serverRuntimeDir, nodeRel), binBytes, { mode: 0o755 });
+  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
+  if (platform === "linux") {
+    await writeFile(join(serverRuntimeDir, "hc"), binBytes, { mode: 0o755 });
+    await mkdir(join(serverRuntimeDir, "herdr-core"), { recursive: true });
+    await writeFile(join(serverRuntimeDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
+    await writeFile(join(serverRuntimeDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
+  }
   const { publicKey } = generateKeyPairSync("ed25519");
   const pubKeyFile = join(baseDir, "release-public-key.pem");
   await writeFile(pubKeyFile, publicKey.export({ type: "spki", format: "pem" }).toString());
-  return { repoRoot, binDir, electronDist, pubKeyFile };
+  return { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir };
+}
+
+async function listTree(root: string, rel = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
+    const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
+    if (entry.isSymbolicLink()) out.push(`${child}@`);
+    else if (entry.isDirectory()) out.push(`${child}/`, ...(await listTree(root, child)));
+    else out.push(child);
+  }
+  return out;
 }
 
 describe("packagePlatformRelease", () => {
+  it("packages a Linux server archive (host only) with every helper, Node and hc, and refuses a missing or linked piece", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-pkg-server-"));
+    try {
+      const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+      const outputDir = join(work, "out");
+      let staged: string[] = [];
+      const runner: CommandRunner = async (program, args) => {
+        if (program === "tar" && args[0] === "-czf") {
+          staged = await listTree(join(args[3] ?? "", args[4] ?? ""));
+          await writeFile(args[1] ?? "", "fake-tar");
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        throw new Error(`unexpected command ${program} ${args.join(" ")}`);
+      };
+      const options = {
+        platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA,
+        binDir, outputDir, repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
+      } as const;
+
+      const res = await packagePlatformRelease(options, runner);
+      assert.equal(res.hostArchivePath, join(outputDir, "goat2-host-linux-x64.tar.gz"));
+      assert.equal(res.desktopPackagePath, null);
+      for (const rel of requiredServerArchiveEntries("linux", "x64")) {
+        assert.ok(staged.includes(rel), `server archive lacks ${rel}: ${staged.join(", ")}`);
+      }
+      assert.deepEqual(staged.filter((e) => e.endsWith("@")), [], "the server archive holds no symlinks");
+
+      // The host's updater checks SHA256SUMS.sig with the release key, so a server archive is never built without it.
+      const { publicKeyFile: _key, ...withoutKey } = options;
+      await assert.rejects(() => packagePlatformRelease(withoutKey, runner), /needs the release public key/u);
+
+      await rm(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
+      await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
+
+      await rm(join(serverRuntimeDir, "hc"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing hc/u);
+      await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
+
+      // An isolated pnpm layout (package symlinks) cannot be installed by install-goat2-server.sh, which refuses links.
+      const nm = join(repoRoot, "build", "engine-helper-deploy", "node_modules");
+      await mkdir(join(nm, "real-dep"), { recursive: true });
+      await symlink("real-dep", join(nm, "linked-dep"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /helper deploy must be link-free/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
   it("packages Linux host tar.gz and desktop tar.gz with goat2-desktop-nightly, wrapper script, .desktop entry, and public key", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-linux-"));
     try {
-      const { repoRoot, binDir, electronDist, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "linux", "x64");
       const outputDir = join(work, "out");
       let sawDesktopEntry = false;
       let sawWrapper = false;
@@ -541,6 +626,7 @@ describe("packagePlatformRelease", () => {
           publicKeyFile: pubKeyFile,
           repoRoot,
           electronDist,
+          serverRuntimeDir,
         },
         runner,
       );
@@ -560,7 +646,7 @@ describe("packagePlatformRelease", () => {
   it("packages Windows host zip and safe NSIS setup exe and rejects wrong binary architectures", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-win-"));
     try {
-      const { repoRoot, binDir, electronDist, pubKeyFile } = await seedCrossPlatformRepo(work, "windows", "arm64");
+      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "windows", "arm64");
       // R5-P1-1: Seed a hoisted link-free helper tree with transitive deps + .bin shim.
       const helperNm = join(repoRoot, "build", "engine-helper-deploy", "node_modules");
       await mkdir(join(helperNm, "@bufbuild", "protobuf"), { recursive: true });
@@ -607,6 +693,7 @@ describe("packagePlatformRelease", () => {
           publicKeyFile: pubKeyFile,
           repoRoot,
           electronDist,
+          serverRuntimeDir,
         },
         runner,
       );
@@ -617,6 +704,8 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /RequestExecutionLevel user/u);
       assert.match(nsiScript, /\$LOCALAPPDATA\\Programs\\GOAT 2/u);
       assert.match(nsiScript, /WriteUninstaller/u);
+      // makensis cannot open paths over MAX_PATH: stage under a short folder, not the 70-character setup name.
+      assert.match(nsiScript, /File \/r "[^"]*[\\/]stage[\\/]app\\\*\.\*"/u);
       // R3-P2-2: Never emit wildcards or RMDir /r anywhere in Uninstall; delete only exact staged files/dirs.
       assert.doesNotMatch(nsiScript, /RMDir \/r/u);
       assert.doesNotMatch(nsiScript, /Delete "\$INSTDIR\\[^"]*\*/u);
@@ -647,10 +736,11 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              serverRuntimeDir,
             },
             runner,
           ),
-        /Windows helper deploy must be link-free/u,
+        /helper deploy must be link-free/u,
       );
       await rm(isolatedLink, { force: true });
 
@@ -673,6 +763,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              serverRuntimeDir,
             },
             runner,
           ),
@@ -695,6 +786,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              serverRuntimeDir,
             },
             runner,
           ),
@@ -717,6 +809,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              serverRuntimeDir,
             },
             runner,
           ),
@@ -726,9 +819,19 @@ describe("packagePlatformRelease", () => {
       const parsed = parsePackagePlatformArgs([
         "--platform", "linux", "--arch", "arm64", "--channel", "stable",
         "--version", "1.0.0", "--sha", TEST_SHA, "--bin-dir", binDir, "--output-dir", outputDir,
+        "--server-runtime-dir", serverRuntimeDir, "--host-only",
       ]);
       assert.equal(parsed.platform, "linux");
       assert.equal(parsed.arch, "arm64");
+      assert.equal(parsed.serverRuntimeDir, serverRuntimeDir);
+      assert.equal(parsed.hostOnly, true);
+      assert.throws(
+        () => parsePackagePlatformArgs([
+          "--platform", "linux", "--arch", "arm64", "--channel", "stable",
+          "--version", "1.0.0", "--sha", TEST_SHA, "--bin-dir", binDir, "--output-dir", outputDir,
+        ]),
+        /--server-runtime-dir/u,
+      );
       assert.throws(() => parsePackagePlatformArgs(["--platform", "darwin"]));
     } finally {
       await rm(work, { recursive: true, force: true });

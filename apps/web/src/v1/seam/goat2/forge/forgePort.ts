@@ -320,6 +320,8 @@ export interface ForgePort {
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
+  /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
+  invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
   subscribePullRequest(
@@ -441,6 +443,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   let version = 0;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
+  // Bumped per thread by invalidateThreadPullRequest: a read started before a link change neither joins a later
+  // read nor fills the cache with the old answer.
+  const threadGeneration = new Map<string, number>();
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
   let stopCapability: (() => void) | null = null;
@@ -602,7 +607,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!input.refresh && cached && cached.expiresAt > now) {
         return cached.value;
       }
-      const flightKey = `thread_pull_request:${cacheKey}:${input.refresh ? "1" : "0"}`;
+      const generation = threadGeneration.get(cacheKey) ?? 0;
+      const flightKey = `thread_pull_request:${cacheKey}:g${generation}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
@@ -617,6 +623,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           ...(rawStatus.detail !== undefined ? { detail: rawStatus.detail } : {}),
           ...(mergedList.length > 0 ? { pullRequests: mergedList } : {}),
         };
+        if ((threadGeneration.get(cacheKey) ?? 0) !== generation) return status;
         threadCache.set(cacheKey, {
           value: status,
           expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
@@ -626,6 +633,13 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         }
         return status;
       });
+    },
+    invalidateThreadPullRequest(input) {
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const cacheKey = scopedThreadCacheKey(input.threadId, machineNodeId);
+      threadCache.delete(cacheKey);
+      threadGeneration.set(cacheKey, (threadGeneration.get(cacheKey) ?? 0) + 1);
+      notify();
     },
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();

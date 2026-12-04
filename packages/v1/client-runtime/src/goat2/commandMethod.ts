@@ -37,6 +37,7 @@ import type {
   StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
@@ -886,10 +887,18 @@ export function dispatchGoat2Command(
     if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
+    // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
+    // (crates/goat2-host-core/src/mcp/remote_attachments.rs). An owner without that refuses with its reason.
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
-        if (body.type !== "send_input" && body.type !== "stop_thread" && body.type !== "resolve_request") {
-          return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
+        const op = remoteThreadOp(body.type);
+        if (op?.remote !== "owner") {
+          const target = wireThread(threadId, wire);
+          const message = op?.remote === "unsupported"
+            ? remoteThreadOpRefusal(op, target.machine?.name ?? remote.nodeId)
+            : "This action is unavailable on a remote thread.";
+          return Effect.fail(dispatchError(input, message, "unsupported"));
         }
         return wire.command({ ...body, ...wireThread(threadId, wire) }, { clientRequestId: input.commandId }).pipe(
           Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),

@@ -33,3 +33,27 @@ it("sends the footer action through the host's normal followup input", async () 
     element.remove();
   }
 });
+
+it("sends a remote thread's /compact to its machine (a send routed like any other)", async () => {
+  const fake = new FakeHost(demoWorld());
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  const provider = { probe: { slashCommands: [{ name: "compact" }] } } as ServerProviderEntry;
+  const machine = { nodeId: "mbp-hub", name: "jun's MacBook Pro" };
+  function Probe() {
+    const { onCompact } = useManualCompaction({ threadId: "t-reviewer", machine, provider, disabledReason: null });
+    return <button onClick={onCompact}>Compact</button>;
+  }
+  try {
+    await act(async () => { root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Probe /></HostProvider>); });
+    await act(async () => { element.querySelector("button")!.click(); });
+    await vi.waitFor(() => expect(fake.received.some((frame) => frame.type === "send_input" && frame.threadId === "t-reviewer" && frame.text === "/compact" && frame.machine?.nodeId === "mbp-hub")).toBe(true));
+  } finally {
+    await act(async () => root.unmount());
+    client.close();
+    element.remove();
+  }
+});
+

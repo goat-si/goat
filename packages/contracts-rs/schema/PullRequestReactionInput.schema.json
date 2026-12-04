@@ -1,6 +1,6 @@
 {
   "$defs": {
-    "PullRequestReactionContent": {
+    "PullRequestWriteReactionContent": {
       "enum": [
         "thumbs-up",
         "thumbs-down",
@@ -21,7 +21,7 @@
       "type": "boolean"
     },
     "content": {
-      "$ref": "#/$defs/PullRequestReactionContent"
+      "$ref": "#/$defs/PullRequestWriteReactionContent"
     },
     "expectedAccountId": {
       "type": "string"

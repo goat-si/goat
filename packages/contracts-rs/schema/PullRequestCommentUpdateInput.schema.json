@@ -1,6 +1,6 @@
 {
   "$defs": {
-    "PullRequestCommentKind": {
+    "PullRequestCommentUpdateKind": {
       "enum": [
         "issue-comment",
         "review-comment"
@@ -27,7 +27,7 @@
       "type": "string"
     },
     "kind": {
-      "$ref": "#/$defs/PullRequestCommentKind"
+      "$ref": "#/$defs/PullRequestCommentUpdateKind"
     },
     "number": {
       "format": "uint32",

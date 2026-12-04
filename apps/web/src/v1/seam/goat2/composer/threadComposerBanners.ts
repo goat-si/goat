@@ -26,6 +26,7 @@ import type {
   ComposerTasksProgress,
 } from "../../../components/chat/ComposerTasksBadge";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
 
 export interface DerivedComposerTasks {
   readonly progress: ComposerTasksProgress;
@@ -213,6 +214,14 @@ export function derivePendingBackgroundWorkTasks(input: {
   }
 
   return tasks;
+}
+
+/** Whether provider work an idle turn left running still holds the turn open (P0 "A running thread looks finished"):
+ * GOAT 1 lists such a thread as waiting (threadListView.ts:238-240) and keeps its working row, and stops it from the
+ * background-work banner (useThreadLifecycle.tsx:451-500 @ 916b5ccc1b2). Same tasks as that banner; subagents and
+ * background tasks hold, commands and monitors only when awaited (backgroundWorkHoldsCompletion). */
+export function pendingBackgroundWorkHoldsTurn(input: Parameters<typeof derivePendingBackgroundWorkTasks>[0]): boolean {
+  return backgroundWorkHoldsCompletion(derivePendingBackgroundWorkTasks(input));
 }
 
 /** Builds StopAgentTarget[] for stopping active direct child threads from the background-work banner. */

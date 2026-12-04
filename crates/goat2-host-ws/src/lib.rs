@@ -1,2 +1,77 @@
-//! GOAT 2 host: WebSocket router. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 2,
-//! `docs/lanes/PART_HOT_W2.md`); empty until its lane moves it.
+//! GOAT 2 host: the WebSocket API (PART_HOT Wave 2 W2-ws, `docs/lanes/PART_HOT_W2.md` §2): the UI
+//! router and its streams, the phone and peer routers, the remote panel and remote thread streams,
+//! phone pairing, and the frame glue of files and search, moved out of goat2-host. It reaches the
+//! host only through `WsHost` (goat2-host-ports); goat2-host re-exports every item at its old path,
+//! and the five panel functions that take a whole `Host` stay in goat2-host's `ws/remote_panel`.
+//!
+//! Modules keep goat2-host's layout (`ws`, `phone_pairing`, `files::ws`, `search::ws`) so moved
+//! files are git renames and their `crate::...` paths and test names stay the same.
+
+pub mod phone_pairing;
+pub mod ws;
+
+/// The workspace frames' glue (`files/ws.rs`), beside the files service it serves.
+pub(crate) mod files {
+    pub(crate) use goat2_host_assets::files::*;
+
+    pub mod ws;
+}
+
+/// The `search_threads` frame glue (`search/ws.rs`), beside the search index it serves, with the
+/// search tests that need it.
+pub mod search {
+    pub(crate) use goat2_host_search::*;
+
+    /// Federated thread search: the crate's fan-out and wire types plus the Pen-backed client from
+    /// goat2-host-mesh (as goat2-host's `search::federated`).
+    pub(crate) mod federated {
+        #[cfg(test)]
+        pub(crate) use goat2_host_mesh::search::PenPeerSearchClient;
+        pub(crate) use goat2_host_search::federated::*;
+    }
+    pub mod ws;
+
+    #[cfg(test)]
+    mod federated_host_tests;
+    #[cfg(test)]
+    mod host_tests;
+}
+
+// Path aliases for the moved bodies: `crate::api::WsHost`, `crate::phones::...`, `crate::screen::...`
+// and the rest name what goat2-host re-exports at those paths.
+pub(crate) use goat2_host_assets::assets;
+pub(crate) use goat2_host_cua as cua;
+pub(crate) use goat2_host_diagnostics as diagnostics;
+#[cfg(test)]
+pub(crate) use goat2_host_engines::engine;
+pub(crate) use goat2_host_engines::providers;
+pub(crate) use goat2_host_kit::{auth, http_guard, keep_awake, util};
+pub(crate) use goat2_host_memory as memory;
+#[cfg(test)]
+pub(crate) use goat2_host_mesh::pen_links;
+pub(crate) use goat2_host_mesh::{
+    phones, remote_links, remote_update, remote_update_dispatch, send_trace,
+};
+#[cfg(test)]
+pub(crate) use goat2_host_ports::bot;
+pub(crate) use goat2_host_ports::{api, checkpoint, core, forge, mcp, terminal, vcs_refs};
+pub(crate) use goat2_host_projects as projects;
+#[cfg(test)]
+pub(crate) use goat2_host_screen::cursor;
+pub(crate) use goat2_host_screen::screen;
+pub(crate) use goat2_host_speech as speech;
+pub(crate) use goat2_host_store as store;
+
+pub(crate) mod worktree {
+    #[cfg(test)]
+    pub(crate) use goat2_host_worktree::*;
+
+    pub(crate) mod wiring {
+        pub(crate) use goat2_host_worktree::thread_cwd::resolve_existing_thread_cwd;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod server {
+    pub(crate) use goat2_host_kit::net::bind_exclusive;
+}

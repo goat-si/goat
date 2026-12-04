@@ -1463,6 +1463,110 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     });
   });
 
+  it("keeps an admitted start waiting behind a running turn queued until its own run starts (interrupt during a run)", () => {
+    // actor.rs admits_start: while run-a runs, the first interrupt is admitted (startsRun) but its
+    // run starts only after run-a stops, so the phone must not show it as sent yet.
+    const accepted = makeLine(4, {
+      type: "input.accepted",
+      inputId: "in-int",
+      from: { kind: "user" },
+      mode: "interrupt",
+      text: "stop and do this instead",
+      clientRequestId: "cr-int",
+      startsRun: true,
+      v: 1,
+      seq: 4,
+      at: AT2,
+    });
+    let state = applyThreadEvents(emptyThreadState("t-int"), "t-int", [
+      makeLine(1, { type: "input.accepted", inputId: "in-a", from: { kind: "user" }, mode: "followup", text: "long task", clientRequestId: "cr-a", startsRun: true, v: 1, seq: 1, at: AT }),
+      makeLine(2, { type: "run.started", runId: "run-a", generation: 1, engineRef: null, inputIds: ["in-a"], v: 1, seq: 2, at: AT }),
+      makeLine(3, { type: "run.accepted", runId: "run-a", engineTurnRef: { driver: "codex", id: "turn-a" }, v: 1, seq: 3, at: AT }),
+      accepted,
+    ]);
+    const waiting = projectGoat2Thread(state);
+    expect(waiting.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(waiting.runs.filter((r) => r.status === "queued").map((r) => r.id)).toEqual(["in-int"]);
+    expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-int"]);
+
+    // run-a has ended but the host has not started in-int's run yet (permit, process start):
+    // it is still waiting.
+    state = applyThreadEvents(state, "t-int", [
+      makeLine(5, { type: "run.finished", runId: "run-a", outcome: "interrupted", v: 1, seq: 5, at: AT2 }),
+    ]);
+    const between = projectGoat2Thread(state);
+    expect(between.turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(deriveGoat2PendingQueueIds(state)).toEqual(["in-int"]);
+
+    state = applyThreadEvents(state, "t-int", [
+      makeLine(6, { type: "run.started", runId: "run-int", generation: 1, engineRef: null, inputIds: ["in-int"], v: 1, seq: 6, at: AT2 }),
+    ]);
+    const started = projectGoat2Thread(state);
+    expect(started.turnItems.find((i) => i.type === "user_message" && i.messageId === "in-int")).toMatchObject({
+      status: "completed",
+      inputIntent: "turn_start",
+      runId: "run-int",
+    });
+    expect(started.runs.filter((r) => r.status === "queued")).toEqual([]);
+
+    // The same wait restored from a checkpoint (reconnect / paged tail) is queued too.
+    const cp = applyThreadEvents(emptyThreadState("t-int-cp"), "t-int-cp", [
+      makeLine(10, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 10 }),
+        fold: {
+          activeRunId: "run-a",
+          activeRunStartedAt: AT,
+          activeRunInputIds: ["in-a"],
+          activeRunReachedEngine: true,
+          queuedInputs: [
+            { inputId: "in-a", text: "long task", mode: "followup", source: { kind: "user" } },
+            { inputId: "in-int", text: "stop and do this instead", mode: "interrupt", source: { kind: "user" } },
+          ],
+          startingInputIds: ["in-int"],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: null,
+          counters: { runs: 1, items: 0, inputs: 2 },
+        },
+        v: 1,
+        seq: 10,
+        at: AT,
+      }),
+    ]);
+    expect(projectGoat2Thread(cp).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(deriveGoat2PendingQueueIds(cp)).toEqual(["in-int"]);
+
+    // The checkpoint written when run-a ends (no active run, in-int still starting) keeps it waiting.
+    const cpAfter = applyThreadEvents(emptyThreadState("t-int-cp2"), "t-int-cp2", [
+      makeLine(20, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 20 }),
+        fold: {
+          activeRunId: null,
+          activeRunInputIds: [],
+          activeRunReachedEngine: false,
+          queuedInputs: [
+            { inputId: "in-int", text: "stop and do this instead", mode: "interrupt", source: { kind: "user" } },
+          ],
+          startingInputIds: ["in-int"],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: "interrupted",
+          counters: { runs: 1, items: 0, inputs: 2 },
+        },
+        v: 1,
+        seq: 20,
+        at: AT2,
+      }),
+    ]);
+    expect(projectGoat2Thread(cpAfter).turnItems.find((i) => i.id === "in-int")).toMatchObject({ status: "pending", inputIntent: "queued_turn" });
+    expect(deriveGoat2PendingQueueIds(cpAfter)).toEqual(["in-int"]);
+  });
+
+
   it("deriveGoat2PendingQueueIds tracks reorder positions, checkpoints, activeRunInputIds, and startingInputIds", () => {
     let state = applyThreadEvents(emptyThreadState("t-qids"), "t-qids", [
       makeLine(1, {

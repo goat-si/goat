@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Packages GOAT 2 Linux (x64/arm64) and Windows (x64/arm64) release artifacts:
-//   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip
+//   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip: the four binaries plus
+//     everything a headless host needs beside them (rt.requiredServerArchiveEntries): the engine, forge and browser
+//     helper deploy trees (link-free), the pinned Node they run on and herdr-core hc, from --server-runtime-dir
+//     (scripts/release/fetch-server-runtime.ts). --host-only builds just this archive (fleet and dev builds).
 //   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
 //                        | GOAT-2-<channel>-<ver>-<sha12>-win-<arch>-setup.exe
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -19,6 +22,10 @@ export interface PackagePlatformReleaseOptions {
   readonly sha: string;
   readonly binDir: string;
   readonly outputDir: string;
+  /** fetch-server-runtime.ts output: node/ and, where the target ships it, hc and herdr-core/. */
+  readonly serverRuntimeDir: string;
+  /** Build only the server core archive (no Electron, web or desktop build needed). */
+  readonly hostOnly?: boolean;
   readonly publicKeyFile?: string;
   readonly repoRoot?: string;
   readonly electronDist?: string;
@@ -31,7 +38,7 @@ export interface PackagePlatformReleaseResult {
   readonly arch: CrossArch;
   readonly shortSha: string;
   readonly hostArchivePath: string;
-  readonly desktopPackagePath: string;
+  readonly desktopPackagePath: string | null;
 }
 
 export function expectedBinariesForPlatform(platform: CrossPlatform): readonly string[] {
@@ -132,10 +139,10 @@ export async function copyLinkFreeHelperTree(
         }
         const targetInfo = await stat(resolved);
         // Reject package/directory symlinks (isolated pnpm store layouts) because dereferencing
-        // them breaks Node sibling module resolution; Windows helpers must be staged hoisted.
+        // them breaks Node sibling module resolution; helpers must be staged hoisted.
         if (!inDotBin || !targetInfo.isFile()) {
           throw new Error(
-            `${label}: Windows helper deploy must be link-free (stage with GOAT2_HELPER_NODE_LINKER=hoisted); found symlink: ${rel}`,
+            `${label}: helper deploy must be link-free (stage with GOAT2_HELPER_NODE_LINKER=hoisted); found symlink: ${rel}`,
           );
         }
         await copyFile(resolved, destPath);
@@ -303,6 +310,56 @@ export function buildLinuxDesktopEntry(params: {
   ].join("\n");
 }
 
+async function assertNoSymlinks(root: string, label: string): Promise<void> {
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`${label} contains a symlink: ${relative(root, full)}`);
+      if (entry.isDirectory()) await walk(full);
+    }
+  };
+  await walk(root);
+}
+
+/** Copies the helpers and the runtime into the server archive stage and checks every required entry is there. */
+async function stageServerPieces(
+  stageDir: string,
+  options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly repoRoot: string; readonly serverRuntimeDir: string },
+): Promise<void> {
+  for (const helper of rt.GOAT2_SERVER_HELPERS) {
+    await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
+  }
+  const runtimeDir = resolve(options.serverRuntimeDir);
+  if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
+  await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
+  const key = rt.targetKeyFor(options.platform, options.arch);
+  const executables = [rt.serverNodeRelPath(options.platform)];
+  if (rt.GOAT2_HC_PINS[key] !== undefined && (await pathExists(join(runtimeDir, "hc")))) {
+    await assertRegularFile(join(runtimeDir, "hc"), "herdr-core hc");
+    await copyFile(join(runtimeDir, "hc"), join(stageDir, "hc"));
+    await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(stageDir, "herdr-core"), runtimeDir, "server runtime herdr-core");
+    executables.push("hc");
+  }
+  for (const rel of executables) {
+    const path = join(stageDir, rel);
+    if (!(await pathExists(path))) continue;
+    await assertPlatformBinaryArch(path, options.platform, options.arch, `server runtime ${rel}`);
+    if (options.platform === "linux") await chmod(path, 0o755);
+  }
+  for (const rel of rt.requiredServerArchiveEntries(options.platform, options.arch)) {
+    let info;
+    try {
+      info = await lstat(join(stageDir, rel));
+    } catch {
+      throw new Error(`server archive is missing ${rel}`);
+    }
+    if (info.isSymbolicLink() || (rel.endsWith("/") ? !info.isDirectory() : !info.isFile())) {
+      throw new Error(`server archive entry ${rel} has the wrong type`);
+    }
+  }
+  await assertNoSymlinks(stageDir, "server archive");
+}
+
 async function buildPlatformHostArchive(
   options: {
     readonly platform: CrossPlatform;
@@ -313,6 +370,9 @@ async function buildPlatformHostArchive(
     readonly binDir: string;
     readonly repoRoot: string;
     readonly outputDir: string;
+    readonly serverRuntimeDir: string;
+    /** Normalized Ed25519 release public key (the desktop bundle's), shipped beside goat2-host. */
+    readonly releasePublicKeyPem: string | undefined;
   },
   runner: CommandRunner,
 ): Promise<string> {
@@ -357,6 +417,15 @@ async function buildPlatformHostArchive(
       `${JSON.stringify(runtimeManifest, null, 2)}\n`,
       "utf8",
     );
+    // The host's updater checks SHA256SUMS.sig with this key (the desktop app ships the same one in resources/).
+    if (options.releasePublicKeyPem === undefined) {
+      throw new Error(
+        "The server archive needs the release public key: pass --public-key-file (or add apps/desktop/resources/release-public-key.pem).",
+      );
+    }
+    await writeFile(join(stageDir, "release-public-key.pem"), `${options.releasePublicKeyPem}\n`, "utf8");
+
+    await stageServerPieces(stageDir, options);
 
     const dsyms = await rt.findDsymEntries(stageDir);
     if (dsyms.length > 0) {
@@ -405,10 +474,24 @@ export async function packagePlatformRelease(
   const builtAt = options.builtAt ?? new Date().toISOString();
   const branch = options.branch ?? "goat2";
 
+  const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
+  const pubKeySrc =
+    options.publicKeyFile !== undefined
+      ? resolve(options.publicKeyFile)
+      : (await pathExists(defaultPubKey))
+        ? defaultPubKey
+        : undefined;
+  const releasePublicKeyPem =
+    pubKeySrc === undefined ? undefined : rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
+
   const hostArchivePath = await buildPlatformHostArchive(
-    { platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir },
+    {
+      platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir,
+      serverRuntimeDir: options.serverRuntimeDir, releasePublicKeyPem,
+    },
     runner,
   );
+  if (options.hostOnly === true) return { platform, arch, shortSha, hostArchivePath, desktopPackagePath: null };
 
   const electronDistDir = await resolveElectronDistDir(repoRoot, options.electronDist);
   const desktopFileName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
@@ -419,7 +502,9 @@ export async function packagePlatformRelease(
   const workDir = await mkdtemp(join(tmpdir(), `goat2-${platform}-desktop-`));
   try {
     const desktopStem = basename(desktopFileName, ".tar.gz");
-    const appDir = join(workDir, "stage", desktopStem);
+    // Windows: NSIS copies the folder's contents, so its name never ships. Keep it short: makensis cannot open
+    // paths over MAX_PATH (260) and helper node_modules files sit ~120 characters below it.
+    const appDir = join(workDir, "stage", platform === "windows" ? "app" : desktopStem);
     await mkdir(dirname(appDir), { recursive: true });
     await cp(electronDistDir, appDir, { recursive: true, verbatimSymlinks: true });
 
@@ -479,16 +564,8 @@ export async function packagePlatformRelease(
       materializeHelperSymlinks,
     );
 
-    const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
-    const pubKeySrc =
-      options.publicKeyFile !== undefined
-        ? resolve(options.publicKeyFile)
-        : (await pathExists(defaultPubKey))
-          ? defaultPubKey
-          : undefined;
-    if (pubKeySrc !== undefined) {
-      const normalized = rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
-      await writeFile(join(resourcesDir, "release-public-key.pem"), `${normalized}\n`, "utf8");
+    if (releasePublicKeyPem !== undefined) {
+      await writeFile(join(resourcesDir, "release-public-key.pem"), `${releasePublicKeyPem}\n`, "utf8");
     }
 
     const dsyms = await rt.findDsymEntries(appDir);
@@ -563,6 +640,8 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   let sha = "";
   let binDir = "";
   let outputDir = "";
+  let serverRuntimeDir = "";
+  let hostOnly = false;
   let publicKeyFile: string | undefined;
   let repoRoot: string | undefined;
   let electronDist: string | undefined;
@@ -580,6 +659,8 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     else if (arg === "--sha") sha = readRequiredArg(argv, ++i, "--sha");
     else if (arg === "--bin-dir") binDir = readRequiredArg(argv, ++i, "--bin-dir");
     else if (arg === "--output-dir") outputDir = readRequiredArg(argv, ++i, "--output-dir");
+    else if (arg === "--server-runtime-dir") serverRuntimeDir = readRequiredArg(argv, ++i, "--server-runtime-dir");
+    else if (arg === "--host-only") hostOnly = true;
     else if (arg === "--public-key-file") publicKeyFile = readRequiredArg(argv, ++i, "--public-key-file");
     else if (arg === "--repo-root") repoRoot = readRequiredArg(argv, ++i, "--repo-root");
     else if (arg === "--electron-dist") electronDist = readRequiredArg(argv, ++i, "--electron-dist");
@@ -594,6 +675,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   if (!sha) throw new Error("Missing required flag: --sha");
   if (!binDir) throw new Error("Missing required flag: --bin-dir");
   if (!outputDir) throw new Error("Missing required flag: --output-dir");
+  if (!serverRuntimeDir) throw new Error("Missing required flag: --server-runtime-dir");
 
   return {
     platform,
@@ -603,6 +685,8 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     sha,
     binDir,
     outputDir,
+    serverRuntimeDir,
+    ...(hostOnly ? { hostOnly } : {}),
     ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
     ...(repoRoot !== undefined ? { repoRoot } : {}),
     ...(electronDist !== undefined ? { electronDist } : {}),
@@ -616,7 +700,7 @@ if (rt.isMainModule(import.meta.url)) {
     const result = await packagePlatformRelease(options);
     process.stdout.write(
       `Packaged GOAT 2 ${result.platform}-${result.arch} release (${result.shortSha}):\n` +
-        `  Desktop: ${result.desktopPackagePath}\n` +
+        (result.desktopPackagePath !== null ? `  Desktop: ${result.desktopPackagePath}\n` : "") +
         `  Host:    ${result.hostArchivePath}\n`,
     );
   } catch (error) {

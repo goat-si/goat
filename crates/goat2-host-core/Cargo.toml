@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-core"
 version = "0.0.0"
-description = "GOAT 2 host: core host actor and commands. Planned (PART_HOT Wave 2); empty until its lane moves the code."
+description = "GOAT 2 host: the host core (Host actor and commands, bots, control, thread actions, scheduled tasks, grants, host halves and glue), moved out of goat2-host (PART_HOT Wave 2 W2-core)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,5 +15,121 @@ workspace = true
 layer = 5
 
 [features]
-# Test helpers for goat2-host tests, filled in by this crate lane.
-test-support = []
+# Test helpers for goat2-host tests: the cfg(test) items of core that the facade's own tests (server,
+# WebSocket and MCP router tests that drive a whole Host) use.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+goat2-secret-redaction.workspace = true
+goat2-control.workspace = true
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-engine-acp.workspace = true
+goat2-engine-claude.workspace = true
+goat2-engine-codex.workspace = true
+goat2-engine-sdk.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+goat2-memory.workspace = true
+goat2-sandbox.workspace = true
+goat2-thread-store.workspace = true
+# The host crates below this one (layers 1-4).
+goat2-host-kit.workspace = true
+goat2-host-api.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-store.workspace = true
+goat2-host-secrets.workspace = true
+goat2-host-checkpoint.workspace = true
+goat2-host-skills.workspace = true
+goat2-host-channels.workspace = true
+goat2-host-speech.workspace = true
+goat2-host-diagnostics.workspace = true
+goat2-host-screen.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-engines.workspace = true
+goat2-host-worktree.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-search.workspace = true
+goat2-host-gateway.workspace = true
+goat2-host-cua.workspace = true
+goat2-host-projects.workspace = true
+goat2-host-forge.workspace = true
+goat2-host-terminal.workspace = true
+goat2-host-device.workspace = true
+goat2-host-service.workspace = true
+goat2-host-mesh.workspace = true
+goat2-host-mcp-catalog.workspace = true
+goat2-host-ports.workspace = true
+# Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
+tokio-tungstenite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rand.workspace = true
+sha2.workspace = true
+zip.workspace = true
+sha1.workspace = true
+hmac.workspace = true
+ring.workspace = true
+base64.workspace = true
+url.workspace = true
+regex.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+rmcp.workspace = true
+# Computer use (lane P3-U): goat-cu's cua-driver request/result records, pinned in the root Cargo.toml.
+cua-driver-contract.workspace = true
+unicode-segmentation.workspace = true
+# Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
+# (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
+rusqlite.workspace = true
+unicode-general-category.workspace = true
+unicode-normalization.workspace = true
+# Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
+ignore.workspace = true
+notify.workspace = true
+reqwest.workspace = true
+# The host builders of mcp::extra_dispatch::test_support return their scratch folder.
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+goat2-host-testkit.workspace = true
+goat2-host-store = { workspace = true, features = ["test-support"] }
+# providers::settings::save_hook for the facade provider tests.
+goat2-host-engines = { workspace = true, features = ["test-support"] }
+# Worktree test hooks armed by the facade's worktree tests and glue files (PART_HOT section 6).
+goat2-host-worktree = { workspace = true, features = ["test-support"] }
+goat2-host-diagnostics = { workspace = true, features = ["test-support"] }
+# Checkpoint test hooks used by core's restore test, and the long test baseline budget (PART_HOT section 6).
+goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
+# Computer-use audit log test helpers armed by the facade's desk tests (PART_HOT section 6).
+goat2-host-cua = { workspace = true, features = ["test-support"] }
+# The tab relay test switch and fake desktop used by core's screen tests (PART_HOT section 6).
+goat2-host-screen = { workspace = true, features = ["test-support"] }
+# Memory watcher test hooks called by the facade's memory service tests (PART_HOT section 6).
+goat2-host-memory = { workspace = true, features = ["test-support"] }
+goat2-host-assets = { workspace = true, features = ["test-support"] }
+# PART_HOT Wave 2 crates below this one.
+goat2-host-device = { workspace = true, features = ["test-support"] }
+goat2-host-service = { workspace = true, features = ["test-support"] }
+goat2-host-mesh = { workspace = true, features = ["test-support"] }
+goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+# The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+jsonschema.workspace = true
+tempfile.workspace = true

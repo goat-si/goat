@@ -1,0 +1,70 @@
+# Threads on another machine: operation matrix
+
+Status 2026-12-04, goat2 26f675b8b8b plus lane goat2_remote_composer_fix (8a356e69, 450448d9, 65f518ab). Owner report
+2026-12-04: a GOAT 2 client looking at a thread that runs on machine X often had the operation served by the host the
+client is connected to. Sources: five read-only terra xhigh audits (composer, timeline, right panel, sidebar and
+navigation, settings and providers; lane thread, 2026-12-04) and the hub research in [P1 backlog](../backlog/P1.md#threads-on-another-machine).
+
+## The rule now in code
+
+A client talks to one host. That host forwards a thread-scoped frame to the thread's machine only for:
+
+- control: `send_input`, `stop_thread`, `resolve_request`, `mark_read` (`crates/goat2-host-core/src/core/commands.rs` `is_remote_control` →
+  `crates/goat2-host-core/src/mcp/remote_dispatch.rs` `ui_thread_control`; peer allowlist `crates/goat2-host-peer/src/rpc.rs` `deserialize_ui_thread_control`);
+- the thread view: `subscribe_thread`, `read_page` (ui_thread_view/1);
+- panels: workspace, terminal, git/VCS, pull requests (`crates/goat2-host-peer/src/remote_panel.rs` `panel_thread_id` → `ui_thread_panel`;
+  streams in `crates/goat2-host-ws/src/ws/remote_panel/stream.rs`), except `workspace_asset_url`, which that router refuses.
+
+Every other thread-scoped frame reaches the client's own host, which refuses it (`thread_not_found`) or, when a local
+thread has the same id, acts on the wrong thread. `packages/contracts-rs/src/remoteThreadOps.ts` (`REMOTE_THREAD_OPS`)
+declares this for all 79 thread-scoped `ClientFrame` types; the typecheck fails for a new one without an entry, and
+`apps/web/src/host/remoteThreadOps.test.ts` ties it to `ClientFrame.schema.json`. Web (`HostClient.command`
+`remoteThreadOpBlock`) and phone (`wire.command` `scopeRemoteThreadCommand`) refuse unsupported ones with the reason
+and send forwarded ones with the thread's machine.
+
+GOAT 1 had no such gap by construction: one RPC connection per environment (v1 `packages/client-runtime/src/connection/catalogHost.ts:36`), so every
+operation on a thread went to the thread's own server, directly or through the hub proxy (v1 `docs/internals/hub-proxy.md:3`).
+
+## Matrix
+
+L = local thread. D = remote thread on the desktop/web client (`card.machine`). P = remote thread on the phone
+(`goat2-remote:<node>:<thread>` id). "Before" is origin/goat2 f04ec6137a8; "now" is after this lane.
+
+| Surface | Operation | D before | D now | P before | P now | Fix class |
+|---|---|---|---|---|---|---|
+| composer | attach image/file (`create_attachment_upload_url` + `send_input` attachments) | upload refused `thread_not_found` (`commands.rs:651-663`) | attach button, paste, drop say why | upload as draft, send forwarded ids the owner lacks | send refused before sending, files stay in the draft | host: byte forwarding (H2) |
+| composer | model / effort / speed chip | read this machine's catalog: wrong model, a Fast bolt from this Mac | reads the owner's catalog (`get_machine_new_thread_options`), read-only with reason | dispatch refused | unchanged | host: `change_thread` with machine (H1) |
+| composer | runtime mode, plan mode (`change_thread`) | sent to this host | read-only (plan toggle already hidden) | refused | refused | host (H1) |
+| composer | queue edit/cancel/reorder/promote/resume | sent to this host | say why | refused | refused | host (H1) |
+| composer | `/compact` | sent to this host without machine | routed send to the owner | routed send | routed send | done |
+| composer | `$` skills, skills in `@` and `/` | this machine's catalog | none, `$` says why | not traced | unchanged | host: owner skill catalog (H4) |
+| composer | provider slash commands | this host's commands for a remote folder | not listed | not traced | unchanged | host (H4) |
+| composer | context window fallback | local catalog | owner catalog | not traced | unchanged | done (web) |
+| composer | usage chip (`useProviderUsage`) | this host's usage | unchanged (P2) | paired host | unchanged | host: peer usage (H4) |
+| composer | voice | this host's speech service | unchanged (by design: dictation runs where you are) | on-device or paired | unchanged | none |
+| composer | `@` files | panel route with machine | unchanged (works) | not traced | unchanged | done |
+| timeline | transcript (`subscribe_thread`, `read_page`) | owner | owner | owner | owner | done |
+| timeline | approvals, questions (`resolve_request`) | owner | owner | owner (dispatch) / encoded id (handoff respond) | owner (wire scopes it) | done |
+| timeline | secret answer (`answer_secret_request`) | this host | refused with reason | paired host with encoded id | refused before sending | host: secure owner route (H5) |
+| timeline | images/files (`create_asset_url`) | this host | refused with reason | paired host | refused | host: byte proxy (H3) |
+| timeline | workspace media (`workspace_asset_url`) | router refuses | refused with reason | encoded id, no machine | refused | host (H3) |
+| timeline | tool detail (`get_turn_item`) | this host | refused with reason (inherited history may lose machine: P2) | paired host | refused | host (H1) |
+| timeline | checkpoint revert | this host | refused with reason | refused | refused | host (H1) |
+| timeline | fork / merge back / side chat | this host | refused | fork helper sent encoded id | refused at the wire | host (H1) |
+| right panel | files, search, write, git status, diff, PR, terminal | owner when the caller passes the thread | unchanged (works; per-caller scope not all audited) | cwd-only on the paired host: wrong repo; branch checkout/pull could change it | git status, actions, Files and Git inspectors off for a remote thread; thread-scoped frames scoped at the wire | TS done; host none |
+| right panel | browser preview frames | this host's desktop | no subscription | not checked | unchanged | host: stream route (H6) |
+| right panel | computer use apps, worktree status/restore/handoff | this host | refused with reason | refused | refused | host (H1) |
+| sidebar | open, mark read | owner | owner | owner (gated on remoteMarkRead) | owner | done |
+| sidebar | rename, archive, delete (menu) | menu disabled with reason | unchanged | alert after refusal | refused at the wire | host (H1) |
+| sidebar | row shortcuts: settle, reopen, snooze, unpin | bare id: a same-id local thread was changed | say why | refused | refused | host (H1) |
+| sidebar | search (`search_threads`) | federated, keeps host | unchanged | dropped the host: opened the wrong or no thread | keeps the machine | done |
+| navigation | machine list (`subscribe_fleet`) | this host + its own bound Pen members | unchanged | paired host's list | unchanged | host: directory via hub (H7) |
+| navigation | projects, worktrees of another machine | this host only (new-thread picker reads the owner) | unchanged | not traced | unchanged | host (H8) |
+| settings | providers, sign-in, install, settings, MCP, skills | this host, no machine named | unchanged | phone settings hidden or LocalUiOnly | unchanged | host (H4) + UI should name the machine (v1 SettingsScopeSentence) |
+
+## Not covered or not verified
+
+- Per-caller scope of every web panel call (audit (c) did not trace each caller); the web guard only refuses unsupported ones.
+- Inherited-history `get_turn_item` may resolve to the source thread id without its machine (`apps/web/src/v1/seam/goat2/timeline/hostItems.ts:161-167`).
+- Live behaviour against two real hosts: all results above are from code and unit/screen tests, not a two-machine run.
+
