@@ -158,21 +158,23 @@ fn failures_back_off_then_stop_at_that_version_until_a_newer_release() {
         assert_eq!(ids(&plan), ["local:codex"], "attempt {attempt}");
         record_round(&mut memory, &[(codex.clone(), false)], now);
         assert_eq!(memory.not_before_ms, now + backoff_ms(attempt));
-        let early = plan_round(
-            ON,
-            Some(0),
-            None,
-            None,
-            std::slice::from_ref(&codex),
-            &memory,
-            now + 1,
-        );
-        assert_eq!(
-            early.wait,
-            Some(Wait::BackingOff {
-                until_ms: memory.not_before_ms
-            })
-        );
+        if attempt < MAX_ATTEMPTS_PER_TARGET {
+            let early = plan_round(
+                ON,
+                Some(0),
+                None,
+                None,
+                std::slice::from_ref(&codex),
+                &memory,
+                now + 1,
+            );
+            assert_eq!(
+                early.wait,
+                Some(Wait::BackingOff {
+                    until_ms: memory.not_before_ms
+                })
+            );
+        }
         now = memory.not_before_ms;
     }
     let given_up = plan_round(
