@@ -15,11 +15,13 @@ workspace = true
 layer = 2
 
 [features]
-# Test helpers for goat2-host tests, filled in by this crate lane.
+# In-process fake device hub, fake agent-device daemon and FakeDeviceHost (src/device/test_support.rs) for
+# goat2-host tests.
 test-support = []
 
 [dependencies]
 goat2-host-kit.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true

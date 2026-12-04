@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod agent_proxy;
+pub mod host;
 pub mod local_host;
 pub mod operations;
 pub mod proxy;
@@ -16,6 +17,10 @@ mod local_host_proc;
 mod mjpeg;
 #[cfg(test)]
 mod proxy_tests;
+#[cfg(test)]
+mod seam_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod types;
 
 pub use types::*;
@@ -31,13 +36,13 @@ use self::config::{PersistedDeviceConfig, load_persisted_config, save_persisted_
 use self::agent::{
     AgentSessionReleaser, AgentSessionTarget, agent_device_config_path_for,
     agent_device_quick_start, agent_device_session, agent_device_target_args,
-    close_agent_session_via_cli, ensure_agent_device_shim, reconcile_agent_device_configs,
-    remove_all_agent_device_configs, write_agent_device_config_for,
+    ensure_agent_device_shim, reconcile_agent_device_configs, remove_all_agent_device_configs,
+    write_agent_device_config_for,
 };
+use self::host::DeviceHost;
 use self::local_host::{LocalDeviceHost, LocalHostAgentReady, LocalHostReady};
 use self::toolchain::{
-    DeviceToolKind, ensure_agent_device, ensure_device_hub, inspect_tool_versions,
-    is_agent_device_installed, is_device_hub_installed, platform_availability,
+    DeviceToolKind, inspect_tool_versions, is_agent_device_installed, is_device_hub_installed,
 };
 
 struct DeviceServiceInner {
@@ -50,26 +55,36 @@ struct DeviceServiceInner {
 pub struct DeviceService {
     data_dir: PathBuf,
     ui_token: String,
-    local_host: LocalDeviceHost,
+    host: Arc<dyn DeviceHost>,
     agent_proxy: agent_proxy::AgentDaemonProxy,
     lifecycle_lock: AsyncMutex<()>,
     close_lock: AsyncMutex<()>,
     inner: Arc<StdMutex<DeviceServiceInner>>,
     events_tx: broadcast::Sender<DeviceServiceState>,
     media_stop_tx: watch::Sender<bool>,
+    /// Counts media stops (device support off, host shutdown). Unlike the boolean stop watch, a disable quickly
+    /// followed by a re-enable can never coalesce away: any change seen means at least one stop happened.
+    media_revocations: watch::Sender<u64>,
     agent_releaser: AgentSessionReleaser,
 }
 
 impl DeviceService {
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
+        let host = Arc::new(LocalDeviceHost::new(data_dir.clone()));
+        Self::with_host(data_dir, ui_token, host)
+    }
+
+    /// Build the service over any `DeviceHost` (`LocalDeviceHost` in production, `test_support::FakeDeviceHost`
+    /// in tests).
+    pub fn with_host(data_dir: PathBuf, ui_token: String, host: Arc<dyn DeviceHost>) -> Arc<Self> {
         let config = load_persisted_config(&data_dir);
         let initial_host = DeviceHostSummary {
             id: LOCAL_DEVICE_HOST_ID.to_owned(),
             kind: DeviceHostKind::Local,
             label: LOCAL_DEVICE_HOST_LABEL.to_owned(),
             platforms: vec![
-                platform_availability(DevicePlatform::Ios),
-                platform_availability(DevicePlatform::Android),
+                host.platform_availability(DevicePlatform::Ios),
+                host.platform_availability(DevicePlatform::Android),
             ],
             tools: Some(inspect_tool_versions(&data_dir, None, None)),
             tool_inspection_error: None,
@@ -102,6 +117,7 @@ impl DeviceService {
         };
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
+        let (media_revocations, _) = watch::channel(0u64);
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -113,7 +129,7 @@ impl DeviceService {
             cfg.enable_device_support && config_allows_project(cfg, project_id)
         });
         Arc::new(Self {
-            local_host: LocalDeviceHost::new(data_dir.clone()),
+            host,
             agent_proxy,
             data_dir,
             ui_token,
@@ -122,6 +138,7 @@ impl DeviceService {
             inner,
             events_tx,
             media_stop_tx,
+            media_revocations,
             agent_releaser: AgentSessionReleaser::new(),
         })
     }
@@ -130,12 +147,24 @@ impl DeviceService {
         self.media_stop_tx.subscribe()
     }
 
+    /// Changes each time device media is stopped (support turned off, host shutdown); the hub proxy revokes every
+    /// media ticket on each change.
+    pub fn media_revocation_watch(&self) -> watch::Receiver<u64> {
+        self.media_revocations.subscribe()
+    }
+
+    fn stop_media(&self) {
+        let _ = self.media_stop_tx.send(true);
+        self.media_revocations
+            .send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     pub fn ui_token(&self) -> &str {
         &self.ui_token
     }
 
     pub fn diagnostics(&self) -> DeviceHostDiagnostics {
-        self.local_host.diagnostics()
+        self.host.diagnostics()
     }
 
     pub async fn state(&self) -> DeviceServiceState {
@@ -161,7 +190,7 @@ impl DeviceService {
     }
 
     pub async fn hub_origin(&self) -> Option<String> {
-        self.local_host.hub_origin().await
+        self.host.hub_origin().await
     }
 
     pub async fn sessions_for_thread(&self, thread_id: &str) -> Vec<DeviceSession> {
@@ -174,20 +203,6 @@ impl DeviceService {
             .filter(|s| s.thread_id == thread_id)
             .cloned()
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn set_test_hub_origin(
-        &self,
-        origin: Option<String>,
-        devices: Vec<DeviceSummary>,
-    ) {
-        self.local_host.set_test_origin(origin).await;
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        guard.config.enable_device_support = true;
-        guard.state.host_status = DeviceHostStatus::Ready;
-        guard.state.devices = devices;
-        guard.state.revision += 1;
     }
 
     fn publish<F>(&self, devices_updated: bool, update: F) -> DeviceServiceState
@@ -269,8 +284,8 @@ impl DeviceService {
             ));
         }
         let result = self
-            .local_host
-            .ensure_ready(|status, detail| {
+            .host
+            .ensure_ready(&|status, detail| {
                 self.set_host_status(host, DeviceHostStatusEntry::simple(status, detail));
             })
             .await;
@@ -313,7 +328,7 @@ impl DeviceService {
             return Ok(None);
         }
         let host = Self::ensure_local_host_id(host_id)?;
-        let summary = self.local_host.summary().await;
+        let summary = self.host.summary().await;
         if !summary.platforms.iter().any(|p| p.available) {
             return Ok(None);
         }
@@ -332,7 +347,7 @@ impl DeviceService {
                 "Agent device access is turned off.",
             ));
         }
-        let summary = self.local_host.summary().await;
+        let summary = self.host.summary().await;
         if !summary
             .platforms
             .iter()
@@ -341,21 +356,21 @@ impl DeviceService {
             return Ok(None);
         }
         match self
-            .local_host
-            .ensure_agent_ready(|status, detail| {
+            .host
+            .ensure_agent_ready(&|status, detail| {
                 self.set_host_status(host, DeviceHostStatusEntry::simple(status, detail));
             })
             .await
         {
             Ok(ready) => {
                 if !self.agent_access_allowed_for(project_id).await {
-                    self.local_host.stop_agent().await;
+                    self.host.stop_agent().await;
                     return Err(DeviceError::permission_denied(
                         "device_access_disabled",
                         "Agent device access was revoked.",
                     ));
                 }
-                let updated_summary = self.local_host.summary().await;
+                let updated_summary = self.host.summary().await;
                 self.publish(false, |state, details| {
                     let mut next = state.clone();
                     next.hosts = vec![updated_summary];
@@ -392,21 +407,21 @@ impl DeviceService {
     }
 
     async fn refresh(&self, ready: &LocalHostReady) -> Result<DeviceServiceState, DeviceError> {
-        let summary = self.local_host.summary().await;
+        let summary = self.host.summary().await;
         let ios_avail = summary
             .platforms
             .iter()
             .any(|p| p.platform == DevicePlatform::Ios && p.available);
         // Stage 1 fences local discovery strictly to iOS Simulators.
         let listed = operations::list_devices(
-            self.local_host.http(),
+            self.host.http(),
             &ready.origin,
             LOCAL_DEVICE_HOST_ID,
             ios_avail,
             false,
         )
         .await?;
-        let refreshed_summary = self.local_host.summary().await;
+        let refreshed_summary = self.host.summary().await;
 
         let _lifecycle = self.lifecycle_lock.lock().await;
         if !self.is_enabled() {
@@ -468,7 +483,7 @@ impl DeviceService {
             Self::ensure_local_host_id(Some(host_id))?;
         }
         if inspect_only {
-            let summary = self.local_host.summary().await;
+            let summary = self.host.summary().await;
             return Ok(self.publish(false, |state, _| {
                 let mut next = state.clone();
                 next.hosts = vec![summary];
@@ -518,15 +533,8 @@ impl DeviceService {
         tool: DeviceToolKind,
     ) -> Result<DeviceServiceState, DeviceError> {
         let _lifecycle = self.lifecycle_lock.lock().await;
-        match tool {
-            DeviceToolKind::Hub => {
-                ensure_device_hub(&self.data_dir).await?;
-            }
-            DeviceToolKind::Agent => {
-                ensure_agent_device(&self.data_dir).await?;
-            }
-        }
-        let summary = self.local_host.summary().await;
+        self.host.install_tool(tool).await?;
+        let summary = self.host.summary().await;
         Ok(self.publish(false, |state, _| {
             let mut next = state.clone();
             next.hosts = vec![summary];
@@ -576,9 +584,9 @@ impl DeviceService {
                 guard.discovery_details.clear();
             }
             if !next_cfg.enable_device_support {
-                let _ = self.media_stop_tx.send(true);
+                self.stop_media();
                 self.agent_proxy.clear_all();
-                self.local_host.shutdown().await;
+                self.host.shutdown().await;
                 remove_all_agent_device_configs(&self.data_dir).await;
             } else {
                 let _ = self.media_stop_tx.send(false);
@@ -586,7 +594,7 @@ impl DeviceService {
                     || next_cfg.project_agent_access.values().any(|&v| v);
                 if !any_agent_allowed {
                     self.agent_proxy.clear_all();
-                    self.local_host.stop_agent().await;
+                    self.host.stop_agent().await;
                     remove_all_agent_device_configs(&self.data_dir).await;
                 } else {
                     let allowed = |pid: Option<&str>| config_allows_project(&next_cfg, pid);
@@ -629,7 +637,7 @@ impl DeviceService {
     pub async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
-        let avail = platform_availability(input.platform);
+        let avail = self.host.platform_availability(input.platform);
         if !avail.available {
             return Err(DeviceError::platform_unavailable(
                 host,
@@ -656,7 +664,7 @@ impl DeviceService {
             };
             self.set_booting_device(host, &device.id, Some(booting));
             let boot_res =
-                operations::boot_device(self.local_host.http(), &ready.origin, host, &device).await;
+                operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
             let refreshed = self.refresh(&ready).await?;
@@ -681,7 +689,7 @@ impl DeviceService {
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
         } else if device.booted {
-            operations::attach_device(self.local_host.http(), &ready.origin, &device).await?;
+            operations::attach_device(self.host.http(), &ready.origin, &device).await?;
         }
 
         let session = DeviceSession {
@@ -744,25 +752,22 @@ impl DeviceService {
                 });
             }
         }
-        let data_dir = self.data_dir.clone();
-        let releaser = self.agent_releaser.clone();
-        let host_authority = self.local_host.current_agent_endpoint().await;
+        let host_authority = self.host.current_agent_endpoint().await;
         self.agent_releaser
             .flush(
                 &input.thread_id,
                 || async { self.state().await.sessions },
-                move |target| {
-                    let dir = data_dir.clone();
+                |target| {
                     let authority = host_authority.clone();
-                    let issued_config = releaser.target_config(&target);
+                    let issued_config = self.agent_releaser.target_config(&target);
                     async move {
-                        close_agent_session_via_cli(
-                            &dir,
-                            &target,
-                            authority.as_ref(),
-                            issued_config.as_deref(),
-                        )
-                        .await
+                        self.host
+                            .close_agent_session(
+                                &target,
+                                authority.as_ref(),
+                                issued_config.as_deref(),
+                            )
+                            .await
                     }
                 },
             )
@@ -784,7 +789,7 @@ impl DeviceService {
             ));
         }
         operations::shutdown_device(
-            self.local_host.http(),
+            self.host.http(),
             &ready.origin,
             &device.host_id,
             &device.id,
@@ -812,7 +817,7 @@ impl DeviceService {
             ));
         }
         operations::erase_device(
-            self.local_host.http(),
+            self.host.http(),
             Some(&ready.origin),
             &device.host_id,
             &device.id,
@@ -880,7 +885,7 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
-        operations::screenshot(self.local_host.http(), &ready.origin, &device).await
+        operations::screenshot(self.host.http(), &ready.origin, &device).await
     }
 
     pub async fn agent_target(
@@ -973,9 +978,9 @@ impl DeviceService {
 
     pub async fn shutdown_all(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
-        let _ = self.media_stop_tx.send(true);
+        self.stop_media();
         self.agent_proxy.shutdown().await;
-        self.local_host.shutdown().await;
+        self.host.shutdown().await;
     }
 }
 

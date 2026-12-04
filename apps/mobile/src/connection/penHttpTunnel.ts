@@ -228,6 +228,46 @@ function nextRequestId(): string {
   return `${requestPrefix}-${++requestSequence}`;
 }
 
+/**
+ * A Pen HTTP tunnel GET that the resume path cancelled because its stream was open across an app
+ * suspension or a network path change, where the OS has usually killed it. Always retryable.
+ */
+export class PenHttpStreamEvictedError extends Error {
+  constructor() {
+    super("The transfer was interrupted while the app was in the background.");
+    this.name = "PenHttpStreamEvictedError";
+  }
+}
+
+interface InFlightPenHttpFetch {
+  readonly startedAtMs: number;
+  evicted: boolean;
+  readonly cancel: () => void;
+}
+
+const inFlightPenHttpFetches = new Set<InFlightPenHttpFetch>();
+
+/**
+ * The one place the resume path resets Pen HTTP state, called after a background of 10 s or more
+ * and on a network path change. It cancels every tunnel GET whose stream started before
+ * `startedBeforeMs` (such a stream holds one of the {@link MAX_PEN_HTTP_CONCURRENCY} slots until
+ * its 30-60 s timeout); each cancelled GET fails with {@link PenHttpStreamEvictedError} and is
+ * retried once by its own caller. It also forgets the loopback media-proxy URLs, so the next play
+ * registers a fresh route. Uploads are left alone: resending a body is not known to be safe.
+ * Returns the number of cancelled streams.
+ */
+export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: number }): number {
+  let cancelled = 0;
+  for (const fetch of inFlightPenHttpFetches) {
+    if (fetch.evicted || fetch.startedAtMs >= input.startedBeforeMs) continue;
+    fetch.evicted = true;
+    cancelled += 1;
+    fetch.cancel();
+  }
+  registeredMediaProxyUrls.clear();
+  return cancelled;
+}
+
 export function isPenTarget(
   target: ConnectionTarget | null | undefined,
 ): target is Goat2PenConnectionTarget {
@@ -421,7 +461,7 @@ async function runWithPenCancellation<T>(
   }
 }
 
-export async function fetchPenToSink(input: {
+type FetchPenToSinkInput = {
   readonly target: Goat2PenConnectionTarget;
   readonly path: string;
   readonly sinkPath: string;
@@ -435,7 +475,23 @@ export async function fetchPenToSink(input: {
   readonly keepPartial?: boolean;
   readonly appendOn206?: boolean;
   readonly onSlotWaiter?: (promote: (priority: PenHttpPriority) => void) => void;
-}): Promise<PenModule.FetchToSinkResult> {
+};
+
+/**
+ * Streams one GET over the Pen tunnel into `sinkPath`. A stream cancelled by
+ * {@link resetPenHttpAfterResume} is retried once here; with `keepPartial` the caller owns the
+ * partial file, so the error goes back to it and it resumes from the file it has.
+ */
+export async function fetchPenToSink(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+  try {
+    return await fetchPenToSinkOnce(input);
+  } catch (error) {
+    if (!(error instanceof PenHttpStreamEvictedError) || input.keepPartial === true) throw error;
+    return fetchPenToSinkOnce(input);
+  }
+}
+
+async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
   assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
@@ -452,18 +508,33 @@ export async function fetchPenToSink(input: {
         input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
         input.signal,
       );
-      return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-        Pen.fetchToSink({
-          ...node,
-          method: input.method ?? "GET",
-          path,
-          sinkPath: input.sinkPath,
-          ...(headers !== undefined ? { headers } : {}),
-          ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-          ...(input.keepPartial !== undefined ? { keepPartial: input.keepPartial } : {}),
-          ...(input.appendOn206 !== undefined ? { appendOn206: input.appendOn206 } : {}),
-        }),
-      );
+      const tracked: InFlightPenHttpFetch = {
+        startedAtMs: Date.now(),
+        evicted: false,
+        cancel: () => {
+          void Pen.cancelOpen(node.requestId).catch(() => undefined);
+        },
+      };
+      inFlightPenHttpFetches.add(tracked);
+      try {
+        return await runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+          Pen.fetchToSink({
+            ...node,
+            method: input.method ?? "GET",
+            path,
+            sinkPath: input.sinkPath,
+            ...(headers !== undefined ? { headers } : {}),
+            ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+            ...(input.keepPartial !== undefined ? { keepPartial: input.keepPartial } : {}),
+            ...(input.appendOn206 !== undefined ? { appendOn206: input.appendOn206 } : {}),
+          }),
+        );
+      } catch (error) {
+        if (tracked.evicted && input.signal?.aborted !== true) throw new PenHttpStreamEvictedError();
+        throw error;
+      } finally {
+        inFlightPenHttpFetches.delete(tracked);
+      }
     },
   );
 }
@@ -958,6 +1029,7 @@ export async function fetchPenAssetToCache(input: {
     const idleTimeoutMs =
       input.timeoutMs ?? (kind === "video" ? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS : DEFAULT_PEN_HTTP_TIMEOUT_MS);
     let resumeAttempts = 0;
+    let evictionRetries = 0;
     let restartedFromZero = false;
     let totalBytesWritten = 0;
 
@@ -1004,6 +1076,11 @@ export async function fetchPenAssetToCache(input: {
           });
         } catch (error) {
           record.promoteSlot = undefined;
+          // Cancelled by the resume path: retry once from whatever the staging file holds.
+          if (useStaging && error instanceof PenHttpStreamEvictedError && evictionRetries < 1) {
+            evictionRetries += 1;
+            continue;
+          }
           const partialSize =
             useStaging && stagingFile.exists && typeof stagingFile.size === "number"
               ? stagingFile.size

@@ -129,19 +129,19 @@ pub trait ManagerRunner {
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError>;
     fn before_boundary(&self, _operation: &str, _unit: &Path) {}
     fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
-        crate::server::service_host(dir, timeout)
+        crate::host_process::service_host(dir, timeout)
     }
     fn ensure_host_absent(&self, dir: &Path) -> Result<(), String> {
-        crate::server::ensure_host_absent(dir)
+        crate::host_process::ensure_host_absent(dir)
     }
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
-        crate::server::request_stop_expecting(dir, pid, timeout)
+        crate::host_process::request_stop_expecting(dir, pid, timeout)
     }
     fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
-        crate::server::service_stopping(dir, pid, timeout)
+        crate::host_process::service_stopping(dir, pid, timeout)
     }
     fn pid_gone(&self, pid: u32) -> bool {
-        crate::server::process_gone(pid) == Some(true)
+        crate::host_process::process_gone(pid) == Some(true)
     }
     fn wait_for_stop_poll(&self, duration: Duration) {
         std::thread::sleep(duration);
@@ -603,7 +603,7 @@ impl Context<'_> {
                     .ok()
                     .and_then(|v| v["owner"].as_str().map(str::to_owned));
                 if !matches!(owner.as_deref(), Some("app" | "service"))
-                    || crate::server::read_host_json(&path).is_none()
+                    || crate::host_process::read_host_json(&path).is_none()
                 {
                     return Err(
                         "host.json has an unknown owner or invalid record; refusing manager change"

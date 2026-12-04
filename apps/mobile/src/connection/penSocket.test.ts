@@ -568,3 +568,41 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     });
   });
 });
+
+describe("PenSocket resume race", () => {
+  it("dials a racing socket beside the open one and takes its governor slot only after the old one closes", async () => {
+    let dials = 0;
+    const closes = new Map<string, (event: { socketId: string; code: number; reason: string; clean: boolean }) => void>();
+    native.openSocket.mockReset().mockImplementation(async () => `native-${++dials}`);
+    native.closeSocket.mockReset().mockImplementation((async (...args: Array<unknown>) => {
+      const [id, code, reason] = args as [string, number, string];
+      closes.get(id)?.({ socketId: id, code, reason, clean: true });
+    }) as never);
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((id: string, callback: (event: { socketId: string; code: number; reason: string; clean: boolean }) => void) => {
+      closes.set(id, callback);
+      return { remove() {} };
+    });
+    const governor = createMobileSocketGovernor();
+    governor.setHomeMachine("node");
+    const options = { nodeId: "node", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key", governor };
+    const old = new PenSocket(options);
+    await vi.waitFor(() => expect(old.readyState).toBe(1));
+    const oldId = governor.getSnapshot().homeSocket?.socketId;
+    const racer = new PenSocket({ ...options, racing: true });
+    await vi.waitFor(() => expect(racer.readyState).toBe(1));
+    expect(old.readyState).toBe(1);
+    expect(native.closeSocket).not.toHaveBeenCalled();
+    expect(governor.getActiveSocketCount()).toBe(2);
+    expect(governor.getSnapshot().homeSocket?.socketId).toBe(oldId);
+
+    old.close(1000, "");
+    await vi.waitFor(() => expect(old.readyState).toBe(3));
+    const snapshot = governor.getSnapshot();
+    expect(snapshot.racingSocket).toBeNull();
+    expect(snapshot.homeSocket?.socketId).not.toBe(oldId);
+    expect(governor.getActiveSocketCount()).toBe(1);
+    racer.close(1000, "");
+    await vi.waitFor(() => expect(governor.getActiveSocketCount()).toBe(0));
+  });
+});

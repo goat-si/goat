@@ -133,7 +133,9 @@ import {
   MAX_PEN_HTTP_VIDEO_CONCURRENCY,
   peekPenMediaStreamUrl,
   penAwareFetch,
+  PenHttpStreamEvictedError,
   promotePenAssetFetch,
+  resetPenHttpAfterResume,
   resetPenMediaCacheForTests,
   resolvePenMediaStreamUrl,
   setPenHttpTunnelEnabled,
@@ -1035,5 +1037,75 @@ describe("penHttpTunnel", () => {
     });
     expect(attempt).toBe(3);
     expect(mocks.files.get(recoveredUri)).toEqual(fullBytes);
+  });
+});
+
+describe("Pen HTTP after resume", () => {
+  // The native fetch rejects once the resume path cancels its request, as goat-pen does.
+  const stalledUntilCancelled = () => {
+    let requestId = "";
+    mocks.fetchToSink.mockImplementationOnce((opts: { requestId: string }) => {
+      requestId = opts.requestId;
+      return new Promise((_resolve, reject) => {
+        mocks.cancelOpen.mockImplementationOnce(async (id: string) => {
+          if (id === requestId) reject(new Error("penbridge: open cancelled"));
+        });
+      });
+    });
+    return () => requestId;
+  };
+
+  it("cancels a download that spanned the background and retries it once without an error", async () => {
+    const firstId = stalledUntilCancelled();
+    mocks.fetchToSink.mockResolvedValueOnce({ status: 200, headers: {}, contentType: "application/pdf", bytesWritten: 7 });
+    const pending = fetchPenToSink({ target: penTarget, path: "/api/assets/tok/doc.pdf", sinkPath: "file:///cache/doc.pdf" });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledOnce());
+    // A stream that started after the cutoff is not touched.
+    expect(resetPenHttpAfterResume({ startedBeforeMs: 0 })).toBe(0);
+    expect(resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1 })).toBe(1);
+    await expect(pending).resolves.toMatchObject({ status: 200, bytesWritten: 7 });
+    expect(mocks.cancelOpen).toHaveBeenCalledWith(firstId());
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+    const retry = mocks.fetchToSink.mock.calls[1]?.[0] as { requestId: string; path: string };
+    expect(retry.path).toBe("/api/assets/tok/doc.pdf");
+    expect(retry.requestId).not.toBe(firstId());
+  });
+
+  it("retries only once: a second cancellation reaches the caller as a retryable error", async () => {
+    stalledUntilCancelled();
+    const pending = fetchPenToSink({ target: penTarget, path: "/api/assets/tok/doc.pdf", sinkPath: "file:///cache/doc.pdf" });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledOnce());
+    stalledUntilCancelled();
+    resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1 });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledTimes(2));
+    resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1 });
+    await expect(pending).rejects.toBeInstanceOf(PenHttpStreamEvictedError);
+  });
+
+  it("an image whose staged download was cancelled on resume still resolves, with no error shown", async () => {
+    stalledUntilCancelled();
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+    const pending = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/tok-resume/shot.png" });
+    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledOnce());
+    resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1 });
+    await expect(pending).resolves.toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]+\.png$/);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets loopback media-proxy URLs so the next play registers a fresh route", async () => {
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    mocks.registerMediaProxyRoute
+      .mockResolvedValueOnce("http://127.0.0.1:49152/m/secret-token/route-1/clip.mp4")
+      .mockResolvedValueOnce("http://127.0.0.1:49153/m/secret-token/route-2/clip.mp4");
+    const input = { target: penTarget, relativeUrl: "/api/assets/tok-resume/clip.mp4" };
+    expect(await resolvePenMediaStreamUrl(input)).toContain("route-1");
+    expect(await resolvePenMediaStreamUrl(input)).toContain("route-1");
+    resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
+    expect(peekPenMediaStreamUrl(penTarget, input.relativeUrl)).toBeNull();
+    expect(await resolvePenMediaStreamUrl(input)).toContain("route-2");
+    expect(mocks.registerMediaProxyRoute).toHaveBeenCalledTimes(2);
   });
 });

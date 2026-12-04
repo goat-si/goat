@@ -251,7 +251,7 @@ mod manager {
             pid: u32,
             timeout: Duration,
         ) -> Result<bool, String> {
-            crate::server::service_stopping(dir, pid, timeout)
+            crate::host_process::service_stopping(dir, pid, timeout)
         }
         fn wait_for_exit(&self, pid: u32, timeout: Duration) -> Result<(), String> {
             let pid = i32::try_from(pid).map_err(|_| "invalid old service pid")?;
@@ -570,7 +570,7 @@ mod manager {
                 .ok()
                 .and_then(|v| v["owner"].as_str().map(str::to_owned));
             if !matches!(owner.as_deref(), Some("app" | "service"))
-                || crate::server::read_host_json(&path).is_none()
+                || crate::host_process::read_host_json(&path).is_none()
             {
                 return Err(
                     "host.json has an unknown owner or invalid record; refusing manager change"

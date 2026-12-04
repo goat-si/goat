@@ -79,6 +79,11 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   readonly awaitingReply?: Effect.Effect<boolean>;
   readonly pingInterval?: Duration.Input;
   readonly openProbeSocket?: ConnectionDriver.EnvironmentConnectionLease["openProbeSocket"];
+  /**
+   * Offers a Pen-style replacement dial on every lease. Its effect runs while the replacement
+   * session is open and before it counts as ready: sleep for connect time, fail for a refused dial.
+   */
+  readonly replacement?: (replacement: number) => Effect.Effect<void, ConnectionAttemptError>;
   readonly checkHost?: (prepared: PreparedConnection) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly checkRoute?: (route: ConnectionRoute) => Effect.Effect<ConnectionDriver.RouteCheck>;
   readonly preflight?: (
@@ -91,6 +96,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   const prepareCount = yield* Ref.make(0);
   const sessionCount = yield* Ref.make(0);
   const releaseCount = yield* Ref.make(0);
+  const replacementCount = yield* Ref.make(0);
+  const maxOpenSessions = yield* Ref.make(0);
   const wakeups = yield* SubscriptionRef.make<{
     readonly sequence: number;
     readonly reason: ConnectionWakeups.ConnectionWakeup;
@@ -121,19 +128,13 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   const checkRoute = (route: ConnectionRoute) =>
     options?.checkRoute?.(route) ?? Effect.succeed<ConnectionDriver.RouteCheck>("unchecked");
 
-  const connectRoute = Effect.fn("TestConnectionDriver.connectRoute")(function* (
-    target: ConnectionTarget,
-    reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
-  ) {
-    yield* reportProgress({ stage: "preparing", routeId: connectionRouteId(target) });
-    const prepared = yield* prepare(target, reportProgress);
-    yield* reportProgress({ stage: "opening", prepared });
-
+  const openSession = Effect.fn("TestConnectionDriver.openSession")(function* () {
     const attempt = yield* Ref.updateAndGet(sessionCount, (count) => count + 1);
+    const open = attempt - (yield* Ref.get(releaseCount));
+    yield* Ref.update(maxOpenSessions, (max) => Math.max(max, open));
     const closed = yield* Deferred.make<never, ConnectionTransientError>();
     yield* Ref.update(closedSessions, (sessions) => [...sessions, closed]);
-
-    const session = yield* Effect.acquireRelease(
+    return yield* Effect.acquireRelease(
       Effect.succeed({
         client: TEST_RPC_CLIENT,
         initialConfig:
@@ -155,15 +156,43 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
       } satisfies RpcSession.RpcSession),
       () => Ref.update(releaseCount, (count) => count + 1),
     );
+  });
+
+  const routeConnection = (
+    prepared: PreparedConnection,
+    session: RpcSession.RpcSession,
+  ): ConnectionDriver.RouteConnection => ({
+    prepared,
+    session,
+    openProbeSocket: options?.openProbeSocket ?? Effect.fail(transient()),
+    ...(options?.replacement === undefined
+      ? {}
+      : {
+          openReplacement: Effect.gen(function* () {
+            const replacement = yield* Ref.updateAndGet(replacementCount, (count) => count + 1);
+            const next = yield* openSession();
+            yield* options.replacement!(replacement);
+            yield* next.ready;
+            return routeConnection(prepared, next);
+          }),
+        }),
+  });
+
+  const connectRoute = Effect.fn("TestConnectionDriver.connectRoute")(function* (
+    target: ConnectionTarget,
+    reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+  ) {
+    yield* reportProgress({ stage: "preparing", routeId: connectionRouteId(target) });
+    const prepared = yield* prepare(target, reportProgress);
+    yield* reportProgress({ stage: "opening", prepared });
+    const session = yield* openSession();
 
     if (options?.reportSynchronizing !== false) {
       yield* reportProgress({ stage: "synchronizing", prepared });
     }
     yield* session.ready;
     return {
-      prepared,
-      session,
-      openProbeSocket: options?.openProbeSocket ?? Effect.fail(transient()),
+      ...routeConnection(prepared, session),
       refusedRouteIds: [],
     } satisfies ConnectionDriver.EnvironmentConnectionLease;
   });
@@ -213,6 +242,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     prepareCount,
     sessionCount,
     releaseCount,
+    replacementCount,
+    maxOpenSessions,
     setNetworkStatus: (status: NetworkStatus) => SubscriptionRef.set(networkStatus, status),
     wake: (reason: ConnectionWakeups.ConnectionWakeup) =>
       SubscriptionRef.update(wakeups, (event) => ({

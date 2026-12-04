@@ -1318,7 +1318,7 @@ pub fn run(options: &Options) -> Result<String, String> {
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         || {
             let count = if running {
-                crate::server::service_busy_threads(&options.data_dir)
+                crate::host_process::service_busy_threads(&options.data_dir)
                     .map_err(|e| format!("{pending} Could not check activity: {e}"))?
             } else {
                 0

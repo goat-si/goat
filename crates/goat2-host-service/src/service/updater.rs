@@ -1532,7 +1532,7 @@ pub fn parse_signed_update_args_with_policy(
     };
 
     let current_version = current_version.unwrap_or_else(|| {
-        let host_ver = crate::server::version();
+        let host_ver = goat2_host_kit::build_info::version();
         let candidate = host_ver
             .strip_prefix("goat2-v")
             .or_else(|| host_ver.strip_prefix("goat2-dryrun-v"))

@@ -14,16 +14,16 @@ use std::{
 
 trait Manager: Runner {
     fn ensure_host_absent(&self, dir: &Path) -> Result<(), String> {
-        crate::server::ensure_host_absent(dir)
+        crate::host_process::ensure_host_absent(dir)
     }
     fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
-        crate::server::service_host(dir, timeout)
+        crate::host_process::service_host(dir, timeout)
     }
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
-        crate::server::request_stop_expecting(dir, pid, timeout)
+        crate::host_process::request_stop_expecting(dir, pid, timeout)
     }
     fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
-        crate::server::service_stopping(dir, pid, timeout)
+        crate::host_process::service_stopping(dir, pid, timeout)
     }
     fn process_exited(&self, pid: u32, timeout: Duration) -> Result<bool, String> {
         let script = format!(

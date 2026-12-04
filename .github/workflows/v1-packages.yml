@@ -1,0 +1,51 @@
+name: v1 packages
+
+# Every packages/v1/* suite (the GOAT 1 package closure used by mobile and the providers). No CI job ran them, so 22 of
+# 24 suites failed at setup unnoticed until 87467264f37. A workflow of its own so it is not a release gate yet: the
+# release gate (scripts/goat2-release.ts, goat2-release.yml) needs a green run of the whole ci.yml workflow on the SHA,
+# so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry.
+
+on:
+  push:
+    branches:
+      - goat2
+      - main
+  pull_request:
+    branches:
+      - goat2
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Same rule as ci.yml: pull requests cancel the running check, branch pushes let it finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  v1-packages:
+    name: v1 packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # --no-bail: one failing suite does not hide the others; pnpm still exits non-zero when any suite fails.
+      - name: Test packages/v1
+        run: pnpm -r --no-bail --workspace-concurrency 2 --filter "./packages/v1/*" run test
