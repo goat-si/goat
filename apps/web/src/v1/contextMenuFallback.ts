@@ -230,7 +230,7 @@ export function showContextMenuFallback<T extends string>(
       menu.className =
         "dropdown-glass fixed z-context-menu min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
       menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "position:fixed;z-index:10000;display:flex;flex-direction:column;min-width:8rem;max-width:min(24rem, calc(100vw - 0.5rem));max-height:calc(100vh - 0.5rem);overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
@@ -240,7 +240,7 @@ export function showContextMenuFallback<T extends string>(
       inner.className =
         "max-h-[calc(100vh-0.5rem)] min-w-0 max-w-sm overflow-y-auto overflow-x-hidden p-1";
       inner.style.cssText =
-        "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
+        "min-height:0;min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
       inner.setAttribute("role", "menu");
       inner.tabIndex = -1;
       inner.setAttribute("aria-label", parentTrigger?.textContent ?? "Context menu");
@@ -434,10 +434,17 @@ export function showContextMenuFallback<T extends string>(
         caption.id = "context-menu-caption";
         caption.style.cssText = "border-top:1px solid var(--contrast-border);margin:0.25rem 0.5rem 0;padding:0.5rem 0 0.25rem;color:var(--contrast-muted-foreground);font-size:0.75rem;line-height:1rem;";
         caption.textContent = options.caption;
-        caption.addEventListener("mousedown", (event) => event.preventDefault());
         menu.appendChild(caption);
       }
 
+      // Keep focus in the menu when pressing inert chrome, while preserving button
+      // activation and the list's native scrollbar dragging.
+      menu.addEventListener("mousedown", (event) => {
+        if (!(event.target instanceof Element) || event.target.closest("button")) return;
+        const rect = inner.getBoundingClientRect();
+        if (event.target === inner && event.clientX >= rect.left + inner.clientWidth) return;
+        event.preventDefault();
+      });
       menu.addEventListener("mouseenter", () => {
         closeMenusFromLevel(level + 1);
       });
