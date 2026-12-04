@@ -48,6 +48,26 @@ function makePrepared(): PreparedConnection {
 }
 
 describe("phone pull request actions on a GOAT 2 host", () => {
+  it("immediately dispatches a PR read when status already advertises it", async () => {
+    const at = "2026-11-01T00:00:00Z";
+    const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [{ id: "p", title: "P", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => frame.type === "pull_request_timeline" ? { type: "command_result", ok: true, value: { pullRequestTimeline: activity } } : undefined,
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(Stream.filter((item) => item.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_timeline"] });
+      return yield* session.client[WS_METHODS.pullRequestsActivity]({ projectId: ProjectId.make("p"), host: "github.com", repository: "a/b", number: 7 });
+    })));
+    expect(result).toEqual(activity);
+  });
   it("waits for delayed host status before dispatching an early PR read", async () => {
     const at = "2026-11-01T00:00:00Z";
     const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
@@ -70,14 +90,30 @@ describe("phone pull request actions on a GOAT 2 host", () => {
     })));
     expect(result).toEqual(activity);
   });
-  it("treats a host that never answers status as unsupported after a bounded wait", async () => {
-    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      const host = makeHostDouble();
+  it("reports a retryable timeout and succeeds on the same session when status arrives late", async () => {
+    const at = "2026-11-01T00:00:00Z";
+    const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [{ id: "p", title: "P", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => frame.type === "pull_request_timeline" ? { type: "command_result", ok: true, value: { pullRequestTimeline: activity } } : undefined,
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
       yield* session.ready;
-      return yield* Effect.flip(session.client[WS_METHODS.pullRequestsActivity]({ projectId: ProjectId.make("p"), host: "github.com", repository: "a/b", number: 7 }));
+      yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(Stream.filter((item) => item.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow));
+      const input = { projectId: ProjectId.make("p"), host: "github.com", repository: "a/b", number: 7 };
+      const error = yield* Effect.flip(session.client[WS_METHODS.pullRequestsActivity](input));
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_timeline"] });
+      const retry = yield* session.client[WS_METHODS.pullRequestsActivity](input);
+      return { error, retry };
     })));
-    expect(isUnknownRequestTagError(error, "pullRequests.activity")).toBe(true);
+    expect(isUnknownRequestTagError(result.error, "pullRequests.activity")).toBe(false);
+    expect(result.error).toMatchObject({ _tag: "ConnectionTransientError", reason: "session-pending", retryable: true });
+    expect(result.retry).toEqual(activity);
   });
   it("enables a PR read only while its command is advertised", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {

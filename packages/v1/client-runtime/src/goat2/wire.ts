@@ -2,6 +2,7 @@ import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
 import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
+import { ConnectionTransientError } from "../connection/model.ts";
 import { utf8ByteLength } from "./utf8.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
@@ -16,6 +17,12 @@ export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ c
 export class Goat2ResultUnknownError extends Data.TaggedError("Goat2ResultUnknownError")<{ code: number; reason: string }> {}
 export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionError")<{ code: string; message: string }> {}
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
+export class Goat2HostStatusTimeoutError extends ConnectionTransientError {
+  readonly retryable = true;
+  constructor() {
+    super({ reason: "session-pending", detail: "Host status has not arrived yet. Try again." });
+  }
+}
 
 // Recognized host variants; unknown types are counted but never dispatched.
 // Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
@@ -357,15 +364,17 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure>(resume => {
+  const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure | Goat2HostStatusTimeoutError>(resume => {
     if (closedError) return resume(Effect.fail(closedError));
     if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
-    // Older hosts may never answer host_status. Bound the wait and treat them as unsupported;
-    // a later status still updates future calls.
+    // An unanswered status is unknown, not an unsupported method; retry on this session after
+    // the bounded wait. A received old-host status without the list proves non-support.
     const finishWait = () => {
       clearTimeout(deadline);
       statusWaiters.delete(finishWait);
-      resume(closedError ? Effect.fail(closedError) : Effect.succeed(receivedHostStatus && pullRequestMethods.has(method)));
+      resume(closedError ? Effect.fail(closedError) : receivedHostStatus
+        ? Effect.succeed(pullRequestMethods.has(method))
+        : Effect.fail(new Goat2HostStatusTimeoutError()));
     };
     const deadline = setTimeout(finishWait, 2_000);
     statusWaiters.add(finishWait);
