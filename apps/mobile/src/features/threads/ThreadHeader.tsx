@@ -10,6 +10,7 @@ import type { ThreadInspectorMode } from "./thread-inspector-content-stack";
 import { useThreadHeaderOptions } from "./useThreadHeaderOptions";
 import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import type { SideChatHeaderAction } from "./useSideChatHeader";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {
@@ -21,6 +22,8 @@ export function ThreadHeader(
     readonly onOpenGitInspector: () => void;
     readonly onOpenFilesInspector: () => void;
     readonly remoteManagementReason?: string | null;
+    /** Side chat entries (useSideChatHeader); they apply their own permission and remote gates. */
+    readonly sideChatActions?: ReadonlyArray<SideChatHeaderAction>;
   },
 ) {
   const goBack = useWorkspaceBackNavigation();
@@ -39,8 +42,9 @@ export function ThreadHeader(
     environmentId: EnvironmentId.make(props.gitControls.environmentId),
     threadId: ThreadId.make(props.gitControls.threadId),
   });
-  const historyActions =
-    props.draft || props.remoteManagementReason
+  const historyActions = [
+    ...(props.sideChatActions ?? []),
+    ...(props.draft || props.remoteManagementReason
       ? []
       : [
           ...history.actions.map((action) => ({
@@ -51,7 +55,8 @@ export function ThreadHeader(
             ...action,
             onPress: () => follow.select(action.id),
           })),
-        ];
+        ]),
+  ];
   const historyMenu = {
     title: "Thread actions",
     icon: "ellipsis" as const,
@@ -149,6 +154,7 @@ export function ThreadHeader(
           native.optionsVersion,
           props.remoteManagementReason,
           historyActions.length,
+          props.sideChatActions?.map((action) => action.title).join("\n"),
           history.select,
           follow.select,
         ]}

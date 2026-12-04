@@ -2239,6 +2239,28 @@ async fn revoking_peer_discards_queued_terminal_input_before_pty() {
 }
 
 #[tokio::test]
+async fn remote_publish_repository_reaches_owner() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"remote-publish", "clientRequestId":"remote-publish", "cwd":work.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine(), "provider":"gitlab", "repository":"owner/repo", "visibility":"private", "remoteName":"origin", "protocol":"ssh"})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-publish"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("only for GitHub"),
+        "{reply}"
+    );
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_git_init_initializes_owner_workspace() {
     let mesh = Mesh::new(false).await;
     let work = tempfile::tempdir().unwrap();

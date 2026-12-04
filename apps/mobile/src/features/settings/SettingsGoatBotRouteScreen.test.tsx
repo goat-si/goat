@@ -798,3 +798,25 @@ it("Memory isolation: one switch per bot that answers, saved through updateBot's
   await screen.flip("Keep Scout's memory separate");
   expect(commandCalls).toEqual([]);
 });
+
+it("Memory isolation: a saved switch follows the next bot list read, even one where another device put it back (S2f P2-b)", async () => {
+  await using screen = await settings(config);
+  capabilities.goatBotMemoryIsolation = true;
+  await screen.reconnect();
+  await screen.answer(AsyncResult.success(botList));
+  await screen.flip("Keep Scout's memory separate");
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  // The save's re-read is still on its way: the last answer is not the bot's word on the save.
+  await screen.answer(AsyncResult.success(botList, { waiting: true }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  // It arrives without the change, because another device turned it off again: the switch says so.
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+
+  // Saved again, a read that agrees keeps it on, and a later one that does not turns it off.
+  await screen.flip("Keep Scout's memory separate");
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: true }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+  await screen.answer(AsyncResult.success({ bots: [{ ...main, excludeSharedMemory: false }] }));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+});

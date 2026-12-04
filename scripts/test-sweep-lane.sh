@@ -56,7 +56,8 @@ fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
 run() {  # run <args...>: sets OUT and RC
   set +e
-  OUT=$(cd "$WORK" && env -i PATH="$PATH_SAFE" HOME="$H" bash "$SWEEP" "$@" 2>&1)
+  # GOAT2_OPS_FRESH=1: test this copy, never origin/goat2's (scripts/lib/ops-fresh.sh).
+  OUT=$(cd "$WORK" && env -i PATH="$PATH_SAFE" HOME="$H" GOAT2_OPS_FRESH=1 bash "$SWEEP" "$@" 2>&1)
   RC=$?
   set -e
 }
@@ -132,6 +133,24 @@ fi
 
 run "$H/Developer/goat2_classic" --yes
 expect "classic ~/Developer/goat2_<lane> worktree of ~/Developer/goat2: removed" 0 "removed goat2_classic"
+
+# "Pushed" means on any origin branch, also when the checkout tracks only goat2 (owner 2026-12-04: cc clones fetch
+# +refs/heads/goat2 only, so a lane commit pushed on its own branch looked unpushed). A commit on no origin branch is
+# still refused.
+git -C "$MAIN" config remote.origin.fetch '+refs/heads/goat2:refs/remotes/origin/goat2'
+git -C "$MAIN" worktree add -q -b goat2_elsewhere "$MANAGED/goat2_elsewhere-5555555555555555" goat2
+(cd "$MANAGED/goat2_elsewhere-5555555555555555" && echo e > e.txt && git add e.txt && git commit -q -m e &&
+  git push -q origin HEAD:refs/heads/goat2_pushed_under_another_name 2>/dev/null)
+git -C "$MAIN" for-each-ref --format='%(refname)' refs/remotes/origin | grep -v '/goat2$' |
+  while read -r r; do git -C "$MAIN" update-ref -d "$r"; done
+run "$MANAGED/goat2_elsewhere-5555555555555555"
+expect "commit pushed only on another origin branch, clone tracks only goat2: accepted" 0 "is clean and pushed"
+[ -z "$(git -C "$MAIN" for-each-ref refs/goat2-sweep)" ] && ok "the private refs used for the check are gone" || fail "refs/goat2-sweep left behind"
+git -C "$MAIN" worktree add -q -b goat2_local_only "$MANAGED/goat2_local-6666666666666666" goat2
+(cd "$MANAGED/goat2_local-6666666666666666" && echo l > l.txt && git add l.txt && git commit -q -m l)
+run "$MANAGED/goat2_local-6666666666666666" --yes
+expect "commit on no origin branch: refused" 1 "REFUSED .*commits on no origin branch"
+[ -d "$MANAGED/goat2_local-6666666666666666" ] && ok "unpushed worktree is kept" || fail "unpushed worktree removed"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-sweep-lane: $FAILS failure(s)"; exit 1; fi
