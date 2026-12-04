@@ -750,6 +750,8 @@ async fn panel_stream_connection(
         },
     );
     let mut subs: HashMap<String, (super::Sub, PeerCapability)> = HashMap::new();
+    let providers_subs: super::ProvidersFlush = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let refresh_permits = Arc::new(tokio::sync::Semaphore::new(MAX_PEER_RPC_IN_FLIGHT));
     let (terminal_tx, mut terminal_rx) =
         mpsc::channel::<super::Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
@@ -785,7 +787,25 @@ async fn panel_stream_connection(
             biased;
             changed = members.changed() => {
                 if changed.is_err() || !panel_stream_allowed(&app, &peer, &device_id) { break; }
-                subs.retain(|_, (_, cap)| app.access.peer_may(&peer.node_id, *cap));
+                let revoked_ids: Vec<String> = subs
+                    .iter()
+                    .filter(|(_, (_, cap))| !app.access.peer_may(&peer.node_id, *cap))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in revoked_ids {
+                    subs.remove(&id);
+                    providers_subs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&id);
+                    error(
+                        &tx,
+                        Some(id),
+                        None,
+                        "not_allowed",
+                        "Peer is not permitted to access this feed on this machine",
+                    );
+                }
             }
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break };
@@ -986,6 +1006,10 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            providers_subs
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .remove(&sub_id);
                             match app.host.watch_settings() {
                                 Some(rx) => {
                                     let sub_tx = tx.tagged();
@@ -1009,17 +1033,102 @@ async fn panel_stream_connection(
                                 continue;
                             }
                             subs.remove(&sub_id);
+                            providers_subs
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .remove(&sub_id);
                             let rx = app.host.watch_providers();
                             let handoff = app.host.provider_handoff();
                             let sub_tx = tx.for_subscription();
                             let live = sub_tx.live.clone();
                             let id = sub_id.clone();
                             let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+                            providers_subs
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .insert(sub_id.clone(), flush_tx);
                             let handle = tokio::spawn(async move {
-                                let _keep_flush = flush_tx;
                                 super::providers(rx, sub_tx, id, flush_rx, handoff).await;
                             });
                             subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
+                        }
+                        Ok(frame @ ClientFrame::RefreshProviders { machine: None, .. }) => {
+                            let req_id = match &frame {
+                                ClientFrame::RefreshProviders { req_id, .. } => req_id.clone(),
+                                _ => unreachable!(),
+                            };
+                            if !settings_peer_allowed(&app, &peer, &device_id) {
+                                send(
+                                    &tx,
+                                    HostFrame::command_err(
+                                        req_id,
+                                        crate::api::command_error(
+                                            crate::api::Reason::NotAllowed,
+                                            "Peer is not permitted to manage settings on this machine",
+                                        ),
+                                    ),
+                                );
+                                continue;
+                            }
+                            let Ok(permit) = refresh_permits.clone().try_acquire_owned() else {
+                                send(
+                                    &tx,
+                                    HostFrame::command_err(
+                                        req_id,
+                                        goat2_contracts::CommandError {
+                                            code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                                            reason: "busy".to_owned(),
+                                            message: "too many concurrent provider refreshes on this peer stream".to_owned(),
+                                            retryable: true,
+                                            details: None,
+                                        },
+                                    ),
+                                );
+                                continue;
+                            };
+                            let (app, peer, device_id, tx, providers_subs) = (
+                                app.clone(),
+                                peer.clone(),
+                                device_id.clone(),
+                                tx.clone(),
+                                providers_subs.clone(),
+                            );
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                if !settings_peer_allowed(&app, &peer, &device_id) {
+                                    send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            crate::api::command_error(
+                                                crate::api::Reason::NotAllowed,
+                                                "Peer is not permitted to manage settings on this machine",
+                                            ),
+                                        ),
+                                    );
+                                    return;
+                                }
+                                match app.host.command(frame).await {
+                                    Ok(value) => {
+                                        if !settings_peer_allowed(&app, &peer, &device_id) {
+                                            send(
+                                                &tx,
+                                                HostFrame::command_err(
+                                                    req_id,
+                                                    crate::api::command_error(
+                                                        crate::api::Reason::NotAllowed,
+                                                        "Peer is not permitted to manage settings on this machine",
+                                                    ),
+                                                ),
+                                            );
+                                            return;
+                                        }
+                                        super::flush_providers(&providers_subs).await;
+                                        send(&tx, HostFrame::command_ok(req_id, value));
+                                    }
+                                    Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
+                                }
+                            });
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
                             let mut spawn_sub = |_: String, _: tokio::task::JoinHandle<()>, _: Option<Arc<std::sync::atomic::AtomicBool>>| {};
@@ -1031,6 +1140,10 @@ async fn panel_stream_connection(
                                 &mut spawn_sub,
                             );
                             subs.remove(&sub_id);
+                            providers_subs
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .remove(&sub_id);
                         }
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),

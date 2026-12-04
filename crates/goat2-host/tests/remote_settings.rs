@@ -147,6 +147,7 @@ impl PeerDialer for LoopbackDialer {
 
 struct TestHost {
     host: Host,
+    fake: FakeEngine,
     _dir: tempfile::TempDir,
 }
 
@@ -169,13 +170,17 @@ async fn open_test_host(device: &str, name: &str) -> TestHost {
     let host = Host::open(
         opts,
         Arc::new(store),
-        Arc::new(fake),
+        Arc::new(fake.clone()),
         StallRecorder::open(&path).unwrap(),
     )
     .unwrap();
     host.set_machine(serde_json::from_value(json!({"nodeId": device, "name": name})).unwrap());
     host.start(&[]).await.unwrap();
-    TestHost { host, _dir: dir }
+    TestHost {
+        host,
+        fake,
+        _dir: dir,
+    }
 }
 
 struct Mesh {
@@ -475,7 +480,21 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
             .any(|p| p.instance_id.as_str() == "codex-remote")
     );
 
-    // Refresh remote providers: a fresh `providers` frame MUST arrive before `command_result`.
+    // Refresh remote providers after bumping Mac B's probe version: the `providers` frame
+    // immediately before `command_result` MUST already carry the new "2.0.0" probe version
+    // (freshness, not just any earlier frame), and no stale "1.0.0" frame may follow.
+    mesh.b.fake.set_probe_for(
+        "codex-remote",
+        Ok(serde_json::from_value(json!({
+            "installed": true,
+            "version": "2.0.0",
+            "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [],
+            "checkedAt": "2026-12-04T01:00:00Z"
+        }))
+        .unwrap()),
+    );
     send_json(
         &mut ws,
         json!({
@@ -487,15 +506,14 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
         }),
     )
     .await;
-    let mut saw_providers_before_result = false;
+    let mut last_providers_before_result: Option<Value> = None;
     let refresh_res = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(Ok(Message::Text(text))) = ws.next().await {
             let v: Value = serde_json::from_str(&text).unwrap();
             if v["type"] == "providers" && v["subId"] == "prov-remote" {
                 assert_eq!(v["machine"], remote_machine(), "{v}");
-                saw_providers_before_result = true;
-            }
-            if v["type"] == "command_result" && v["reqId"] == "ref-p1" {
+                last_providers_before_result = Some(v);
+            } else if v["type"] == "command_result" && v["reqId"] == "ref-p1" {
                 return v;
             }
         }
@@ -504,9 +522,18 @@ async fn remote_providers_set_binary_path_secret_env_refresh_and_delete() {
     .await
     .expect("timed out waiting for refresh_providers");
     assert_eq!(refresh_res["ok"], true, "{refresh_res}");
-    assert!(
-        saw_providers_before_result,
-        "refresh_providers must flush a providers frame before command_result"
+    let fresh_frame = last_providers_before_result
+        .expect("refresh_providers must flush a providers frame before command_result");
+    let refreshed_version = fresh_frame["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["instanceId"] == "codex-remote")
+        .and_then(|p| p["probe"]["version"].as_str());
+    assert_eq!(
+        refreshed_version,
+        Some("2.0.0"),
+        "providers frame before command_result must carry refreshed probe: {fresh_frame}"
     );
 
     // Delete the added remote provider instance.
@@ -884,5 +911,492 @@ async fn offline_peer_returns_remote_unreachable_and_mid_flight_write_drop_retur
         "{drop_res}"
     );
 
+    mesh.close().await;
+}
+
+/// Scripted peer dialer for refresh ordering, invalid replies, and mid-refresh stream drop.
+struct ScriptedRefreshFaultDialer {
+    mode: std::sync::atomic::AtomicU8,
+}
+
+impl ScriptedRefreshFaultDialer {
+    const INVALID_RPC_REPLY: u8 = 1;
+    const DROP_PANEL_ON_REFRESH: u8 = 2;
+    const INVALID_PANEL_REPLY: u8 = 3;
+    const STALE_THEN_FRESH_SINGLE_STREAM: u8 = 4;
+}
+
+#[async_trait]
+impl PeerDialer for ScriptedRefreshFaultDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let mode = self.mode.load(std::sync::atomic::Ordering::SeqCst);
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut path = String::new();
+            // tokio_tungstenite::accept_hdr_async's Callback trait fixes Err = ErrorResponse.
+            #[allow(clippy::result_large_err)]
+            let capture_path =
+                |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    path = req.uri().path().to_owned();
+                    Ok(res)
+                };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(server, capture_path).await else {
+                return;
+            };
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        MESH_CAP_REMOTE_DISPATCH.into(),
+                        goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS.into(),
+                    ],
+                    host_version: "0.1.0".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            let _ = ws
+                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await;
+            if path == "/mesh/cards" {
+                while ws.next().await.is_some() {}
+                return;
+            }
+            if path == "/mesh/rpc" && mode == ScriptedRefreshFaultDialer::INVALID_RPC_REPLY {
+                if let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let req: Value = serde_json::from_str(&text).unwrap();
+                    let req_id = req["reqId"].as_str().unwrap().to_owned();
+                    let bad = json!({
+                        "reqId": req_id,
+                        "ok": true,
+                        "value": { "Ok": { "unexpected": true } }
+                    });
+                    let _ = ws.send(Message::Text(bad.to_string().into())).await;
+                }
+                while ws.next().await.is_some() {}
+                return;
+            }
+            if path == "/mesh/panel_stream" {
+                let mut current_sub = String::new();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    if frame["type"] == "subscribe_providers" {
+                        current_sub = frame["subId"].as_str().unwrap().to_owned();
+                        let initial = json!({
+                            "type": "providers",
+                            "subId": current_sub,
+                            "providers": [{
+                                "instanceId": "codex",
+                                "driver": "codex",
+                                "enabled": true,
+                                "probe": {
+                                    "installed": true,
+                                    "version": "1.0.0",
+                                    "status": "ready",
+                                    "auth": { "status": "authenticated", "type": "chatgpt" },
+                                    "models": [],
+                                    "checkedAt": "2026-12-04T00:00:00Z"
+                                }
+                            }],
+                            "providerHandoff": false
+                        });
+                        let _ = ws.send(Message::Text(initial.to_string().into())).await;
+                    } else if frame["type"] == "refresh_providers" {
+                        if mode == ScriptedRefreshFaultDialer::DROP_PANEL_ON_REFRESH {
+                            return;
+                        }
+                        if mode == ScriptedRefreshFaultDialer::INVALID_PANEL_REPLY {
+                            let req_id = frame["reqId"].as_str().unwrap();
+                            let bad = json!({
+                                "type": "command_result",
+                                "reqId": req_id,
+                                "ok": true,
+                                "value": "not-an-object"
+                            });
+                            let _ = ws.send(Message::Text(bad.to_string().into())).await;
+                            return;
+                        }
+                        if mode == ScriptedRefreshFaultDialer::STALE_THEN_FRESH_SINGLE_STREAM {
+                            let req_id = frame["reqId"].as_str().unwrap();
+                            // Older frame already in flight before refresh completed, followed by
+                            // the post-refresh snapshot and command_result on the same FIFO stream.
+                            let stale = json!({
+                                "type": "providers",
+                                "subId": current_sub,
+                                "providers": [{
+                                    "instanceId": "codex",
+                                    "driver": "codex",
+                                    "enabled": true,
+                                    "probe": {
+                                        "installed": true,
+                                        "version": "1.0.0",
+                                        "status": "ready",
+                                        "auth": { "status": "authenticated", "type": "chatgpt" },
+                                        "models": [],
+                                        "checkedAt": "2026-12-04T00:00:00Z"
+                                    }
+                                }],
+                                "providerHandoff": false
+                            });
+                            let fresh = json!({
+                                "type": "providers",
+                                "subId": current_sub,
+                                "providers": [{
+                                    "instanceId": "codex",
+                                    "driver": "codex",
+                                    "enabled": true,
+                                    "probe": {
+                                        "installed": true,
+                                        "version": "2.0.0",
+                                        "status": "ready",
+                                        "auth": { "status": "authenticated", "type": "chatgpt" },
+                                        "models": [],
+                                        "checkedAt": "2026-12-04T01:00:00Z"
+                                    }
+                                }],
+                                "providerHandoff": false
+                            });
+                            let ok = json!({
+                                "type": "command_result",
+                                "reqId": req_id,
+                                "ok": true,
+                                "value": {}
+                            });
+                            let _ = ws.send(Message::Text(stale.to_string().into())).await;
+                            let _ = ws.send(Message::Text(fresh.to_string().into())).await;
+                            let _ = ws.send(Message::Text(ok.to_string().into())).await;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn remote_refresh_rejects_invalid_reply_drops_and_preserves_single_stream_order() {
+    let mesh = Mesh::new().await;
+    let fault = Arc::new(ScriptedRefreshFaultDialer {
+        mode: std::sync::atomic::AtomicU8::new(ScriptedRefreshFaultDialer::INVALID_RPC_REPLY),
+    });
+    mesh.a.host.set_peer_dialer(fault.clone());
+    let mut ws = mesh.connect().await;
+
+    // 1. Unsubscribed refresh over /mesh/rpc receiving an invalid reply MUST return ok: false.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "bad-rpc-ref",
+            "clientRequestId": "bad-rpc-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "bad-rpc-ref"
+    })
+    .await;
+    assert_eq!(
+        res["ok"], false,
+        "invalid refresh_providers RPC reply must never silently succeed: {res}"
+    );
+    assert_eq!(res["error"]["reason"], "internal", "{res}");
+
+    // 2. Subscribed refresh travels over the same /mesh/panel_stream: stale frame drains BEFORE
+    //    fresh frame, fresh frame drains BEFORE command_result, and nothing stale follows.
+    fault.mode.store(
+        ScriptedRefreshFaultDialer::STALE_THEN_FRESH_SINGLE_STREAM,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "sub-order",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let _ = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "sub-order"
+    })
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "order-ref",
+            "clientRequestId": "order-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let mut versions_seen = Vec::new();
+    let order_res = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v["type"] == "providers"
+                && v["subId"] == "sub-order"
+                && let Some(ver) = v["providers"][0]["probe"]["version"].as_str()
+            {
+                versions_seen.push(ver.to_owned());
+            }
+            if v["type"] == "command_result" && v["reqId"] == "order-ref" {
+                return v;
+            }
+        }
+        panic!("closed before order-ref");
+    })
+    .await
+    .expect("timed out waiting for order-ref");
+    assert_eq!(order_res["ok"], true, "{order_res}");
+    assert_eq!(
+        versions_seen,
+        vec!["1.0.0".to_owned(), "2.0.0".to_owned()],
+        "older frame must precede fresh frame before command_result"
+    );
+    send_json(
+        &mut ws,
+        json!({ "type": "unsubscribe", "subId": "sub-order" }),
+    )
+    .await;
+
+    // 3. Subscribed refresh over /mesh/panel_stream where peer drops mid-refresh MUST fail.
+    fault.mode.store(
+        ScriptedRefreshFaultDialer::DROP_PANEL_ON_REFRESH,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "sub-drop-ref",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let _ = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "sub-drop-ref"
+    })
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "drop-stream-ref",
+            "clientRequestId": "drop-stream-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let drop_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "drop-stream-ref"
+    })
+    .await;
+    assert_eq!(
+        drop_res["ok"], false,
+        "dropped panel stream mid-refresh must never silently succeed: {drop_res}"
+    );
+    assert_eq!(
+        drop_res["error"]["reason"], "remote_unreachable",
+        "{drop_res}"
+    );
+
+    // 4. Subscribed refresh over /mesh/panel_stream receiving malformed command_result MUST fail.
+    fault.mode.store(
+        ScriptedRefreshFaultDialer::INVALID_PANEL_REPLY,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "sub-bad-ref",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let _ = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "sub-bad-ref"
+    })
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "bad-stream-ref",
+            "clientRequestId": "bad-stream-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let bad_res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "bad-stream-ref"
+    })
+    .await;
+    assert_eq!(
+        bad_res["ok"], false,
+        "invalid panel stream command_result must fail: {bad_res}"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_downgrade() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+
+    // 1. Open 16 remote settings subscriptions (per-UI connection cap).
+    for i in 0..16 {
+        let sub_id = format!("cap-sub-{i}");
+        send_json(
+            &mut ws,
+            json!({
+                "type": "subscribe_settings",
+                "subId": sub_id,
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let _ = read_until(&mut ws, |v| v["type"] == "settings" && v["subId"] == sub_id).await;
+    }
+
+    // 2. 17th distinct remote subscription MUST be rejected with bad_frame.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "cap-sub-overflow",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let overflow = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "cap-sub-overflow"
+    })
+    .await;
+    assert_eq!(overflow["code"], "bad_frame", "{overflow}");
+
+    // 3. Re-subscribing an existing sub_id replaces in place even at the cap.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "cap-sub-0",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let replaced = read_until(&mut ws, |v| {
+        v["type"] == "settings" && v["subId"] == "cap-sub-0"
+    })
+    .await;
+    assert_eq!(replaced["machine"], remote_machine());
+
+    // 4. Unsubscribing frees a slot so a new remote subscription succeeds.
+    send_json(
+        &mut ws,
+        json!({ "type": "unsubscribe", "subId": "cap-sub-1" }),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "cap-sub-freed",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let freed = read_until(&mut ws, |v| {
+        v["type"] == "settings" && v["subId"] == "cap-sub-freed"
+    })
+    .await;
+    assert_eq!(freed["machine"], remote_machine());
+
+    // 5. Live role downgrade from Peer -> Worker immediately closes the open settings stream
+    //    fail-closed (terminating `cap-sub-freed` with an error) and blocks further updates.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let downgrade_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "cap-sub-freed"
+    })
+    .await;
+    assert!(
+        matches!(
+            downgrade_err["code"].as_str(),
+            Some("remote_unreachable" | "not_allowed")
+        ),
+        "downgrading peer from Peer to Worker must terminate open settings sub fail-closed: {downgrade_err}"
+    );
+    // Subsequent local settings change on Mac B must never reach Mac A; re-subscribing fails closed.
+    mesh.b
+        .host
+        .command(ClientFrame::UpdateSettings {
+            req_id: "local-b-after-downgrade".into(),
+            client_request_id: "local-b-after-downgrade".into(),
+            machine: None,
+            goat_bot_alerts: None,
+            storage_cleanup: None,
+            worktree_cleanup: None,
+            snooze_presets: None,
+            snooze_limited_threads: None,
+            auto_resume_limited_threads: None,
+            keep_awake_while_agents_work: None,
+            computer_use_enabled: Some(false),
+            show_agent_cursor: None,
+            cursor_name_label: None,
+            cursor_window_border: None,
+            new_worktrees_start_from_origin: None,
+            text_generation_model_selection: None,
+            thread_title_instructions: None,
+            disabled_global_skills: None,
+            agent_tool_listing: None,
+            enable_agent_theme_writes: None,
+            disabled_built_in_skills: None,
+            memory_enabled: None,
+            memory_sync_enabled: None,
+            memory_episodic_retention: None,
+            memory_dream_enabled: None,
+            memory_dream_require_l1_approval: None,
+            memory_semantic_enabled: None,
+        })
+        .await
+        .unwrap();
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "cap-sub-after-downgrade",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let resub_err = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "settings" && v["subId"] == "cap-sub-freed"),
+            "revoked settings stream must never deliver post-downgrade updates: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "cap-sub-after-downgrade"
+    })
+    .await;
+    assert_eq!(resub_err["code"], "remote_unreachable", "{resub_err}");
+
+    drop(ws);
     mesh.close().await;
 }

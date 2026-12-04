@@ -62,11 +62,12 @@ pub(crate) async fn execute_peer_settings_frame(
             }))
         }
         ClientFrame::RefreshProviders { .. } => {
-            WsHost::command(host, *frame).await?;
+            let value = WsHost::command(host, *frame).await?;
             let providers = host.inner.providers.current().unwrap_or_default();
             Ok(json!({
                 "providers": providers,
                 "providerHandoff": WsHost::provider_handoff(host),
+                "value": value,
             }))
         }
         ClientFrame::UpdateSettings { .. }

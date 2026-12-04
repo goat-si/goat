@@ -1,12 +1,22 @@
 //! Sending-host UI socket bridge for machine-scoped settings and provider frames
 //! (`MESH_CAP_UI_REMOTE_SETTINGS`, `PeerRpcBody::UiSettings`, and `/mesh/panel_stream`).
+//!
+//! When the UI connection holds one or more active remote `subscribe_providers` streams for a
+//! target machine, `refresh_providers` travels on those exact `/mesh/panel_stream` WebSocket(s)
+//! so the peer's post-refresh `providers` flush and `command_result` arrive on a single FIFO
+//! stream (never racing an older in-flight stream snapshot). When no remote `subscribe_providers`
+//! stream is open for the target machine, `refresh_providers` falls back to `/mesh/rpc`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef, ServerProviderEntry};
+use goat2_contracts::{
+    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame, MachineRef,
+    ServerProviderEntry,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -22,22 +32,91 @@ use crate::ws::peer::{
 };
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
-type RemoteProvidersPush = (Vec<ServerProviderEntry>, bool, oneshot::Sender<()>);
-type RemoteProvidersSubs =
-    Arc<Mutex<HashMap<String, (String, mpsc::UnboundedSender<RemoteProvidersPush>)>>>;
+/// Maximum concurrent remote settings/provider subscriptions allowed per UI WebSocket connection.
+pub(crate) const MAX_REMOTE_SETTINGS_SUBS: usize = 16;
+
+/// Maximum concurrent in-flight `refresh_providers` calls tracked on one remote providers stream.
+const MAX_PENDING_STREAM_REFRESHES: usize = 16;
+
+/// Upper bound waiting for a peer `/mesh/panel_stream` `refresh_providers` response.
+const REMOTE_REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+
+static NEXT_REFRESH_REQ_ID: AtomicU64 = AtomicU64::new(1);
+
+type RefreshOutcome = Result<CommandValue, Box<CommandError>>;
+type PendingRefreshes = HashMap<String, (oneshot::Sender<RefreshOutcome>, u64)>;
+
+struct StreamRefreshReq {
+    req_id: String,
+    frame: ClientFrame,
+    reply: oneshot::Sender<RefreshOutcome>,
+}
+
+#[derive(Clone)]
+struct ProviderSubEntry {
+    generation: u64,
+    node_id: String,
+    refresh_tx: mpsc::UnboundedSender<StreamRefreshReq>,
+}
+
+type ActiveSubs = Arc<Mutex<HashMap<String, u64>>>;
+type RemoteProvidersSubs = Arc<Mutex<HashMap<String, ProviderSubEntry>>>;
 
 /// Per-UI-connection remote settings/provider subscription registry.
 #[derive(Default)]
 pub(crate) struct RemoteSettingsConn {
+    next_generation: u64,
+    active_subs: ActiveSubs,
     providers_subs: RemoteProvidersSubs,
 }
 
 impl RemoteSettingsConn {
     pub(crate) fn unsubscribe(&mut self, sub_id: &str) {
+        self.active_subs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(sub_id);
         self.providers_subs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(sub_id);
+    }
+
+    fn reserve_slot(&mut self, sub_id: &str) -> Option<u64> {
+        let mut active = self.active_subs.lock().unwrap_or_else(|p| p.into_inner());
+        if !active.contains_key(sub_id) && active.len() >= MAX_REMOTE_SETTINGS_SUBS {
+            return None;
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        active.insert(sub_id.to_owned(), generation);
+        Some(generation)
+    }
+}
+
+/// Ensures a terminated or aborted stream task removes ONLY its own generation from the UI
+/// connection's registries (never clobbering a replacement subscription with the same `sub_id`).
+struct SubCleanupGuard {
+    sub_id: String,
+    generation: u64,
+    active_subs: ActiveSubs,
+    providers_subs: RemoteProvidersSubs,
+}
+
+impl Drop for SubCleanupGuard {
+    fn drop(&mut self) {
+        let mut active = self.active_subs.lock().unwrap_or_else(|p| p.into_inner());
+        if active.get(&self.sub_id).copied() == Some(self.generation) {
+            active.remove(&self.sub_id);
+        }
+        drop(active);
+        let mut providers = self
+            .providers_subs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if providers.get(&self.sub_id).map(|e| e.generation) == Some(self.generation) {
+            providers.remove(&self.sub_id);
+        }
     }
 }
 
@@ -48,6 +127,39 @@ fn machine_label(machine: &MachineRef) -> &str {
     } else {
         name
     }
+}
+
+fn remote_unreachable_error(machine: &MachineRef) -> CommandError {
+    CommandError {
+        code: AgentSurfaceErrorCode::Unavailable,
+        reason: "remote_unreachable".to_owned(),
+        message: format!("{} is offline or unreachable", machine_label(machine)),
+        retryable: true,
+        details: None,
+    }
+}
+
+fn remote_outdated_error(machine: &MachineRef) -> CommandError {
+    CommandError {
+        code: AgentSurfaceErrorCode::FailedPrecondition,
+        reason: "remote_outdated".to_owned(),
+        message: format!(
+            "{} runs an older GOAT 2; update it to change its settings",
+            machine_label(machine)
+        ),
+        retryable: false,
+        details: None,
+    }
+}
+
+fn invalid_settings_reply_error(machine: &MachineRef) -> CommandError {
+    command_error(
+        Reason::Internal,
+        format!(
+            "{} returned an invalid settings response",
+            machine_label(machine)
+        ),
+    )
 }
 
 fn clear_reused_local_sub(conn: &mut RemoteSettingsConn, frame: &ClientFrame) {
@@ -82,8 +194,27 @@ pub(in crate::ws) fn handle_ui_frame(
 
     match frame {
         ClientFrame::SubscribeSettings { sub_id, .. } => {
-            conn.unsubscribe(&sub_id);
+            let Some(generation) = conn.reserve_slot(&sub_id) else {
+                error(
+                    &tx.unbounded(),
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many remote settings subscriptions on this connection",
+                );
+                return None;
+            };
+            conn.providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&sub_id);
             subs.remove(&sub_id);
+            let guard = SubCleanupGuard {
+                sub_id: sub_id.clone(),
+                generation,
+                active_subs: conn.active_subs.clone(),
+                providers_subs: conn.providers_subs.clone(),
+            };
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
@@ -93,6 +224,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let handle = tokio::spawn(async move {
+                let _guard = guard;
                 forward_settings_stream(
                     host,
                     sub_tx,
@@ -108,15 +240,35 @@ pub(in crate::ws) fn handle_ui_frame(
             None
         }
         ClientFrame::SubscribeProviders { sub_id, .. } => {
-            conn.unsubscribe(&sub_id);
+            let Some(generation) = conn.reserve_slot(&sub_id) else {
+                error(
+                    &tx.unbounded(),
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "too many remote settings subscriptions on this connection",
+                );
+                return None;
+            };
             subs.remove(&sub_id);
-            let (push_tx, push_rx) = mpsc::unbounded_channel();
+            let (refresh_tx, refresh_rx) = mpsc::unbounded_channel();
             conn.providers_subs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(sub_id.clone(), (machine.node_id.clone(), push_tx));
-            let cleanup_map = conn.providers_subs.clone();
-            let cleanup_sub_id = sub_id.clone();
+                .insert(
+                    sub_id.clone(),
+                    ProviderSubEntry {
+                        generation,
+                        node_id: machine.node_id.clone(),
+                        refresh_tx,
+                    },
+                );
+            let guard = SubCleanupGuard {
+                sub_id: sub_id.clone(),
+                generation,
+                active_subs: conn.active_subs.clone(),
+                providers_subs: conn.providers_subs.clone(),
+            };
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
@@ -126,6 +278,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let handle = tokio::spawn(async move {
+                let _guard = guard;
                 forward_settings_stream(
                     host,
                     sub_tx,
@@ -133,13 +286,9 @@ pub(in crate::ws) fn handle_ui_frame(
                     id,
                     initial,
                     StreamKind::Providers,
-                    Some(push_rx),
+                    Some(refresh_rx),
                 )
                 .await;
-                cleanup_map
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&cleanup_sub_id);
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
@@ -167,32 +316,145 @@ pub(in crate::ws) fn handle_ui_frame(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProvidersRefreshReply {
+    #[allow(dead_code)]
     providers: Vec<ServerProviderEntry>,
     #[serde(default)]
+    #[allow(dead_code)]
     provider_handoff: bool,
+    #[serde(default)]
+    value: Option<CommandValue>,
 }
 
-async fn flush_remote_providers(
+fn clone_refresh_for_stream(frame: &ClientFrame, internal_req_id: String) -> Option<ClientFrame> {
+    match frame {
+        ClientFrame::RefreshProviders {
+            client_request_id,
+            instance_id,
+            cwd,
+            refresh_models,
+            ..
+        } => Some(ClientFrame::RefreshProviders {
+            req_id: internal_req_id,
+            client_request_id: client_request_id.clone(),
+            instance_id: instance_id.clone(),
+            cwd: cwd.clone(),
+            refresh_models: *refresh_models,
+            machine: None,
+        }),
+        _ => None,
+    }
+}
+
+fn snapshot_provider_streams(
     subs: &RemoteProvidersSubs,
     node_id: &str,
-    providers: Vec<ServerProviderEntry>,
-    provider_handoff: bool,
-) {
-    let targets: Vec<mpsc::UnboundedSender<RemoteProvidersPush>> = subs
-        .lock()
+) -> Vec<(String, u64, mpsc::UnboundedSender<StreamRefreshReq>)> {
+    subs.lock()
         .unwrap_or_else(|p| p.into_inner())
-        .values()
-        .filter(|(nid, _)| nid == node_id)
-        .map(|(_, tx)| tx.clone())
-        .collect();
-    for sender in targets {
-        let (done_tx, done_rx) = oneshot::channel();
-        if sender
-            .send((providers.clone(), provider_handoff, done_tx))
-            .is_ok()
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(2), done_rx).await;
+        .iter()
+        .filter(|(_, entry)| entry.node_id == node_id)
+        .map(|(sub_id, entry)| (sub_id.clone(), entry.generation, entry.refresh_tx.clone()))
+        .collect()
+}
+
+fn stream_still_registered(subs: &RemoteProvidersSubs, sub_id: &str, generation: u64) -> bool {
+    subs.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(sub_id)
+        .map(|entry| entry.generation)
+        == Some(generation)
+}
+
+async fn send_stream_refresh(
+    sender: &mpsc::UnboundedSender<StreamRefreshReq>,
+    frame: &ClientFrame,
+    machine: &MachineRef,
+) -> Option<RefreshOutcome> {
+    let internal_id = format!(
+        "remote-refresh:{}",
+        NEXT_REFRESH_REQ_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let stream_frame = clone_refresh_for_stream(frame, internal_id.clone())?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if sender
+        .send(StreamRefreshReq {
+            req_id: internal_id,
+            frame: stream_frame,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        return None;
+    }
+    Some(
+        match tokio::time::timeout(REMOTE_REFRESH_TIMEOUT, reply_rx).await {
+            Ok(Ok(result)) => result,
+            _ => Err(Box::new(remote_unreachable_error(machine))),
+        },
+    )
+}
+
+async fn forward_refresh(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    machine: MachineRef,
+    req_id: String,
+    frame: Box<ClientFrame>,
+    subs: RemoteProvidersSubs,
+) {
+    let initial_streams = snapshot_provider_streams(&subs, &machine.node_id);
+    let mut primary_done: Option<(String, u64, CommandValue)> = None;
+    for (sub_id, generation, sender) in initial_streams {
+        let Some(result) = send_stream_refresh(&sender, &frame, &machine).await else {
+            continue;
+        };
+        match result {
+            Ok(cmd_val) => {
+                primary_done = Some((sub_id, generation, cmd_val));
+                break;
+            }
+            Err(err) => {
+                send(&tx, HostFrame::command_err(req_id, *err));
+                return;
+            }
         }
+    }
+
+    if let Some((primary_sub_id, primary_gen, cmd_val)) = primary_done {
+        // If this UI connection holds additional remote `subscribe_providers` streams for the
+        // same machine, run the same deduped refresh barrier on each still-active sibling stream
+        // before sending `command_ok` so every subscriber's FIFO stream is caught up too.
+        let siblings = snapshot_provider_streams(&subs, &machine.node_id);
+        for (sub_id, generation, sender) in siblings {
+            if sub_id == primary_sub_id && generation == primary_gen {
+                continue;
+            }
+            match send_stream_refresh(&sender, &frame, &machine).await {
+                Some(Err(err)) if stream_still_registered(&subs, &sub_id, generation) => {
+                    send(&tx, HostFrame::command_err(req_id, *err));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        send(&tx, HostFrame::command_ok(req_id, cmd_val));
+        return;
+    }
+
+    // No live remote `subscribe_providers` stream on this UI connection: fall back to `/mesh/rpc`
+    // and strictly validate the reply shape (never silently succeed on malformed replies).
+    match Box::pin(host.remote_settings_rpc(&machine, *frame)).await {
+        Ok((value, _)) => match serde_json::from_value::<ProvidersRefreshReply>(value) {
+            Ok(reply) => send(
+                &tx,
+                HostFrame::command_ok(req_id, reply.value.unwrap_or_default()),
+            ),
+            Err(_) => send(
+                &tx,
+                HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),
+            ),
+        },
+        Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
     }
 }
 
@@ -204,43 +466,23 @@ async fn forward_unary(
     frame: Box<ClientFrame>,
     refresh_subs: Option<RemoteProvidersSubs>,
 ) {
+    if let Some(subs) = refresh_subs {
+        forward_refresh(host, tx, machine, req_id, frame, subs).await;
+        return;
+    }
     match Box::pin(host.remote_settings_rpc(&machine, *frame)).await {
-        Ok((value, actual_machine)) => {
-            if let Some(subs) = refresh_subs {
-                if let Ok(reply) = serde_json::from_value::<ProvidersRefreshReply>(value) {
-                    flush_remote_providers(
-                        &subs,
-                        &actual_machine.node_id,
-                        reply.providers,
-                        reply.provider_handoff,
-                    )
-                    .await;
-                }
-                send(&tx, HostFrame::command_ok(req_id, CommandValue::default()));
-            } else {
-                match serde_json::from_value::<CommandValue>(value) {
-                    Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
-                    Err(_) => send(
-                        &tx,
-                        HostFrame::command_err(
-                            req_id,
-                            command_error(
-                                Reason::Internal,
-                                format!(
-                                    "{} returned an invalid settings response",
-                                    machine_label(&machine)
-                                ),
-                            ),
-                        ),
-                    ),
-                }
-            }
-        }
+        Ok((value, _)) => match serde_json::from_value::<CommandValue>(value) {
+            Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
+            Err(_) => send(
+                &tx,
+                HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),
+            ),
+        },
         Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamKind {
     Settings,
     Providers,
@@ -287,6 +529,42 @@ async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool 
     write_message(socket, Message::Text(text.into())).await
 }
 
+fn fail_queued_refreshes(
+    pending: &mut PendingRefreshes,
+    refresh_rx: &mut Option<mpsc::UnboundedReceiver<StreamRefreshReq>>,
+    err: &CommandError,
+) {
+    for (_, (reply, _)) in pending.drain() {
+        let _ = reply.send(Err(Box::new(err.clone())));
+    }
+    if let Some(rx) = refresh_rx.as_mut() {
+        rx.close();
+        while let Ok(req) = rx.try_recv() {
+            let _ = req.reply.send(Err(Box::new(err.clone())));
+        }
+    }
+}
+
+fn parse_stream_command_result(value: &Value, machine: &MachineRef) -> RefreshOutcome {
+    let Some(ok) = value.get("ok").and_then(Value::as_bool) else {
+        return Err(Box::new(invalid_settings_reply_error(machine)));
+    };
+    if ok {
+        match value.get("value") {
+            None | Some(Value::Null) => Ok(CommandValue::default()),
+            Some(v) => serde_json::from_value::<CommandValue>(v.clone())
+                .map_err(|_| Box::new(invalid_settings_reply_error(machine))),
+        }
+    } else {
+        match value.get("error") {
+            Some(v) => serde_json::from_value::<CommandError>(v.clone())
+                .map_err(|_| Box::new(invalid_settings_reply_error(machine)))
+                .and_then(|err| Err(Box::new(err))),
+            None => Err(Box::new(invalid_settings_reply_error(machine))),
+        }
+    }
+}
+
 async fn forward_settings_stream(
     host: Arc<dyn WsHost>,
     tx: Tx,
@@ -294,14 +572,21 @@ async fn forward_settings_stream(
     sub_id: String,
     initial: ClientFrame,
     kind: StreamKind,
-    mut push_rx: Option<mpsc::UnboundedReceiver<RemoteProvidersPush>>,
+    mut refresh_rx: Option<mpsc::UnboundedReceiver<StreamRefreshReq>>,
 ) {
+    let mut pending_refreshes: PendingRefreshes = HashMap::new();
+    let mut providers_frames_forwarded: u64 = 0;
     let fail = |code: &str, message: String| {
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
     };
     let offline = || format!("{} is offline or unreachable", machine_label(&machine));
     let Some(dialer) = host.peer_dialer() else {
         fail("remote_unreachable", offline());
+        fail_queued_refreshes(
+            &mut pending_refreshes,
+            &mut refresh_rx,
+            &remote_unreachable_error(&machine),
+        );
         return;
     };
     let setup = async {
@@ -333,34 +618,39 @@ async fn forward_settings_stream(
             result
         }
         Ok(Err(true)) => {
-            fail(
-                "remote_outdated",
-                format!(
-                    "{} runs an older GOAT 2; update it to change its settings",
-                    machine_label(&machine)
-                ),
-            );
+            let err = remote_outdated_error(&machine);
+            fail("remote_outdated", err.message.clone());
+            fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &err);
             return;
         }
         _ => {
-            fail("remote_unreachable", offline());
+            let err = remote_unreachable_error(&machine);
+            fail("remote_unreachable", err.message.clone());
+            fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &err);
             return;
         }
     };
     let actual_machine = hello.machine;
     let Ok(actual_machine_value) = serde_json::to_value(&actual_machine) else {
-        fail("remote_unreachable", offline());
+        let err = remote_unreachable_error(&machine);
+        fail("remote_unreachable", err.message.clone());
+        fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &err);
         return;
     };
     let Ok(encoded) = serde_json::to_string(&initial) else {
-        fail("remote_unreachable", offline());
+        let err = remote_unreachable_error(&machine);
+        fail("remote_unreachable", err.message.clone());
+        fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &err);
         return;
     };
     if !write_text(&mut socket, encoded).await {
-        fail("remote_unreachable", offline());
+        let err = remote_unreachable_error(&machine);
+        fail("remote_unreachable", err.message.clone());
+        fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &err);
         return;
     }
 
+    let mut terminal_err = remote_unreachable_error(&machine);
     let deadline = tokio::time::sleep(Duration::from_secs(75));
     tokio::pin!(deadline);
     loop {
@@ -369,26 +659,39 @@ async fn forward_settings_stream(
                 fail("remote_unreachable", offline());
                 break;
             }
-            push = async {
-                match &mut push_rx {
+            req = async {
+                match &mut refresh_rx {
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
-            }, if push_rx.is_some() => {
-                let Some((providers, provider_handoff, done)) = push else {
-                    push_rx = None;
+            }, if refresh_rx.is_some() => {
+                let Some(req) = req else {
+                    refresh_rx = None;
                     continue;
                 };
-                send(
-                    &tx.unbounded(),
-                    HostFrame::Providers {
-                        sub_id: sub_id.clone(),
-                        machine: Some(actual_machine.clone()),
-                        providers,
-                        provider_handoff,
-                    },
-                );
-                let _ = done.send(());
+                if pending_refreshes.len() >= MAX_PENDING_STREAM_REFRESHES {
+                    let _ = req.reply.send(Err(Box::new(CommandError {
+                        code: AgentSurfaceErrorCode::Unavailable,
+                        reason: "busy".to_owned(),
+                        message: "too many concurrent provider refreshes on this stream".to_owned(),
+                        retryable: true,
+                        details: None,
+                    })));
+                    continue;
+                }
+                let Ok(encoded) = serde_json::to_string(&req.frame) else {
+                    let _ = req.reply.send(Err(Box::new(command_error(
+                        Reason::Internal,
+                        "failed to serialize remote refresh request",
+                    ))));
+                    continue;
+                };
+                if !write_text(&mut socket, encoded).await {
+                    let _ = req.reply.send(Err(Box::new(remote_unreachable_error(&machine))));
+                    fail("remote_unreachable", offline());
+                    break;
+                }
+                pending_refreshes.insert(req.req_id, (req.reply, providers_frames_forwarded));
             }
             incoming = socket.next() => {
                 let text = match incoming {
@@ -424,6 +727,26 @@ async fn forward_settings_stream(
                     deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
                     continue;
                 }
+                if kind == StreamKind::Providers && frame_type == "command_result" {
+                    let Some(reply_req_id) = value.get("reqId").and_then(Value::as_str) else {
+                        terminal_err = invalid_settings_reply_error(&machine);
+                        fail("remote_unreachable", offline());
+                        break;
+                    };
+                    let Some((reply_tx, sent_seq)) = pending_refreshes.remove(reply_req_id) else {
+                        terminal_err = invalid_settings_reply_error(&machine);
+                        fail("remote_unreachable", offline());
+                        break;
+                    };
+                    let parsed = match parse_stream_command_result(&value, &machine) {
+                        Ok(cmd_val) if providers_frames_forwarded > sent_seq => Ok(cmd_val),
+                        Ok(_) => Err(Box::new(invalid_settings_reply_error(&machine))),
+                        Err(err) => Err(err),
+                    };
+                    let _ = reply_tx.send(parsed);
+                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                    continue;
+                }
                 let allowed = match kind {
                     StreamKind::Settings => matches!(frame_type, "settings" | "error"),
                     StreamKind::Providers => matches!(frame_type, "providers" | "error"),
@@ -441,6 +764,16 @@ async fn forward_settings_stream(
                     continue;
                 }
                 let terminal_error = frame_type == "error" && frame_sub == Some(sub_id.as_str());
+                if terminal_error && value.get("code").and_then(Value::as_str) == Some("not_allowed") {
+                    terminal_err = command_error(
+                        Reason::NotAllowed,
+                        value
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Peer is not permitted to manage settings on this machine"),
+                    );
+                }
+                let is_providers = frame_type == "providers";
                 if matches!(frame_type, "settings" | "providers")
                     && let Some(obj) = value.as_object_mut()
                 {
@@ -450,11 +783,15 @@ async fn forward_settings_stream(
                 tx.wait_drained().await;
                 send(&tx.unbounded(), value);
                 tx.burst_done();
+                if is_providers {
+                    providers_frames_forwarded = providers_frames_forwarded.wrapping_add(1);
+                }
                 if terminal_error {
                     break;
                 }
             }
         }
     }
+    fail_queued_refreshes(&mut pending_refreshes, &mut refresh_rx, &terminal_err);
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
 }
