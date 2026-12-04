@@ -1,5 +1,11 @@
 import { afterAll, vi } from "vitest";
 
+// jsdom lacks Element.prototype.getAnimations, which Base UI's ScrollArea calls on a deferred timer
+// (getFiniteAnimations) after mount/scroll. Install the standard no-op polyfill once for jsdom unit tests.
+if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
 // @tiptap/react destroys an unmounted editor on a 1 ms timer (EditorInstanceManager.scheduleDestroy). When a jsdom
 // file's last step unmounts a composer, that timer can fire after vitest has torn the jsdom environment down, and
 // Editor.destroy() throws "document is not defined" as an unhandled error that fails the run (CI Web & Desktop on

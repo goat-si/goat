@@ -1406,12 +1406,38 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     setError(remoteQueueReason);
     return { type: "command_result", reqId: "", ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: remoteQueueReason, retryable: false } };
   };
-  const banner = queued.length > 0 ? (
-    <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} machine={card.machine} running={running} run={queueRun}
+  const queuedBanner =
+    queued.length > 0 && card ? (
+      <QueuedMessages
+        key={card.id}
+        queued={queued}
+        threadId={card.id}
+        machine={card.machine}
+        running={running}
+        run={queueRun}
+        editingInputId={editing}
+        onCancelEdit={() => {
+          setEditing(null);
+          setEditingBlocks("");
+          setEditingDraft("");
+        }}
+        expanded={queueOpen}
+        onExpandedChange={setQueueOpen}
+        remoteLockedReason={remoteQueueReason}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
-        edit={(q) => { if (remoteQueueReason !== null) { setError(remoteQueueReason); return; } const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
-  ) : null;
+        edit={(q) => {
+          if (remoteQueueReason !== null) {
+            setError(remoteQueueReason);
+            return;
+          }
+          const reviewParts = lineComments.split(q.text);
+          const annParts = previewAnnotations.split(reviewParts.text);
+          setEditing(q.inputId);
+          setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"));
+          setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text));
+        }}
+      />
+    ) : null;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
@@ -1736,7 +1762,6 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
               />
             ) : undefined
           }
-          banner={banner}
           bannerDock={
             card && view ? (
               <V1ThreadComposerBannerStack
@@ -1762,9 +1787,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 onStopBackgroundWork={handleStopBackgroundWork}
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={handleRestoreBranch}
+                attachedAbove={queuedBanner}
                 {...(card.machine ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
-            ) : null
+            ) : queuedBanner
           } drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}

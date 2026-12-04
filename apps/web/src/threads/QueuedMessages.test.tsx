@@ -64,3 +64,39 @@ it("allows human-only arrow reorder [h1,h2,c]->[h2,h1,c] while blocking crossing
   await act(async () => { grips[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
   expect(run).toHaveBeenCalledWith({ type: "reorder_queued", threadId: "t", inputIds: ["h2", "h1", "child"] });
 });
+
+it("renders as an attached ComposerBanner surface with collapse toggle and editing Cancel state", async () => {
+  const run = vi.fn().mockResolvedValue({ ok: true });
+  const onCancelEdit = vi.fn();
+  const h1: QueuedInput = { ...human, inputId: "h1", text: "First" };
+  const h2: QueuedInput = { ...human, inputId: "h2", text: "Second" };
+  act(() =>
+    root.render(
+      <QueuedMessages
+        queued={[h1, h2]}
+        threadId="t"
+        running
+        run={run}
+        edit={() => {}}
+        editingInputId="h2"
+        onCancelEdit={onCancelEdit}
+      />,
+    ),
+  );
+  const surface = container.querySelector<HTMLElement>('[data-composer-banner-surface="attached"]');
+  expect(surface).not.toBeNull();
+  expect(surface?.getAttribute("data-composer-queued-messages")).toBe("true");
+  expect(surface?.closest('[data-slot="composer-banner-attachment"]')).not.toBeNull();
+
+  const editingRow = container.querySelector<HTMLElement>('li[aria-current="true"]');
+  expect(editingRow?.textContent).toContain("Second");
+  const cancelBtn = container.querySelector<HTMLButtonElement>('[aria-label="Cancel editing queued message"]');
+  expect(cancelBtn).not.toBeNull();
+  await act(async () => { cancelBtn!.click(); });
+  expect(onCancelEdit).toHaveBeenCalledTimes(1);
+
+  const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Collapse queued messages"]');
+  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => { toggle!.click(); });
+  expect(container.querySelector('[aria-label="Expand queued messages"]')?.getAttribute("aria-expanded")).toBe("false");
+});
