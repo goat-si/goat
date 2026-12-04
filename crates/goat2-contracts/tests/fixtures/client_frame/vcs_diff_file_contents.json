@@ -1,0 +1,10 @@
+{
+  "changeType": "change",
+  "from": "1111111111111111111111111111111111111111",
+  "newPath": "src/a.rs",
+  "oldPath": "src/a.rs",
+  "reqId": "example",
+  "threadId": "example",
+  "to": "2222222222222222222222222222222222222222",
+  "type": "vcs_diff_file_contents"
+}

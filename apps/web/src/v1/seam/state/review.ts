@@ -3,7 +3,13 @@
 // host's vcs_diff / vcs_patch frames (crates/goat2-host/src/checkpoint): a list is one review source with
 // patchesDeferred (v1's metadataOnly preview, list first), and each file's patch is read when it is shown or opened
 // (v1 diffFilePatch, read through the lifted useReviewFilePatches). Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult, ReviewDiffPreviewSource } from "@goat/contracts";
+import type {
+  ReviewDiffFileContentsResult,
+  ReviewDiffPreviewInput,
+  ReviewDiffPreviewResult,
+  ReviewDiffPreviewSource,
+} from "@goat/contracts";
+import type { AtomCommand, AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -13,6 +19,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { HostClient } from "../../../host/client.ts";
 import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../../../host/wire.ts";
+import type { Goat2GitDiffFileContentsInput } from "../../lib/diffFileContents.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
@@ -241,6 +248,26 @@ function refreshPatchOnNewRange(input: PatchInput, rerun: () => void) {
   };
 }
 
+async function readDiffFileContents(
+  input: Goat2GitDiffFileContentsInput,
+): Promise<ReviewDiffFileContentsResult> {
+  const client = host;
+  if (!client) throw new Error("Not connected to the host.");
+  if (!input.goat2) throw new Error("Diff file contents are unavailable for this selection.");
+  const contents = await client.vcsDiffFileContents({
+    threadId: input.goat2.threadId,
+    from: input.goat2.from,
+    to: input.goat2.to,
+    oldPath: input.oldPath,
+    newPath: input.newPath,
+    changeType: input.changeType,
+  });
+  return {
+    oldContents: contents.oldContents,
+    newContents: contents.newContents,
+  };
+}
+
 export const reviewEnvironment = {
   diffPreview: query<Goat2ReviewPreviewInput, ReviewDiffPreviewResult>("goat2:review:diff-preview", readPreview) as unknown as (
     target: Target<ReviewDiffPreviewInput>,
@@ -248,6 +275,21 @@ export const reviewEnvironment = {
   diffFilePatch: query<PatchInput, ReviewDiffPreviewSource>("goat2:review:diff-file-patch", readPatch, refreshPatchOnNewRange) as (
     target: Target<PatchInput>,
   ) => Atom.Atom<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>,
+  diffFileContents: {
+    label: "goat2:review:diff-file-contents",
+    run: async (
+      _registry,
+      target: Target<Goat2GitDiffFileContentsInput>,
+    ): Promise<AtomCommandResult<ReviewDiffFileContentsResult, Error>> => {
+      try {
+        return AsyncResult.success(await readDiffFileContents(target.input));
+      } catch (error) {
+        return AsyncResult.failure(
+          Cause.fail(error instanceof Error ? error : new Error(String(error))),
+        );
+      }
+    },
+  } satisfies AtomCommand<Target<Goat2GitDiffFileContentsInput>, ReviewDiffFileContentsResult, Error>,
 };
 
 // GOAT 2: the Changes tab's Thread scope (PRD part3/diff.md section 3 and decision 2: first turn to now, new in GOAT 2).

@@ -8,14 +8,14 @@ export type {
   ContentStreamKind, ThreadTokenUsageSnapshot, HostSettings, HostPressureLevel, HostPressureSignal, HostPressureReasonLevel, HostPressure, HostPressureReason, HostDiskPressure, HostAdmission, TerminalCursor, TerminalSummary,
   AgentToolListing, BuiltInSkillName, GlobalSkillEntry, GlobalSkillsInventory, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput, SkillSource,
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,
-  DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint, CheckpointRevertResult, CheckpointRestoreSafety,
+  DiffFileChangeType, DiffFileContents, DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint, CheckpointRevertResult, CheckpointRestoreSafety,
 } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, LogLine } from "@goat2/contracts-rs";
 
 export type FrameOf<U, T extends string> = Extract<U, { type: T }>;
 export type CommandFrame = Exclude<
   ClientFrame,
-  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_diff" | "vcs_patch" | "resync_item" | "pong" }
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" }
 >;
 export type CommandType = CommandFrame["type"];
 /** A command without the correlation ids; the client adds reqId and clientRequestId. */

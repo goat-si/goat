@@ -821,6 +821,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
         | ClientFrame::ForgeProviders { .. }

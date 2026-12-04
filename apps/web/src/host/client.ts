@@ -14,7 +14,7 @@ import { getWebLocale } from "../i18n/index.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
@@ -150,7 +150,7 @@ export interface AgentCursorFrameEvent {
   readonly machine?: MachineRef | undefined;
 }
 
-type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
+type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -1041,7 +1041,12 @@ export class HostClient {
       for (const f of outgoing) this.send(f);
       return;
     }
-    if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
+    if (
+      frame.type === "vcs_diff" ||
+      frame.type === "vcs_patch" ||
+      frame.type === "vcs_diff_file_contents" ||
+      (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))
+    ) {
       const reqId = frame.reqId;
       if (reqId === undefined) return;
       const waiter = this.vcsPending.get(reqId);
@@ -1868,7 +1873,27 @@ export class HostClient {
     return frame.patch;
   }
 
-  private vcsRequest(frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch">): Promise<VcsAnswer> {
+  /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
+  async vcsDiffFileContents(
+    input: Omit<FrameOf<ClientFrame, "vcs_diff_file_contents">, "type" | "reqId">,
+  ): Promise<DiffFileContents> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    const frame = await this.vcsRequest({
+      type: "vcs_diff_file_contents",
+      reqId: newId(),
+      ...input,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    });
+    if (frame.type !== "vcs_diff_file_contents") {
+      throw new Error("The host answered with the wrong frame.");
+    }
+    return frame.contents;
+  }
+
+  private vcsRequest(
+    frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
+  ): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     if (frame.machine && !this.remotePanels) {
       return Promise.reject(new Error(this.remotePanelsOutdatedError(frame.machine).message));

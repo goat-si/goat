@@ -167,6 +167,17 @@ fn panel_client_frames_roundtrip_optional_thread_id_and_machine() {
             "machine": machine()
         }),
         json!({
+            "type": "vcs_diff_file_contents",
+            "reqId": "r14b",
+            "threadId": "thr-1",
+            "from": "1111111111111111111111111111111111111111",
+            "to": "2222222222222222222222222222222222222222",
+            "oldPath": "README.md",
+            "newPath": "README.md",
+            "changeType": "change",
+            "machine": machine()
+        }),
+        json!({
             "type": "list_refs",
             "reqId": "r15",
             "clientRequestId": "c15",

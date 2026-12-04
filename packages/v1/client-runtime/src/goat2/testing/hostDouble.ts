@@ -170,7 +170,12 @@ export function makeHostDouble(options: Options = {}) {
             message: "Unknown frame type: subscribe_usage",
           });
         }
-      } else if (frame.type === "read_page" || frame.type === "vcs_diff" || frame.type === "vcs_patch") {
+      } else if (
+        frame.type === "read_page" ||
+        frame.type === "vcs_diff" ||
+        frame.type === "vcs_patch" ||
+        frame.type === "vcs_diff_file_contents"
+      ) {
         const answer = options.read
           ? options.read(frame)
           : frame.type === "read_page"

@@ -66,6 +66,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_usage: true,
   usage: true,
   vcs_diff: true,
+  vcs_diff_file_contents: true,
   vcs_patch: true,
   workspace_changed: true,
   workspace_watching: true,

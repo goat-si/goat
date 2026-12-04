@@ -3436,6 +3436,22 @@
       ],
       "type": "object"
     },
+    "DiffFileContents": {
+      "description": "Answer to `vcs_diff_file_contents`: full old and new UTF-8 file contents between two commits\na `vcs_diff` answer named (v1 `ReviewDiffFileContentsResult`,\n`packages/contracts/src/review.ts:90-94` @ 064e2b2814d).",
+      "properties": {
+        "newContents": {
+          "type": "string"
+        },
+        "oldContents": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oldContents",
+        "newContents"
+      ],
+      "type": "object"
+    },
     "DiffFileStat": {
       "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
       "properties": {
@@ -21814,6 +21830,35 @@
         "reqId",
         "threadId",
         "patch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiffFileContents].",
+      "properties": {
+        "contents": {
+          "$ref": "#/$defs/DiffFileContents"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "contents"
       ],
       "type": "object"
     },

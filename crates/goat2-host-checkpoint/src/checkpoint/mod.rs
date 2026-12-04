@@ -31,8 +31,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{
-    CheckpointFileTotals, CheckpointRestoreSafety, DiffFileStat, DiffList, DiffListState,
-    DiffPatch, DiffScope, RunId, ThreadId, TurnCheckpoint,
+    CheckpointFileTotals, CheckpointRestoreSafety, DIFF_FILE_CONTENTS_MAX_BYTES,
+    DiffFileChangeType, DiffFileContents, DiffFileStat, DiffList, DiffListState, DiffPatch,
+    DiffScope, RunId, ThreadId, TurnCheckpoint, limits::HOST_FRAME_MAX_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -144,6 +145,17 @@ fn is_oid(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn valid_relative_git_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= PATCH_PATH_MAX_BYTES
+        && !path.contains('\0')
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 /// Errors `vcs_patch` answers with (the WebSocket sends them as `error` frames).
 #[derive(Debug, thiserror::Error)]
 pub enum PatchError {
@@ -151,6 +163,21 @@ pub enum PatchError {
     Invalid(&'static str),
     #[error("the thread's folder is not a git repository")]
     NotRepository,
+    #[error(transparent)]
+    Git(#[from] GitError),
+}
+
+/// Errors `vcs_diff_file_contents` answers with (the WebSocket sends them as `error` frames).
+#[derive(Debug, thiserror::Error)]
+pub enum DiffFileContentsError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("the thread's folder is not a git repository")]
+    NotRepository,
+    #[error("Diff file '{0}' exceeds the 1 MB expansion limit.")]
+    TooLarge(String),
+    #[error("Cannot expand binary file '{0}'.")]
+    Binary(String),
     #[error(transparent)]
     Git(#[from] GitError),
 }
@@ -1761,6 +1788,86 @@ impl CheckpointService {
         Ok(DiffPatch { patch, truncated })
     }
 
+    /// Full old/new text blobs for one diff file between two commits a list named
+    /// (v1 `GitVcsDriverCore.ts:3129-3247` `getReviewDiffFileContents`, read from the immutable
+    /// snapshot commits `(from, to)` so every diff scope expands without working-tree races).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn file_contents(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        from: &str,
+        to: &str,
+        old_path: &str,
+        new_path: &str,
+        change_type: DiffFileChangeType,
+    ) -> Result<DiffFileContents, DiffFileContentsError> {
+        if !is_oid(from) || !is_oid(to) {
+            return Err(DiffFileContentsError::Invalid(
+                "from and to must be commit ids",
+            ));
+        }
+        if !valid_relative_git_path(old_path) || !valid_relative_git_path(new_path) {
+            return Err(DiffFileContentsError::Invalid(
+                "oldPath and newPath must be valid repo-relative paths of at most 4096 bytes",
+            ));
+        }
+        let required_paths: Vec<String> = match change_type {
+            DiffFileChangeType::New => vec![new_path.to_owned()],
+            DiffFileChangeType::Deleted => vec![old_path.to_owned()],
+            DiffFileChangeType::Change
+            | DiffFileChangeType::RenamePure
+            | DiffFileChangeType::RenameChanged => {
+                if old_path == new_path {
+                    vec![new_path.to_owned()]
+                } else {
+                    vec![old_path.to_owned(), new_path.to_owned()]
+                }
+            }
+        };
+        if !self.is_issued(thread, from, to, &required_paths) {
+            return Err(DiffFileContentsError::Invalid(
+                "ask vcs_diff first: this range or path was not listed for the thread",
+            ));
+        }
+        let _permit = self.patch_permits.acquire().await.ok();
+        let cwd = PathBuf::from(cwd);
+        if !capture::is_work_tree(&cwd).await {
+            return Err(DiffFileContentsError::NotRepository);
+        }
+        let (old_contents, new_contents) = match change_type {
+            DiffFileChangeType::New => (
+                String::new(),
+                read_blob_at_commit(&cwd, to, new_path).await?,
+            ),
+            DiffFileChangeType::Deleted => (
+                read_blob_at_commit(&cwd, from, old_path).await?,
+                String::new(),
+            ),
+            DiffFileChangeType::Change
+            | DiffFileChangeType::RenamePure
+            | DiffFileChangeType::RenameChanged => tokio::try_join!(
+                read_blob_at_commit(&cwd, from, old_path),
+                read_blob_at_commit(&cwd, to, new_path),
+            )?,
+        };
+        let contents = DiffFileContents {
+            old_contents,
+            new_contents,
+        };
+        if serde_json::to_string(&contents)
+            .is_ok_and(|encoded| encoded.len() > HOST_FRAME_MAX_BYTES.saturating_sub(4_096))
+        {
+            let target = if change_type == DiffFileChangeType::Deleted {
+                old_path
+            } else {
+                new_path
+            };
+            return Err(DiffFileContentsError::TooLarge(target.to_owned()));
+        }
+        Ok(contents)
+    }
+
     /// Whether a recorded checkpoint exists for `(thread, turn)` in git refs or the thread index.
     pub async fn has_checkpoint(&self, thread: &ThreadId, cwd: &str, turn: u32) -> bool {
         self.wait_for_pending_seal(thread).await;
@@ -2084,6 +2191,49 @@ pub async fn serve_patch_in_cwd(
             PatchError::NotRepository => ("not_repository", e.to_string()),
             PatchError::Git(e) => ("git_error", e.to_string()),
         })
+}
+
+/// `vcs_diff_file_contents` executed against an already-validated canonical workspace directory.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_diff_file_contents_in_cwd(
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    from: &str,
+    to: &str,
+    old_path: &str,
+    new_path: &str,
+    change_type: DiffFileChangeType,
+) -> Result<DiffFileContents, (&'static str, String)> {
+    svc.file_contents(thread_id, cwd, from, to, old_path, new_path, change_type)
+        .await
+        .map_err(|e| match e {
+            DiffFileContentsError::Invalid(m) => ("bad_frame", m.to_owned()),
+            DiffFileContentsError::NotRepository => ("not_repository", e.to_string()),
+            DiffFileContentsError::TooLarge(_) => ("payload_too_large", e.to_string()),
+            DiffFileContentsError::Binary(_) => ("unsupported_file", e.to_string()),
+            DiffFileContentsError::Git(e) => ("git_error", e.to_string()),
+        })
+}
+
+async fn read_blob_at_commit(
+    cwd: &Path,
+    commit: &str,
+    path: &str,
+) -> Result<String, DiffFileContentsError> {
+    let spec = format!("{commit}:{path}");
+    let out = Git::new(cwd, ["cat-file", "--end-of-options", "blob", spec.as_str()])
+        .max_output(DIFF_FILE_CONTENTS_MAX_BYTES, git::Overflow::Error)
+        .run()
+        .await
+        .map_err(|err| match err {
+            GitError::OutputTooLarge { .. } => DiffFileContentsError::TooLarge(path.to_owned()),
+            other => DiffFileContentsError::Git(other),
+        })?;
+    if out.stdout.contains(&0) {
+        return Err(DiffFileContentsError::Binary(path.to_owned()));
+    }
+    Ok(out.text())
 }
 
 /// The files a range changed, without git imports (v1 `CheckpointService.ts:534-566` and

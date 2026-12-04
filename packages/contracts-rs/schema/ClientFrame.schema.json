@@ -590,6 +590,17 @@
         }
       ]
     },
+    "DiffFileChangeType": {
+      "description": "File change kind for `vcs_diff_file_contents` (v1 `ReviewDiffFileContentsInput[\"changeType\"]`,\n`packages/contracts/src/review.ts:82` @ 064e2b2814d).",
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -5526,6 +5537,61 @@
         "from",
         "to",
         "paths"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Full old and new file contents between two commits a `vcs_diff` answer named (`from`, `to`)\nso DiffPanel can expand unchanged context lines (v1 `review.getDiffFileContents`,\n`packages/contracts/src/review.ts:79-94` @ 064e2b2814d). Answer: `vcs_diff_file_contents`\nwith the same `reqId`, or `error` naming it.",
+      "properties": {
+        "changeType": {
+          "$ref": "#/$defs/DiffFileChangeType"
+        },
+        "from": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "newPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "oldPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "to": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "from",
+        "to",
+        "oldPath",
+        "newPath",
+        "changeType"
       ],
       "type": "object"
     },

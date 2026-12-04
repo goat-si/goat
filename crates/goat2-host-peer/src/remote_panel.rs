@@ -21,6 +21,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "terminal_resize",
     "vcs_diff",
     "vcs_patch",
+    "vcs_diff_file_contents",
     "list_refs",
     "git_status",
     "git_run_action",
@@ -94,6 +95,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::TerminalList { thread_id, .. }
         | ClientFrame::VcsDiff { thread_id, .. }
         | ClientFrame::VcsPatch { thread_id, .. }
+        | ClientFrame::VcsDiffFileContents { thread_id, .. }
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
         | ClientFrame::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
@@ -122,6 +124,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::TerminalResize { machine, .. }
         | ClientFrame::VcsDiff { machine, .. }
         | ClientFrame::VcsPatch { machine, .. }
+        | ClientFrame::VcsDiffFileContents { machine, .. }
         | ClientFrame::ListRefs { machine, .. }
         | ClientFrame::GitStatus { machine, .. }
         | ClientFrame::GitRunAction { machine, .. }

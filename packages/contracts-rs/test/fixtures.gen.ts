@@ -2558,6 +2558,17 @@ export const client_frame__vcs_diff = {
   "type": "vcs_diff"
 } satisfies ClientFrame;
 
+export const client_frame__vcs_diff_file_contents = {
+  "changeType": "change",
+  "from": "1111111111111111111111111111111111111111",
+  "newPath": "src/a.rs",
+  "oldPath": "src/a.rs",
+  "reqId": "example",
+  "threadId": "example",
+  "to": "2222222222222222222222222222222222222222",
+  "type": "vcs_diff_file_contents"
+} satisfies ClientFrame;
+
 export const client_frame__vcs_patch = {
   "from": "1111111111111111111111111111111111111111",
   "ignoreWhitespace": false,
@@ -6384,6 +6395,16 @@ export const host_frame__vcs_diff = {
   "reqId": "example",
   "threadId": "example",
   "type": "vcs_diff"
+} satisfies HostFrame;
+
+export const host_frame__vcs_diff_file_contents = {
+  "contents": {
+    "newContents": "line 1\nline 2 changed\n",
+    "oldContents": "line 1\nline 2\n"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff_file_contents"
 } satisfies HostFrame;
 
 export const host_frame__vcs_diff_waiting = {

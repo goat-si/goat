@@ -3437,6 +3437,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ResyncItem { .. }
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
+        | Command::VcsDiffFileContents { .. }
         | Command::TerminalOpen { .. }
         | Command::TerminalList { .. }
         | Command::TerminalClose { .. }

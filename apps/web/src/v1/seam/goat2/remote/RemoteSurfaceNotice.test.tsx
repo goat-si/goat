@@ -160,6 +160,18 @@ describe("HostClient remote panel frame routing", () => {
         );
         return;
       }
+      if (frame.type === "vcs_diff_file_contents") {
+        queueMicrotask(() =>
+          emit({
+            type: "vcs_diff_file_contents",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            machine,
+            contents: { oldContents: "a\n", newContents: "b\n" },
+          } as HostFrame),
+        );
+        return;
+      }
       if ("reqId" in frame) {
         if (frame.type === "terminal_list") {
           queueMicrotask(() =>
@@ -264,6 +276,14 @@ describe("HostClient remote panel frame routing", () => {
       const prRef = { host: "github.com", repository: "org/repo", number: 42 };
       await client.vcsDiff({ threadId: remoteKey, scope: "working_tree" });
       await client.vcsPatch({ threadId: remoteCard.id, from: "a", to: "b", paths: ["a.ts"] });
+      await client.vcsDiffFileContents({
+        threadId: remoteKey,
+        from: "a",
+        to: "b",
+        oldPath: "a.ts",
+        newPath: "a.ts",
+        changeType: "change",
+      });
       await client.listRefs({ cwd: "/repo", threadId: remoteKey });
       await client.gitStatus({ cwd: "/repo", threadId: remoteCard.id });
       await client.gitRunAction({ cwd: "/repo", action: "commit", threadId: remoteKey });
@@ -282,6 +302,7 @@ describe("HostClient remote panel frame routing", () => {
       for (const type of [
         "vcs_diff",
         "vcs_patch",
+        "vcs_diff_file_contents",
         "list_refs",
         "git_status",
         "git_run_action",
