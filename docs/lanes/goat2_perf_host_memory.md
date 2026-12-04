@@ -7,8 +7,8 @@ release builds. Class C3 (memory lifecycle of two host services plus one contrac
 | Row | Verdict | Evidence |
 |---|---|---|
 | PERF-P0-01 Bekko never unloads; arena | REPRODUCED, FIXED on `goat2_perf_host_memory` | unloaded RSS 469 -> 68 MB, loaded 562 -> 284 MB, indexing peak 786 -> 533 MB, same speed |
-| PERF-P0-02 UsageLedger keeps raw events | REPRODUCED; release when idle FIXED; fold into rollups NOT DONE (see below) | 128K events: 61-84 MB held forever -> 6-34 MB once idle |
-| PERF-P0-03 allocator keeps freed memory | REPRODUCED; fixed with `malloc_trim` at the release points, no new crate; jemalloc measured, no real gain, NOT ADOPTED | Bekko unload 355-469 MB until `malloc_trim(0)` -> 67 MB |
+| PERF-P0-02 UsageLedger keeps raw events | REPRODUCED; release when idle FIXED; fold into rollups DEFERRED (coordinator 2026-12-04) | 128K events: 61-84 MB held forever -> 6-34 MB once idle |
+| PERF-P0-03 allocator keeps freed memory | REPRODUCED; fixed with `malloc_trim` at the release points, no new crate; jemalloc measured, no real gain, DROPPED (coordinator 2026-12-04) | Bekko unload 355-469 MB until `malloc_trim(0)` -> 67 MB |
 
 ## How it was measured
 
@@ -106,11 +106,11 @@ Tests in `usage_ledger/service_tests.rs`: the idle release test failed on the ol
 and passes now. Its peer-path step fails without the wake (checked by removing it). The two guard tests, no cursor
 file and unsaved cursor, each fail when their guard is removed.
 
-Not done: folding old events into day and session rollups. With the release, the events exist only while the Usage
-screen is open, or for 2-3 minutes after a peer query or a pricing change. Folding would change how history is
-priced (context-tier prices are per event; pricing overrides re-price history) and how resumed Claude transcripts
-are deduplicated across files (that needs every message id). It is worth doing only if the open-screen footprint
-(47 MB live for 128,000 events) matters; that is the owner's call.
+Deferred, an owner option (coordinator 2026-12-04: the idle release is enough for now): folding old events into
+day and session rollups. With the release, the events exist only while the Usage screen is open, or for 2-3 minutes
+after a peer query or a pricing change. Folding would change how history is priced (context-tier prices are per event;
+pricing overrides re-price history) and how resumed Claude transcripts are deduplicated across files (that needs
+every message id). Take it up only if the open-screen footprint (47 MB live for 128,000 events) matters.
 
 GOAT 1 has no usage ledger at `916b5ccc1b2`.
 
@@ -130,20 +130,22 @@ This branch trims where the two large structures are dropped (above). Measured a
 | Bekko after rebuild trim | 257.0-282.5 MB | | 243.5 MB |
 | Bekko unloaded | 66.3-68.5 MB | | 68.6 MB |
 
-Verdict: no new crate. jemalloc saves nothing once the trims are in. It holds 150 MB more with Bekko loaded, it would
+Verdict (coordinator 2026-12-04: jemalloc dropped, `malloc_trim` kept): no new crate. jemalloc saves nothing once the trims are in. It holds 150 MB more with Bekko loaded, it would
 not cover ONNX Runtime (C++ allocates through glibc either way), and it would add a C build to every target.
 `MALLOC_ARENA_MAX=2` is mixed. The jemalloc build was a measurement-only change and is not on the branch.
 
 Open for the owner: retention outside these two services (the live host's arena heaps) needs a whole-host
 measurement first. A periodic trim is the cheap next step if the post-landing numbers still show it.
 
-GOAT 1 caps the jemalloc arenas of its Codex child processes (`apps/server/src/provider/codexNativeLaunch.ts:36-37,258`
-@ `916b5ccc1b2`, `_RJEM_MALLOC_CONF=narenas:2`). GOAT 2 sets nothing for Codex (`rg _RJEM_MALLOC_CONF crates`: no
-match). That is outside these rows; it is recorded here for the engines lane.
+## Note for the engines lane · Codex child arena cap (not in this slice)
+
+| Row (proposed) | Problem | Where to look first | Target |
+|---|---|---|---|
+| Codex child jemalloc arenas | GOAT 1 starts every Codex app-server with `_RJEM_MALLOC_CONF=narenas:2` unless the user's environment already sets it (`apps/server/src/provider/codexNativeLaunch.ts:36-37,258` @ `916b5ccc1b2`; its comment: only Codex's Linux musl builds link jemalloc, two arenas keep each idle app-server small). GOAT 2 sets nothing (`rg _RJEM_MALLOC_CONF crates`: no match), so each Linux Codex child keeps jemalloc's default arena count. | `crates/goat2-engine-codex` launch environment | lift v1's default (keep a user-set value), then measure one idle Codex child's RSS before and after on Linux |
 
 ## Machine note (cc-10)
 
-`goat2-memory` and everything that links ONNX Runtime fails to link here with "unable to find library -lstdc++":
-`cc` is clang 18, which picks the GCC 14 tree, and `libstdc++-14-dev` is not installed. This lane linked with
-`LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13` per command. The fix (install `libstdc++-14-dev`) is the owner's
-(AGENTS.md rule 9).
+While this lane ran, `goat2-memory` and everything that links ONNX Runtime failed to link on cc-10 with "unable to find
+library -lstdc++": `cc` is clang 18, which picks the GCC 14 tree, and `libstdc++-14-dev` was missing. The lane used
+`LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13` per command. The owner has since installed `libstdc++-14-dev` on
+every cc VM (cc-01..15, 2026-12-04), so the workaround is no longer needed.
