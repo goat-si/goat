@@ -1,6 +1,6 @@
 // GOAT 2 data boundary for the lifted GOAT 1 PR Code tab.
 import { useEffect, useRef, useState } from "react";
-import { pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
 import type { PullRequestActivity, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { Button } from "../../../components/ui/button";
 import { PullRequestCodeTab } from "../../../components/pullRequest/PullRequestCodeTab";
@@ -8,7 +8,10 @@ import type { ForgePort } from "./forgePort.ts";
 
 type DiffInput = Parameters<NonNullable<ForgePort["getPullRequestDiff"]>>[0];
 export function V1PullRequestCode({ port, cwd, reference, threadId, version, refreshTick, initialCommit, onSelectedCommitChange, revealUrl, onRevealSettled }: { port: ForgePort; cwd: string; reference: PullRequestRef; threadId: string | null; version: number; refreshTick: number; initialCommit: string | null; onSelectedCommitChange: (oid: string | null) => void; revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined }) {
-  const [commit, setCommit] = useState<string | null>(() => pullRequestLinkCommit(revealUrl) ?? initialCommit);
+  const [commit, setCommit] = useState<string | null>(() => {
+    const anchor = parsePullRequestAnchor(revealUrl);
+    return anchor?.kind === "diff" || anchor?.kind === "code" ? pullRequestLinkCommit(revealUrl) : initialCommit;
+  });
   const [activity, setActivity] = useState<PullRequestActivity | null>(null);
   const [activityError, setActivityError] = useState<string | null>(null);
   const [activityRetry, setActivityRetry] = useState(0);
@@ -62,15 +65,21 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   };
   // ratchet-allow react-effect-hooks -- v1 selects the commit named by a newly opened diff link.
   useEffect(() => {
+    const anchor = parsePullRequestAnchor(revealUrl);
+    if (anchor?.kind !== "diff" && anchor?.kind !== "code") return;
     const linkedCommit = pullRequestLinkCommit(revealUrl);
-    if (linkedCommit && linkedCommit !== commit) selectCommit(linkedCommit);
+    if (linkedCommit !== commit) selectCommit(linkedCommit);
   }, [revealUrl]);
   const next = pages.at(-1)?.nextCursor ?? null;
-  const paginationError = next && next === cursor
+  // Each page after the first consumed the preceding page's cursor. Pages reset with the
+  // selected commit and revision, so a cycle of any length is bounded to this selection.
+  const consumedCursors = new Set(pages.slice(0, -1).flatMap((page) => page.nextCursor ? [page.nextCursor] : []));
+  const repeatedCursor = next !== null && consumedCursors.has(next);
+  const paginationError = repeatedCursor
     ? "The host returned a repeated diff page cursor. Refresh to try again."
     : next && !commit && !pages[0]?.revision
       ? "The host did not provide a diff revision; remaining files cannot be loaded safely."
       : null;
   if (error && !pages.length) return <div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>;
-  return <><PullRequestCodeTab key={commit ?? "all"} pages={pages} commits={activity?.commits ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor) setCursor(next); }} onRetry={() => { if (paginationError) { setPages([]); setCursor(null); } setRetry((n) => n + 1); }} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">Could not load commits: {activityError} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>Retry commits</Button></div> : null}</>;
+  return <><PullRequestCodeTab key={commit ?? "all"} pages={pages} commits={activity?.commits ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">Could not load commits: {activityError} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>Retry commits</Button></div> : null}</>;
 }

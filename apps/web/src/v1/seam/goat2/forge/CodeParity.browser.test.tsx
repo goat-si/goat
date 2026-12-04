@@ -99,3 +99,52 @@ it("a linked aggregate line cannot load unpinned context", async () => {
   expect(getPullRequestDiffFileContents).not.toHaveBeenCalled();
   await expect.element(page.getByText("The linked line cannot be opened without immutable file contents; showing the file instead.")).toBeVisible();
 });
+it("stops an alternating cursor cycle and settles a missing linked file", async () => {
+  const missing = "https://github.com/goat-si/goat/pull/7712/files#diff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const settled = vi.fn();
+  const get = vi.fn(async (input: { cursor?: string }) => {
+    if (get.mock.calls.length > 8) throw new Error("unexpected cyclic request");
+    return { patch: patch(`src/${input.cursor ?? "first"}.ts`), truncated: false, nextCursor: input.cursor === "A" ? "B" : "A", revision };
+  });
+  mount(makePort(get), "summary", missing, settled);
+  await expect.element(page.getByText(/The host returned a repeated diff page cursor/), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByText("The linked file is not in this diff."), { timeout: 3000 }).toBeVisible();
+  expect(settled).toHaveBeenCalledWith(missing);
+  expect(get.mock.calls.filter(([input]) => input.cursor === "A")).toHaveLength(1);
+  expect(get.mock.calls.filter(([input]) => input.cursor === "B")).toHaveLength(1);
+});
+it("opens an aggregate diff link after viewing a commit", async () => {
+  const get = vi.fn(async (input: { commit?: string }) => ({ patch: patch(input.commit ? "src/commit.ts" : "src/second.ts"), truncated: false, nextCursor: null, revision }));
+  const port = makePort(get);
+  installForgePort(port);
+  el = document.createElement("div"); el.style.cssText = "width:1000px;height:800px;display:flex"; document.body.append(el); root = createRoot(el);
+  const url = "https://github.com/goat-si/goat/pull/7712/files#diff-37f5d188792613315168f7a994ca061c5e9e2c4b979df21c37100127b0523624";
+  const settled = vi.fn();
+  function Screen() {
+    const [tab, setTab] = useState<PullRequestDetailTab>("code");
+    const [revealUrl, setRevealUrl] = useState<string | undefined>();
+    return <V1Boundary><button type="button" onClick={() => setRevealUrl(url)}>Open aggregate link</button><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={reference} detailTab={tab} visible onChangeDetailTab={setTab} onBackToList={() => {}} revealUrl={revealUrl} onRevealSettled={settled} /></V1Boundary>;
+  }
+  root.render(<Screen />);
+  await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
+  await page.getByRole("menuitemradio", { name: /A commit/ }).click();
+  await expect.element(page.getByRole("button", { name: "Diff scope: A commit" })).toBeVisible();
+  await page.getByRole("button", { name: "Open aggregate link" }).click();
+  await expect.element(page.getByRole("button", { name: "Diff scope: All commits" }), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: "second.ts" }), { timeout: 3000 }).toBeVisible();
+  await expect.poll(() => settled.mock.calls.length, { timeout: 3000 }).toBe(1);
+  const last = get.mock.calls.at(-1)?.[0];
+  expect(last?.commit).toBeUndefined();
+});
+it("allows the same cursor in a newly selected commit scope", async () => {
+  const get = vi.fn(async (input: { cursor?: string; commit?: string }) => ({
+    patch: patch(`src/${input.commit ? "commit" : "all"}-${input.cursor ? "second" : "first"}.ts`),
+    truncated: false, nextCursor: input.cursor ? null : "shared-cursor", revision,
+  }));
+  mount(makePort(get));
+  await expect.element(page.getByRole("treeitem", { name: "all-second.ts" }), { timeout: 3000 }).toBeVisible();
+  await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
+  await page.getByRole("menuitemradio", { name: /A commit/ }).click();
+  await expect.element(page.getByRole("treeitem", { name: "commit-second.ts" }), { timeout: 3000 }).toBeVisible();
+  expect(get).toHaveBeenCalledWith(expect.objectContaining({ commit, cursor: "shared-cursor" }));
+});

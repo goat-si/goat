@@ -4084,3 +4084,5 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 
 
 S3b2: `PullRequestCodeTab.tsx` adapts GOAT 1 `PullRequestCodeTab.tsx:192-212,436-445,710-730,1226-1261` for stored diff preferences, test filtering, the visible paging sentinel, and linked-file reveal. A link to a line without immutable contents falls back to the file with a visible notice, preserving the immutable-context guard. `PullRequestTimelineTab.tsx:572-612,737-925` restores commit navigation; description reactions use the same read-only reaction rendering. `packages/shared/src/pullRequestAnchor.ts` is lifted from GOAT 1 with `.js` added to the `@noble/hashes` imports for the installed 2.x package exports. Image bytes for a pinned PR revision have no supported GOAT 2 host read in this slice, so image rows explicitly say the preview is unavailable.
+
+S3b2 fix-forward: the PR diff seam rejects any previously consumed page cursor within the current selection, and pending file reveals finish with an explicit notice. A non-commit diff link selects the aggregate diff before revealing the file.

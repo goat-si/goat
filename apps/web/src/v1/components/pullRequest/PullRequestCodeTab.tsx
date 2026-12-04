@@ -27,8 +27,8 @@ import { PullRequestDiffCommitMenu } from "./PullRequestDiffCommitMenu";
 import { diffModel, type DiffSlice } from "./pullRequestDiffModel";
 import type { ForgePort } from "../../seam/goat2/forge/forgePort";
 
-export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled }: {
-  revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined;
+export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled, revealExhausted }: {
+  revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined; revealExhausted?: boolean | undefined;
   pages: PullRequestDiffResult[]; commits: readonly PullRequestCommit[]; commit: string | null;
   onSelectedCommitChange: (oid: string | null) => void; loading: boolean; error: string | null; nextCursor: string | null;
   withheld: Record<string, { status: "loading" | "error" | "empty" | "loaded"; result?: PullRequestDiffResult }>; onLoadWithheld: (path: string) => void;
@@ -85,12 +85,12 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
   useEffect(() => {
     if (!revealUrl || anchor?.kind !== "diff") { handledLink.current = null; return; }
     const linkCommit = pullRequestLinkCommit(revealUrl);
-    if (linkCommit && linkCommit !== commit) return;
-    if (handledLink.current === revealUrl || loading || error) return;
+    if (linkCommit !== commit) return;
+    if (handledLink.current === revealUrl || loading || (error && !revealExhausted)) return;
     const item = pendingPath ? items.find((entry) => resolveFileDiffPath(entry.fileDiff) === pendingPath) : undefined;
     if (!item) {
       if (nextCursor) onLoadMore();
-      else if (pages.length) { handledLink.current = revealUrl; onRevealSettled?.(revealUrl); }
+      else if (pages.length) { handledLink.current = revealUrl; setLinkNotice("The linked file is not in this diff."); onRevealSettled?.(revealUrl); }
       return;
     }
     handledLink.current = revealUrl;
@@ -103,7 +103,7 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
     setLinkNotice(range && !canRevealRange ? "The linked line cannot be opened without immutable file contents; showing the file instead." : null);
     reveal.request(item.id, range && canRevealRange ? { start: range.start, end: range.end, side: range.side === "left" ? "deletions" : "additions", endSide: range.endSide === "left" ? "deletions" : "additions" } : undefined);
     onRevealSettled?.(revealUrl);
-  }, [revealUrl, pendingPath, nextCursor, loading, error, commit, pages.length, onLoadMore, onRevealSettled]);
+  }, [revealUrl, pendingPath, nextCursor, loading, error, commit, pages.length, onLoadMore, onRevealSettled, revealExhausted]);
   // Aggregate PR comparisons have no revision-pinned contents frame: hunk matching alone cannot
   // detect changes outside the hunk. Only immutable single-commit reads may expand context.
   const loadDiffFiles = canExpandContext && port.getPullRequestDiffFileContents
