@@ -246,6 +246,7 @@ async fn run(
                 attachments: Vec::new(),
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection,
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 run_id: None,

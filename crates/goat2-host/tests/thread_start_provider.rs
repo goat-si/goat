@@ -247,6 +247,7 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "summarize the log".into(),
                 target: target(Some("antigravity"), None),
                 ..thread_start_input("")
@@ -294,6 +295,7 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "second".into(),
                 target: target(Some("antigravity"), Some("gemini-3-flash")),
                 ..thread_start_input("")
@@ -310,6 +312,7 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
     let (_parent, me) = codex_parent(&w, None).await;
     let before = w.host.store().cards().len();
     let start = |provider: &str, model: Option<&str>| ThreadStartMcpInput {
+        interaction_mode: None,
         task: "x".into(),
         target: target(Some(provider), model),
         ..thread_start_input("")
@@ -346,6 +349,7 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "x".into(),
                     model: Some("claude-sonnet-5-5".into()),
                     ..thread_start_input("")
@@ -374,6 +378,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     let (_parent, me) = codex_parent(&w, None).await;
     let before = w.host.store().cards().len();
     let with_model = |model: &str| ThreadStartMcpInput {
+        interaction_mode: None,
         model: Some(model.into()),
         ..thread_start_input("x")
     };
@@ -439,6 +444,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     );
     // A Claude child has no options: the answer leaves them out (absent-only, C5-41).
     let keyed = ThreadStartMcpInput {
+        interaction_mode: None,
         target: target(Some("claudeAgent"), None),
         client_request_id: Some("retry-1".into()),
         ..thread_start_input("x")
@@ -485,6 +491,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     let w = world().await;
     let (_parent, me) = codex_parent(&w, None).await;
     let start = |t: Option<ThreadStartMcpTarget>| ThreadStartMcpInput {
+        interaction_mode: None,
         task: "x".into(),
         target: t,
         ..thread_start_input("")
@@ -576,6 +583,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: "x".into(),
                     model: Some("gpt-6.1-terra".into()),
                     target: target(None, Some("gpt-6.1-terra")),
@@ -594,6 +602,7 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
     let w = world().await;
     let (_parent, me) = codex_parent(&w, Some(goat2_contracts::RuntimeMode::Auto)).await;
     let start = |mode: Option<goat2_contracts::RuntimeMode>| ThreadStartMcpInput {
+        interaction_mode: None,
         task: "x".into(),
         runtime_mode: mode,
         ..thread_start_input("")

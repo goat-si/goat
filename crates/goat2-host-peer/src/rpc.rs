@@ -144,6 +144,8 @@ pub enum PeerRpcBody {
         fallback_model_selection: Option<ModelSelection>,
         #[serde(default)]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
         #[serde(default)]
         workspace_strategy: Option<WorkspaceStrategy>,
         #[serde(default)]
@@ -249,6 +251,8 @@ pub struct UiStartRequest {
     pub title: Option<String>,
     pub model_selection: ModelSelection,
     pub runtime_mode: Option<RuntimeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     pub cwd: Option<String>,
     pub text: Option<String>,
     pub project_id: Option<ProjectId>,
