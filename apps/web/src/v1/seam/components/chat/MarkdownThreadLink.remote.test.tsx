@@ -149,6 +149,12 @@ describe("goat-thread links to a thread on another machine", () => {
     expect(navigated).toEqual(["/peer-b/t-child"]);
   });
 
+  it("tries the written and the decoded id on this machine before any other machine", () => {
+    const { button, navigated } = renderLink([card("x%2Fy", "On the studio", { machine: STUDIO }), card("x/y", "Here")], "x%2Fy");
+    act(() => button().click());
+    expect(navigated).toEqual(["/goat2-local/x%2Fy"]);
+  });
+
   it("inside a thread on another machine, an unknown id opens on that machine without asking", () => {
     const { button, navigated, sent } = renderLink([card("t-lane", "Lane", { machine: STUDIO })], "t-child", "peer-b");
     act(() => button().click());

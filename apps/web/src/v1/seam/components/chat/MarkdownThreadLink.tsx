@@ -52,13 +52,15 @@ function MarkdownStandardThreadLink(props: {
     () => {
       if (!client) return null;
       const cards = client.getSnapshot().state.cards;
-      for (const id of decodedId === null ? [rawThreadId] : [rawThreadId, decodedId]) {
-        // A scoped link names its machine: it resolves there only, never to another machine's card with that id.
-        if (scoped) {
-          const key = scoped.host === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: scoped.host });
-          if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
-          continue;
-        }
+      const ids = decodedId === null ? [rawThreadId] : [rawThreadId, decodedId];
+      // Both the written and the decoded id on the link's own machine first (GOAT 1 threadLinks.ts:175-181); a scoped
+      // link names its machine and resolves there only, never to another machine's card with that id.
+      for (const id of ids) {
+        const key = contextNodeId === null || contextNodeId === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: contextNodeId });
+        if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+      }
+      if (scoped) return null;
+      for (const id of ids) {
         const resolved = resolveThreadOpenKey(cards, id, contextNodeId);
         if (resolved.held || resolved.ambiguous) return JSON.stringify(resolved);
       }
