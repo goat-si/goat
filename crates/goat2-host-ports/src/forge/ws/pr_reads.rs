@@ -112,28 +112,28 @@ pub async fn execute(
     let mut result = CommandValue::default();
     match read {
         PrRead::Timeline(reference) => {
-            result.pull_request_timeline = Some(
+            result.pull_request_timeline = Some(Box::new(
                 forge
                     .pull_request_timeline(cwd, reference)
                     .await
                     .map_err(map_forge_error)?,
-            )
+            ))
         }
         PrRead::Diff(args) => {
-            result.pull_request_diff = Some(
+            result.pull_request_diff = Some(Box::new(
                 forge
                     .pull_request_diff(cwd, args)
                     .await
                     .map_err(map_forge_error)?,
-            )
+            ))
         }
         PrRead::Contents(args) => {
-            result.pull_request_diff_file_contents = Some(
+            result.pull_request_diff_file_contents = Some(Box::new(
                 forge
                     .pull_request_diff_file_contents(cwd, args)
                     .await
                     .map_err(map_forge_error)?,
-            )
+            ))
         }
         PrRead::LinkedThreads(reference) => {
             let threads = forge
@@ -152,7 +152,9 @@ pub async fn execute(
                 })
                 .collect();
             result.pull_request_linked_threads =
-                Some(goat2_contracts::PullRequestLinkedThreads { threads });
+                Some(Box::new(goat2_contracts::PullRequestLinkedThreads {
+                    threads,
+                }));
         }
     }
     Ok(result)

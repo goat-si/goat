@@ -6136,7 +6136,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestActivity")]
-    pub pull_request_timeline: Option<crate::PullRequestActivity>,
+    pub pull_request_timeline: Option<Box<crate::PullRequestActivity>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6144,7 +6144,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestDiffResult")]
-    pub pull_request_diff: Option<crate::PullRequestDiffResult>,
+    pub pull_request_diff: Option<Box<crate::PullRequestDiffResult>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6152,7 +6152,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestDiffFileContentsResult")]
-    pub pull_request_diff_file_contents: Option<crate::PullRequestDiffFileContentsResult>,
+    pub pull_request_diff_file_contents: Option<Box<crate::PullRequestDiffFileContentsResult>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6160,7 +6160,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestLinkedThreads")]
-    pub pull_request_linked_threads: Option<crate::PullRequestLinkedThreads>,
+    pub pull_request_linked_threads: Option<Box<crate::PullRequestLinkedThreads>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
