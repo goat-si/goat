@@ -563,7 +563,7 @@ mod screen_driver_tests {
             (
                 "claudeAgent",
                 Arc::new(crate::engine::claude::claude_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "antigravity",
