@@ -383,10 +383,20 @@ export function Goat2BrowserHost() {
   return <AppAtomRegistryProvider><Goat2BrowserHostContent /></AppAtomRegistryProvider>;
 }
 
+/** The fields of hosted tabs' thread cards that the warmth decision reads, as one string ("" when no tab has a card). */
+function hostedTabCardKey(cards: Readonly<Record<string, unknown>>, tabs: ReadonlyArray<{ readonly threadRef: { readonly environmentId: string; readonly threadId: string } }>): string {
+  let key = "";
+  for (const { threadRef } of tabs) {
+    if (threadRef.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(threadRef.threadId)) continue;
+    const card = cards[threadRef.threadId] as { status: string; activeRunId?: unknown; machine?: unknown } | undefined;
+    if (card) key += threadRef.threadId + "\0" + card.status + "\0" + String(card.activeRunId ?? "") + "\0" + (card.machine ? "m" : "") + "\n";
+  }
+  return key;
+}
+
 function Goat2BrowserHostContent() {
   useBrowserHostLifetime();
   const client = useOptionalHostClient();
-  const cards = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, () => client?.getSnapshot().state.cards ?? NO_CARDS, () => NO_CARDS);
   const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
   const { shown, requests, hibernated } = useShownBrowserTabs();
   const surfaces = useBrowserSurfaceStore(useShallow((state) => Object.fromEntries(
@@ -398,6 +408,10 @@ function Goat2BrowserHostContent() {
   useRightPanelStore((state) => state.byThreadKey);
   const defaultProfileId = useBrowserDefaults().profileId;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
+  // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
+  // re-renders when one of those changes, not on every card change.
+  const tabCardKey = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
+  const cards = tabCardKey === "" ? NO_CARDS : client?.getSnapshot().state.cards ?? NO_CARDS;
   const now = Date.now();
   const recordings = useActiveBrowserRecordingTabIds();
   const candidates = tabs.map(({ threadRef, tab, runtimeTabId }) => {

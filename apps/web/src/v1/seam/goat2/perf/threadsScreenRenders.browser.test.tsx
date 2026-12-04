@@ -1,0 +1,123 @@
+// PERF-P0-05 (docs/lanes/goat2_perf_renderer.md): React render counts on the threads screen at the profiled load (PRD
+// Part 11: 140 thread cards, 11 running). Counted per component by the DevTools-style commit hook, which must load
+// before react-dom.
+import { readRenderCounts, resetRenderCounts, setRenderDiagnosis, topRenders, type RenderCounts } from '../../../../test/reactRenderCounter'
+import '../../../../app.css'
+import '../../../index.css'
+import '../../v1-entry.css'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { page } from 'vitest/browser'
+import { V1I18n } from '@v1/surfaces'
+import { App } from '../../../../App'
+import { HostProvider } from '../../../../host/HostProvider'
+import { HostClient } from '../../../../host/client'
+import { memoryStorage } from '../../../../host/outbox'
+import { demoWorld } from '../../../../host/demoWorld'
+import { FakeHost } from '../../../../host/fakeHost'
+import { PERF_RUNNING_CARDS, PERF_TOTAL_CARDS, perfLaunchedId, withPerfThreads } from '../../../../host/demoPerfThreads'
+import { UiStore } from '../../../../ui-state/uiState'
+
+const frames = (n: number) => new Promise<void>((resolve) => { const step = (k: number) => k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n) })
+/** Waits until React has made no commit for ms (timers that tick a clock would never let it; none run here). */
+async function quiet(ms = 400, limit = 15000) {
+  const start = performance.now()
+  let last = readRenderCounts().commits
+  let since = performance.now()
+  while (performance.now() - start < limit) {
+    await new Promise((r) => setTimeout(r, 50))
+    const now = readRenderCounts().commits
+    if (now !== last) { last = now; since = performance.now() } else if (performance.now() - since >= ms) return
+  }
+  throw new Error('React did not go quiet')
+}
+async function measure(label: string, change: () => void): Promise<RenderCounts> {
+  await quiet()
+  resetRenderCounts()
+  change()
+  await frames(4)
+  await quiet()
+  const counts = readRenderCounts()
+  console.log(label + ': commits=' + counts.commits + ' renders=' + counts.total + ' | ' + topRenders(counts, 12) + '\n  causes: ' + counts.causes.join(' ; '))
+  return counts
+}
+
+let fake: FakeHost
+let client: HostClient
+let root: Root
+let host: HTMLDivElement
+
+beforeAll(async () => {
+  await page.viewport(1440, 900)
+  fake = new FakeHost(withPerfThreads(demoWorld()))
+  client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
+  host = document.createElement('div'); host.style.cssText = 'width:1440px;height:900px'; document.body.append(host)
+  root = createRoot(host)
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="sidebar-row-card"]').length).toBeGreaterThan(5), { timeout: 20000 })
+  await vi.waitFor(() => expect(document.querySelector('[data-timeline="perf-thread-40"]')).not.toBeNull(), { timeout: 20000 })
+  setRenderDiagnosis(true, ['SortableThreadRow', 'SidebarThreadRow', 'SidebarThreadHoverPreview', 'Goat2SidebarLaunchGroup', 'ThreadSidebarList'])
+}, 60000)
+
+afterAll(() => { root.unmount(); client.close(); host.remove() })
+
+it('loads the profiled world: 140 cards, 11 running, with folded launches', () => {
+  const cards = Object.values(client.getSnapshot().state.cards)
+  expect(cards).toHaveLength(PERF_TOTAL_CARDS)
+  expect(cards.filter((c) => c.status === 'running')).toHaveLength(PERF_RUNNING_CARDS)
+  // The launched threads are folded under their launcher: no row of their own while the group is closed.
+  expect(document.querySelector('[data-sidebar-row="' + perfLaunchedId(0, 0) + '"]')).toBeNull()
+})
+
+// Where an update may start: the sidebar's own cards subscription, and the workspace's effect-only card sync (renders
+// nothing). Everything else (the workspace, the thread screen, the timeline, app-root coordinators) must not wake.
+const ALLOWED_ORIGINS = new Set(['ThreadSidebarCards', 'WorkspaceCardSync'])
+const THREAD_SCREEN = ['Workspace', 'ThreadMode', 'ThreadColumn', 'UserMessageRow', 'AssistantMessageTimelineRow', 'MarkdownParagraph']
+const ROWS = ['SidebarRowItem', 'SidebarThreadHoverPreview', 'SortableThreadRow', 'SidebarThreadRow']
+const rendered = (counts: RenderCounts, names: ReadonlyArray<string>) => names.reduce((n, name) => n + (counts.byName.get(name) ?? 0), 0)
+
+// goat2 eae221da8: 6 commits, 786 renders (Workspace=1, the open timeline twice, every sidebar row twice).
+it('a running thread\'s card change re-renders only its own sidebar row', async () => {
+  const running = Object.values(client.getSnapshot().state.cards).find((c) => c.status === 'running' && c.id.startsWith('perf-thread-') && c.id !== 'perf-thread-40')!
+  const counts = await measure('running card change', () => fake.setCardContextUsage(running.id, { usedTokens: 1234 }))
+  expect(counts.commits).toBe(1)
+  expect([...counts.origins.keys()].filter((name) => !ALLOWED_ORIGINS.has(name)), counts.causes.join(' ; ')).toEqual([])
+  expect(rendered(counts, THREAD_SCREEN)).toBe(0)
+  expect(counts.byName.get('SidebarRowItem') ?? 0).toBeLessThanOrEqual(1)
+  expect(counts.total, topRenders(counts, 30)).toBeLessThan(80)
+})
+
+// goat2 eae221da8: 3 commits, 571 renders for a thread nobody can see. Now the list container decides, no row renders.
+// The rest (about 30 list-level renders) goes away only when the host stops sending a folded thread's routine frames:
+// the host-side fold summary (docs/lanes/goat2_perf_renderer.md, proposal).
+it('a folded launched thread\'s card change renders no row and nothing outside the sidebar list', async () => {
+  const counts = await measure('folded launched card change', () => fake.setCardContextUsage(perfLaunchedId(0, 0), { usedTokens: 4321 }))
+  expect(client.getSnapshot().state.cards[perfLaunchedId(0, 0)]?.contextUsage?.usedTokens).toBe(4321)
+  expect(counts.commits).toBe(1)
+  expect([...counts.origins.keys()].filter((name) => !ALLOWED_ORIGINS.has(name)), counts.causes.join(' ; ')).toEqual([])
+  expect(rendered(counts, THREAD_SCREEN)).toBe(0)
+  expect(rendered(counts, ROWS), topRenders(counts, 30)).toBe(0)
+  expect(counts.total, topRenders(counts, 30)).toBeLessThan(50)
+})
+
+it('measures the open settled shelf', async () => {
+  const rows = () => document.querySelectorAll('[data-testid="sidebar-row-card"]').length
+  const closed = rows()
+  const opened = await measure('open settled shelf', () => (document.querySelector('[data-testid="sidebar-settled-header"] button') as HTMLButtonElement).click())
+  await vi.waitFor(() => expect(rows()).toBeGreaterThan(closed))
+  const more = [...document.querySelectorAll('button')].filter((b) => /^Show \d+ more$/.test(b.textContent ?? '')).length
+  const running = Object.values(client.getSnapshot().state.cards).find((c) => c.status === 'running' && c.id.startsWith('perf-thread-') && c.id !== 'perf-thread-40')!
+  const change = await measure('running card change, shelf open', () => fake.setCardContextUsage(running.id, { usedTokens: 999 }))
+  const willChange = () => [...document.querySelectorAll('body *')].filter((el) => getComputedStyle(el).willChange !== 'auto').length
+  const openWillChange = willChange()
+  for (let i = 0; i < 10; i++) {
+    const button = [...document.querySelectorAll('button')].find((b) => /^Show \d+ more$/.test(b.textContent ?? ''))
+    if (!button) break
+    button.click()
+    await frames(3)
+  }
+  await quiet()
+  console.log('SHELF ALL rows=' + rows() + ' elements=' + document.querySelectorAll('body *').length + ' willChange=' + willChange() + ' (open: ' + openWillChange + ')')
+  console.log('SHELF rows closed=' + closed + ' open=' + rows() + ' showMore=' + more + ' elements=' + document.querySelectorAll('body *').length + ' openRenders=' + opened.total + ' changeRenders=' + change.total)
+})

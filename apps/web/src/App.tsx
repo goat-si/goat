@@ -7,10 +7,10 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
-import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
+import { shallowEqual, useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
-import { botRows, cardsSettled, workerThreads, type BotRowData } from "./host/store.ts";
+import { botRows, cardsSettled, workerThreads, type BotRowData, type HostState } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
@@ -177,14 +177,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
-  // Thread read baselines in every mode (threads/readState.ts).
-  useReadBaselines(ui, setUi);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
   const inbox = useV1InboxSummary();
-  // Cards and bots only: streamed text in an open thread does not re-render the workspace.
-  const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
-  // Remote threads' read marks go to the machine that owns them, whichever mode is open (threads/useRemoteReadSync.ts).
-  useRemoteReadSync(hostState.cards, ui.readPositions);
+  // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
+  // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
+  // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
+  const rows = useHostSelector((s) => botRows(s.state), botRowsEqual);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
@@ -225,13 +223,6 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
     }
   }, [settingsPath, settingsSearch, settingsHash]);
-  const rows = useMemo(() => botRows(hostState), [hostState]);
-  useDesktopBridges({
-    cards: hostState.cards,
-    rows,
-    activeThreadId: ui.mode === "threads" ? ui.threadId : null,
-    setUi,
-  });
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
   /** The bot whose settings page is open (?botId=, else the main bot). */
@@ -266,7 +257,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
   }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
-  const globalNeedsYouCount = needsYouCount(Object.values(hostState.cards));
+  const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
   const sharedSidebarWidth = useThreadSidebarWidth({
     insetLeft: TITLEBAR_INSET_LEFT,
     railWidth: RAIL_WIDTH,
@@ -277,26 +268,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const sidebarActivityRef = useRef(sidebarActivity);
   sidebarActivityRef.current = sidebarActivity;
   const expandedWithSidebar = responsiveSidebar.inlineOpen && modeHasSidebar;
-  const shortcutStateRef = useRef({
+  // Shortcuts and the palette read the cards when they fire, from the store (the workspace holds no cards).
+  const shortcutState = () => ({
     ui,
     rows,
     main,
     bot,
-    cards: hostState.cards,
+    get cards() { return client.getSnapshot().state.cards; },
     projects,
     rightPanelOpen: responsiveRightPanel.effectiveOpen,
     rightPanelOverlayOpen: responsiveRightPanel.overlayOpen,
   });
-  shortcutStateRef.current = {
-    ui,
-    rows,
-    main,
-    bot,
-    cards: hostState.cards,
-    projects,
-    rightPanelOpen: responsiveRightPanel.effectiveOpen,
-    rightPanelOverlayOpen: responsiveRightPanel.overlayOpen,
-  };
+  const shortcutStateRef = useRef(shortcutState());
+  shortcutStateRef.current = shortcutState();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       dispatchDailyShortcut(e, {
@@ -706,8 +690,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     requestAnimationFrame(() => restoreSplitFocus(splitOriginMessage.current));
   };
   const botRightPanelContent = bot && (responsiveRightPanel.effectiveOpen || (ui.splitThreadId && ui.panelOpen))
-    ? (ui.splitThreadId
-        ? <SplitThreadPane threadId={ui.splitThreadId} cards={hostState.cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />
+    ? (splitThreadId
+        ? <WithHostCards render={(cards) => <SplitThreadPane threadId={splitThreadId} cards={cards} onClose={closeSplitPane} onOpen={(id) => { responsiveRightPanel.closeOverlay(); setUi({ mode: "threads", threadId: id, splitThreadId: null, panelOpen: false }); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
@@ -765,7 +749,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
   const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
   const activePaletteCwd =
-    activePaletteThreadId ? (effectiveThreadCwd(hostState.cards[activePaletteThreadId])) : null;
+    useHostSelector((s) => activePaletteThreadId ? effectiveThreadCwd(s.state.cards[activePaletteThreadId]) : null, Object.is);
 
   const commandPalette = (
     <V1CommandPalette
@@ -857,8 +841,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
-        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} cards={cards} bots={rows}
+        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
@@ -873,15 +857,15 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "settings") {
     screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
-      <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
+      <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
-        rows={rows} cards={hostState.cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />
+        rows={rows} cards={cards} settingsBot={settingsBot} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
     </Suspense>;
   } else {
     screen = (
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
-        {splitDialog && <SplitThreadDialog cards={hostState.cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />}
+        {splitDialog && <WithHostCards render={(cards) => <SplitThreadDialog cards={cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />} />}
         {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
           initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /><LazyRouteLoaded route="new-bot" /></Suspense></LazyRouteBoundary>}
       </>
@@ -905,12 +889,37 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
+      <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}
       </V1Boundary>
     </div>
   );
+}
+
+/** Card-driven effects of the workspace, in a child that renders nothing, so their cards subscription re-renders only
+ * this (PERF-P0-05): thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
+ * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
+ * is active). */
+function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; rows: BotRowData[] }) {
+  useReadBaselines(ui, setUi);
+  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  useRemoteReadSync(cards, ui.readPositions);
+  useDesktopBridges({ cards, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi });
+  return null;
+}
+
+/** The cards map for a screen that lists cards (usage, settings, the split pane and its picker): it re-renders with the
+ * cards, the workspace around it does not. */
+function WithHostCards({ render }: { render: (cards: HostState["cards"]) => ReactNode }) {
+  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  return <>{render(cards)}</>;
+}
+
+/** Bot rows are rebuilt for every new cards map; equal rows (same fields, same card objects) keep the previous array. */
+function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
+  return a.length === b.length && a.every((row, i) => shallowEqual(row, b[i]));
 }
 
 function Disconnected() {

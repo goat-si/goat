@@ -3,7 +3,7 @@ import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCw
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "@v1/surfaces";
@@ -26,6 +26,7 @@ import { useProviderEntries, useProvidersRefused } from "../providers/context.ts
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
+import { threadScopedCardsEqual } from "./threadScopedCards.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
@@ -276,8 +277,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
   // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset, an open thread of that
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
-  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
-  const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  // PERF-P0-05: no subscription to the whole cards map here. The open card, the thread-scoped cards (threadScopedCards.ts:
+  // they change only with a card related to the open thread) and the sidebar's own subscription (ThreadSidebarCards)
+  // keep another thread's card frame from re-rendering the open timeline.
+  const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
+  const selected = useHostSelector((s) => ui.threadId ? s.state.cards[ui.threadId] ?? null : null, Object.is);
+  const threadCards = useHostSelector((s) => s.state.cards, threadScopedCardsEqual(selected));
+  // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
+  const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
   const manualUnread = useManualUnreadThreads();
   const markUnreadRef = useRef<(id: string) => void>(() => {});
@@ -300,7 +307,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       window.removeEventListener("keydown", onKey);
     };
   }, [selected, setUi]);
-  const bellCount = bellCountProp ?? needsYouCount(Object.values(snap.cards));
+  const bellCountOwn = useHostSelector((s) => bellCountProp === undefined ? needsYouCount(Object.values(s.state.cards)) : 0, Object.is);
+  const bellCount = bellCountProp ?? bellCountOwn;
   const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
@@ -325,7 +333,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const markRead = async (id: string): Promise<boolean> => {
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
-    const card = snap.cards[id];
+    const card = client.getSnapshot().state.cards[id];
     // No card: a local id is nothing to mark; a remote key whose card is gone (machine offline) is not a confirmed read.
     if (!card) return threadKeyParts(id) === null;
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
@@ -383,7 +391,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // machine starts its children there; owner bug 2026-12-04, GOAT 1 resolveThreadLinkRef threadLinks.ts:171).
   // Two other machines holding the id open neither (fail closed, as GOAT 1's resolver returns null).
   const openFromThread = (id: string) => {
-    const resolved = resolveThreadOpenKey(snap.cards, id, threadKeyNodeId(ui.threadId));
+    const resolved = resolveThreadOpenKey(client.getSnapshot().state.cards, id, threadKeyNodeId(ui.threadId));
     if (resolved.ambiguous) { shortcutActionToast("error", THREAD_LINK_AMBIGUOUS); return; }
     open(resolved.key);
   };
@@ -404,7 +412,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
-  const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, snap.cards);
+  const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, threadCards);
   const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useRef(sideChats);
@@ -480,7 +488,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
   // with unread from readState.ts + manual unread.
   const showBotConversations = useShowBotConversationsInThreads();
-  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread, showBotConversations), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -526,16 +533,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const titleWatch = useRef(new Map<string, string | null>());
   const regenerateTitle = (threadId: string) => {
     setSidebarError(null);
-    titleWatch.current.set(threadId, snap.cards[threadId]?.lastTitleRegeneration?.requestId ?? null);
+    titleWatch.current.set(threadId, client.getSnapshot().state.cards[threadId]?.lastTitleRegeneration?.requestId ?? null);
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
       titleWatch.current.delete(threadId);
       setSidebarError("Failed to regenerate thread title: " + (r.error?.message ?? "the host did not take this."));
     });
   };
-  useEffect(() => {
+  // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
+  useEffect(() => client.subscribe(() => {
+    if (titleWatch.current.size === 0) return;
+    const cards = client.getSnapshot().state.cards;
     for (const [threadId, before] of titleWatch.current) {
-      const card = snap.cards[threadId];
+      const card = cards[threadId];
       if (!card) { titleWatch.current.delete(threadId); continue; }
       const last = card.lastTitleRegeneration;
       if (card.titleRegeneration || !last || last.requestId === before) continue;
@@ -543,12 +553,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       if (last.outcome === "failed") setSidebarError("Failed to regenerate thread title: " + (last.message ?? "Title generation failed."));
       else if (last.outcome === "unchanged") setSidebarError("Title kept: the current title already fits this thread.");
     }
-  }, [snap.cards]);
+  }), [client]);
   // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
   // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
   const inFlightConfirmations = useRef(new Set<string>());
   const unpinThread = (threadId: string) => {
-    const title = snap.cards[threadId]?.title ?? "this thread";
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
     runWithThreadConfirmation({
       action: "unpin",
       key: threadId,
@@ -561,9 +571,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     });
   };
   const archiveThread = (threadId: string) => {
-    const title = snap.cards[threadId]?.title ?? "this thread";
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
     // A thread on another machine is archived there (host_status.remoteDeleteArchive, HostClient scopes it).
-    const machine = snap.cards[threadId]?.machine;
+    const machine = client.getSnapshot().state.cards[threadId]?.machine;
     const scope = machine ? { machine } : {};
     runWithThreadConfirmation({
       action: "archive",
@@ -596,8 +606,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     });
   };
   const deleteThread = (threadId: string) => {
-    const title = snap.cards[threadId]?.title ?? "this thread";
-    const machine = snap.cards[threadId]?.machine;
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
+    const machine = client.getSnapshot().state.cards[threadId]?.machine;
     const wasSelected = ui.threadId === threadId;
     runWithThreadConfirmation({
       action: "delete",
@@ -642,7 +652,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       </V1Boundary>}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
-        <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
+        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
@@ -714,12 +724,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
-            <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
-              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
+            <V1SideChatSurface key={id} parent={selected} threadId={id} cards={threadCards}
+              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={threadCards[sideId] ?? null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
           ) : null}
           onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
-          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
+          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: threadCards } : null} />
         <V1SideChatCloseConfirm />
         </div>
       </V1Boundary>}
@@ -743,18 +753,18 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       })}
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
-      threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
+      threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? (() => {
         const breadcrumbParent = nativePlace
           ? { threadId: threadKey(selected.id, selected.machine), title: selected.title }
           : selected.parent
-            ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" }
+            ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: threadCards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" }
             : selected.launchedBy?.threadId
               ? (() => {
-                  const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, snap.cards);
+                  const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, threadCards);
                   return {
                     threadId: launcherKey,
-                    title: snap.cards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? "Parent thread",
+                    title: threadCards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? "Parent thread",
                   };
                 })()
               : null;
@@ -785,12 +795,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
           : selected === null && ui.threadId !== null && threadKeyNodeId(ui.threadId) !== null
-          ? <RemoteThreadPending key={ui.threadId} machine={keyMachine(snap.cards, ui.threadId)!} settled={snap.cardsCaughtUp} />
+          ? <RemoteThreadPending key={ui.threadId} machine={pendingMachine!} settled={snap.cardsCaughtUp} />
           : selected === null || selectedKey === null
-          ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} stamp={stamp}
-              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={snap.cards} onOpenThread={openFromThread} />}>
-            <ThreadColumn card={selected} cards={snap.cards} onStarted={openFromThread} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+          ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
+          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
+              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openFromThread} />}>
+            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -958,6 +968,15 @@ export async function executeReturnToBotAction(args: {
 /** Writes a remote thread's machine runs for this view (REMOTE_THREAD_OPS owner); retried with the same key when lost. */
 const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer", "resume_queue", "retry_thread", "stop_agents", "revert_checkpoint"]);
 
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = Object.freeze({});
+
+/** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
+function ThreadSidebarCards({ ui, manualUnread, showBotConversations, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean }) {
+  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const listCards = useMemo(() => listCardsOf(cards, ui, manualUnread, showBotConversations), [cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
+  return <ThreadSidebarList cards={listCards} {...props} />;
+}
+
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onDeleteThread?: () => void;
@@ -985,8 +1004,9 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const settled = useSettledLines(view);
   const agents = useAgents(client, viewId);
   const agentPanel = useThreadRightPanel(viewId);
-  const hostCards = useHostSelector((s) => s.state.cards, (a, b) => a === b);
-  const effectiveCards = cards ?? hostCards;
+  // PERF-P0-05: with cards from the parent (thread-scoped), no second subscription to every card.
+  const hostCards = useHostSelector((s) => cards === undefined ? s.state.cards : null, Object.is);
+  const effectiveCards = cards ?? hostCards ?? EMPTY_CARDS;
   const parentCard = useHostSelector((s) => card?.parent ? s.state.cards[threadKey(card.parent.threadId, card.machine)] ?? null : null);
   const forkedFromCard = useHostSelector((s) => !card?.parent && card?.forkedFrom ? s.state.cards[threadKey(card.forkedFrom.threadId, card.machine)] ?? null : null);
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);

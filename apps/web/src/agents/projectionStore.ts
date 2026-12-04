@@ -84,6 +84,26 @@ export function getAgentProjectionStore(client: HostClient, threadId: string): A
   return store
 }
 
+/** Same entries, counts and flags; sourceRevision is not compared (it only numbers publications). */
+export function projectionEqual(a: AgentProjection, b: AgentProjection): boolean {
+  if (a.entries.length !== b.entries.length || !flatEqual(a.counts, b.counts)) return false
+  for (const key of Object.keys(a) as Array<keyof AgentProjection>) {
+    if (key === 'entries' || key === 'counts' || key === 'sourceRevision') continue
+    if (!Object.is(a[key], b[key])) return false
+  }
+  if (Object.keys(a).length !== Object.keys(b).length) return false
+  return a.entries.every((entry, i) => {
+    const other = b.entries[i]
+    return other !== undefined && flatEqual(entry, other)
+  })
+}
+
+function flatEqual(a: object, b: object): boolean {
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  return ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
 export class AgentProjectionStore {
   private latest: HostSnapshot | null = null
   private recovered: RecoveredNativeSnapshot | null = null
@@ -189,11 +209,15 @@ export class AgentProjectionStore {
     }
   }
 
-  private publish() {
+  private publish(force = false) {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     this.lastPublished = Date.now()
+    const next = this.project(this.latest ?? this.client.getSnapshot())
+    // PERF-P0-05: a card change elsewhere re-projects this thread's agents; an equal projection keeps the published
+    // object and wakes nobody, so the open thread does not re-render for it.
+    if (!force && projectionEqual(this.published, next)) return
     this.revision++
-    this.published = this.project(this.latest ?? this.client.getSnapshot())
+    this.published = { ...next, sourceRevision: this.revision }
     for (const listener of this.listeners) listener()
   }
 
@@ -214,7 +238,7 @@ export class AgentProjectionStore {
       this.onActive?.()
       this.latest = this.client.getSnapshot()
       this.unsubscribe = this.client.subscribe(this.updateLatest)
-      this.publish()
+      this.publish(true)
     }
     let subscribed = true
     return () => {

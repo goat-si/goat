@@ -146,6 +146,20 @@ describe('agent projection store', () => {
     expect(vi.getTimerCount()).toBe(0)
     off()
   })
+  it('publishes nothing when another thread\'s card changes and the agents stay the same (PERF-P0-05)', () => {
+    vi.useFakeTimers(); vi.setSystemTime(0)
+    const f = fixture(), store = getAgentProjectionStore(f.client, 'p'), listener = vi.fn()
+    const off = store.subscribe(listener), first = store.getSnapshot()
+    expect(listener).toHaveBeenCalledTimes(1)
+    const other = blankCard('other', 'user', 'Other', '2026-11-30T00:00:00Z', { botId: null, parent: null, model: 'm', cwd: '/' })
+    for (let i = 0; i < 3; i++) {
+      f.change({ ...f.get(), state: { ...f.get().state, cards: { ...f.get().state.cards, other: { ...other, updatedAt: '2026-11-30T00:00:0' + i + 'Z' } } } })
+      vi.advanceTimersByTime(1000)
+    }
+    expect(store.getSnapshot()).toBe(first)
+    expect(listener).toHaveBeenCalledTimes(1)
+    off()
+  })
   it('ignores unrelated host changes and batches incomplete recovery', () => {
     vi.useFakeTimers(); vi.setSystemTime(0)
     const f = fixture(), store = getAgentProjectionStore(f.client, 'p'), listener = vi.fn()
