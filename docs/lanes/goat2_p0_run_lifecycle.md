@@ -8,9 +8,14 @@ Rows from `docs/prd/catchup/P0.md`: line 43 (P0-03.2, GOAT 1 #3444), line 44 (P0
 
 | Row | GOAT 1 | Verdict |
 |---|---|---|
-| P0-03.2 | #3444 | DONE (READY at Desk A, branch goat2_p0_run_lifecycle; squash sha recorded when it lands) |
-| P0-03.3 | #3595 | DONE for the panic case (same READY as P0-03.2); live orphan watchdog DEFERRED: it depends on how core/mcp_ops.rs admits and replays a child (not this lane's file); root cause routed to goat2_p1_delegation_delivery |
-| P0-01.8 | #3973 | DEFERRED: the engine-side send fence is routed by the coordinator to the providers lane (cc-09); the actor-side half and the bot-notes gate land as goat2_p0_run_lifecycle_memory |
+| P0-03.2 | #3444 | DONE 2b40bee6a (squash of goat2_p0_run_lifecycle_memory@022672d2611; fix commits c002ed13b, 06e1b2001, 8eab2321e) |
+| P0-03.3 | #3595 | DONE 2b40bee6a for the panic case (fix 1a9b0b290); the live orphan watchdog is DEFERRED: it depends on how core/mcp_ops.rs admits and replays a child (not this lane's file); built and reviewed on goat2_p0_run_lifecycle_orphan@a761bb7ab, root cause routed to goat2_p1_delegation_delivery |
+| P0-01.8 | #3973 | DEFERRED: the engine-side send fence (and restarting a live session whose frozen memory was withdrawn) is the providers lane's (cc-09: goat2_p0_send_gate, goat2_p0_send_gate_withdraw), per the coordinator. The actor half landed in 2b40bee6a (fix commits 202989edf, 9f316230b, f9ef5604d, 022672d26): memory turned off or a ceiling changed after gathering is not sent, and bot standing notes follow the memory switch |
+
+Landed: 2b40bee6a on goat2 (Desk A train 24, 2026-12-04), carrying both review-approved slices. Owner decisions left
+open: whether a delegated child's failed preparation should report to its parent (GOAT 2 holds its input for Retry;
+GOAT 1 fails the run). Known follow-up handled by the providers lane: the host-wide policy generation also moved on
+another thread's ceiling (child launches); their slice adds a per-thread ceiling version (policy_generation_for).
 
 ## P0-03.2: a Codex turn that starts late after GOAT settled it
 
