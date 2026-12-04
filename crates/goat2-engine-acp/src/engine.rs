@@ -1272,8 +1272,12 @@ impl Shared {
                 }
                 let wake = state.wake.as_mut().expect("wake");
                 // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
-                // offer without notifying us, so a new result replaces it with a fresh key.
-                if wake.buffer.append(params.clone(), result) && result && !background_running {
+                // offer without notifying us, so a new wake replaces it with a fresh key.
+                if wake.buffer.append(params.clone(), result)
+                    && result
+                    && !background_running
+                    && (!wake.offered || is_wake)
+                {
                     if wake.offered {
                         wake.key = format!("wake:{}", uuid::Uuid::new_v4());
                     }
@@ -6488,6 +6492,35 @@ mod protocol_v2_tests {
         shared.state.lock().unwrap().stopped_wake_quarantine = true;
         shared.on_session_update(&json!({"sessionId":"11111111-2222-3333-4444-555555555555","_meta":{"promptId":"task-completed-child"},"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child progress"}}}));
         assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, EngineEvent::SubagentUpdate { progress: Some(text), .. } if text.contains("child progress"))));
+    }
+
+    #[test]
+    fn streamed_wake_chunks_do_not_replace_offer_until_a_new_wake() {
+        let (shared, mut events) = test_shared();
+        let frame = |text: &str, wake: bool| {
+            let mut value = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+            if wake {
+                value["_meta"] = json!({"promptId":"task-completed-task"});
+            }
+            value
+        };
+        shared.on_session_update(&frame("first", true));
+        let EngineEvent::ContinuationRequested { key: old, .. } = events.try_recv().unwrap() else {
+            panic!("first offer")
+        };
+        for text in [" second", " third", " fourth"] {
+            shared.on_session_update(&frame(text, false));
+        }
+        assert!(
+            events.try_recv().is_err(),
+            "streamed chunks must not re-offer"
+        );
+        shared.on_session_update(&frame("next wake", true));
+        let EngineEvent::ContinuationRequested { key: new, .. } = events.try_recv().unwrap() else {
+            panic!("replacement offer")
+        };
+        assert_ne!(old, new);
+        assert!(events.try_recv().is_err());
     }
 
     fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
