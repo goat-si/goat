@@ -1887,6 +1887,142 @@ fn script(dir: &std::path::Path, steps: &[Value]) -> std::path::PathBuf {
     path
 }
 
+async fn registry_post_settle_wake(agent: &str) {
+    use goat2_engine_acp::registry::RegistryAgentFlavor;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("agy");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &binary).unwrap();
+    let copilot = agent == "copilot";
+    let mut steps = vec![
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"ready","title":"ready","kind":"execute","status":"completed"}}),
+        json!({"notify":"github.com/copilot/sessionEvent","params":{"sessionId":"$SESSION","type":"assistant.idle"}}),
+        json!({"respond":{"stopReason":"end_turn"}}),
+        json!({"waitFor":dir.path().join("release").to_str().unwrap()}),
+    ];
+    if copilot {
+        steps.extend([
+            json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before wake"}}}),
+            json!({"appendFile":dir.path().join("before-sent").to_str().unwrap(),"lines":["ready"]}),
+            json!({"waitFor":dir.path().join("transition").to_str().unwrap()}),
+            json!({"notify":"github.com/copilot/sessionEvent","params":{"sessionId":"$SESSION","type":"assistant.turn_start"}}),
+        ]);
+    }
+    steps.extend([
+        json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wake answer"}}}),
+        json!({"waitFor":dir.path().join("exit").to_str().unwrap()}),
+    ]);
+    let path = script(dir.path(), &steps);
+    let command = LaunchCommand::new(
+        if agent == "agy" {
+            binary
+        } else {
+            env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into()
+        },
+        Vec::<String>::new(),
+    )
+    .env("GOAT_ACP_SCRIPT", path.to_str().unwrap())
+    .env(
+        "GOAT_ACP_AGENT_NAME",
+        if agent == "hermes" {
+            "hermes-agent"
+        } else {
+            "mock"
+        },
+    );
+    let flavor = RegistryAgentFlavor::new(
+        if copilot {
+            "github-copilot-cli"
+        } else {
+            "mock"
+        },
+        command,
+        agent == "agy",
+    );
+    let mut handle = AcpEngineFactory::new(Arc::new(flavor))
+        .with_mcp_bridge(McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()))
+        .with_deferred_finalize(Duration::from_millis(200))
+        .start(spec(dir.path(), RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (_, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    std::fs::write(dir.path().join("release"), "go").unwrap();
+    if copilot {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.path().join("before-sent").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), async {
+                loop {
+                    if matches!(
+                        next(&mut handle).await,
+                        EngineEvent::ContinuationRequested { .. }
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .is_err(),
+            "offered before foreground transition"
+        );
+        std::fs::write(dir.path().join("transition"), "go").unwrap();
+    }
+    let key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("wake continuation requested");
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert_eq!(answer_text(&events), "wake answer");
+    assert!(!matches!(
+        handle
+            .session
+            .start_continuation(&key, input("again"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    std::fs::write(dir.path().join("exit"), "go").unwrap();
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn registry_agy_post_settle_wake() {
+    registry_post_settle_wake("agy").await;
+}
+#[tokio::test]
+async fn registry_hermes_post_settle_wake() {
+    registry_post_settle_wake("hermes").await;
+}
+#[tokio::test]
+async fn registry_copilot_post_settle_wake() {
+    registry_post_settle_wake("copilot").await;
+}
+
 async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
     use goat2_engine_acp::agents::grok::Grok;
     use goat2_engine_api::{LaunchSpec, ProviderTarget};
