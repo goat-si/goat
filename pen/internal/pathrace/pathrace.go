@@ -34,25 +34,83 @@ func OpenVia(ctx context.Context, relays []string, nodeID string, start func(con
 }
 
 // directHeadStart is how long the relays wait for the direct candidates before they join the race (PRD mesh-design
-// "경주": direct 300 ms first, then the relays alongside); they start at once when every direct candidate has failed.
+// "경주", shortened from 300 ms to 100 ms in mobile PRD Phase 0); they start at once when every direct candidate has
+// failed, or when a relay won this node's last race with direct candidates (relayWinners).
 // Atomic: every push races paths while tests may change it.
 var directHeadStart atomic.Int64
 
-func init() { directHeadStart.Store(int64(300 * time.Millisecond)) }
+// defaultDirectHeadStart is the relays' wait when the node's last race did not go to a relay.
+const defaultDirectHeadStart = 100 * time.Millisecond
+
+func init() { directHeadStart.Store(int64(defaultDirectHeadStart)) }
 
 // DirectHeadStart is the relays' wait for the direct candidates.
 func DirectHeadStart() time.Duration { return time.Duration(directHeadStart.Load()) }
 
-// SetDirectHeadStart changes it and returns the restore (tests).
+// SetDirectHeadStart changes it and returns the restore (tests). It also forgets every remembered relay winner, at the
+// change and at the restore, so a test's head start is never cut to zero by an earlier test's race.
 func SetDirectHeadStart(d time.Duration) func() {
 	old := directHeadStart.Swap(int64(d))
-	return func() { directHeadStart.Store(old) }
+	ForgetRelayWinners()
+	return func() {
+		directHeadStart.Store(old)
+		ForgetRelayWinners()
+	}
+}
+
+// maxRelayWinners bounds relayWinners: past it, one remembered node is forgotten for each new one.
+const maxRelayWinners = 1024
+
+// relayWinners holds the nodes whose last race with direct candidates was won by a relay (mobile PRD Phase 0). Their
+// next race starts the relays together with the direct candidates: a direct candidate that just lost (another
+// network, a stale address, a listener that is off) most likely loses again, and waiting the head start for it only
+// delays the session. A direct win, which still happens when it answers first, takes the node out again. Kept for the
+// process lifetime, bounded by maxRelayWinners.
+var relayWinners = struct {
+	sync.Mutex
+	m map[string]struct{}
+}{m: map[string]struct{}{}}
+
+// RelayWonLast reports whether a relay won nodeID's last race with direct candidates.
+func RelayWonLast(nodeID string) bool {
+	relayWinners.Lock()
+	defer relayWinners.Unlock()
+	_, ok := relayWinners.m[nodeID]
+	return ok
+}
+
+// noteWinner records who won a race with direct candidates for nodeID.
+func noteWinner(nodeID string, relayWon bool) {
+	relayWinners.Lock()
+	defer relayWinners.Unlock()
+	if !relayWon {
+		delete(relayWinners.m, nodeID)
+		return
+	}
+	if _, ok := relayWinners.m[nodeID]; ok {
+		return
+	}
+	if len(relayWinners.m) >= maxRelayWinners {
+		for k := range relayWinners.m {
+			delete(relayWinners.m, k)
+			break
+		}
+	}
+	relayWinners.m[nodeID] = struct{}{}
+}
+
+// ForgetRelayWinners empties relayWinners (tests).
+func ForgetRelayWinners() {
+	relayWinners.Lock()
+	defer relayWinners.Unlock()
+	clear(relayWinners.m)
 }
 
 // OpenPaths races direct candidates (URLs of members' direct listeners, contract "Direct listener") and relays for
 // one session: the direct candidates first, the relays after DirectHeadStart or as soon as every direct candidate has
-// failed. It is the relay race with more entries, so the first verified message 2 wins whichever path it came on. A
-// session won by a direct candidate is named relay.DirectLabel, so its traffic counts as direct.
+// failed, and together with the direct candidates when a relay won nodeID's last such race (RelayWonLast). It is the
+// relay race with more entries, so the first verified message 2 wins whichever path it came on. A session won by a
+// direct candidate is named relay.DirectLabel, so its traffic counts as direct.
 func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, error) {
 	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
 	isDirect := map[string]bool{}
@@ -80,7 +138,7 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 	var headStart time.Duration
 	if directLeft == 0 {
 		close(directFailed)
-	} else {
+	} else if !RelayWonLast(nodeID) {
 		headStart = DirectHeadStart()
 	}
 	var failMu sync.Mutex
@@ -136,8 +194,8 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 	}
 	for _, u := range relays {
 		go func() {
-			if !isDirect[u] && len(direct) > 0 {
-				// Relay-only races start every relay at once, as before direct paths existed.
+			if !isDirect[u] && len(direct) > 0 && headStart > 0 {
+				// Relay-only races, and races after a relay won the last one, start every relay at once.
 				wait := time.NewTimer(headStart)
 				select {
 				case <-wait.C:
@@ -249,6 +307,9 @@ func OpenPaths(ctx context.Context, direct, relays []string, nodeID string, star
 				return nil, "", err
 			}
 			emit("confirmed", r.url)
+			if len(direct) > 0 {
+				noteWinner(nodeID, !isDirect[r.url])
+			}
 			if isDirect[r.url] {
 				return sec, relay.DirectLabel, nil
 			}
