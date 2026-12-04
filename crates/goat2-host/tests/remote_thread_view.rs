@@ -10,13 +10,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, LogEvent, MachineRef, ModelSelection, ThreadId, ThreadKind, TurnItem,
+    ClientFrame, LogEvent, MachineRef, ModelSelection, RequestSecretDelivery, RequestSecretInput,
+    SecretRequestKindKnown, ThreadId, ThreadKind, TurnItem,
 };
 use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
+    BotProfile, Caller, CardUpdate, Command, CommandReply, McpHost, StreamingItem, SurfaceResult,
+    ThreadLive, WsHost,
 };
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::mcp::remote_dispatch::{
     OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
 };
@@ -126,6 +128,7 @@ impl PeerDialer for LoopbackDialer {
 
 struct TestHost {
     host: Host,
+    fake: FakeEngine,
     _dir: tempfile::TempDir,
 }
 
@@ -135,16 +138,25 @@ async fn host(device: &str) -> TestHost {
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
     let store = LaneAStore::open(&path).unwrap().0;
+    // Turns stay open until a test ends them (an agent run can then ask for a secret).
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
     let host = Host::open(
         opts,
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        Arc::new(fake.clone()),
         StallRecorder::open(&path).unwrap(),
     )
     .unwrap();
     host.set_machine(serde_json::from_value(json!({"nodeId":device,"name":device})).unwrap());
     host.start(&[]).await.unwrap();
-    TestHost { host, _dir: dir }
+    TestHost {
+        host,
+        fake,
+        _dir: dir,
+    }
 }
 
 struct Mesh {
@@ -615,6 +627,120 @@ async fn a_secret_answer_for_a_remote_thread_is_answered_by_its_machine_and_kept
         files_containing(&b_dir, SECRET_CANARY),
         Vec::<std::path::PathBuf>::new()
     );
+}
+
+/// A run on the owner that asks for a secret, and the caller it asks with (as secret_answer.rs).
+async fn running_thread_with_caller(owner: &TestHost) -> (ThreadId, Caller) {
+    let id = owner
+        .host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            context_records: None,
+            interaction_mode: None,
+            machine: None,
+            req_id: "start-run".into(),
+            client_request_id: "start-run".into(),
+            kind: ThreadKind::User,
+            title: Some("Asks for a secret".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("start work".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let caller = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let token = owner.fake.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(token) = token
+                && let Some(grant) = owner.host.grant(&token)
+                && let Ok(caller) = owner.host.caller(&grant).await
+            {
+                return caller;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("run's caller active");
+    (id, caller)
+}
+
+/// The whole way: a run on B asks for a secret (file delivery), the person answers on A with B's
+/// machine, the run collects the file with the exact value, and the value is in no file of A and
+/// in no file of B but the delivered one.
+#[tokio::test]
+async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
+    let mesh = Mesh::new().await;
+    let (id, caller) = running_thread_with_caller(&mesh.b).await;
+    let input = RequestSecretInput {
+        kind: Some(SecretRequestKindKnown::Secret),
+        label: "Webhook secret".into(),
+        reason: "Required for task.".into(),
+        placeholder: None,
+        delivery: Some(RequestSecretDelivery::File),
+        origin: None,
+        timeout_ms: Some(30_000),
+        client_request_id: Some("remote-file-1".into()),
+        wait: Some(false),
+    };
+    let request_id = match mesh.b.host.handoff_create(&caller, input.clone()).await {
+        SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+        other => panic!("expected needs_human, got {other:?}"),
+    };
+
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"answer_secret_request","reqId":"answer","clientRequestId":"answer-key","threadId":id,
+        "machine":remote(),"requestId":request_id,"answer":{"type":"save","secret":SECRET_CANARY}})).await;
+    let answered = command_result(&mut ws, "answer").await;
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert!(!answered.to_string().contains(SECRET_CANARY), "{answered}");
+    drop(ws);
+
+    let delivered = match mesh.b.host.handoff_create(&caller, input).await {
+        SurfaceResult::Ok { value, .. } => {
+            assert_eq!(value["status"], "saved", "{value}");
+            assert!(!value.to_string().contains(SECRET_CANARY), "{value}");
+            std::path::PathBuf::from(value["file"].as_str().expect("file path"))
+        }
+        other => panic!("expected the saved file, got {other:?}"),
+    };
+    assert_eq!(std::fs::read_to_string(&delivered).unwrap(), SECRET_CANARY);
+
+    let (a_dir, b_dir) = (
+        mesh.a._dir.path().to_path_buf(),
+        mesh.b._dir.path().to_path_buf(),
+    );
+    mesh.close().await;
+    assert_eq!(
+        files_containing(&a_dir, SECRET_CANARY),
+        Vec::<std::path::PathBuf>::new()
+    );
+    let in_b: Vec<_> = files_containing(&b_dir, SECRET_CANARY)
+        .into_iter()
+        .filter(|f| f.canonicalize().ok() != delivered.canonicalize().ok())
+        .collect();
+    assert_eq!(in_b, Vec::<std::path::PathBuf>::new());
+    let _ = std::fs::remove_file(&delivered);
 }
 
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
