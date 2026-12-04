@@ -136,6 +136,133 @@ describe("PERF-P1-06 split view measurement (25 machines / 150 threads)", () => 
     );
     // Guard for goat2_perf_mobile_fleet's coalescing: never more than one Home render per shell batch.
     expect(batchedRenders).toBeLessThanOrEqual(events.length);
+    // ...and one navigation notification per snapshot set (each listener call recomputes the list in
+    // useSyncExternalStore). Before PERF fleet slice 3: 6 per set, one per changed row and dependency path.
+    expect(notifications).toBeLessThanOrEqual(events.length);
   });
 });
 
+
+describe("PERF fleet: GOAT 2 Home over push/1 (one home environment, 25 machines / 200 threads)", () => {
+  // A GOAT 2 phone reads every machine's threads through its home host's one environment (includeRemote). push/1
+  // batches card changes per 300 ms window; the reducer keeps the identity of unchanged rows (applyShellStreamEvents).
+  it("notifies the navigation list at most once per snapshot set and renders Home at most once per batch", () => {
+    const MACHINE_COUNT = 25;
+    const PER_MACHINE = 8;
+    const RUNNING = 12;
+    const WINDOW_MS = 300;
+    const DURATION_S = 20;
+    const home = EnvironmentId.make("machine");
+    const registry = AtomRegistry.make();
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          home,
+          {
+            target: new PrimaryConnectionTarget({
+              environmentId: home,
+              label: "Home",
+              httpBaseUrl: "https://home.test",
+              wsBaseUrl: "wss://home.test",
+            }),
+            enabled: true,
+            profile: Option.none(),
+          },
+        ],
+      ]),
+    });
+    const row = (machine: number, n: number, change: number) => {
+      const running = machine * PER_MACHINE + n < RUNNING * PER_MACHINE && n === 0;
+      const at = DateTime.makeUnsafe(BASE_MS + change * 1000);
+      return makeRawThreadShell({
+        id: ThreadId.make("m" + machine + "-t" + n),
+        projectId: ProjectId.make("m" + machine + "-p"),
+        title: "Machine " + machine + " thread " + n,
+        // One change in four is a status change; the others are streaming ticks.
+        status: running ? (change % 4 === 3 ? "waiting" : "running") : "idle",
+        latestVisibleMessage: running
+          ? { id: ("msg-" + change) as never, role: "assistant", text: "streamed " + change, updatedAt: at }
+          : null,
+        updatedAt: at,
+      });
+    };
+    const rows = new Map<string, ReturnType<typeof makeRawThreadShell>>();
+    for (let machine = 0; machine < MACHINE_COUNT; machine += 1)
+      for (let n = 0; n < PER_MACHINE; n += 1) rows.set("m" + machine + "-t" + n, row(machine, n, 0));
+    let sequence = 1;
+    const snapshotOf = (): OrchestrationV2ShellSnapshot => ({
+      schemaVersion: 1,
+      snapshotSequence: sequence,
+      projects: [],
+      archivedThreads: [],
+      threads: [...rows.values()],
+    });
+    const live = Atom.make<OrchestrationV2ShellSnapshot | null>(snapshotOf());
+    const steady = createScopedSteadyShellAtoms({
+      catalogValueAtom: catalogAtom,
+      liveEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([home]),
+      snapshotAtom: () => live,
+      cachedSnapshotAtom: () => Atom.make<OrchestrationV2ShellSnapshot | null>(null),
+      shellStateAtom: () => Atom.make<EnvironmentShellState>({ ...EMPTY_SHELL_STATE, status: "live", generation: 1 }),
+      rowActionsAtom: () => Atom.make(0),
+      connectionStateAtom: () =>
+        Atom.make<AsyncResult.AsyncResult<SupervisorConnectionState, never>>(AsyncResult.success(AVAILABLE_CONNECTION_STATE)),
+    });
+    const navigation = createEnvironmentThreadShellAtoms({
+      catalogValueAtom: catalogAtom,
+      snapshotAtom: steady.snapshotAtom,
+    }).navigationThreadShellsAtom;
+    let notifications = 0;
+    const stop = registry.subscribe(navigation, () => {
+      notifications += 1;
+      registry.get(navigation);
+    });
+    expect(registry.get(navigation)).toHaveLength(MACHINE_COUNT * PER_MACHINE);
+    notifications = 0;
+
+    // Each running thread's card changes once a second; the host sends what changed in each 300 ms window at once.
+    const changes = new Map<number, Array<number>>();
+    for (let machine = 0; machine < RUNNING; machine += 1)
+      for (let second = 0; second < DURATION_S; second += 1) {
+        const at = second * 1000 + ((machine * 137) % 1000);
+        const window = Math.ceil((at + 1) / WINDOW_MS);
+        changes.set(window, [...(changes.get(window) ?? []), machine]);
+      }
+    let sets = 0;
+    let renders = 0;
+    let rebuildMs = 0;
+    let shown: unknown = registry.get(navigation);
+    const changeCount = new Map<number, number>();
+    for (const window of [...changes.keys()].sort((a, b) => a - b)) {
+      for (const machine of changes.get(window) ?? []) {
+        const change = (changeCount.get(machine) ?? 0) + 1;
+        changeCount.set(machine, change);
+        rows.set("m" + machine + "-t0", row(machine, 0, change));
+      }
+      sequence += 1;
+      const started = performance.now();
+      registry.set(live, snapshotOf());
+      const value = registry.get(navigation);
+      rebuildMs += performance.now() - started;
+      sets += 1;
+      if (value !== shown) renders += 1;
+      shown = value;
+    }
+    stop();
+    registry.dispose();
+    console.log(
+      "PERF fleet GOAT 2 home",
+      JSON.stringify({
+        threads: MACHINE_COUNT * PER_MACHINE,
+        running: RUNNING,
+        snapshotSetsPerSecond: sets / DURATION_S,
+        notificationsPerSecond: notifications / DURATION_S,
+        homeRendersPerSecond: renders / DURATION_S,
+        listRebuildMsPerSet: Number((rebuildMs / sets).toFixed(3)),
+      }),
+    );
+    expect(notifications).toBeLessThanOrEqual(sets);
+    expect(renders).toBeLessThanOrEqual(sets);
+  });
+});
