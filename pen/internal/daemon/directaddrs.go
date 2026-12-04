@@ -20,7 +20,8 @@ type addrsAdmission struct {
 
 // admitAddrs decides on a kind 0x01 addrs stream before message 2 (contract "Direct addresses", v1.5): only a key the
 // current goat2 registration lists, that is not a member or a revoked member, and only with a free phone slot. A
-// member, an unlisted key or any other caller gets 4401, as from a node older than 1.5, so it learns nothing.
+// member, an unlisted key or any other caller gets 4401, as from a node older than 1.5, so it learns nothing; a listed
+// key that finds no free slot gets 4429 and asks again later.
 func (d *Daemon) admitAddrs(remote []byte, conn relay.Conn) (addrsAdmission, error) {
 	key := ident.B64.EncodeToString(remote)
 	if memberOrRevoked(d.view(), key) {
@@ -37,7 +38,7 @@ func (d *Daemon) admitAddrs(remote []byte, conn relay.Conn) (addrsAdmission, err
 	}
 	slot, ok := d.svc.reservePhoneLocked(relayOf(conn), key)
 	if !ok {
-		return addrsAdmission{}, errNotAdmitted
+		return addrsAdmission{}, errNoPhoneSlot
 	}
 	return addrsAdmission{reg: reg, slot: slot}, nil
 }

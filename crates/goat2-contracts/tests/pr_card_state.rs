@@ -317,6 +317,8 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_skills: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
+        remote_settings: false,
+        checkpoint_revert_markers: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -327,6 +329,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         forge: false,
         thread_pr_tracking: true,
         secrets: false,
+        slack_channel: false,
         remote_thread_context: false,
         dev_import: None,
     };

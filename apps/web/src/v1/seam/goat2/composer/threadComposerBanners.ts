@@ -597,11 +597,11 @@ function parseProviderGoal(raw: unknown): OrchestrationV2ProviderGoal | null {
 
 /**
  * Forward-compatible reader for a provider goal attached to a GOAT 2 card or fold.
- * Returns null until the host/engine emits goal state on the thread frame.
+ * Unknown goal statuses remain hidden until the client understands them.
  */
 export function extractThreadGoal(card: ThreadCard | null | undefined): OrchestrationV2ProviderGoal | null {
   if (!card || !isRecord(card)) return null;
-  return parseProviderGoal(Reflect.get(card, "goal"));
+  return parseProviderGoal(card.goal);
 }
 
 /**

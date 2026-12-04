@@ -26,6 +26,10 @@ pub const LOG_FORMAT_VERSION: u32 = 1;
 /// [LOG_FORMAT_VERSION].
 pub const PROVIDER_SWITCHED_LINE_VERSION: u32 = 2;
 
+/// Goal events and checkpoints holding a goal fence readers predating the goal fold, including
+/// readers that already support the version 2 provider handoff.
+pub const GOAL_LINE_VERSION: u32 = 3;
+
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
 /// Schema `maxLength` alike (v1 `BotInstructions`).
 pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;
@@ -78,6 +82,9 @@ pub const CARD_FILE_FORMAT_VERSION: u32 = 1;
 /// which stores the same document. A reader with the fold takes a card file whose `v` is
 /// [crate::CardFile::version_for] its fold.
 pub const CARD_FILE_PENDING_HANDOFF_VERSION: u32 = 2;
+
+/// A cached card holding a goal must be rejected by older stores and rebuilt from the fenced log.
+pub const CARD_FILE_GOAL_VERSION: u32 = 3;
 
 /// u64 counters on the wire (seq, cardSeq, generation, sizes, offsets, durations, token counts)
 /// stay at or below this so JavaScript numbers are exact. Generated JSON Schemas carry it as

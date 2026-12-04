@@ -2,6 +2,7 @@
 import type { Checkpoint } from "./Checkpoint.ts";
 import type { ChildReported } from "./ChildReported.ts";
 import type { ChildStarted } from "./ChildStarted.ts";
+import type { GoalUpdated } from "./GoalUpdated.ts";
 import type { InputAccepted } from "./InputAccepted.ts";
 import type { InputChanged } from "./InputChanged.ts";
 import type { InputDelivered } from "./InputDelivered.ts";
@@ -24,8 +25,8 @@ export type LogLine = {
 /**
  * Line format version: [LOG_FORMAT_VERSION], or
  * [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a
- * `checkpoint` whose fold holds a pending handoff ([LogEvent::line_version]; [LogLine::new]
- * sets it).
+ * `checkpoint` whose fold holds a pending handoff; [crate::limits::GOAL_LINE_VERSION] on a
+ * `goal.updated` or a checkpoint holding a goal ([LogEvent::line_version] sets it).
  */
 v: number,
 /**
@@ -35,4 +36,4 @@ seq: number,
 /**
  * RFC 3339 UTC timestamp.
  */
-at: string, } & ({ "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched);
+at: string, } & ({ "type": "goal.updated" } & GoalUpdated | { "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched);

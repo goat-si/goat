@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 27] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 29] = [
     // 14 agent-writable keys (matches crates/goat2-host-ports/src/control/settings.rs)
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -528,6 +528,24 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 27] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "automaticRuntimeUpdates",
+        value_type: "boolean",
+        description: "Whether provider CLIs and OpenCodex update on their own while this machine is idle (an OpenCodex Child follows its Home).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Automatic update policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "automaticServerUpdates",
+        value_type: "boolean",
+        description: "Whether this machine's GOAT 2 server (and the desktop app's installs) update on their own while idle (an OpenCodex Child follows its Home).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Automatic update policy is person-only via CLI or settings UI."),
     },
     SettingSchemaSpec {
         key: "enableAgentThemeWrites",

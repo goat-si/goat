@@ -142,8 +142,14 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         kind: ThreadKind::User,
     };
     let all = value(
-        host.provider_list(&caller, ProviderListArgs { search: None })
-            .await,
+        host.provider_list(
+            &caller,
+            ProviderListArgs {
+                search: None,
+                host: None,
+            },
+        )
+        .await,
     );
     assert!(
         !all.to_string().contains("provider-secret-value"),
@@ -184,6 +190,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
             &caller,
             ProviderListArgs {
                 search: Some("sonnet".into()),
+                host: None,
             },
         )
         .await,
@@ -199,6 +206,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
             &caller,
             ProviderListArgs {
                 search: Some("provider-secret-value".into()),
+                host: None,
             },
         )
         .await,
@@ -314,8 +322,14 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
         kind: ThreadKind::User,
     };
     let all = value(
-        host.provider_list(&caller, ProviderListArgs { search: None })
-            .await,
+        host.provider_list(
+            &caller,
+            ProviderListArgs {
+                search: None,
+                host: None,
+            },
+        )
+        .await,
     );
     let provider = &all["providers"][0];
     let models = provider["models"].as_array().unwrap();

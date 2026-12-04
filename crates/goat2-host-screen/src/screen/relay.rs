@@ -156,8 +156,8 @@ pub type RelaySink = Arc<dyn Fn(HostFrame, WriteGate) -> bool + Send + Sync>;
 pub struct WriteGate {
     state: Weak<Mutex<State>>,
     seq: u64,
-    /// The pending request this frame carries; None for a ClosePermissionGuide, which has no
-    /// answer and no deadline of its own.
+    /// The pending request this frame carries; None for a ClosePermissionGuide or a
+    /// ScreenTabCancel, which have no answer and no deadline of their own.
     id: Option<String>,
 }
 
@@ -173,7 +173,7 @@ impl WriteGate {
         let mut guard = state.lock().unwrap();
         let state = &mut *guard;
         let Some(id) = self.id else {
-            // A close goes only to the attachment it was queued for.
+            // A close or a cancel goes only to the attachment it was queued for.
             state.current.as_ref().filter(|a| a.seq == self.seq)?;
             return Some(Instant::now() + CLOSE_WRITE);
         };
@@ -433,9 +433,10 @@ enum Queued {
 }
 
 /// Removes a request still pending when its waiter goes away (a stopped cell drops the wait);
-/// a request never written then is never written.
+/// a request never written then is never written, and a written screen tab request is followed
+/// by one ScreenTabCancel so the desktop starts none of its remaining steps (GOAT 1 #1303).
 struct PendingGuard<'a> {
-    state: &'a Mutex<State>,
+    state: &'a Arc<Mutex<State>>,
     seq: u64,
     id: String,
 }
@@ -450,8 +451,30 @@ impl PendingGuard<'_> {
 }
 
 impl Drop for PendingGuard<'_> {
+    /// Only a waiter that goes away unsettled finds its request still pending here: an answer,
+    /// the deadline ([Self::take]), the write gate and a replacement all remove it first.
     fn drop(&mut self) {
-        self.take();
+        let mut state = self.state.lock().unwrap();
+        let Some(current) = state.current.as_mut().filter(|a| a.seq == self.seq) else {
+            return;
+        };
+        let Some(pending) = current.pending.remove(&self.id) else {
+            return;
+        };
+        if !pending.written || pending.kind != Kind::Tab {
+            return;
+        }
+        let Some(id) = ScreenRelayRequestId::new(self.id.clone()) else {
+            return;
+        };
+        let gate = WriteGate {
+            state: Arc::downgrade(self.state),
+            seq: self.seq,
+            id: None,
+        };
+        // A cancel that cannot be queued is moot: that connection is ending, and its requests
+        // end with it.
+        let _ = (current.sink)(HostFrame::ScreenTabCancel { id }, gate);
     }
 }
 
@@ -1610,6 +1633,53 @@ mod tests {
         assert!(admit(gates.lock().unwrap().pop().unwrap()).is_none());
         let id = ScreenRelayRequestId::new(format!("{EPOCH}.host{}-{seq}:1", relay.start)).unwrap();
         assert!(!relay.reply(seq, &id, ok()));
+    }
+
+    /// P0-01.2 (GOAT 1 #1303): a stopped cell whose request was already written tells the
+    /// desktop, once, not to start the rest of it; one never written sends nothing.
+    #[tokio::test]
+    async fn a_dropped_wait_on_a_written_request_sends_one_cancel() {
+        let relay = relay();
+        let (_seq, gates) = holding(&relay);
+        let spawn = |relay: &Arc<TabRelay>| {
+            let relay = relay.clone();
+            tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), soon()).await })
+        };
+        let written = spawn(&relay);
+        while gates.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (mut frame, gate) = gates.lock().unwrap().pop().unwrap();
+        let HostFrame::ScreenTabRequest { id, .. } = &frame else {
+            unreachable!()
+        };
+        let written_id = id.clone();
+        assert!(gate.admit(&mut frame).is_some(), "the request was written");
+        written.abort();
+        let _ = written.await;
+        let unwritten = spawn(&relay);
+        while gates.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        unwritten.abort();
+        let _ = unwritten.await;
+        let mut held = gates.lock().unwrap();
+        let cancels: Vec<usize> = held
+            .iter()
+            .enumerate()
+            .filter(|(_, (frame, _))| matches!(frame, HostFrame::ScreenTabCancel { .. }))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(cancels.len(), 1, "one cancel, for the written request only");
+        let (mut cancel, gate) = held.remove(cancels[0]);
+        let HostFrame::ScreenTabCancel { id } = &cancel else {
+            unreachable!()
+        };
+        assert_eq!(id, &written_id);
+        assert!(
+            gate.admit(&mut cancel).is_some(),
+            "the cancel goes to the attachment the request was written to"
+        );
     }
 
     /// Review P2: a generation older than one an event showed is refused before sending.

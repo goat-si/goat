@@ -1292,6 +1292,13 @@ export const client_frame__list_secrets = {
   "type": "list_secrets"
 } satisfies ClientFrame;
 
+export const client_frame__locate_thread = {
+  "clientRequestId": "locate-1",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "locate_thread"
+} satisfies ClientFrame;
+
 export const client_frame__mark_read = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -1725,6 +1732,20 @@ export const client_frame__provider_install_start = {
   "type": "provider_install_start"
 } satisfies ClientFrame;
 
+export const client_frame__publish_repository = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "expectedAccount": "owner",
+  "protocol": "ssh",
+  "provider": "github",
+  "remoteName": "origin",
+  "repository": "owner/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "publish_repository",
+  "visibility": "private"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_get = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -2078,6 +2099,32 @@ export const client_frame__settle_thread = {
   "reqId": "r",
   "threadId": "t",
   "type": "settle_thread"
+} satisfies ClientFrame;
+
+export const client_frame__slack_channel = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "request": {
+    "allowedChannelIds": [
+      "C0123456789"
+    ],
+    "authMode": "linked",
+    "botBindings": [
+      {
+        "botId": "goat",
+        "channelId": "C0123456789"
+      }
+    ],
+    "channelScope": "listed",
+    "credentials": {
+      "botToken": "xoxb-fixture",
+      "clearCredentials": false
+    },
+    "enabled": true,
+    "op": "configure",
+    "unlinkedRuntimeModeCeiling": "approval-required"
+  },
+  "type": "slack_channel"
 } satisfies ClientFrame;
 
 export const client_frame__snooze_thread = {
@@ -4692,6 +4739,22 @@ export const host_frame__command_result_terminal = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_thread_location = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "threadLocation": {
+      "machine": {
+        "name": "B",
+        "nodeId": "device-b"
+      },
+      "outcome": "remote",
+      "threadId": "thread-1"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__command_result_workspace_asset_url = {
   "ok": true,
   "reqId": "r",
@@ -5775,7 +5838,8 @@ export const host_frame__providers = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -5960,7 +6024,8 @@ export const host_frame__providers_handoff = {
         ],
         "status": "ready",
         "version": "2.1.4"
-      }
+      },
+      "showInteractionModeToggle": false
     }
   ],
   "subId": "s",
@@ -6003,6 +6068,11 @@ export const host_frame__pull_request_refreshes = {
   "type": "pull_request_refreshes"
 } satisfies HostFrame;
 
+export const host_frame__screen_tab_cancel = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "type": "screen_tab_cancel"
+} satisfies HostFrame;
+
 export const host_frame__screen_tab_request = {
   "budgetMs": 5000,
   "deadlineAtMs": 1800000000000,
@@ -6027,6 +6097,8 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6571,6 +6643,8 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6642,6 +6716,8 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6970,6 +7046,17 @@ export const log_event__fork_thread_created = {
     "root": "/repo",
     "worktreePath": null
   }
+} satisfies LogEvent;
+
+export const log_event__goal_updated = {
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "type": "goal.updated"
 } satisfies LogEvent;
 
 export const log_event__input_accepted = {
@@ -8549,6 +8636,20 @@ export const log_line__fork_thread_created = {
     "root": "/repo",
     "worktreePath": null
   }
+} satisfies LogLine;
+
+export const log_line__goal_updated = {
+  "at": "2026-12-02T00:00:01Z",
+  "goal": {
+    "objective": "Ship",
+    "status": "active",
+    "timeUsedSeconds": 3,
+    "tokenBudget": null,
+    "tokensUsed": 5
+  },
+  "seq": 2,
+  "type": "goal.updated",
+  "v": 3
 } satisfies LogLine;
 
 export const log_line__input_accepted = {
@@ -12322,7 +12423,8 @@ export const server_provider_entry__codex = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_configured = {
@@ -12507,7 +12609,8 @@ export const server_provider_entry__codex_configured = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex_signing_in = {
@@ -12699,7 +12802,8 @@ export const server_provider_entry__codex_signing_in = {
     ],
     "status": "ready",
     "version": "2.1.4"
-  }
+  },
+  "showInteractionModeToggle": false
 } satisfies ServerProviderEntry;
 
 export const server_provider_entry__usage = {
@@ -12878,6 +12982,7 @@ export const server_provider_entry__usage = {
     "status": "ready",
     "version": "2.1.4"
   },
+  "showInteractionModeToggle": false,
   "usage": {
     "checkedAt": "2026-11-30T00:00:00Z",
     "providerInstanceId": "codex",

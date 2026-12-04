@@ -88,6 +88,7 @@ export interface Goat2RetainedMeta {
   snoozedAt: DateTime.Utc | null; lastSnoozeWakeAt: DateTime.Utc | null; pinnedAt: DateTime.Utc | null;
   autoSettleDisabledAt: DateTime.Utc | null;
   botId?: string | null; launchedBy?: LaunchLineage | null; engineRef?: EngineRef | null;
+  goal?: ThreadCard["goal"] | null;
   followUpMode?: string;
 }
 export interface Goat2ThreadState {
@@ -298,6 +299,7 @@ const applyLineageMeta = (
 };
 
 const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string) => {
+  meta.goal = c.goal ?? null;
   meta.followUpMode = c.followUpMode;
   meta.title = nonBlank(c.title, meta.title); meta.projectId = c.projectId; meta.cwd = c.engine.cwd;
   meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
@@ -321,6 +323,9 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
   if (lineAt !== null) { if (meta.createdAt === null) meta.createdAt = lineAt; meta.updatedAt = lineAt; }
   const at = lineAt ?? meta.updatedAt ?? FALLBACK_EPOCH;
   switch (line.type) {
+    case "goal.updated":
+      meta.goal = line.goal;
+      break;
     case "thread.created":
       meta.followUpMode = line.followUpMode;
       meta.title = nonBlank(line.title, "Untitled"); meta.projectId = line.projectId; meta.cwd = line.engine.cwd;
@@ -1408,7 +1413,7 @@ export function projectGoat2Thread(
   const { checkpointScopes, checkpoints, runCheckpointIds } = projectCheckpoints({ threadId, cwd: meta.cwd, items: turnItems, runOrdinals });
   const { activeProviderThreadId, providerSessions, providerThreads } = projectProviderSessionsAndThreads({
     threadId, cwd: meta.cwd, providerInstanceId: meta.providerInstanceId, model: meta.modelSelection.model,
-    engineRef: meta.engineRef ?? options?.threadCard?.engineRef ?? null, activeRunId, runCount: runs.size + pendingQueueIds.length, decodedUsage,
+    engineRef: meta.engineRef ?? options?.threadCard?.engineRef ?? null, activeRunId, runCount: runs.size + pendingQueueIds.length, decodedUsage, goal: meta.goal ?? null,
     usageUpdatedAt: parseDate(state.usage?.updatedAt), createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, options,
   });
   const launchedBy = projectLaunchLineage(meta.launchedBy);
@@ -1492,7 +1497,10 @@ export function projectGoat2Thread(
           activeAttemptId: null,
           status: "queued" as const,
           queuePosition: queueIdx + 1,
-          ...(activeRunId === null ? { queueHeld: true } : {}),
+          // An admitted start (input.accepted startsRun, still in startingInputIds) waits for its run.started, also
+          // after an interrupted run ends or when restored from a checkpoint, but the host admits a start only with no
+          // Stop hold (log.rs InputAccepted.starts_run), so it is never shown as a held queue.
+          ...(activeRunId === null && !queueTracker.startingInputIds.has(inputId) ? { queueHeld: true } : {}),
           requestedAt: inp.at,
           startedAt: null,
           completedAt: null,

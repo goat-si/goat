@@ -211,6 +211,9 @@ fn attachment_target(
 const SUMMARY_LINE_MAX_CHARS: usize = 160;
 const SUMMARY_MODEL_MAX_CHARS: usize = 80;
 const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
+/// Room a `child.started` or `input.accepted` line needs besides its task text (ids, keys,
+/// field names), so a task that passes `thread.start`'s check also fits both lines.
+const TASK_LOG_LINE_ROOM: usize = 1024;
 
 /// Return the first non-empty trimmed line of `text`, capped cleanly to `max_chars` characters.
 fn compact_single_line(text: &str, max_chars: usize) -> Option<String> {
@@ -568,6 +571,16 @@ impl Host {
                 ErrorCode::FailedPrecondition,
                 "no_active_run",
                 "the calling run has ended, so nothing was written",
+            )));
+        }
+        // The Pool's main bot writes only under this machine's quorum-confirmed brain fence.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_allowed(self, &caller.thread_id).await
+        {
+            return Err(Box::new(err(
+                ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                why,
             )));
         }
         Ok(guard)
@@ -1373,6 +1386,13 @@ impl Host {
         continue_from: goat2_contracts::ProjectText,
     ) -> SurfaceResult {
         use goat2_contracts::{ThreadEnvMode, ThreadStartMcpIsolation, ThreadStartMcpRole};
+        if args.interaction_mode.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "continueFrom cannot change interactionMode",
+            );
+        }
         if args.role != Some(ThreadStartMcpRole::Review) {
             return err(
                 ErrorCode::InvalidRequest,
@@ -1392,12 +1412,7 @@ impl Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
-        if self
-            .inner
-            .store
-            .card(&caller.thread_id)
-            .is_some_and(|parent| crate::core::is_plan_mode_card(&parent))
-            && !crate::core::is_plan_mode_card(&child)
+        if self.is_thread_in_plan_mode(&caller.thread_id) && !self.is_thread_in_plan_mode(&child.id)
         {
             return crate::core::interaction_mode_escalation_denied_error("continueFrom");
         }
@@ -2475,6 +2490,11 @@ impl McpHost for Host {
             Some(value) => value.trim().to_lowercase(),
             None => String::new(),
         };
+        let remote_target =
+            match crate::control::remote_settings::resolve_target(self, args.host.as_deref()) {
+                Ok(target) => target,
+                Err(res) => return res,
+            };
         let Some(card) = self.inner.store.card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
@@ -2482,16 +2502,24 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self
-            .providers_ready(crate::providers::FIRST_LIST_WAIT)
-            .await
-        else {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "providers_unavailable",
-                "Provider checks are still running; call again in a minute",
-                true,
-            );
+        let (providers, remote_machine) = if let Some(remote) = remote_target {
+            match crate::control::remote_settings::fetch_remote_providers(self, &remote).await {
+                Ok((list, machine)) => (list, Some(machine)),
+                Err(res) => return res,
+            }
+        } else {
+            let Some(providers) = self
+                .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                .await
+            else {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "providers_unavailable",
+                    "Provider checks are still running; call again in a minute",
+                    true,
+                );
+            };
+            (providers, None)
         };
         // Stored provider secrets. Values of at least MIN_SECRET_CHARS are redacted as
         // substrings everywhere in the answer. Shorter ones (saved before saves refused them)
@@ -2602,10 +2630,18 @@ impl McpHost for Host {
                 row
             }).collect();
             let mut constraints = Vec::new();
-            if self.inner.providers.check_listed(provider.instance_id.as_str()).is_err() { constraints.push("Provider instance is not available."); }
+            if remote_machine.is_none()
+                && self.inner.providers.check_listed(provider.instance_id.as_str()).is_err()
+            {
+                constraints.push("Provider instance is not available.");
+            }
             if !provider.enabled { constraints.push("Provider instance is disabled."); }
             else {
-                if self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err() { constraints.push("Provider driver is unavailable."); }
+                if remote_machine.is_none()
+                    && self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err()
+                {
+                    constraints.push("Provider driver is unavailable.");
+                }
                 if !provider.probe.installed { constraints.push("Provider executable is not installed."); }
                 if provider.probe.status != ServerProviderState::Ready { constraints.push("Provider is not ready."); }
                 if provider.probe.auth.status == ServerProviderAuthStatus::Unauthenticated { constraints.push("Provider is not authenticated."); }
@@ -2617,6 +2653,7 @@ impl McpHost for Host {
                 "displayName": display_name, "models": models,
                 "executionLocation": provider.capabilities.sessions.execution_location,
                 "followUp": {"supported": provider.capabilities.sessions.follow_up.supported},
+                "planMode": provider.plan_mode,
                 "canRunChildTask": can_run, "canRunCrossProviderChildTask": can_run,
                 "constraints": constraints,
             });
@@ -2649,12 +2686,15 @@ impl McpHost for Host {
             "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
             "inheritedOptions": inherited_options,
             "runtimeMode": card.engine.runtime_mode,
-            "interactionMode": if crate::core::is_plan_mode_card(&card) { "plan" } else { "default" },
+            "interactionMode": if self.is_thread_in_plan_mode(&card.id) { "plan" } else { "default" },
             "providers": rows,
             "features": {"appOwnedSubagents": true, "asyncPolling": true, "cancellation": false,
                 "batchThreadCreation": false, "threadManagement": true, "incrementalThreadRead": false,
                 "scheduledTasks": false, "maxBatchThreads": 0, "taskForceStop": false}
         });
+        if let Some(machine) = remote_machine {
+            answer["machine"] = json!(machine);
+        }
         redact_provider_value(&mut answer, &secrets);
         SurfaceResult::ok(answer)
     }
@@ -3095,36 +3135,13 @@ impl McpHost for Host {
             Err(refusal) => return *refusal,
         };
         let git = crate::worktree::git::Git::default();
-        match crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await {
-            Ok(mut preview) => {
-                if !args.dry_run {
-                    let candidates = std::mem::take(&mut preview.removed);
-                    for mut candidate in candidates {
-                        let request = crate::worktree::remove_host::RemoveRequest {
-                            path: Some(candidate.path.clone()),
-                            cleanup: true,
-                            ..Default::default()
-                        };
-                        match crate::worktree::remove_host::host_remove_worktree(self, &request)
-                            .await
-                        {
-                            Ok(result) if result.recoverable_path.is_none() => {
-                                preview.removed.push(candidate)
-                            }
-                            Ok(result) => {
-                                candidate.reason = format!(
-                                    "folder retained at {}",
-                                    result.recoverable_path.unwrap().as_str()
-                                );
-                                preview.kept.push(candidate);
-                            }
-                            Err(error) => {
-                                candidate.reason = error.message().to_owned();
-                                preview.kept.push(candidate);
-                            }
-                        }
-                    }
-                }
+        let swept = if args.dry_run {
+            crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await
+        } else {
+            crate::worktree::remove_host::host_cleanup_sweep(self, &ctx, repo).await
+        };
+        match swept {
+            Ok(preview) => {
                 // Unconverted for the same reason as worktree_inventory.
                 SurfaceResult::ok(json!({
                     "dryRun": args.dry_run,
@@ -4153,10 +4170,7 @@ impl McpHost for Host {
         if outside_client_for_caller(caller).is_some() {
             return false;
         }
-        self.inner
-            .store
-            .card(&caller.thread_id)
-            .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+        self.is_thread_in_plan_mode(&caller.thread_id)
     }
 
     async fn caller_in_plan_mode(&self, caller: &Caller) -> bool {
@@ -4191,6 +4205,13 @@ impl McpHost for Host {
     }
 
     async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
+        if args.interaction_mode.is_some() && !self.inner.opts.plan_mode_enabled {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "interaction mode is not enabled",
+            );
+        }
         if args.mode == Some(StartMode::Wait)
             && crate::mcp::code_run::current_active_code_cell().is_some()
         {
@@ -4226,6 +4247,28 @@ impl McpHost for Host {
                 "task is larger than 64 KB",
             );
         }
+        // The parent's `child.started` and the child's first input each carry the task as one
+        // JSON log line: a task the log cannot take is refused before anything is made, where it
+        // used to leave a child half made (GOAT 1 #3599, P0-03.3 orphaned children).
+        let first_text = task_with_role_prefix(&args.task, args.role);
+        // The key names the child in `child.started` (`by_item_id`), escaped like the task.
+        let key_room = args.client_request_id.as_deref().map_or(0, |key| {
+            serde_json::to_vec(key).map_or(BLOB_THRESHOLD_BYTES, |line| line.len())
+        });
+        if [args.task.as_str(), first_text.as_str()]
+            .into_iter()
+            .any(|text| {
+                serde_json::to_vec(text).map_or(true, |line| {
+                    line.len() + key_room + TASK_LOG_LINE_ROOM > BLOB_THRESHOLD_BYTES
+                })
+            })
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "payload_too_large",
+                "task is larger than 64 KB once written to the log (quotes, backslashes and control characters count twice or more)",
+            );
+        }
         if let Some(continue_from) = args.continue_from.clone() {
             return self.continue_child_round(caller, args, continue_from).await;
         }
@@ -4243,6 +4286,7 @@ impl McpHost for Host {
                 self,
                 caller,
                 crate::api::TaskCreateArgs {
+                    interaction_mode: args.interaction_mode,
                     task: args.task,
                     title: args.title,
                     cwd: args.cwd,
@@ -4261,6 +4305,17 @@ impl McpHost for Host {
             )
             .await;
         }
+        // Probe outside the run fence; resolve and validate the selection again inside it.
+        if let Some(parent) = self.inner.store.card(&caller.thread_id)
+            && let Ok(mode) = crate::core::child_interaction_mode(
+                self.is_thread_in_plan_mode(&parent.id),
+                args.interaction_mode,
+                "Child task",
+            )
+            && let Ok(selection) = child_selection(self, &parent, &args)
+        {
+            let _ = crate::core::check_child_plan_support(self, &selection, &mode).await;
+        }
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -4273,13 +4328,41 @@ impl McpHost for Host {
             ))
         });
         if let Some(existing) = child_id.as_ref().and_then(|id| self.inner.store.card(id)) {
+            let Some(parent) = self.inner.store.card(&caller.thread_id) else {
+                return internal("caller thread missing");
+            };
+            let parent_is_plan = self.is_thread_in_plan_mode(&parent.id);
+            if parent_is_plan {
+                if !crate::core::is_plan_mode_card(&existing) {
+                    return crate::core::interaction_mode_escalation_denied_error("Child task");
+                }
+                if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
+                    return crate::core::plan_mode_read_only_error("thread.start (worktree)");
+                }
+            }
+            if let Err(e) = crate::core::child_interaction_mode(
+                parent_is_plan,
+                args.interaction_mode,
+                "Child task",
+            ) {
+                return *e;
+            }
             // A crash may have stopped an earlier attempt between its steps (child created,
             // workspace bound, parent `child.started`, child's first input). Finish the missing
             // ones before answering, so a retry never reports a start that did not happen.
+            //
+            // A child slot of this parent is held while deciding: the orphan watchdog leaves a
+            // child alone while its parent has a start in flight, so it cannot settle this child
+            // between the reads below and the first input (P0-03.3). A full budget only refuses
+            // when the input still has to be sent.
+            let held = self.reserve_child(&caller.thread_id);
             let parent_log = match self.whole_log(&caller.thread_id).await {
                 Ok(lines) => lines,
                 Err(e) => return *e,
             };
+            #[cfg(test)]
+            super::commands::pause_test_memory(&format!("thread-start-replay:{}", existing.id))
+                .await;
             let recorded = parent_log.iter().any(|l| {
                 matches!(&l.event, LogEvent::ChildStarted(c) if c.child_thread_id == existing.id)
             });
@@ -4287,6 +4370,36 @@ impl McpHost for Host {
             let input = match self.input_with_key(&existing.id, &start_key).await {
                 Ok(input) => input,
                 Err(e) => return *e,
+            };
+            // A child that never got its task and was settled `not_started` (by the parent's
+            // report, or by its own failed preparation with no input ever accepted: the orphan
+            // watchdog, a restart) is dead: the replay answers that and sends nothing into it
+            // (GOAT 1 records the failed attempt, `Orchestrator.ts:9160-9253`).
+            if input.is_none()
+                && let Some(answer) = settled_not_started(self, &parent_log, &existing.id)
+            {
+                return SurfaceResult::ok(json!({
+                    "started": started_json(&existing, None),
+                    "deduplicated": true,
+                    "released": "completed",
+                    "result": outcome_json(&answer),
+                }));
+            }
+            // A child slot is held before anything is written: a full budget refuses the retry
+            // with nothing registered, never a registered child with no task.
+            let reservation = if input.is_none() {
+                let Some(reservation) = held else {
+                    return SurfaceResult::err(
+                        ErrorCode::ResourceExhausted,
+                        "child_budget",
+                        self.child_budget_message(),
+                        true,
+                    );
+                };
+                Some(reservation)
+            } else {
+                drop(held);
+                None
             };
             let mut completed = Vec::new();
             if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
@@ -4318,14 +4431,7 @@ impl McpHost for Host {
                 completed.push("child.started");
             }
             if input.is_none() {
-                let Some(_reservation) = self.reserve_child(&caller.thread_id) else {
-                    return SurfaceResult::err(
-                        ErrorCode::ResourceExhausted,
-                        "child_budget",
-                        self.child_budget_message(),
-                        true,
-                    );
-                };
+                let _reservation = reservation;
                 let first = NewInput {
                     context_records: Vec::new(),
                     caller_run: None,
@@ -4343,6 +4449,7 @@ impl McpHost for Host {
                     client_request_id: start_key,
                 };
                 if let Err(r) = ask(self, &existing.id, |tx| Msg::Input(first, tx)).await {
+                    record_child_not_started(self, &caller.thread_id, &existing, &r.message);
                     return internal(r.message);
                 }
                 completed.push("first input");
@@ -4386,7 +4493,15 @@ impl McpHost for Host {
         let Some(parent_card) = self.inner.store.card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
-        let parent_is_plan = crate::core::is_plan_mode_card(&parent_card);
+        let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
+        let child_interaction_mode = match crate::core::child_interaction_mode(
+            parent_is_plan,
+            args.interaction_mode,
+            "Child task",
+        ) {
+            Ok(mode) => mode,
+            Err(e) => return *e,
+        };
         if parent_is_plan
             && args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
         {
@@ -4411,12 +4526,10 @@ impl McpHost for Host {
                 ),
             );
         }
-        let child_runtime_mode = crate::core::commands::start_runtime_mode(
-            args.runtime_mode.clone(),
-            Some(&parent_card.engine.runtime_mode),
-        );
-        if parent_is_plan && !crate::core::is_plan_mode_selection(&child_runtime_mode, &selection) {
-            return crate::core::interaction_mode_escalation_denied_error("Child task");
+        if let Err(error) =
+            crate::core::check_child_plan_support_now(self, &selection, &child_interaction_mode)
+        {
+            return *error;
         }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
@@ -4478,7 +4591,7 @@ impl McpHost for Host {
                 }),
                 launched_by: None,
                 engine: EngineConfig {
-                    interaction_mode: None,
+                    interaction_mode: Some(child_interaction_mode),
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection,
                     runtime_mode: crate::core::commands::start_runtime_mode(
@@ -4537,6 +4650,8 @@ impl McpHost for Host {
             mode: None,
             client_request_id: format!("mcp:{}:start", child.id),
         };
+        // Never fires for a child made above: bot_of_thread matches a bot's session thread
+        // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
         {
@@ -4547,6 +4662,7 @@ impl McpHost for Host {
             );
         }
         if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
+            record_child_not_started(self, &caller.thread_id, &child, &r.message);
             return internal(r.message);
         }
         drop(reservation);
@@ -4877,6 +4993,14 @@ impl McpHost for Host {
                 SurfaceResult::err(
                     ErrorCode::PermissionDenied,
                     "runtime_mode_escalation_denied",
+                    r.message,
+                    false,
+                )
+            }
+            Err(r) if r.code == crate::api::Reason::InteractionModeEscalationDenied => {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "interaction_mode_escalation_denied",
                     r.message,
                     false,
                 )
@@ -6495,6 +6619,12 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        // Nothing awaits from here to the write: the brain confirmation must still be good now.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_still_valid(self, &caller.thread_id)
+        {
+            return err(ErrorCode::FailedPrecondition, "brain_fenced", why);
+        }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
             // A bot run can carry several messages: one ack and one result per message.
@@ -6560,22 +6690,12 @@ impl McpHost for Host {
         if let Err(e) = self.mcp_fork_target(caller, args.thread_id.as_ref()) {
             return (*e).into();
         }
-        if self
-            .inner
-            .store
-            .card(&caller.thread_id)
-            .is_some_and(|caller_card| crate::core::is_plan_mode_card(&caller_card))
-        {
+        if self.is_thread_in_plan_mode(&caller.thread_id) {
             if fork_worktree_options(args.workspace.clone()).is_some() {
                 return crate::core::plan_mode_read_only_error("thread.fork (worktree)");
             }
             let source_id = args.thread_id.as_ref().unwrap_or(&caller.thread_id);
-            if self
-                .inner
-                .store
-                .card(source_id)
-                .is_none_or(|src| !crate::core::is_plan_mode_card(&src))
-            {
+            if !self.is_thread_in_plan_mode(source_id) {
                 return crate::core::interaction_mode_escalation_denied_error("thread.fork");
             }
         }
@@ -7417,7 +7537,7 @@ impl McpHost for Host {
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
         match self.own_child(caller, &args.thread_id) {
-            Ok(_) => (),
+            Ok(_) => self.probe_queued_start_plan(&args.thread_id).await,
             Err(e) => return *e,
         }
         let _fenced = match self.fence(caller).await {
@@ -7428,7 +7548,10 @@ impl McpHost for Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
-        match self.start_queued_input(&card.id, &args.queued_run_id).await {
+        match self
+            .start_queued_input_after_probe(&card.id, &args.queued_run_id)
+            .await
+        {
             Ok(started) => SurfaceResult::ok(json!({
                 "accepted": true,
                 "threadId": card.id,
@@ -8530,8 +8653,12 @@ impl McpHost for Host {
         crate::control::provider_diagnosis::diagnose(self, args).await
     }
 
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
-        crate::control::provider_diagnosis::addable_list(self).await
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderAddableListArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self, args).await
     }
 
     async fn provider_check(
@@ -11247,10 +11374,10 @@ fn child_selection(
     let options = override_options(base, requested_options.clone());
     // Plan-mode callers can never escalate a child out of Plan mode by clearing options,
     // overriding a Plan option to non-Plan, or switching to a model/provider that drops Plan.
-    let options = if crate::core::is_plan_mode_card(parent) {
+    let options = if host.is_thread_in_plan_mode(&parent.id) {
         if requested_options
             .as_ref()
-            .is_some_and(|req| req.is_empty() || crate::core::options_drop_plan_mode(req))
+            .is_some_and(|req| crate::core::options_drop_plan_mode(req))
         {
             return Err(Box::new(
                 crate::core::interaction_mode_escalation_denied_error("Child task"),
@@ -11265,16 +11392,18 @@ fn child_selection(
             model: model.clone(),
             options: options.clone(),
         };
-        if crate::core::is_plan_mode_selection(&child_runtime_mode, &candidate) {
+        if requested_options.as_ref().is_some_and(Vec::is_empty)
+            || parent.engine.interaction_mode.is_some()
+            || crate::core::is_plan_mode_selection(&child_runtime_mode, &candidate)
+        {
             options
         } else {
             let plan_opts = crate::core::plan_mode_options_of(parent);
             if plan_opts.is_empty() {
-                return Err(Box::new(
-                    crate::core::interaction_mode_escalation_denied_error("Child task"),
-                ));
+                options
+            } else {
+                override_options(options, Some(plan_opts))
             }
-            override_options(options, Some(plan_opts))
         }
     } else {
         options
@@ -11284,6 +11413,72 @@ fn child_selection(
         model,
         options,
     })
+}
+
+/// A delegated child that never got its first input and was settled `not_started`: the
+/// parent's last word on it is that report, or the child's own preparation failed with no input
+/// ever accepted (the orphan watchdog and a restart write that before the parent hears of it).
+fn settled_not_started(
+    host: &Host,
+    parent_log: &[goat2_contracts::LogLine],
+    child: &ThreadId,
+) -> Option<ChildOutcome> {
+    let store = &host.inner.store;
+    let card = store.card(child)?;
+    let cursor = goat2_contracts::ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: store.last_seq(child).unwrap_or(card.applied_seq),
+    };
+    let last_word = parent_log.iter().rev().find_map(|l| match &l.event {
+        LogEvent::ChildStarted(c) if &c.child_thread_id == child => Some(None),
+        LogEvent::ChildReported(r) if &r.child_thread_id == child => Some(Some(r)),
+        _ => None,
+    });
+    if let Some(Some(reported)) = last_word
+        && reported.status == goat2_contracts::ChildResultStatus::NotStarted
+    {
+        return Some(ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::NotStarted,
+            summary: reported.summary.clone(),
+            cursor,
+        });
+    }
+    let failed = card
+        .workspace
+        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed));
+    (failed && store.fold(child).is_some_and(|f| f.counters.inputs == 0)).then(|| ChildOutcome {
+        child_thread_id: child.clone(),
+        child_run_id: None,
+        status: goat2_contracts::ChildResultStatus::NotStarted,
+        summary: "Child did not start: its workspace preparation failed before its first message."
+            .into(),
+        cursor,
+    })
+}
+
+/// A child whose first input was refused never got its task: it must not stay running for its
+/// parent (P0-03.3 orphaned children, GOAT 1 #3599). Its waiters go and the parent records it as
+/// not started; a keyed retry of the same call registers it again before resending.
+fn record_child_not_started(host: &Host, parent: &ThreadId, child: &ThreadCard, refusal: &str) {
+    host.detach_child_waiters(&child.id);
+    let reported = goat2_contracts::ChildReported {
+        child_thread_id: child.id.clone(),
+        child_run_id: None,
+        status: goat2_contracts::ChildResultStatus::NotStarted,
+        summary: goat2_contracts::text::clamp_bytes(
+            &format!("Child did not start: its first message was refused: {refusal}"),
+            goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
+        ),
+        child_cursor: goat2_contracts::ThreadCursor {
+            epoch: child.epoch.clone(),
+            seq: host.inner.store.last_seq(&child.id).unwrap_or(0),
+        },
+    };
+    if let Err(error) = host.append(parent, vec![LogEvent::ChildReported(reported)]) {
+        tracing::warn!(child = %child.id, %error, "could not record a child that did not start");
+    }
 }
 
 /// Prefix the child task prompt with its delegated role, matching GOAT 1
@@ -11569,6 +11764,7 @@ mod paging_tests {
 
     fn card(id: &str, updated_at: &str) -> ThreadCard {
         ThreadCard {
+            goal: None,
             interaction_mode: Default::default(),
             id: ThreadId::from(id),
             kind: ThreadKind::Worker,
@@ -11733,6 +11929,166 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn mcp_plan_probe_does_not_block_stop_or_other_command() {
+        use crate::api::WsHost;
+        use std::time::Duration;
+
+        for path in ["thread.start", "task.create", "thread.launch"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+            let fake = FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            });
+            fake.set_supports_plan_mode(true);
+            fake.set_probe(Ok(serde_json::from_value(json!({"installed":true,"version":"1","status":"ready","auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-12-02T00:00:00Z"})).unwrap()));
+            let mut opts = HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "token".into(),
+                dir.path().display().to_string(),
+            );
+            opts.plan_mode_enabled = true;
+            let host = Host::open(
+                opts,
+                store,
+                Arc::new(fake.clone()),
+                StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let card = create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: "caller".into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: EngineConfig {
+                        interaction_mode: None,
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "m".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::Auto,
+                        cwd: dir.path().display().to_string(),
+                    },
+                },
+            )
+            .unwrap();
+            let send = json!({"type":"send_input","reqId":"r","clientRequestId":"start","threadId":card.id,"text":"start","mode":"followup"});
+            host.command(serde_json::from_value(send).unwrap())
+                .await
+                .unwrap();
+            let run_id = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(run) = host.runtime_of(&card.id).and_then(|rt| rt.active_run) {
+                        break run;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("caller run started");
+            let generation = host.runtime_of(&card.id).unwrap().process_generation;
+            let caller = Caller {
+                thread_id: card.id.clone(),
+                run_id,
+                kind: ThreadKind::User,
+                process_generation: generation,
+            };
+            let hold = fake.hold_probes();
+            let h = host.clone();
+            let p = path.to_owned();
+            let launch = tokio::spawn(async move {
+                match p.as_str() {
+                    "thread.start" => {
+                        h.thread_start(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"task":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                    "task.create" => {
+                        h.task_create(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"task":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                    _ => {
+                        h.thread_launch(
+                            &caller,
+                            serde_json::from_value(
+                                json!({"title":"child","interactionMode":"plan"}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.probes() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("probe started");
+            let stop = json!({"type":"stop_thread","reqId":"r","clientRequestId":"stop","threadId":card.id});
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                host.command(serde_json::from_value(stop).unwrap()),
+            )
+            .await
+            .expect("Stop must pass the held probe")
+            .unwrap();
+            let other = json!({"type":"start_thread","reqId":"r","clientRequestId":"other","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                host.command(serde_json::from_value(other).unwrap()),
+            )
+            .await
+            .expect("unrelated command must pass the held probe")
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while host
+                    .runtime_of(&card.id)
+                    .and_then(|rt| rt.active_run)
+                    .is_some()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("stopped run ended");
+            hold.release();
+            let result = tokio::time::timeout(Duration::from_secs(10), launch)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(result, SurfaceResult::Error { .. }),
+                "stopped caller must not create a child: {path}: {result:?}"
+            );
+            host.shutdown().await;
+        }
     }
 
     fn make_host_with_faults(
@@ -12043,6 +12399,7 @@ mod mcp3b_contract_tests {
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
+                    interaction_mode: None,
                     title: "Launched Local Thread".into(),
                     host: None,
                     project_id: None,

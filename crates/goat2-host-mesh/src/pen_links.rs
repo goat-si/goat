@@ -491,25 +491,49 @@ pub fn decide(
     }
 }
 
-/// The Pen binary of a channel: on PATH, else `~/.local/bin`. On Windows the file is `goat2-pen.exe`
-/// (pen/install/install.ps1 puts it in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so
-/// the name carries EXE_SUFFIX and the home comes from home_dir (HOME, else USERPROFILE).
+/// The Pen binary of a channel: the copy beside the running goat2-host first (every release bundle ships
+/// goat2-pen there: the server archive root, the desktop's resources/bin, the macOS app's Contents/Resources/bin),
+/// then PATH, then `~/.local/bin`. On Windows the file is `goat2-pen.exe` (pen/install/install.ps1 puts a
+/// standalone one in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so the name carries
+/// EXE_SUFFIX and the home comes from home_dir (HOME, else USERPROFILE).
 pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
-    let name = format!(
-        "{}{}",
-        match channel {
-            PenChannel::Release => "goat2-pen",
-            PenChannel::Dev => "goat2-dev-pen",
-        },
-        std::env::consts::EXE_SUFFIX
-    );
-    let on_path = std::env::var_os("PATH").and_then(|paths| {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_pen_binary(
+        &pen_binary_name(channel),
+        exe_dir.as_deref(),
+        std::env::var_os("PATH"),
+        home_dir(),
+    )
+}
+
+/// The Pen executable's file name for a channel (`goat2-pen`, `goat2-dev-pen`, plus `.exe` on Windows).
+pub fn pen_binary_name(channel: PenChannel) -> String {
+    let base = match channel {
+        PenChannel::Release => "goat2-pen",
+        PenChannel::Dev => "goat2-dev-pen",
+    };
+    format!("{base}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// [pen_binary] without the process environment, so tests can drive it.
+fn resolve_pen_binary(
+    name: &str,
+    exe_dir: Option<&Path>,
+    path_var: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(bundled) = exe_dir.map(|dir| dir.join(name)).filter(|p| p.is_file()) {
+        return Some(bundled);
+    }
+    let on_path = path_var.and_then(|paths| {
         std::env::split_paths(&paths)
-            .map(|d| d.join(&name))
+            .map(|d| d.join(name))
             .find(|p| p.is_file())
     });
     on_path.or_else(|| {
-        let p = home_dir()?.join(".local").join("bin").join(&name);
+        let p = home?.join(".local").join("bin").join(name);
         p.is_file().then_some(p)
     })
 }

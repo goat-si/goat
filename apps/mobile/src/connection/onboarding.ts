@@ -7,6 +7,7 @@ import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 
 import { connectionAtomRuntime } from "./runtime";
+import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 
 const onboardingScheduler = createAtomCommandScheduler();
 
@@ -26,6 +27,8 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   }) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
+      // 1-hop: a just-connected machine is the user's pick, so it dials now whatever tab shows.
+      Effect.tap((environmentId) => Effect.sync(() => requestMobilePeerConnection(environmentId))),
     ),
 });
 

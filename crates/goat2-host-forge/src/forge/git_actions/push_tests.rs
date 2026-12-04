@@ -2,6 +2,17 @@ use super::upstream_tests::{repo, run};
 use super::*;
 
 #[tokio::test]
+async fn remote_listing_nonzero_fails_closed() {
+    let (_dir, _, work) = repo();
+    std::fs::write(work.join(".git/config"), "[invalid\n").unwrap();
+    let result = list_remotes(&Git::default(), &work).await;
+    assert!(
+        result.is_err(),
+        "git remote failure must not be treated as no remotes: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn shared_base_selects_own_branch() {
     let (_dir, _, work) = repo();
     run(

@@ -175,6 +175,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn host_status(&self) -> Option<HostStatusValue> {
         None
     }
+    /// This machine's automatic updates (S2/S3), published to peers in host status so an OpenCodex
+    /// Child can follow its Home's switches and the Home's Update dialog shows each machine's
+    /// last result. None = this host runs no automatic updates.
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        None
+    }
     /// Dev-to-Nightly/Release import availability and one-time prompt state; served on owner
     /// sessions (local UI and owner-paired Pen sockets).
     fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
@@ -266,6 +272,17 @@ pub trait WsHost: Send + Sync + 'static {
         Err(command_error(
             Reason::NotAvailable,
             "remote panels are not available on this host",
+        ))
+    }
+    /// Forward one machine-scoped remote settings or provider frame to `machine`.
+    async fn remote_settings_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "remote settings are not available on this host",
         ))
     }
     /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
@@ -368,6 +385,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// Live hosts back the managed secrets vault under their internal data directory.
     fn serves_secrets(&self) -> bool {
         self.files_internal_dir().is_some()
+    }
+    /// True when this host serves the `slack_channel` command (Slack settings plus the Socket Mode
+    /// bridge through the engine helper): sent as `host_status.slackChannel`.
+    fn serves_slack_channel(&self) -> bool {
+        false
     }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
@@ -603,7 +625,11 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        _args: ProviderAddableListArgs,
+    ) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_supported",

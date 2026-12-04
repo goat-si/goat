@@ -17,7 +17,7 @@ function Fail([string]$message) { throw "goat2 install: $message" }
 # Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
 # each one beside itself, so the whole archive folder becomes the version folder.
-$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'onnxruntime.dll', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/', 'hc.exe', 'conpty/conpty.dll', 'conpty/x64/OpenConsole.exe', 'herdr-core/LICENSE', 'herdr-core/THIRD-PARTY-NOTICES/')
+$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe', 'onnxruntime.dll', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/', 'hc.exe', 'conpty/conpty.dll', 'conpty/x64/OpenConsole.exe', 'herdr-core/LICENSE', 'herdr-core/THIRD-PARTY-NOTICES/')
 function Test-ServerPiece([string]$dir, [string]$piece) {
   $path = Join-Path $dir ($piece.TrimEnd('/').Replace('/', '\'))
   if ($piece.EndsWith('/')) { return Test-Path -LiteralPath $path -PathType Container }
@@ -154,11 +154,11 @@ try {
   & $built version | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
   if ($Archive) {
-    foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe')) {
+    foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe')) {
       $extra = @(Get-ChildItem -Path $unpack -Recurse -File -Filter $binName)
       if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
     }
-    # The archive folder is the version: helpers and Node sit beside goat2-host.exe, where it looks for them.
+    # The archive folder is the version: helpers, Node, hc and the Pen 2 node sit beside goat2-host.exe, where it looks for them.
     Get-ChildItem -LiteralPath $root -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse -Force }
     & (Join-Path $stage 'node\node.exe') --version | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail 'the bundled Node (node\node.exe) does not run on this machine' }
@@ -279,7 +279,13 @@ try {
   Write-Host "A running host or task is left running. To switch later, run goat2-host stop --data-dir `"$DataDir`", then goat2-host service restart --data-dir `"$DataDir`" when supported."
   Write-Host "Manual start: `"$hostExe`" serve --data-dir `"$DataDir`""
   if ($Join) {
-    $pen = Get-Command goat2-pen.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    # The Pen 2 node this archive installed beside goat2-host.exe comes first (goat2-host runs that one too), then PATH.
+    $bundledPen = Join-Path $target 'goat2-pen.exe'
+    if (Test-Path -LiteralPath $bundledPen -PathType Leaf) { $pen = Get-Item -LiteralPath $bundledPen; $penPath = $pen.FullName }
+    else {
+      $pen = Get-Command goat2-pen.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      $penPath = if ($pen) { $pen.Source } else { $null }
+    }
     $verified = $false
     if ($pen) {
       # A surplus positional identity argument prints usage before opening or creating state.
@@ -288,14 +294,24 @@ try {
       $oldErrorPreference = $ErrorActionPreference
       try {
         $ErrorActionPreference = 'Continue'
-        & $pen.Source identity --json goat2-installer-probe 2> $probeFile | Out-Null
+        & $penPath identity --json goat2-installer-probe 2> $probeFile | Out-Null
         $probeCode = $LASTEXITCODE
       } finally { $ErrorActionPreference = $oldErrorPreference }
       $probe = [string](Get-Content -LiteralPath $probeFile -Raw)
       $probe = $probe.Trim()
       $verified = $probeCode -eq 2 -and $probe -ceq 'usage: goat2-pen identity [--json]'
     }
-    if ($verified) { & $pen.Source join $Join; if ($LASTEXITCODE -ne 0) { Fail 'Pen join failed; host is installed' } }
+    if ($verified) {
+      # The node goat2-host supervises is <data dir>\pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
+      Write-Host "Joining with $penPath"
+      $oldPenHome = $env:GOAT2_PEN_HOME
+      try {
+        $env:GOAT2_PEN_HOME = Join-Path $DataDir 'pen'
+        & $penPath join $Join
+        $joinCode = $LASTEXITCODE
+      } finally { $env:GOAT2_PEN_HOME = $oldPenHome }
+      if ($joinCode -ne 0) { Fail 'Pen join failed; host is installed' }
+    }
     else {
       Write-Host 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'
       Write-Host 'After installing Pen 2, run: goat2-pen join <code>'

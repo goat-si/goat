@@ -134,6 +134,8 @@ const awaitConnectionState = (
 const makeMobileRegistryHarness = (options: {
   readonly targets: ReadonlyArray<Goat2PenConnectionTarget>;
   readonly capEnabled: boolean;
+  /** The 1-hop switch (EXPO_PUBLIC_GOAT_MOBILE_ONE_HOP); off restores dial-everything boot. */
+  readonly oneHopEnabled: boolean;
   readonly governor: MobileSocketGovernor;
 }) =>
   Effect.gen(function* () {
@@ -297,7 +299,10 @@ const makeMobileRegistryHarness = (options: {
       ),
     );
 
-    const maxConcurrentConnections = resolveMobileMaxConcurrentConnections(options.capEnabled);
+    const maxConcurrentConnections = resolveMobileMaxConcurrentConnections(
+      options.capEnabled,
+      options.oneHopEnabled,
+    );
     const registryLayer = EnvironmentRegistry.layerWithOptions(
       maxConcurrentConnections !== undefined ? { maxConcurrentConnections } : {},
     ).pipe(Layer.provide(deps));
@@ -312,12 +317,13 @@ describe("mobile connection runtime governor + registry coordination", () => {
     expect(isMobileHybridSocketCapEnabled({ EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP: "1" })).toBe(
       true,
     );
-    expect(resolveMobileMaxConcurrentConnections(false)).toBeUndefined();
+    expect(resolveMobileMaxConcurrentConnections(false, false)).toBeUndefined();
+    expect(resolveMobileMaxConcurrentConnections(false, true)).toBe(2);
     expect(resolveMobileMaxConcurrentConnections(true)).toBe(2);
   });
 
   it.effect(
-    "default build (capEnabled = false) with 4 paired Pen machines stays connected concurrently with zero eviction/redial thrash",
+    "1-hop switched off (EXPO_PUBLIC_GOAT_MOBILE_ONE_HOP=0) and cap off: 4 paired Pen machines stay connected concurrently with zero eviction/redial thrash",
     () =>
       Effect.gen(function* () {
         const targets = [1, 2, 3, 4].map(makePenTarget);
@@ -329,6 +335,7 @@ describe("mobile connection runtime governor + registry coordination", () => {
         const harness = yield* makeMobileRegistryHarness({
           targets,
           capEnabled: false,
+          oneHopEnabled: false,
           governor: gov,
         });
 
@@ -391,6 +398,7 @@ describe("mobile connection runtime governor + registry coordination", () => {
         const harness = yield* makeMobileRegistryHarness({
           targets,
           capEnabled: true,
+          oneHopEnabled: true,
           governor: gov,
         });
 

@@ -1,31 +1,127 @@
-// A bot's settings, Model row (board 1QYE-2): the bot's name and job, then the same model picker as the composer.
-// The choice is sent with update_bot and applies to the bot's next turn (across any enabled provider, keeping history).
-import type { ReactNode } from "react";
-import { ModelChip, type Selection } from "./ModelChip.tsx";
-import { FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
+// Settings > Bots (S2e, Grok Bot benchmark): pick a bot, then edit it in seven inset cards: Identity, Model,
+// Instructions, Memory and isolation, Computers and channels, Visibility and notifications, Lifecycle. Every change goes
+// through the host's bot commands (update_bot, archive_bot, restore_bot, delete_bot; create_bot from New bot). A link to a
+// bot that is gone, or no bot in the link, shows the main bot. While offline the page keeps drafts and disables saving.
+import { useState, type ReactNode } from "react";
+import type { BotProfile } from "@goat2/contracts-rs";
+import { useHostSelector } from "../host/HostProvider.tsx";
+import { NewBotDialog } from "../bot-home/NewBot.tsx";
+import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
+import { BotPicker } from "../settings/bot/BotPicker.tsx";
+import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
+import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
+import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
+import { BORDER, BotCard, CardCommandsProvider, SUBTLE } from "../settings/bot/ui.tsx";
+import { DEFAULT_SELECTION, ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
+import { Button, FAINT, INK, MUTED, Plus, text } from "./ui.tsx";
 
-export function BotSettingsMain({ name, purpose, selection, onChange, error, applying }: {
-  name: string; purpose: string | null; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean;
+/** The Model card: the composer's model picker, sent with update_bot (defaultModelSelection) for the bot's next turn. */
+export function BotModelCard({ name, selection, onChange, error, applying, lockedNote }: {
+  name: string; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean; lockedNote?: string;
 }): ReactNode {
   return (
-    <div data-bot-settings="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-      <div style={{ display: "flex", flexDirection: "column", maxWidth: 680, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
-        <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{name}</h1>
-        {purpose ? <div style={{ ...text(13, MUTED), marginTop: 4 }}>{purpose}</div> : null}
-        <div style={{ marginTop: 12 }}>
-          <Section title="Model">
-            <Row label="Runs on">
-              <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} {...(applying !== undefined ? { applying } : {})} locked={null} />
-            </Row>
-            <div style={text(12, FAINT)}>
-              {onChange
-                ? "New messages to this bot use this provider and model. Running work keeps its model, and conversation history stays intact."
-                : `Connect to the host to change ${name}'s model.`}
-            </div>
-          </Section>
+    <BotCard title="Model" data="model" busy={applying === true}>
+      <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
+        <div style={{ ...text(13, MUTED), flexShrink: 0, width: 96 }}>Runs on</div>
+        <div style={{ flex: "1 1 0%", minWidth: 0 }}>
+          <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} {...(applying !== undefined ? { applying } : {})} locked={null} />
         </div>
       </div>
+      <div style={text(12, FAINT)}>
+        {onChange
+          ? "New messages to this bot use this provider and model. Running work keeps its model, and conversation history stays intact."
+          : lockedNote ?? "Connect to the host to change " + name + "'s model."}
+      </div>
+    </BotCard>
+  );
+}
+
+function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable: boolean; online: boolean }) {
+  const cardSelection = useHostSelector((s) => s.state.cards[bot.sessionThreadId]?.engine.modelSelection, Object.is);
+  const { change, error, selection, applying } = useBotModelChange(bot.botId, bot.sessionThreadId, cardSelection ?? bot.defaultModelSelection);
+  const lockedNote = !online ? "Connect to the host to change " + bot.name + "'s model." : "Restore " + bot.name + " to change its model.";
+  return <BotModelCard name={bot.name} selection={selection ?? DEFAULT_SELECTION} onChange={editable ? change : null} error={error} applying={applying} lockedNote={lockedNote} />;
+}
+
+function Skeleton() {
+  const block = (h: number) => <div style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, height: h }} />;
+  return (
+    <div aria-busy="true" aria-label="Loading bots" data-bot-settings-loading="" style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
+      <div style={{ flex: "0 0 240px" }}>{block(160)}</div>
+      <div style={{ display: "flex", flex: "1 1 420px", flexDirection: "column", gap: 16 }}>{block(180)}{block(96)}{block(220)}</div>
     </div>
   );
 }
 
+interface BotSettingsProps {
+  /** The bot the settings link names (?botId=); the main bot when null or gone. */
+  botId: string | null;
+  onSelectBot: (botId: string) => void;
+  onOpenSettings: (path: string) => void;
+  /** A bot was deleted; the route drops it from the link if it is still the one shown. */
+  onBotDeleted: (botId: string) => void;
+}
+
+/** Settings > Bots. */
+export function BotSettingsMain(props: BotSettingsProps): ReactNode {
+  return <CardCommandsProvider><BotSettingsPage {...props} /></CardCommandsProvider>;
+}
+
+function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: BotSettingsProps): ReactNode {
+  const bots = useHostSelector((s) => s.state.bots, Object.is);
+  const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const online = useHostSelector((s) => s.connection === "open", Object.is);
+  const [creating, setCreating] = useState(false);
+  // Unsaved edits per bot: switching bots keeps them until they are saved or discarded.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
+  const updateDraft = <K extends keyof BotDrafts>(id: string, key: K) => (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
+    setDrafts((all) => {
+      const { [key]: current, ...rest } = all[id] ?? {};
+      const next = update(current as BotDrafts[K] | undefined);
+      return { ...all, [id]: next === undefined ? rest : { ...rest, [key]: next } };
+    });
+  const unsavedIds = new Set(Object.keys(drafts).filter((id) => { const b = bots[id]; return b !== undefined && hasUnsavedDrafts(b, drafts[id]); }));
+  const ordered = orderBots(bots);
+  const bot = resolveBot(bots, botId);
+  const loading = bot === null && !caughtUp;
+  const archived = Boolean(bot?.archivedAt);
+  const editable = online && !archived;
+  return (
+    <div data-bot-settings="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+      <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 20, maxWidth: 1000, paddingBlock: 28, paddingInline: 32, width: "100%" }}>
+        <header style={{ alignItems: "flex-start", display: "flex", gap: 16, justifyContent: "space-between" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <h1 style={{ margin: 0, ...text(20, INK, 600) }}>Bots</h1>
+            <div style={text(13, MUTED)}>Pick a bot to change its look, model, instructions and memory.</div>
+          </div>
+          <Button primary label="New bot" disabled={!online} onClick={() => setCreating(true)}><Plus />New bot</Button>
+        </header>
+        {online ? null : (
+          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+            You're offline. Reconnecting to the host… Saving is paused; edits you haven't saved stay here.
+          </div>
+        )}
+        {loading ? <Skeleton /> : (
+          <div style={{ alignItems: "flex-start", display: "flex", flexWrap: "wrap", gap: 24 }}>
+            <BotPicker ordered={ordered} selectedId={bot?.botId ?? null} unsavedIds={unsavedIds} onSelect={(id) => onSelectBot(id)} />
+            {bot ? (
+              <div key={bot.botId} data-bot-detail={bot.botId} style={{ display: "flex", flex: "1 1 420px", flexDirection: "column", gap: 16, minWidth: 0 }}>
+                {archived ? <ArchivedBanner bot={bot} online={online} /> : null}
+                <IdentityCard bot={bot} editable={editable} draft={drafts[bot.botId]?.identity} setDraft={updateDraft(bot.botId, "identity")}
+                  sent={drafts[bot.botId]?.identitySent} setSent={updateDraft(bot.botId, "identitySent")} />
+                <BotModelSection bot={bot} editable={editable} online={online} />
+                <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
+                  sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
+                <MemoryCard bot={bot} editable={editable} onOpenSettings={onOpenSettings} />
+                <ComputersCard onOpenSettings={onOpenSettings} />
+                <VisibilityCard onOpenSettings={onOpenSettings} />
+                <LifecycleCard bot={bot} online={online} onDeleted={onBotDeleted} />
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+      {creating ? <NewBotDialog onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); onSelectBot(id); }} /> : null}
+    </div>
+  );
+}
