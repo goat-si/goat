@@ -13,7 +13,7 @@
 //! bac49cdf4da, fad8e6032ff and 9a996bac840).
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -25,6 +25,9 @@ pub const MAX_REMOVALS: usize = 4096;
 
 /// Default per-machine hot card cap for 100-1,000 machine fleet scale.
 pub const MAX_HOT_CARDS: usize = 2_000;
+
+/// Maximum explicitly retained cards per remote machine.
+pub const MAX_PINNED_CARDS: usize = 64;
 
 /// A change to forward to clients, numbered in this projection.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +116,7 @@ pub struct MachineCards {
     /// the cap, one id and one seq per thread the machine has, removal records up to [MAX_REMOVALS], and during a
     /// replay the replayed cards themselves until `caught_up` (review of 9a996bac840, cc-02 P2 5).
     omitted: BTreeSet<ThreadId>,
+    pins: VecDeque<ThreadId>,
     staging: Option<Staging>,
     /// The stream did not match what began it: every frame is ignored until a new replay begins.
     rejected: bool,
@@ -181,6 +185,7 @@ impl MachineCards {
             floor: 0,
             by_activity: BTreeSet::new(),
             omitted: BTreeSet::new(),
+            pins: VecDeque::new(),
             staging: None,
             rejected: false,
             refill: false,
@@ -211,6 +216,20 @@ impl MachineCards {
     pub fn needs_replay(&self) -> bool {
         // a replay already under way is the answer, not a reason to start another (review of 9a996bac840, cc-02 P1 2)
         (self.refill || self.rejected) && self.staging.is_none()
+    }
+
+    /// Keep a requested card in addition to the hot-card budget.
+    pub fn pin(&mut self, id: ThreadId) {
+        if self.pins.contains(&id) {
+            return;
+        }
+        if self.pins.len() == MAX_PINNED_CARDS {
+            self.pins.pop_front();
+        }
+        if self.omitted.contains(&id) {
+            self.refill = true;
+        }
+        self.pins.push_back(id);
     }
 
     /// Cards of the machine this projection leaves out.
@@ -363,12 +382,14 @@ impl MachineCards {
     /// The replayed set, capped by activity first, then diffed against what is held: removals, then changed and new
     /// cards in the machine's seq order. O(n log n) once per replay.
     fn commit(&mut self, cards: HashMap<ThreadId, ThreadCard>) -> Vec<CardChange> {
-        let mut by_recency: Vec<ThreadCard> = cards.into_values().collect();
+        let (mut kept, mut by_recency): (Vec<ThreadCard>, Vec<ThreadCard>) = cards
+            .into_values()
+            .partition(|card| self.pins.contains(&card.id));
         by_recency.sort_by_key(|c| Reverse(rank(c)));
         let keep = by_recency.len().min(self.cap.get());
         self.omitted = by_recency[keep..].iter().map(|c| c.id.clone()).collect();
         by_recency.truncate(keep);
-        let mut kept = by_recency;
+        kept.extend(by_recency);
         kept.sort_by_key(|c| c.card_seq);
         let keep_ids: HashSet<&ThreadId> = kept.iter().map(|c| &c.id).collect();
         let mut out = Vec::new();
@@ -432,17 +453,38 @@ impl MachineCards {
         let id = card.id.clone();
         let act = activity(&card);
         let r = rank(&card);
-        if !self.held.contains_key(&id) && self.held.len() >= self.cap.get() {
-            // over the cap: the least wanted card makes room, unless this one is wanted less still
-            match self.by_activity.iter().next().cloned() {
-                Some(worst) if worst < r => {
-                    let worst_id = worst.1.0;
-                    out.extend(self.remove(&worst_id));
-                    self.omitted.insert(worst_id);
+        if !self.held.contains_key(&id) {
+            let pinned = self.pins.contains(&id);
+            loop {
+                let pinned_held = self
+                    .pins
+                    .iter()
+                    .filter(|id| self.held.contains_key(*id))
+                    .count();
+                let nonpinned = self.held.len() - pinned_held;
+                let must_trim = if pinned {
+                    nonpinned > self.cap.get()
+                } else {
+                    nonpinned >= self.cap.get()
+                };
+                if !must_trim {
+                    break;
                 }
-                _ => {
-                    self.omitted.insert(id);
-                    return out;
+                let worst = self
+                    .by_activity
+                    .iter()
+                    .find(|rank| !self.pins.contains(&rank.1.0))
+                    .cloned();
+                match worst {
+                    Some(worst) if pinned || worst < r => {
+                        let worst_id = worst.1.0;
+                        out.extend(self.remove(&worst_id));
+                        self.omitted.insert(worst_id);
+                    }
+                    _ => {
+                        self.omitted.insert(id);
+                        return out;
+                    }
                 }
             }
         }

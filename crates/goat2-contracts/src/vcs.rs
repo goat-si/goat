@@ -98,6 +98,13 @@ pub struct TurnCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub files: Option<CheckpointFileTotals>,
+    /// The turn was undone by a checkpoint file restore ("Revert files too") to an earlier turn, and
+    /// no Undo has brought it back since. The host keeps these markers (backlog P1.md:318; GOAT 2
+    /// kept them only in the browser). Sent only by a host with `checkpointRevertMarkers`; omitted
+    /// when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reverted: bool,
 }
 
 /// Shared-folder external edit conflict summary for checkpoint rollback.
