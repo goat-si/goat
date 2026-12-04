@@ -150,27 +150,42 @@ const REMOTE_CARD_WAIT_MS = 10_000;
  * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
  * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card).
  */
-export function RemoteThreadPending({ machine, settled }: { machine: MachineRef; settled: boolean }) {
+export function RemoteThreadPending({ machine, threadId, settled }: { machine: MachineRef; threadId: string; settled: boolean }) {
   useMachineInterest(machine, "focus", { open: true });
+  const client = useClient();
   const open = useMachineOpenState(machine.nodeId);
   const name = machine.name.trim() || machine.nodeId;
-  // The machine is linked and this app's cards are settled, yet no card came within the wait: deleted there, or older
-  // than the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS; a thread view needs its card, open item
-  // of review round 2). Before that it is still arriving.
+  // Once the machine is linked and this app's cards are settled the card may still be missing: it can be older than
+  // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
+  // pins that card on this host, so the machine's cards are replayed with it (review round 2 P1, cold cards).
   const linked = open.status === "open" && settled;
+  const [answer, setAnswer] = useState<"asking" | "there" | "missing" | "failed" | null>(null);
   const [waited, setWaited] = useState(false);
-  // oxlint-disable-next-line goat/react-effect-budget -- one bounded timer per linked machine while the card is missing
+  // oxlint-disable-next-line goat/react-effect-budget -- one host lookup and one bounded timer per linked machine while the card is missing
   useEffect(() => {
     setWaited(false);
+    setAnswer(null);
     if (!linked) return;
+    let live = true;
+    setAnswer("asking");
+    void client.locateThread(threadId).then((result) => {
+      if (!live) return;
+      if (!result.ok) { setAnswer("failed"); return; }
+      const location = result.value;
+      const unreachable = (location.unreachable ?? []).some((m) => m.nodeId === machine.nodeId);
+      setAnswer(location.outcome === "remote" && location.machine?.nodeId === machine.nodeId ? "there"
+        : location.outcome === "not_found" && !unreachable ? "missing" : "failed");
+    });
     const timer = setTimeout(() => setWaited(true), REMOTE_CARD_WAIT_MS);
-    return () => clearTimeout(timer);
-  }, [linked]);
+    return () => { live = false; clearTimeout(timer); };
+  }, [linked, client, threadId, machine.nodeId]);
   const text = open.status === "error"
     ? `On ${name} · can't reach it`
-    : linked && waited
-      ? `On ${name} · this app hasn't received this thread from ${name}`
-      : `On ${name} · opening…`;
+    : answer === "missing"
+      ? `On ${name} · this thread isn't there`
+      : linked && waited && answer !== "asking"
+        ? `On ${name} · this app hasn't received this thread from ${name}`
+        : `On ${name} · opening…`;
   return <div data-remote-thread-pending={machine.nodeId} role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>{text}</div>;
 }
 
@@ -781,7 +796,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
           : selected === null && ui.threadId !== null && threadKeyNodeId(ui.threadId) !== null
-          ? <RemoteThreadPending key={ui.threadId} machine={keyMachine(snap.cards, ui.threadId)!} settled={snap.cardsCaughtUp} />
+          ? <RemoteThreadPending key={ui.threadId} machine={keyMachine(snap.cards, ui.threadId)!} threadId={threadKeyParts(ui.threadId)!.threadId} settled={snap.cardsCaughtUp} />
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} stamp={stamp}
