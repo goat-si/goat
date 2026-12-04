@@ -95,7 +95,12 @@ impl WatchdogAlert {
                 last_progress_at_ms,
                 ..
             } => format!("bot-watchdog:stalled:{seq}:{last_progress_at_ms}"),
-            Self::SilentDeath { thread_id, .. } => format!("bot-watchdog:silent:{thread_id}"),
+            // One per run end: a thread that runs again and dies again is reported again.
+            Self::SilentDeath {
+                thread_id,
+                ended_at_ms,
+                ..
+            } => format!("bot-watchdog:silent:{thread_id}:{ended_at_ms}"),
             Self::OrphanedAsk { item_id, .. } => format!("bot-watchdog:orphaned:{item_id}"),
             Self::RunawayFanout {
                 bot_id,
@@ -365,25 +370,93 @@ fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
     bot.archived_at.is_none().then_some((bot.bot_id, parent))
 }
 
+/// Launcher log lines read per page when looking for a launched worker's report.
+const REPORT_PAGE: usize = 200;
+
+fn rfc3339_ms(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+/// The run a running card shows ([work_ledger::RunWatch]).
+fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
+    let run_id = card.active_run_id.as_ref()?.to_string();
+    let started_at_ms = card
+        .active_run_started_at
+        .as_ref()
+        .and_then(|t| serde_json::to_value(t).ok())
+        .and_then(|v| v.as_str().and_then(rfc3339_ms));
+    Some(work_ledger::RunWatch {
+        run_id,
+        started_at_ms,
+    })
+}
+
+/// Whether a launcher input is the worker's final report for `run`: the completion watcher's
+/// wake for exactly this run (`local-complete:<correlation>:<runId>`), or the worker's own
+/// `origin.report` with a terminal status (`completed` or `failed`; progress and needs_input
+/// are not results). The report header is `Report[ n] from thread "<id>" on "<host>" ["<corr>"]:
+/// <status>` ([crate::mcp::remote_dispatch::frame_remote_report_block]); the summary below it
+/// is quoted, so it cannot start a header line.
+fn is_final_report(
+    a: &goat2_contracts::InputAccepted,
+    run: Option<&work_ledger::RunWatch>,
+) -> bool {
+    if let Some(rest) = a.client_request_id.strip_prefix("local-complete:") {
+        return run.is_some_and(|r| rest.ends_with(&format!(":{}", r.run_id)));
+    }
+    a.text.lines().any(|line| {
+        line.starts_with("Report") && (line.contains("]: completed") || line.contains("]: failed"))
+    })
+}
+
 /// Whether the bot has the worker's result. A registered child (`parent`) is off the parent's
 /// unreported list (its `child.reported` line is written). A launched thread has no child
-/// registration: its report is a `from: child` input on the launcher's log (its own
-/// `origin.report`, or the completion watcher's `local-complete` wake) after `after_seq`.
-fn report_seen(host: &Host, parent: &ThreadId, card: &ThreadCard, after_seq: Option<u64>) -> bool {
+/// registration: its result is a final report ([is_final_report]) from it on the launcher's
+/// log, written at or after its run started. The log is read newest first and only back to the
+/// run's start; with no start time known every final report of the worker counts.
+fn report_seen(
+    host: &Host,
+    parent: &ThreadId,
+    card: &ThreadCard,
+    run: Option<&work_ledger::RunWatch>,
+) -> bool {
     if card.parent.is_some() {
         return host
             .store()
             .fold(parent)
             .is_some_and(|f| !f.running_child_ids.contains(&card.id));
     }
-    match host.store().read_after(parent, after_seq.unwrap_or(0)) {
-        Ok(lines) => lines.iter().any(|line| {
-            matches!(&line.event, LogEvent::InputAccepted(a)
-                if matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id))
-        }),
-        Err(err) => {
-            tracing::warn!(%parent, %err, "launcher log unreadable; worker report not seen");
-            false
+    let since = run.and_then(|r| r.started_at_ms);
+    let Some(mut before) = host.store().last_seq(parent).map(|s| s + 1) else {
+        return false;
+    };
+    loop {
+        let (lines, older) = match host.store().read_page(parent, before, REPORT_PAGE) {
+            Ok(page) => page,
+            Err(err) => {
+                tracing::warn!(%parent, %err, "launcher log unreadable; worker report not seen");
+                return false;
+            }
+        };
+        let Some(first) = lines.first() else {
+            return false;
+        };
+        before = first.seq;
+        for line in lines.iter().rev() {
+            if since.is_some_and(|s| rfc3339_ms(&line.at).is_some_and(|at| at < s)) {
+                return false;
+            }
+            if let LogEvent::InputAccepted(a) = &line.event
+                && matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id)
+                && is_final_report(a, run)
+            {
+                return true;
+            }
+        }
+        if !older {
+            return false;
         }
     }
 }
@@ -450,11 +523,10 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
             }
             structural |= l.sync_asks(thread, &asks, now_ms);
         });
-        if tracked != Some(WorkState::Running) && card.parent.is_none() {
-            // A new run of a launched worker: only a report after this point counts.
-            let seq = host.store().last_seq(&parent);
-            work_ledger::with(host, |l| l.set_report_cursor(thread, seq));
-            structural = true;
+        if let Some(run) = run_of(card) {
+            // The run a launched worker's report must belong to (from the card, so a report
+            // written before this card was processed still counts).
+            structural |= work_ledger::with(host, |l| l.set_run(thread, run));
         }
     } else if tracked == Some(WorkState::Running) {
         structural = true;
@@ -470,10 +542,10 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 }
             });
         } else {
-            let after = work_ledger::with(host, |l| {
-                l.entry_for_thread(thread).and_then(|e| e.report_after_seq)
+            let run = work_ledger::with(host, |l| {
+                l.entry_for_thread(thread).and_then(|e| e.run.clone())
             });
-            let reported = report_seen(host, &parent, card, after);
+            let reported = report_seen(host, &parent, card, run.as_ref());
             work_ledger::with(host, |l| {
                 if let Some(p) = l.ended(thread, reported, now_ms) {
                     enqueue_promotion(l, p, now_ms);
@@ -548,19 +620,19 @@ fn tracked_thread(host: &Host, thread: &ThreadId) -> bool {
 /// One watchdog round at `now_ms`: settle reports that arrived, scan, queue the alerts and
 /// write the ledger. Delivery is [flush].
 pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
-    let ended: Vec<(ThreadId, Option<u64>)> = work_ledger::with(host, |l| {
+    let ended: Vec<(ThreadId, Option<work_ledger::RunWatch>)> = work_ledger::with(host, |l| {
         l.entries
             .iter()
             .filter(|e| e.state == WorkState::Ended)
-            .filter_map(|e| e.thread_id.clone().map(|t| (t, e.report_after_seq)))
+            .filter_map(|e| e.thread_id.clone().map(|t| (t, e.run.clone())))
             .collect()
     });
-    for (thread, after) in ended {
+    for (thread, run) in ended {
         let Some(card) = host.store().card(&thread) else {
             continue;
         };
         if worker_bot(host, &card)
-            .is_some_and(|(_, parent)| report_seen(host, &parent, &card, after))
+            .is_some_and(|(_, parent)| report_seen(host, &parent, &card, run.as_ref()))
         {
             work_ledger::with(host, |l| l.reported(&thread));
         }

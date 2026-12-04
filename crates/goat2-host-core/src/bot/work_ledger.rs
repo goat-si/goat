@@ -138,10 +138,19 @@ pub struct WorkEntry {
     pub silent_alerted: bool,
     #[serde(default)]
     pub asks: BTreeMap<String, AskWatch>,
-    /// For a worker that reports through its launcher's log (`thread.launch` lineage): the
-    /// launcher's last log seq when this run was first seen. Only a report after it counts.
+    /// The worker's current run, as its card showed it: a launched worker's report must belong
+    /// to it ([super::watchdog]).
     #[serde(default)]
-    pub report_after_seq: Option<u64>,
+    pub run: Option<RunWatch>,
+}
+
+/// The run a worker's report must belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunWatch {
+    pub run_id: String,
+    /// The run's `run.started` time (None when the card did not carry it).
+    pub started_at_ms: Option<i64>,
 }
 
 /// The person stopped this work: blocked until `until_ms`.
@@ -443,7 +452,7 @@ impl WorkLedger {
             stall_alerted: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
-            report_after_seq: None,
+            run: None,
         });
         if start {
             Admission::Start { work_key: key }
@@ -571,7 +580,7 @@ impl WorkLedger {
             stall_alerted: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
-            report_after_seq: None,
+            run: None,
         });
         match stopped {
             Some(until_ms) => Observed::StoppedAgain { until_ms },
@@ -582,15 +591,20 @@ impl WorkLedger {
         }
     }
 
-    /// Where the worker's report must appear after ([WorkEntry::report_after_seq]).
-    pub fn set_report_cursor(&mut self, thread: &ThreadId, seq: Option<u64>) {
-        if let Some(e) = self
+    /// The worker's current run ([WorkEntry::run]). Returns whether it changed.
+    pub fn set_run(&mut self, thread: &ThreadId, run: RunWatch) -> bool {
+        let Some(e) = self
             .entries
             .iter_mut()
             .find(|e| e.thread_id.as_ref() == Some(thread))
-        {
-            e.report_after_seq = seq;
+        else {
+            return false;
+        };
+        if e.run.as_ref() == Some(&run) {
+            return false;
         }
+        e.run = Some(run);
+        true
     }
 
     /// The worker made progress: resets its stall clock and its stall alert.

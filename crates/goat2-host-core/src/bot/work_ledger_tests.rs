@@ -696,7 +696,7 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
         matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &card.id)
     );
     watchdog::flush(&host, T0 + HOUR).await;
-    let id = format!("bot-watchdog:silent:{}", card.id);
+    let id = format!("bot-watchdog:silent:{}:{}", card.id, T0 + 2 * MIN);
     assert_eq!(
         input_ids(&host, &bot_thread)
             .iter()
@@ -929,72 +929,6 @@ fn launched(host: &Host, title: &str) -> (ThreadId, ThreadCard) {
     (bot_thread, card)
 }
 
-/// What `origin.report` (and the local completion watcher) write on the launcher.
-async fn child_report(host: &Host, launcher: &ThreadId, child: &ThreadId, key: &str) {
-    let input = crate::core::actor::NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
-        from: InputSource::Child {
-            thread_id: child.clone(),
-        },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: "report".into(),
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: key.into(),
-    };
-    crate::core::commands::ask(host, launcher, |tx| {
-        crate::core::actor::Msg::Wake(input, tx)
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn a_launched_worker_needs_a_report_on_its_launcher_not_just_a_completed_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    // Completed without any report: silent death.
-    let (bot_thread, quiet) = launched(&host, "Quiet");
-    // A report from an earlier run does not count for this one.
-    child_report(&host, &bot_thread, &quiet.id, "old-report").await;
-    watchdog::observe(&host, &running(&quiet), T0);
-    watchdog::observe(&host, &ended(&quiet, LatestRunOutcome::Completed), T0 + MIN);
-    work_ledger::with(&host, |l| {
-        assert_eq!(
-            l.entry_for_thread(&quiet.id).map(|e| e.state),
-            Some(WorkState::Ended)
-        );
-    });
-    let alerts = watchdog::tick(&host, T0 + 3 * MIN);
-    assert!(
-        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &quiet.id),
-        "{alerts:?}"
-    );
-
-    // Reported before the run ended: done at once.
-    let (_, loud) = launched(&host, "Loud");
-    watchdog::observe(&host, &running(&loud), T0);
-    child_report(&host, &bot_thread, &loud.id, "loud-report").await;
-    watchdog::observe(&host, &ended(&loud, LatestRunOutcome::Completed), T0 + MIN);
-    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&loud.id).is_none()));
-
-    // Reported inside the grace (the completion wake lands after the run): no alert.
-    let (_, late) = launched(&host, "Late");
-    watchdog::observe(&host, &running(&late), T0);
-    watchdog::observe(&host, &ended(&late, LatestRunOutcome::Completed), T0 + MIN);
-    child_report(&host, &bot_thread, &late.id, "local-complete:c:run-1").await;
-    assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
-    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&late.id).is_none()));
-    host.shutdown().await;
-}
-
 #[tokio::test]
 async fn a_notice_that_fails_is_kept_retried_with_backoff_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -1003,7 +937,7 @@ async fn a_notice_that_fails_is_kept_retried_with_backoff_and_survives_a_restart
     watchdog::observe(&host, &running(&card), T0);
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + MIN);
     assert_eq!(watchdog::tick(&host, T0 + 3 * MIN).len(), 1);
-    let id = format!("bot-watchdog:silent:{}", card.id);
+    let id = format!("bot-watchdog:silent:{}:{}", card.id, T0 + MIN);
     let calls = std::sync::atomic::AtomicU32::new(0);
     let fail = |_o: watchdog::Outgoing| {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1101,5 +1035,149 @@ async fn an_escalation_that_cannot_be_written_is_retried_not_acknowledged() {
     let escalation = super::routing::route(&host, &item).and_then(|r| r.escalation);
     assert_eq!(escalation.map(|e| e.by), Some("GOAT watchdog".to_owned()));
     work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
+    host.shutdown().await;
+}
+
+/// What the launcher's log gets: the worker's own `origin.report` (`status`) or, with `run`,
+/// the completion watcher's wake for that run (`local-complete:<corr>:<run>`), both framed by
+/// the real [crate::mcp::remote_dispatch::frame_remote_report_block].
+async fn child_report(
+    host: &Host,
+    launcher: &ThreadId,
+    child: &ThreadId,
+    status: crate::api::OriginReportStatus,
+    run: Option<&str>,
+) {
+    use goat2_host_peer::rpc::OriginReportSource;
+    let (key, source) = match run {
+        Some(run) => (
+            format!("local-complete:corr:{run}"),
+            OriginReportSource::Runtime,
+        ),
+        None => (
+            format!("local-report:corr:{}", crate::util::new_id("k")),
+            OriginReportSource::Agent,
+        ),
+    };
+    let text = crate::mcp::remote_dispatch::frame_remote_report_block(
+        "local",
+        "corr",
+        child.as_str(),
+        None,
+        status,
+        "summary: ]: completed (quoted, not a header)",
+        source,
+    );
+    let input = crate::core::actor::NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::Child {
+            thread_id: child.clone(),
+        },
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text,
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: key,
+    };
+    crate::core::commands::ask(host, launcher, |tx| {
+        crate::core::actor::Msg::Wake(input, tx)
+    })
+    .await
+    .unwrap();
+}
+
+/// A running card whose run `run` started now (real clock: the launcher's log lines are).
+fn running_since_now(card: &ThreadCard, run: &str) -> ThreadCard {
+    let mut c = card.clone();
+    c.active_run_id = Some(RunId::new(run));
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    c.active_run_started_at = Some(serde_json::from_value(serde_json::json!(now)).unwrap());
+    c
+}
+
+async fn tick_ms() {
+    // Report times are compared with the run start at millisecond precision.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+}
+
+#[tokio::test]
+async fn a_launched_worker_needs_a_final_report_of_this_run_on_its_launcher() {
+    use crate::api::OriginReportStatus::{Completed, Failed, NeedsInput, Progress};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
+
+    // Progress and needs_input are not results; a final report of an earlier run is not this
+    // run's: completed without a result of its own = silent death.
+    let (bot_thread, quiet) = launched(&host, "Quiet");
+    child_report(&host, &bot_thread, &quiet.id, Completed, None).await;
+    tick_ms().await;
+    let card = running_since_now(&quiet, "run-q");
+    tick_ms().await;
+    watchdog::observe(&host, &card, T0);
+    child_report(&host, &bot_thread, &quiet.id, Progress, None).await;
+    child_report(&host, &bot_thread, &quiet.id, NeedsInput, None).await;
+    child_report(&host, &bot_thread, &quiet.id, Completed, Some("run-older")).await;
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + MIN);
+    assert_eq!(state(&quiet.id), Some(WorkState::Ended));
+    let alerts = watchdog::tick(&host, T0 + 3 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &quiet.id),
+        "{alerts:?}"
+    );
+
+    // The worker reported before the supervisor processed its running card: still counts.
+    let (_, early) = launched(&host, "Early");
+    let card = running_since_now(&early, "run-e");
+    tick_ms().await;
+    child_report(&host, &bot_thread, &early.id, Failed, None).await;
+    watchdog::observe(&host, &card, T0);
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + MIN);
+    assert_eq!(state(&early.id), None, "reported: done");
+
+    // The completion watcher's wake for exactly this run, landing inside the grace.
+    let (_, late) = launched(&host, "Late");
+    let card = running_since_now(&late, "run-l");
+    watchdog::observe(&host, &card, T0);
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + MIN);
+    child_report(&host, &bot_thread, &late.id, Completed, Some("run-l")).await;
+    assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
+    assert_eq!(state(&late.id), None);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_that_dies_silently_twice_wakes_its_bot_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot_thread, card) = worker(&host, "Twice");
+    let silent = |host: &Host| {
+        input_ids(host, &bot_thread)
+            .into_iter()
+            .filter(|i| i.starts_with(&format!("bot-watchdog:silent:{}:", card.id)))
+            .count()
+    };
+    watchdog::observe(&host, &running(&card), T0);
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + MIN);
+    assert_eq!(watchdog::tick(&host, T0 + 3 * MIN).len(), 1);
+    watchdog::flush(&host, T0 + 3 * MIN).await;
+    assert_eq!(silent(&host), 1);
+    // The same thread runs again and dies again.
+    watchdog::observe(&host, &running(&card), T0 + HOUR);
+    watchdog::observe(
+        &host,
+        &ended(&card, LatestRunOutcome::Failed),
+        T0 + HOUR + MIN,
+    );
+    assert_eq!(watchdog::tick(&host, T0 + HOUR + 3 * MIN).len(), 1);
+    watchdog::flush(&host, T0 + HOUR + 3 * MIN).await;
+    assert_eq!(silent(&host), 2);
     host.shutdown().await;
 }
