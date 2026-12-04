@@ -132,7 +132,8 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
   pause between that check and the frame's own permit drops the turn after its announcement, and the wake is not
   offered again.
 - A gated write stuck in `write_all` (a CLI that stops reading its stdin) keeps its permit, so it holds the host's
-  send fence until that write ends or the child exits; the memory pause waits for it up to `SEND_FENCE_PAUSE_BOUND`.
+  send fence until that write ends or the child exits; a memory-off or ceiling change waits for it up to
+  `SEND_FENCE_PAUSE_BOUND` (5 s) and is then refused (`SendFenceBusy`, nothing changed) until that child exits.
   The same holds for the Codex writer. GOAT 1 recalls a steer Claude has not read yet
   (`ClaudeAdapterV2.ts:10047-10056`, cited from the review, not re-read on this machine); porting that recall would
   re-send steer text, so steers would then need the gate as well.
