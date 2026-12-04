@@ -1,5 +1,6 @@
 import type { CuaVerificationStepId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
+import type { RestartTrace } from "./verificationRestart.ts";
 
 /** Who asked: the panel beside System Settings, setup's own reads, or the readiness check. */
 export type CuaGrantReadSource = "panel" | "setup" | "verification";
@@ -10,7 +11,7 @@ export interface CuaGrantReadSubject {
   readonly bundleId: string;
 }
 
-export interface CuaGrantReadEntry extends CuaGrantReadSubject {
+export interface CuaGrantReadEntry extends CuaGrantReadSubject, Partial<RestartTrace> {
   readonly read: CuaGrantReadSource;
   readonly accessibility?: boolean;
   readonly screenRecording?: boolean;
@@ -66,6 +67,10 @@ export function makeCuaGrantReadLog(channel: string) {
       found.screenRecording,
       line.error,
       failedStep,
+      found.restartStage,
+      found.restartCode,
+      found.driverExitCode,
+      found.win32ErrorCode,
     ].join("\n");
     if (last.get(entry.read) === key) return;
     last.set(entry.read, key);
