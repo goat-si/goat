@@ -793,3 +793,108 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         "thread.fork of non-Plan thread from Plan caller must fail with interaction_mode_escalation_denied, got {fork_non_plan:?}"
     );
 }
+
+/// A Plan thread never hands instructions to a thread outside Plan, even when the call gets past
+/// the router's Plan fence: the target checks the sender's effective mode while it admits the
+/// message (GOAT 1 resolveInteractionMode on thread.send, OrchestratorMcpService.ts:3427).
+#[tokio::test]
+async fn plan_sender_cannot_instruct_threads_outside_plan_at_admission() {
+    use crate::api::{McpHost, ThreadSendArgs};
+    use goat2_contracts::{LogEvent, ProviderInteractionMode};
+
+    let (host, codex, dir) = make_host_with_desk(None).await;
+    codex.set_supports_plan_mode(true);
+    let cwd = dir.path().display().to_string();
+    let start = |key: &'static str| {
+        start_thread_with_options(
+            &host,
+            &codex,
+            key,
+            &cwd,
+            RuntimeMode::FullAccess,
+            None,
+            None,
+        )
+    };
+    let (sender, sender_caller) = start("plan-sender").await;
+    let (target, _) = start("default-target").await;
+    let (plan_target, _) = start("plan-target").await;
+    // A child the sender started while it was still Default stays Default.
+    let started = host
+        .thread_start(&sender_caller, crate::api::thread_start_input("old child"))
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("child start: {started:?}")
+    };
+    let child = ThreadId::new(
+        value["childThreadId"]
+            .as_str()
+            .or_else(|| value["started"]["childThreadId"].as_str())
+            .unwrap(),
+    );
+    let set_mode = |thread_id: &ThreadId, mode: ProviderInteractionMode, key: &str| {
+        host.command(ClientFrame::ChangeThread {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: thread_id.clone(),
+            model_selection: None,
+            runtime_mode: None,
+            interaction_mode: Some(mode),
+            follow_up_mode: None,
+        })
+    };
+    set_mode(&sender, ProviderInteractionMode::Plan, "sender-plan")
+        .await
+        .unwrap();
+    set_mode(&plan_target, ProviderInteractionMode::Plan, "target-plan")
+        .await
+        .unwrap();
+    assert!(host.is_thread_in_plan_mode(&sender));
+    assert!(!host.is_thread_in_plan_mode(&child));
+
+    let send = |thread_id: &ThreadId, key: &str| ThreadSendArgs {
+        thread_id: thread_id.clone(),
+        host: None,
+        text: format!("write the file ({key})"),
+        mode: None,
+        client_request_id: Some(key.into()),
+    };
+    let accepted = |thread_id: &ThreadId, key: &str| {
+        host.store()
+            .read_after(thread_id, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains(key)))
+    };
+    let refused = |result: &SurfaceResult| {
+        matches!(result, SurfaceResult::Error { error }
+            if error.code == ErrorCode::PermissionDenied
+                && error.reason == "interaction_mode_escalation_denied")
+    };
+    for (thread_id, key) in [(&target, "to-default-foreign"), (&child, "to-old-child")] {
+        let result = host.thread_send(&sender_caller, send(thread_id, key)).await;
+        assert!(refused(&result), "{key}: {result:?}");
+        assert!(!accepted(thread_id, key), "{key} reached the target's log");
+    }
+    // A Plan target takes the message.
+    let result = host
+        .thread_send(&sender_caller, send(&plan_target, "to-plan"))
+        .await;
+    assert!(matches!(result, SurfaceResult::Ok { .. }), "{result:?}");
+    assert!(accepted(&plan_target, "to-plan"));
+    // The same target refuses once it has left Plan.
+    set_mode(
+        &plan_target,
+        ProviderInteractionMode::Default,
+        "target-default",
+    )
+    .await
+    .unwrap();
+    let result = host
+        .thread_send(&sender_caller, send(&plan_target, "after-leaving-plan"))
+        .await;
+    assert!(refused(&result), "{result:?}");
+    assert!(!accepted(&plan_target, "after-leaving-plan"));
+    host.shutdown().await;
+}

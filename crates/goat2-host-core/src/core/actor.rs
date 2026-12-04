@@ -2933,6 +2933,23 @@ impl Actor {
                 ),
             ));
         }
+        // A Plan thread hands instructions only to threads in Plan (GOAT 1 resolveInteractionMode on
+        // thread.send, OrchestratorMcpService.ts:3427). Checked under this thread's own admission, so
+        // a sender or target whose mode changed after the router's Plan fence cannot slip through.
+        if matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+            && let Some(sender) = input.sender_thread_id.as_ref()
+            && sender != &self.id
+            && self.host.is_thread_in_plan_mode(sender)
+            && !self.host.is_thread_in_plan_mode(&self.id)
+        {
+            return Err(Refusal::new(
+                Reason::InteractionModeEscalationDenied,
+                format!(
+                    "Thread {} is not in Plan mode, so a thread in Plan mode cannot send it instructions.",
+                    self.id
+                ),
+            ));
+        }
         // Only a parent, launcher or person undoes a person's Stop (GOAT 1
         // ThreadManagementService.ts:1261, docs/lanes/MCP-T3.md section 1).
         // The prefix counts only on the host's own agent input (a person's id is taken as sent).

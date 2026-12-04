@@ -791,6 +791,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
+    supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
     supports_ui_delete_archive: bool,
     deadline: tokio::time::Instant,
@@ -977,6 +979,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_ui_thread_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION),
         supports_ui_delete_archive: hello
             .hello
             .capabilities
@@ -2816,6 +2823,13 @@ pub async fn thread_send_remote(
 ) -> SurfaceResult {
     if let Err(err) = precheck_thread_send(&args) {
         return err;
+    }
+    // The peer cannot see the sender's interaction mode, so a thread in Plan mode sends nothing
+    // remote (the router's Plan fence refuses thread.send too; this covers a mode change since).
+    if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        && host.is_thread_in_plan_mode(&caller.thread_id)
+    {
+        return crate::core::plan_mode_read_only_error("thread.send");
     }
     // Check caller run liveness and drop fence_lock BEFORE network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -4672,6 +4686,35 @@ pub(crate) async fn ui_thread_control(
                 "Unsupported remote command",
             ));
         }
+    }
+    // An owner without Plan enforcement on change would take a Plan change and keep running
+    // Default with writes: refuse it here, before anything is sent.
+    if let goat2_contracts::ClientFrame::ChangeThread {
+        interaction_mode,
+        model_selection,
+        ..
+    } = &frame
+        && (interaction_mode
+            .as_ref()
+            .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
+            || model_selection
+                .as_ref()
+                .and_then(|selection| selection.options.as_ref())
+                .is_some_and(|options| {
+                    options
+                        .iter()
+                        .any(goat2_host_ports::core::option_selects_plan_mode)
+                }))
+        && !client.supports_ui_thread_interaction
+    {
+        return Err(outdated(&format!(
+            "Update GOAT 2 on {} to turn on Plan mode for its threads from another machine",
+            if machine.name.trim().is_empty() {
+                &machine.node_id
+            } else {
+                &machine.name
+            }
+        )));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on

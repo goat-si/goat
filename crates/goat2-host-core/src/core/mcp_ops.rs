@@ -4887,6 +4887,14 @@ impl McpHost for Host {
                     false,
                 )
             }
+            Err(r) if r.code == crate::api::Reason::InteractionModeEscalationDenied => {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "interaction_mode_escalation_denied",
+                    r.message,
+                    false,
+                )
+            }
             Err(r) => thread_send_refusal(r),
         }
     }
