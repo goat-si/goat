@@ -829,7 +829,24 @@ async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
 async fn the_supervisor_follows_the_cards_stream() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
+    let mut relay = host.inner.cards_tx.subscribe();
     let (_, _, card) = worker(&host, "Watch me");
+    // The store relays its own cards asynchronously: let the worker's newest real card pass
+    // first, so a stale idle card cannot arrive after the synthetic ones below (bounded wait).
+    let newest = host.store().card(&card.id).unwrap().card_seq;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let update = tokio::time::timeout_at(deadline, relay.recv())
+            .await
+            .expect("the worker's card is relayed")
+            .expect("cards channel open");
+        if let crate::api::CardUpdate::Changed(c) = update
+            && c.id == card.id
+            && c.card_seq >= newest
+        {
+            break;
+        }
+    }
     watchdog::start_supervisor(&host);
     let tracked = |state: Option<WorkState>| {
         let host = host.clone();
