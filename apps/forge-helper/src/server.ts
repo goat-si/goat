@@ -301,10 +301,11 @@ export function createServer(options: ServerOptions) {
       }
       case "pr.checkout_info": {
         if (driver === undefined) throw new ForgeError("bad_request");
+        const checkoutDriver = driver;
         const { key, context } = parsePullRequestRequest(params);
         hold(context.credential);
         const run = () => {
-          const operation = driver!.getCheckoutInfo?.(key, signal, context);
+          const operation = checkoutDriver.getCheckoutInfo?.(key, signal, context);
           if (!operation) throw new ForgeError("unavailable");
           return operation;
         };

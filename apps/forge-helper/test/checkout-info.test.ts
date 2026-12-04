@@ -17,11 +17,19 @@ test("checkout info identifies a fork without copying provider extras", () => {
   });
 });
 
+test("a provider-reported fork remains a fork when its source repository is unavailable", () => {
+  const info = checkoutInfo({ cwd: "/repo", host: "github.com", repository: "base/repo", number: 7 }, {
+    number: 7, title: "Fix", url: "https://github.com/base/repo/pull/7", baseBranch: "main", headBranch: "fix", isCrossRepository: true,
+  }, "refs/pull/7/head");
+  assert.equal(info.isCrossRepository, true);
+  assert.equal(info.headRepositoryNameWithOwner, null);
+});
+
 test("checkout read refuses extra fields and wrong pull request identity", async () => {
   const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
   let result: Record<string, unknown> = { number: 7, title: "Fix", url: "https://example.test/org/repo/pull/7", baseBranch: "main", headBranch: "fix", headSha: null, headRepositoryNameWithOwner: null, isCrossRepository: false, headRef: "refs/pull/7/head", headRepositoryCloneUrl: null };
   const replies: Array<Record<string, unknown>> = [];
-  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getCheckoutInfo: async () => result } as ForgeDriver;
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getCheckoutInfo: async () => result } as unknown as ForgeDriver;
   const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
   const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await new Promise<void>((resolve) => setImmediate(resolve)); return replies.find((r) => r.id === id); };
   await send(1, "initialize", { protocol: 1, driver: "fake" });

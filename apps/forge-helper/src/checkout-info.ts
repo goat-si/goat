@@ -3,13 +3,14 @@ import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protoc
 
 export type CheckoutSource = {
   number: number; title: string; url: string; baseBranch: string; headBranch: string;
-  headSha?: string | null; headRepositoryNameWithOwner?: string | null;
+  headSha?: string | null; headRepositoryNameWithOwner?: string | null; isCrossRepository?: boolean;
 };
 
 export function checkoutInfo(key: PullRequestKey, source: CheckoutSource, headRef: string) {
   if (source.number !== key.number) throw new ForgeError("transport");
   const headRepo = source.headRepositoryNameWithOwner ?? null;
-  const cross = headRepo !== null && headRepo.toLowerCase() !== key.repository.toLowerCase();
+  if (source.isCrossRepository === true && headRepo !== null && headRepo.toLowerCase() === key.repository.toLowerCase()) throw new ForgeError("transport");
+  const cross = source.isCrossRepository === true || (headRepo !== null && headRepo.toLowerCase() !== key.repository.toLowerCase());
   return {
     number: source.number, title: source.title, url: source.url, baseBranch: source.baseBranch,
     headBranch: source.headBranch, headSha: source.headSha ?? null,
