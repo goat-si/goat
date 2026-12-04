@@ -9,8 +9,8 @@ test first, or recorded N/A with file:line evidence. Base: `origin/goat2` `18f04
 | R1 | `docs/prd/catchup/P0.md:17` P0-01.5, GOAT 1 #3262 | FIXED (READY) | see R1 |
 | R2 | `docs/prd/catchup/P0.md:18` P0-01.6, GOAT 1 #3596 | N/A | see R2 |
 | R3 | `docs/prd/catchup/P0.md:21` P0-01.9, GOAT 1 #3917 | N/A (invariant holds) | see R3 |
-| R4 | `docs/prd/catchup/P0.md:16` P0-01.4, GOAT 1 #3236 | FIXED (in review) | see R4 |
-| R5 | `docs/backlog/P1.md:281` hosts send no repositoryIdentity | FIXED (in review) | see R4; the card/project managed worktree root is a later contract-first slice |
+| R4 | `docs/prd/catchup/P0.md:16` P0-01.4, GOAT 1 #3236 | FIXED (READY) | see R4 |
+| R5 | `docs/backlog/P1.md:281` hosts send no repositoryIdentity | FIXED (READY) | see R4; the card/project managed worktree root is a later contract-first slice |
 
 ## R1 · remote command errors keep raw output (P0-01.5)
 
