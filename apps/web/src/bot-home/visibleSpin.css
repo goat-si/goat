@@ -1,0 +1,22 @@
+/* The bot home's spinner (VisibleSpin.tsx). v1's visible-animate-spin utility is generated from src/v1 only and scoped
+   under :where([data-v1]) (postcss.config.js, v1-css-scope.js), so it never reaches the bot home panel; this is the same
+   rule for GOAT 2: observeVisibleAnimation sets --visible-animation-state to running only while the element is on
+   screen in a visible window, so an off-screen or hidden spinner costs no frames. Reduced motion stops it outright. */
+.goat2-visible-animate-spin {
+  animation: goat2-visible-spin 0.9s linear infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  transform-origin: 50% 50%;
+  will-change: var(--visible-animation-will-change, auto);
+}
+
+@keyframes goat2-visible-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat2-visible-animate-spin {
+    animation: none;
+  }
+}

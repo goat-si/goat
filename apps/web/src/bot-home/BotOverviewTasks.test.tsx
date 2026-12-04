@@ -311,3 +311,74 @@ describe("BotOverviewTasks remote tasks (terra P1)", () => {
   });
 });
 
+
+describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
+  it("spins only while the row is on screen and the window is visible", () => {
+    setWebLocaleForTest("en");
+    const observers: Array<{ cb: IntersectionObserverCallback; observed: Element[]; self: IntersectionObserver }> = [];
+    class FakeIntersectionObserver {
+      readonly observed: Element[] = [];
+      constructor(cb: IntersectionObserverCallback) {
+        observers.push({ cb, observed: this.observed, self: this as unknown as IntersectionObserver });
+      }
+      observe(el: Element) { this.observed.push(el); }
+      unobserve() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    }
+    let visibility: DocumentVisibilityState = "visible";
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+      const host = render(
+        createElement(BotOverviewTasks, {
+          tasks: [makeTask("t-run", { status: "running", activeRunStartedAt: "2026-12-01T11:59:00Z" })],
+          now: new Date("2026-12-01T12:00:00Z"),
+          onOpenTask: vi.fn(),
+        }),
+      );
+      const glyph = host.querySelector<HTMLElement>('[data-task-glyph="running"]');
+      expect(glyph).not.toBeNull();
+      // The always-on [data-spin] animation is gone; the visible-only utility replaces it.
+      expect(glyph?.hasAttribute("data-spin")).toBe(false);
+      expect(glyph?.classList.contains("goat2-visible-animate-spin")).toBe(true);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+
+      const observer = observers.at(-1);
+      expect(observer?.observed).toContain(glyph);
+      const fire = (isIntersecting: boolean) =>
+        observer?.cb([{ target: glyph, isIntersecting } as unknown as IntersectionObserverEntry], observer.self);
+      fire(true);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("running");
+      fire(false);
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+      fire(true);
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("paused");
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(glyph?.style.getPropertyValue("--visible-animation-state")).toBe("running");
+    } finally {
+      cleanup?.();
+      cleanup = null;
+      visibilitySpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ships its own unscoped spinner rule: v1's utility is scoped to [data-v1] and never reaches the bot home", () => {
+    // postcss.config.js runs Tailwind on src/v1 only and wraps v1 rules in :where([data-v1]); the panel is outside any
+    // [data-v1] boundary, so the spinner needs a GOAT 2 stylesheet. A real-browser check showed animation-name "none"
+    // with the v1 class alone.
+    const component = readFileSync(path.resolve(import.meta.dirname, "VisibleSpin.tsx"), "utf8");
+    expect(component).toContain('import "./visibleSpin.css";');
+    const css = readFileSync(path.resolve(import.meta.dirname, "visibleSpin.css"), "utf8");
+    const rule = /\.goat2-visible-animate-spin\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/animation:\s*goat2-visible-spin\s[^;]*infinite/);
+    expect(rule).toContain("animation-play-state: var(--visible-animation-state, paused)");
+    expect(css).toMatch(/@keyframes goat2-visible-spin/);
+    expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.goat2-visible-animate-spin\s*\{\s*animation: none;/);
+  });
+});

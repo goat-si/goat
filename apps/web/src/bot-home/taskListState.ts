@@ -14,3 +14,16 @@ export function taskListState({ connection, everConnected, fromCache, settled }:
   if (connection === "connecting" && !everConnected && !fromCache) return "loading";
   return "offline";
 }
+
+/** The host link as the Overview's Computers and Routines cards read it: first connect (loading), open, or out of reach. */
+export type OverviewConnection = "open" | "connecting" | "offline";
+
+export function overviewConnection({ connection, everConnected, fromCache }: {
+  readonly connection: ConnectionState;
+  readonly everConnected: boolean;
+  readonly fromCache: boolean;
+}): OverviewConnection {
+  if (connection === "open") return "open";
+  if (connection === "connecting" && !everConnected && !fromCache) return "connecting";
+  return "offline";
+}
