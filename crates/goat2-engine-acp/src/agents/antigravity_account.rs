@@ -682,16 +682,28 @@ impl AntigravityAccounts {
             if let Some(previous) = &p.auth_config
                 && previous != auth
             {
-                p.account = None;
-                p.default_model = None;
-                p.thinking.clear();
-                p.slash_commands.clear();
-                if p.catalog != CatalogCheck::Running {
-                    p.catalog = CatalogCheck::Idle;
-                }
+                forget_account(p);
             }
             p.auth_config = Some(auth.clone());
         });
+    }
+
+    /// The profile's sign-in file changed outside a session (the GOAT 1 sign-in was adopted,
+    /// [super::antigravity_goat1_sign_in]): forget the observed account and models so the next
+    /// probe checks again.
+    pub fn credentials_changed(&self, profile: &Path) {
+        self.with(profile, forget_account);
+    }
+}
+
+/// Forget what sessions of a profile showed about its account; a running check keeps running.
+fn forget_account(p: &mut Profile) {
+    p.account = None;
+    p.default_model = None;
+    p.thinking.clear();
+    p.slash_commands.clear();
+    if p.catalog != CatalogCheck::Running {
+        p.catalog = CatalogCheck::Idle;
     }
 }
 
@@ -1123,6 +1135,21 @@ pub fn build_models(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An adopted GOAT 1 sign-in makes an earlier "Sign in" of the profile stale: it is forgotten
+    /// so the next probe checks again; other profiles keep theirs.
+    #[test]
+    fn changed_credentials_forget_a_signed_out_observation() {
+        let accounts = AntigravityAccounts::default();
+        let a = Path::new("/profile-a");
+        let b = Path::new("/profile-b");
+        accounts.sign_in_required(a);
+        accounts.sign_in_required(b);
+        assert_eq!(accounts.observed(a), Some(ObservedAccount::SignedOut));
+        accounts.credentials_changed(a);
+        assert_eq!(accounts.observed(a), None);
+        assert_eq!(accounts.observed(b), Some(ObservedAccount::SignedOut));
+    }
 
     #[test]
     fn command_updates_are_isolated_and_empty_updates_notify() {

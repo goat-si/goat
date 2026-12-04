@@ -328,11 +328,16 @@ pub struct AntigravityInstanceDirectories {
     pub runtime_temp: PathBuf,
 }
 
-pub fn instance_directories(state_dir: &Path, instance_id: &str) -> AntigravityInstanceDirectories {
-    let key: String = Sha256::digest(instance_id.as_bytes())
+/// The profile key of an instance: the hex SHA-256 of its id, the same in GOAT 1 and GOAT 2.
+pub fn instance_key(instance_id: &str) -> String {
+    Sha256::digest(instance_id.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .collect()
+}
+
+pub fn instance_directories(state_dir: &Path, instance_id: &str) -> AntigravityInstanceDirectories {
+    let key = instance_key(instance_id);
     AntigravityInstanceDirectories {
         profile: state_dir.join("providers").join("antigravity").join(&key),
         runtime_temp: state_dir.join("antigravity-tmp").join(&key[..12]),
@@ -389,6 +394,10 @@ pub struct AntigravityProfile {
     /// The person's home, whose `~/.gemini` skills and rules [Self::link_user_files] links into the
     /// profile (v1 `resolveAntigravityUserHome`, AntigravitySkills.ts:16-29). None links nothing.
     pub user_home: Option<PathBuf>,
+    /// The GOAT 1 homes ([crate::agents::antigravity_goat1_sign_in::goat1_homes]) whose Antigravity
+    /// sign-in [Self::adopt_goat1_sign_in] may copy in once. Set only by the host for a GOAT 2 data
+    /// dir in the person's home; empty adopts nothing.
+    pub goat1_homes: Vec<PathBuf>,
 }
 
 impl AntigravityProfile {
@@ -406,6 +415,7 @@ impl AntigravityProfile {
             browser_command,
             ca_bundle_path: None,
             user_home: None,
+            goat1_homes: Vec::new(),
         }
     }
 
@@ -465,6 +475,23 @@ impl AntigravityProfile {
                 self.windows,
             )
         })
+    }
+
+    /// Once per profile, the person's GOAT 1 sign-in for `instance_id` copied in when this profile
+    /// has none ([crate::agents::antigravity_goat1_sign_in]). Call after [Self::prepare]. None:
+    /// [Self::goat1_homes] is empty.
+    pub fn adopt_goat1_sign_in(
+        &self,
+        instance_id: &str,
+    ) -> Option<std::io::Result<crate::agents::antigravity_goat1_sign_in::Adoption>> {
+        if self.goat1_homes.is_empty() {
+            return None;
+        }
+        Some(crate::agents::antigravity_goat1_sign_in::adopt(
+            &self.acp_directory,
+            &self.goat1_homes,
+            &instance_key(instance_id),
+        ))
     }
 }
 
@@ -805,5 +832,42 @@ mod tests {
             Some(gemini.join("config/skills"))
         );
         assert!(!profile.gemini_home.join("oauth_creds.json").exists());
+    }
+
+    /// A prepared profile allowed to adopt takes the person's GOAT 1 sign-in for the same instance
+    /// (the GOAT 1 profile keyed like [instance_directories]); one that only links user files does
+    /// not.
+    #[test]
+    fn a_prepared_profile_adopts_the_goat1_sign_in_of_its_instance() {
+        use crate::agents::antigravity_goat1_sign_in::Adoption;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let goat1 = home
+            .join(".goat/userdata/providers/antigravity")
+            .join(instance_key("antigravity"))
+            .join("antigravity-acp");
+        std::fs::create_dir_all(&goat1).unwrap();
+        std::fs::write(goat1.join("antigravity-oauth-token"), "signed in").unwrap();
+        let auth = AntigravityAuthConfig::default();
+        let dirs = instance_directories(&dir.path().join("goat2"), "antigravity");
+        assert!(dirs.profile.ends_with(instance_key("antigravity")));
+
+        let mut bare = AntigravityProfile::new(&dirs.profile, String::new());
+        bare.user_home = Some(home.clone());
+        bare.prepare(&auth).unwrap();
+        assert!(bare.adopt_goat1_sign_in("antigravity").is_none());
+        assert!(!bare.acp_directory.join("antigravity-oauth-token").exists());
+
+        let mut profile = AntigravityProfile::new(&dirs.profile, String::new());
+        profile.goat1_homes = crate::agents::antigravity_goat1_sign_in::goat1_homes(&home, None);
+        profile.prepare(&auth).unwrap();
+        assert_eq!(
+            profile.adopt_goat1_sign_in("antigravity").unwrap().unwrap(),
+            Adoption::Adopted
+        );
+        assert_eq!(
+            std::fs::read_to_string(profile.acp_directory.join("antigravity-oauth-token")).unwrap(),
+            "signed in"
+        );
     }
 }

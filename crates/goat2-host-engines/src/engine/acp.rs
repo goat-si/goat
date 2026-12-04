@@ -239,6 +239,47 @@ pub fn antigravity_factory_with_auth(
     antigravity_factory_inner(data_dir, antigravity_bin, auth, None)
 }
 
+/// The GOAT 1 homes ([goat2_engine_acp::agents::antigravity_goat1_sign_in::goat1_homes], with v1's
+/// `GOAT_HOME`) when `data_dir` is a GOAT 2 data dir directly in the person's home (`~/.goat2`,
+/// `~/.goat2-dev`, ...): only such a host adopts that person's GOAT 1 Antigravity sign-in. A data
+/// dir elsewhere (tests, scratch hosts, a custom `GOAT2_DATA_DIR`) adopts nothing.
+fn goat1_sign_in_homes(
+    data_dir: &Path,
+    user_home: Option<&Path>,
+    goat_home: Option<&str>,
+) -> Vec<PathBuf> {
+    let Some(home) = user_home else {
+        return Vec::new();
+    };
+    let in_home = data_dir.parent() == Some(home)
+        && data_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(".goat2"));
+    if !in_home {
+        return Vec::new();
+    }
+    goat2_engine_acp::agents::antigravity_goat1_sign_in::goat1_homes(home, goat_home)
+}
+
+/// The outcome of [AntigravityProfile::adopt_goat1_sign_in], logged without paths or contents.
+fn log_goat1_sign_in_adoption(
+    adoption: Option<
+        std::io::Result<goat2_engine_acp::agents::antigravity_goat1_sign_in::Adoption>,
+    >,
+) {
+    use goat2_engine_acp::agents::antigravity_goat1_sign_in::Adoption;
+    match adoption {
+        Some(Ok(Adoption::Adopted)) => {
+            tracing::info!("Antigravity sign-in adopted from GOAT 1");
+        }
+        Some(Err(error)) => {
+            tracing::warn!(kind = ?error.kind(), "GOAT 1 Antigravity sign-in not adopted");
+        }
+        _ => {}
+    }
+}
+
 fn antigravity_factory_inner(
     data_dir: &Path,
     antigravity_bin: Option<&Path>,
@@ -269,13 +310,19 @@ fn antigravity_factory_inner(
             )
         }
     };
+    // v1 resolveAntigravityUserHome (AntigravitySkills.ts:16-29): the person's ~/.gemini
+    // skills and rules are linked into the profile.
+    let user_home = goat2_engine_acp::agents::antigravity_user_files::user_home(
+        |name| env.get(name).cloned(),
+        cfg!(windows),
+    );
     let profile = AntigravityProfile {
-        // v1 resolveAntigravityUserHome (AntigravitySkills.ts:16-29): the person's ~/.gemini
-        // skills and rules are linked into the profile.
-        user_home: goat2_engine_acp::agents::antigravity_user_files::user_home(
-            |name| env.get(name).cloned(),
-            cfg!(windows),
+        goat1_homes: goat1_sign_in_homes(
+            data_dir,
+            user_home.as_deref(),
+            env.get("GOAT_HOME").map(String::as_str),
         ),
+        user_home,
         ..AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env))
     };
     private_dir(&dirs.profile);
@@ -288,6 +335,7 @@ fn antigravity_factory_inner(
         // Fixed messages: no path (v1 antigravityAuthSupport.ts:299-307 logs and goes on).
         tracing::warn!(message, "Antigravity user files not linked");
     }
+    log_goat1_sign_in_adoption(profile.adopt_goat1_sign_in(ANTIGRAVITY));
     let flavor = Antigravity {
         auth,
         launch: Some(AntigravityLaunch {
@@ -1938,6 +1986,38 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// Only a GOAT 2 data dir directly in the person's home adopts that person's GOAT 1
+    /// Antigravity sign-in: a test's or a custom data dir never reads the real GOAT 1 profile.
+    #[test]
+    fn goat1_sign_in_homes_are_only_for_a_goat2_home_in_the_persons_home() {
+        let home = Path::new("/u/me");
+        for adopting in ["/u/me/.goat2", "/u/me/.goat2-dev", "/u/me/.goat2/"] {
+            assert_eq!(
+                goat1_sign_in_homes(Path::new(adopting), Some(home), None).first(),
+                Some(&home.join(".goat")),
+                "{adopting}"
+            );
+        }
+        assert_eq!(
+            goat1_sign_in_homes(Path::new("/u/me/.goat2"), Some(home), Some("/srv/goat")).first(),
+            Some(&PathBuf::from("/srv/goat"))
+        );
+        for other in [
+            "/tmp/.tmpX/data",
+            "/u/me/goat2",
+            "/u/me/x/.goat2",
+            "/u/other/.goat2",
+            "/u/me/.goat",
+        ] {
+            assert_eq!(
+                goat1_sign_in_homes(Path::new(other), Some(home), Some("/srv/goat")),
+                Vec::<PathBuf>::new(),
+                "{other}"
+            );
+        }
+        assert!(goat1_sign_in_homes(Path::new("/u/me/.goat2"), None, None).is_empty());
     }
 
     #[test]

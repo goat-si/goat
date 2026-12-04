@@ -3,6 +3,7 @@ pub mod antigravity;
 pub mod antigravity_account;
 pub mod antigravity_auth;
 pub mod antigravity_files;
+pub mod antigravity_goat1_sign_in;
 pub mod antigravity_goat_tools;
 pub mod antigravity_prompt;
 pub mod antigravity_protocol;
