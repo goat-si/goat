@@ -644,7 +644,8 @@ fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSand
             actual: payload.len(),
         }));
     }
-    // A sealed memfd (Linux) or a mode-0 unlinked file (elsewhere), CLOEXEC from the start.
+    // A sealed memfd (Linux) or a mode-0 unlinked POSIX shm object (elsewhere), CLOEXEC from the
+    // start and openable by no other process.
     Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
