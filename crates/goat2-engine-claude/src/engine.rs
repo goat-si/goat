@@ -1205,7 +1205,12 @@ impl Inner {
             ack: Some(ack),
             gate,
         };
-        if tx.send(line).is_err() {
+        let queued = tx.send(line).is_ok();
+        // Only the session holds the writer from here: a stop or a reopen that takes it ends the
+        // writer task even while this line waits for its permit (it is then never written and
+        // answers Closed), instead of keeping the old CLI's input open until the permit comes.
+        drop(tx);
+        if !queued {
             return Delivery::NotRunning;
         }
         match written.await {

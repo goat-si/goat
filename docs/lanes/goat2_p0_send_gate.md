@@ -116,7 +116,9 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
 - `start_turn_gated` passes its gate to the writer task with the user frame (the Codex shape): gated lines wait for
   their permit one at a time while ungated lines (the driver's answers to Claude's control requests, keep-alives,
   control withdrawals, interrupts, approval answers, steers) keep being written; a permitted line whose caller stopped
-  waiting is not written; a refused one is never written and the turn is `Declined(SEND_REFUSED)` with no retry. An
+  waiting is not written; a refused one is never written and the turn is `Declined(SEND_REFUSED)` with no retry.
+  A stop or reopen while a gated line waits for its permit ends the writer at once: the line is never written, the
+  turn is `Declined` (Claude is not running) and the old CLI reads EOF without waiting for the permit. An
   ungated line may pass a waiting gated one because none refers to an unwritten turn: the host calls turn start,
   steer, interrupt and answer one at a time, and `stop_gate` keeps an interrupt or a configuration change out of a
   turn start.
