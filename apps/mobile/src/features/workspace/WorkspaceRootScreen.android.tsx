@@ -17,6 +17,7 @@ import type { WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
 
@@ -38,6 +39,7 @@ export function WorkspaceRootScreen() {
     [workspace, fabClearance, floatsButtons],
   );
   const tab = workspace.state.selectedTab;
+  useConnectionSurfaceTab(tab, workspace.settingsOpen);
   const selectTab = useSelectWorkspaceTab();
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.

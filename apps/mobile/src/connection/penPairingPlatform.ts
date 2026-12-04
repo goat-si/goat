@@ -10,6 +10,7 @@ import { Platform } from "react-native";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
+import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import { PenSocket } from "./penSocket";
@@ -57,6 +58,8 @@ export async function createMobilePenPairing(show: (view: PairingView) => void) 
     async register(target) {
       const result = await registerPen.run(appAtomRegistry, target);
       if (!AsyncResult.isSuccess(result) || !result.value) throw new Error("could not register Pen machine");
+      // 1-hop: a just-paired machine is the user's pick, so it dials now whatever tab shows.
+      requestMobilePeerConnection(target.environmentId);
     },
     random: Crypto.getRandomBytes,
     clock: { now: Date.now, setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } },

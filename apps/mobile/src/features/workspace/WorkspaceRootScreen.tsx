@@ -62,6 +62,7 @@ import {
 } from "./useSystemWorkspaceTabBar";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TAB_TITLES = WORKSPACE_TAB_LABELS;
 
@@ -179,6 +180,7 @@ function WorkspaceRootContent() {
   );
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
   const settingsOpen = workspace.settingsOpen;
+  useConnectionSurfaceTab(state.selectedTab, settingsOpen);
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
   // iPhone uses the Muse floating dock on both tabs and Settings (tabs-only on Settings so users can leave Settings).
   // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
