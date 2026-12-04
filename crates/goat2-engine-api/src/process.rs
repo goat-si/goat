@@ -266,15 +266,15 @@ pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
 /// it read-only and closes it before exec). The size is rounded up to a page with zero bytes.
 #[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn private_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
-    private_payload_shm(payload, |_| {})
+    private_payload_shm(payload, |_, _| {})
 }
 
-/// [private_payload_file], calling `while_named` with the name between the creation and the
-/// unlink (tests probe the window with it).
+/// [private_payload_file], calling `while_named` with the name and descriptor between the creation
+/// and the unlink (tests probe the window with it).
 #[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn private_payload_shm(
     payload: &[u8],
-    while_named: impl FnOnce(&std::ffi::CStr),
+    while_named: impl FnOnce(&std::ffi::CStr, std::os::fd::RawFd),
 ) -> std::io::Result<std::fs::File> {
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -309,7 +309,7 @@ fn private_payload_shm(
             return Err(error);
         }
     };
-    while_named(&name);
+    while_named(&name, file.as_raw_fd());
     // SAFETY: a valid C string. ENOENT: someone of this user unlinked it first; this descriptor
     // still holds the object.
     if unsafe { libc::shm_unlink(name.as_ptr()) } != 0 {
@@ -471,9 +471,21 @@ mod tests {
         for size in [10, 16 * 1024, 300 * 1024] {
             let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8 + 1).collect();
             let mut seen = None;
-            let file = private_payload_shm(&payload, |name| {
+            let file = private_payload_shm(&payload, |name, _fd| {
                 for flags in [libc::O_RDWR, libc::O_RDONLY, libc::O_RDWR | libc::O_CREAT] {
                     assert_eq!(open(name, flags), Err(Some(libc::EACCES)), "{flags:#x}");
+                }
+                // XNU has no chmod for a shm object, even through its own descriptor (tmpfs on
+                // Linux has one, but Linux uses a memfd in production).
+                #[cfg(target_os = "macos")]
+                {
+                    // SAFETY: fchmod on the live descriptor passed in.
+                    assert_ne!(
+                        unsafe { libc::fchmod(_fd, 0o600) },
+                        0,
+                        "fchmod changed a shm object"
+                    );
+                    assert_eq!(open(name, libc::O_RDWR), Err(Some(libc::EACCES)));
                 }
                 seen = Some(name.to_owned());
             })
