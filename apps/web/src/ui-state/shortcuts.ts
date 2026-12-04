@@ -2,6 +2,7 @@
 // Pure resolver + DOM guard helpers so every shortcut and IME/input/modal guard is directly unit-tested.
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { dispatchPreviewAction } from "../v1/components/preview/previewActionBus.ts";
 import { isImeComposingEvent } from "./ime.ts";
@@ -690,7 +691,7 @@ function isLaunchedWorkerChild(
 ): boolean {
   if (card.parent === null || card.kind !== "worker") return false;
   if (card.botId !== null && card.botId !== undefined) return false;
-  return cards[card.parent.threadId]?.kind !== "bot";
+  return cards[threadKey(card.parent.threadId, card.machine)]?.kind !== "bot";
 }
 
 function rootIdOf(
@@ -702,12 +703,12 @@ function rootIdOf(
   if (!current) return threadId;
   const seen = new Set<string>();
   while (current.parent && !seen.has(current.id)) {
-    const parent: ThreadCard | undefined = cards[current.parent.threadId];
+    const parent: ThreadCard | undefined = cards[threadKey(current.parent.threadId, current.machine)];
     if (!parent || !isSidebarEligibleCard(parent)) break;
     seen.add(current.id);
     current = parent;
   }
-  return current.id;
+  return threadKey(current.id, current.machine);
 }
 
 export interface DeriveSidebarThreadIdsInput {
@@ -743,7 +744,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
       Object.keys(input.readMarks.firstSeen).length > 0);
 
   const eligible = Object.values(input.cards).filter(isSidebarEligibleCard);
-  const eligibleById = new Map(eligible.map((card) => [card.id, card] as const));
+  const eligibleById = new Map(eligible.map((card) => [threadKey(card.id, card.machine), card] as const));
 
   // Track child attention (needsYou) rolled up to root ancestors, matching ThreadSidebarList's Priority lift.
   const childAttentionRoots = new Set<string>();
@@ -751,12 +752,12 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   for (const card of eligible) {
     const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
     if (card.parent !== null) {
-      const ancestorId = rootIdOf(card.id, input.cards);
-      if (!isFenced && card.needsYou !== null && ancestorId !== null && ancestorId !== card.id) {
+      const ancestorId = rootIdOf(threadKey(card.id, card.machine), input.cards);
+      if (!isFenced && card.needsYou !== null && ancestorId !== null && ancestorId !== threadKey(card.id, card.machine)) {
         childAttentionRoots.add(ancestorId);
       }
       // Subagents never get top-level rows; launched workers fold under their parent when parent is eligible.
-      if (!isLaunchedWorkerChild(card, input.cards) || eligibleById.has(card.parent.threadId)) {
+      if (!isLaunchedWorkerChild(card, input.cards) || eligibleById.has(threadKey(card.parent.threadId, card.machine))) {
         continue;
       }
     }
@@ -772,7 +773,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   for (const card of roots) {
     const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
     const status = isFenced ? "failed" : card.status;
-    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(card.id);
+    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
     const isWorking = status === "running" || status === "queued" || status === "needs_you";
     const isActiveWork = hasAttention || isWorking;
 
@@ -794,7 +795,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     const isPinned = card.pinnedAt != null;
     const isSettled = !isPinned && !isSnoozed && (card.settledOverride === "settled" || rank === null);
 
-    if (rank !== null) rankOf.set(card.id, rank);
+    if (rank !== null) rankOf.set(threadKey(card.id, card.machine), rank);
     if (isSnoozed) snoozed.push(card);
     else if (rank !== null) priority.push(card);
     else if (isSettled) settled.push(card);
@@ -803,7 +804,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   }
 
   priority.sort((a, b) => {
-    const rankDiff = (rankOf.get(a.id) ?? 2) - (rankOf.get(b.id) ?? 2);
+    const rankDiff = (rankOf.get(threadKey(a.id, a.machine)) ?? 2) - (rankOf.get(threadKey(b.id, b.machine)) ?? 2);
     if (rankDiff !== 0) return rankDiff;
     const aPrompt = Math.max(parseTimestampMs(a.createdAt ?? a.updatedAt), parseTimestampMs(a.latestUserMessageAt));
     const bPrompt = Math.max(parseTimestampMs(b.createdAt ?? b.updatedAt), parseTimestampMs(b.latestUserMessageAt));
@@ -835,7 +836,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   });
   const visibleSnoozed = snoozedOpen
     ? snoozed
-    : snoozed.filter((card) => card.id === activeRootId);
+    : snoozed.filter((card) => threadKey(card.id, card.machine) === activeRootId);
 
   settled.sort((a, b) => {
     const aTs =
@@ -851,7 +852,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   });
   const visibleSettled = foldOpen
     ? settled
-    : settled.filter((card) => card.id === activeRootId);
+    : settled.filter((card) => threadKey(card.id, card.machine) === activeRootId);
 
-  return [...priority, ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => card.id);
+  return [...priority, ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => threadKey(card.id, card.machine));
 }

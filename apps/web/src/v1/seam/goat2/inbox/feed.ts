@@ -52,8 +52,9 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
       ? card.launchedBy.threadId
       : undefined;
   const parentId = directParentId ?? launchedParentId;
+  const parentKey = directParentId ? threadKey(directParentId, card.machine) : parentId;
   const parentTitle = parentId
-    ? cards[parentId]?.title ??
+    ? (parentKey ? cards[parentKey]?.title : undefined) ??
       (directParentId ? undefined : card.launchedBy?.threadTitle || undefined)
     : undefined;
   return {
@@ -62,7 +63,7 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
     threadTitle: card.title,
     ...(parentId
       ? {
-          parentThreadId: parentId,
+          parentThreadId: parentKey ?? parentId,
           ...(parentTitle !== undefined ? { parentThreadTitle: parentTitle } : {}),
         }
       : {}),

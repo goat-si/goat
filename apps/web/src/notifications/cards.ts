@@ -16,6 +16,7 @@
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 
 export { cardSnoozed };
@@ -150,7 +151,7 @@ export function notificationRoute(
   // the reconnect re-check runs it for every card, PRD perf.md #14). A cycle stops at the bound.
   let root = card;
   for (let hops = 0; hops < 64 && root.kind !== "bot" && root.parent; hops++) {
-    const parent = cards[root.parent.threadId];
+    const parent = cards[threadKey(root.parent.threadId, root.machine)];
     if (!parent || parent === card) break;
     root = parent;
   }

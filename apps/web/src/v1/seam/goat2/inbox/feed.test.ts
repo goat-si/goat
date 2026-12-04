@@ -9,6 +9,17 @@ const approval = (requestId: string, at: string) => ({ type: "request.opened", r
 const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
 
 describe("GOAT 2 inbox feed", () => {
+  it("names and links the remote parent when a local id collides", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const childKey = threadKey("child", machine);
+    const parentKey = threadKey("parent", machine);
+    const source: Goat2InboxSource = { connected: true, waiting: [childKey], threads: {}, cards: {
+      parent: card("parent", { title: "Local" }),
+      [parentKey]: card("parent", { title: "Remote", machine }),
+      [childKey]: card("child", { machine, parent: { threadId: "parent", byItemId: "x" } }),
+    } };
+    expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ parentThreadId: parentKey, parentThreadTitle: "Remote" });
+  });
   it("opens a remote asking thread with its machine-scoped key", () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const key = threadKey("same", machine);

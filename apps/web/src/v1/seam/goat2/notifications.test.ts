@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { blankCard } from "../../../host/fakeHost.ts";
 import type { BotProfile, ThreadCard } from "../../../host/wire.ts";
 import { startThreadNotifications, type NotificationEnv } from "../../../notifications/coordinator.ts";
-import { cardSnoozed, type BotAlerts, type ThreadAlerts } from "../../../notifications/cards.ts";
+import { cardSnoozed, notificationRoute, type BotAlerts, type ThreadAlerts } from "../../../notifications/cards.ts";
+import { threadKey } from "../../../host/threadIdentity.ts";
 import {
   NotificationPrefs,
   type NotificationSoundPreset,
@@ -34,6 +35,15 @@ const ask = (kind: string, summary: string, n = 1): Partial<ThreadCard> => ({
   status: "needs_you",
   openAsks: n,
   needsYou: { kind, summary } as ThreadCard["needsYou"],
+});
+
+it("routes a remote child through its remote parent when ids collide", () => {
+  const machine = { nodeId: "remote", name: "Remote" };
+  const local = card("parent", { kind: "user" });
+  const remote = card("parent", { kind: "bot", botId: "remote-bot", title: "Remote bot", machine });
+  const child = card("child", { kind: "worker", machine, parent: { threadId: "parent" } as ThreadCard["parent"] });
+  expect(notificationRoute(child, { parent: local, [threadKey(remote.id, machine)]: remote }, {}))
+    .toEqual({ kind: "bot", botId: "remote-bot", botName: "Remote bot", own: false });
 });
 
 function harness(opts: {
