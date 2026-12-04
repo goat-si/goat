@@ -254,7 +254,7 @@ async function parseElfFromSections(handle: FileHandle, fileSize: number, shoff:
   for (let i = 0; i < realShnum; i += 1) {
     const off = i * shentsize;
     const shType = shTable.buf.readUInt32LE(off + 4);
-    const shOffset = toSafeOffset(shTable.buf.readBigUInt64LE(off + 24), fileSize);
+    const shOffset = shType === SHT_NOBITS ? 0 : toSafeOffset(shTable.buf.readBigUInt64LE(off + 24), fileSize);
     const rawSize = shTable.buf.readBigUInt64LE(off + 32);
     const shSize = shType === SHT_NOBITS ? 0 : toSafeOffset(rawSize, fileSize);
     if (shOffset === null || shSize === null) return { ok: false as const, error: `ELF section ${i} offset/size exceeds file size` };
