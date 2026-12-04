@@ -7,7 +7,7 @@
 //! stream (never racing an older in-flight stream snapshot). When no remote `subscribe_providers`
 //! stream is open for the target machine, `refresh_providers` falls back to `/mesh/rpc`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,6 +40,9 @@ const MAX_PENDING_STREAM_REFRESHES: usize = 16;
 
 /// Upper bound waiting for a peer `/mesh/panel_stream` `refresh_providers` response.
 const REMOTE_REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Maximum fixed-point barrier rounds before failing closed under pathological subscribe churn.
+const MAX_REFRESH_BARRIER_ROUNDS: usize = 32;
 
 static NEXT_REFRESH_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -402,15 +405,17 @@ async fn forward_refresh(
     frame: Box<ClientFrame>,
     subs: RemoteProvidersSubs,
 ) {
+    let mut barrier_done: HashSet<(String, u64)> = HashSet::new();
     let initial_streams = snapshot_provider_streams(&subs, &machine.node_id);
-    let mut primary_done: Option<(String, u64, CommandValue)> = None;
+    let mut primary_val: Option<CommandValue> = None;
     for (sub_id, generation, sender) in initial_streams {
         let Some(result) = send_stream_refresh(&sender, &frame, &machine).await else {
             continue;
         };
         match result {
             Ok(cmd_val) => {
-                primary_done = Some((sub_id, generation, cmd_val));
+                barrier_done.insert((sub_id, generation));
+                primary_val = Some(cmd_val);
                 break;
             }
             Err(err) => {
@@ -420,16 +425,67 @@ async fn forward_refresh(
         }
     }
 
-    if let Some((primary_sub_id, primary_gen, cmd_val)) = primary_done {
-        // If this UI connection holds additional remote `subscribe_providers` streams for the
-        // same machine, run the same deduped refresh barrier on each still-active sibling stream
-        // before sending `command_ok` so every subscriber's FIFO stream is caught up too.
-        let siblings = snapshot_provider_streams(&subs, &machine.node_id);
-        for (sub_id, generation, sender) in siblings {
-            if sub_id == primary_sub_id && generation == primary_gen {
-                continue;
+    let barrier_frame = clone_refresh_for_stream(&frame, String::new());
+    let cmd_val = match primary_val {
+        Some(cmd_val) => cmd_val,
+        None => {
+            // No live remote `subscribe_providers` stream at refresh start: execute over `/mesh/rpc`
+            // and strictly validate the reply shape (never silently succeed on malformed replies).
+            match Box::pin(host.remote_settings_rpc(&machine, *frame)).await {
+                Ok((value, _)) => match serde_json::from_value::<ProvidersRefreshReply>(value) {
+                    Ok(reply) => reply.value.unwrap_or_default(),
+                    Err(_) => {
+                        send(
+                            &tx,
+                            HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),
+                        );
+                        return;
+                    }
+                },
+                Err(err) => {
+                    send(&tx, HostFrame::command_err(req_id, err));
+                    return;
+                }
             }
-            match send_stream_refresh(&sender, &frame, &machine).await {
+        }
+    };
+
+    // Fixed-point barrier linearized under `subs` lock:
+    // - Every `subscribe_providers` stream for `machine.node_id` registered before `command_ok` is
+    //   queued into `tx` completes a post-refresh FIFO barrier (reusing the same deduped
+    //   `clientRequestId`), so no stale snapshot from a concurrently opened stream can trail
+    //   `command_ok`.
+    // - Any `subscribe_providers` registered after the lock releases starts dialing the peer
+    //   strictly after the peer already published the post-refresh list.
+    for _ in 0..MAX_REFRESH_BARRIER_ROUNDS {
+        let missing: Vec<(String, u64, mpsc::UnboundedSender<StreamRefreshReq>)> = {
+            let guard = subs.lock().unwrap_or_else(|p| p.into_inner());
+            let pending: Vec<_> = guard
+                .iter()
+                .filter(|(sub_id, entry)| {
+                    entry.node_id == machine.node_id
+                        && !barrier_done.contains(&((*sub_id).clone(), entry.generation))
+                })
+                .map(|(sub_id, entry)| (sub_id.clone(), entry.generation, entry.refresh_tx.clone()))
+                .collect();
+            if pending.is_empty() {
+                send(&tx, HostFrame::command_ok(req_id, cmd_val));
+                return;
+            }
+            pending
+        };
+        let Some(ref bf) = barrier_frame else {
+            send(
+                &tx,
+                HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),
+            );
+            return;
+        };
+        for (sub_id, generation, sender) in missing {
+            match send_stream_refresh(&sender, bf, &machine).await {
+                Some(Ok(_)) => {
+                    barrier_done.insert((sub_id, generation));
+                }
                 Some(Err(err)) if stream_still_registered(&subs, &sub_id, generation) => {
                     send(&tx, HostFrame::command_err(req_id, *err));
                     return;
@@ -437,25 +493,22 @@ async fn forward_refresh(
                 _ => {}
             }
         }
-        send(&tx, HostFrame::command_ok(req_id, cmd_val));
-        return;
     }
 
-    // No live remote `subscribe_providers` stream on this UI connection: fall back to `/mesh/rpc`
-    // and strictly validate the reply shape (never silently succeed on malformed replies).
-    match Box::pin(host.remote_settings_rpc(&machine, *frame)).await {
-        Ok((value, _)) => match serde_json::from_value::<ProvidersRefreshReply>(value) {
-            Ok(reply) => send(
-                &tx,
-                HostFrame::command_ok(req_id, reply.value.unwrap_or_default()),
-            ),
-            Err(_) => send(
-                &tx,
-                HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),
-            ),
-        },
-        Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
-    }
+    send(
+        &tx,
+        HostFrame::command_err(
+            req_id,
+            CommandError {
+                code: AgentSurfaceErrorCode::Unavailable,
+                reason: "busy".to_owned(),
+                message: "remote provider subscriptions changed continuously during refresh"
+                    .to_owned(),
+                retryable: true,
+                details: None,
+            },
+        ),
+    );
 }
 
 async fn forward_unary(

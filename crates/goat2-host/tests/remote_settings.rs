@@ -1400,3 +1400,334 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
     drop(ws);
     mesh.close().await;
 }
+
+/// Deterministic barrier dialer that proves a `subscribe_providers` arriving *while*
+/// `refresh_providers` is already in flight (both in the 0-stream `/mesh/rpc` fallback case
+/// and in the sibling-stream case) still completes its post-refresh FIFO barrier BEFORE
+/// `command_result` reaches the UI socket, with zero stale frames following `command_result`.
+struct ConcurrentLateSubscribeDialer {
+    rpc_received: Arc<tokio::sync::Notify>,
+    allow_rpc_reply: Arc<tokio::sync::Notify>,
+    first_panel_refresh_received: Arc<tokio::sync::Notify>,
+    allow_first_panel_refresh_reply: Arc<tokio::sync::Notify>,
+    panel_refreshes_seen: Arc<std::sync::atomic::AtomicUsize>,
+    version_is_fresh: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ConcurrentLateSubscribeDialer {
+    fn provider_frame(sub_id: &str, version: &str) -> Value {
+        json!({
+            "type": "providers",
+            "subId": sub_id,
+            "providers": [{
+                "instanceId": "codex",
+                "driver": "codex",
+                "enabled": true,
+                "probe": {
+                    "installed": true,
+                    "version": version,
+                    "status": "ready",
+                    "auth": { "status": "authenticated", "type": "chatgpt" },
+                    "models": [],
+                    "checkedAt": "2026-12-04T00:00:00Z"
+                }
+            }],
+            "providerHandoff": false
+        })
+    }
+}
+
+#[async_trait]
+impl PeerDialer for ConcurrentLateSubscribeDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let rpc_received = self.rpc_received.clone();
+        let allow_rpc_reply = self.allow_rpc_reply.clone();
+        let first_panel_refresh_received = self.first_panel_refresh_received.clone();
+        let allow_first_panel_refresh_reply = self.allow_first_panel_refresh_reply.clone();
+        let panel_refreshes_seen = self.panel_refreshes_seen.clone();
+        let version_is_fresh = self.version_is_fresh.clone();
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut path = String::new();
+            #[allow(clippy::result_large_err)]
+            let capture_path =
+                |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    path = req.uri().path().to_owned();
+                    Ok(res)
+                };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(server, capture_path).await else {
+                return;
+            };
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        MESH_CAP_REMOTE_DISPATCH.into(),
+                        goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS.into(),
+                    ],
+                    host_version: "0.1.0".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            let _ = ws
+                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await;
+            if path == "/mesh/cards" {
+                while ws.next().await.is_some() {}
+                return;
+            }
+            if path == "/mesh/rpc" {
+                if let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let req: Value = serde_json::from_str(&text).unwrap();
+                    let req_id = req["reqId"].as_str().unwrap().to_owned();
+                    rpc_received.notify_one();
+                    allow_rpc_reply.notified().await;
+                    version_is_fresh.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let ok = json!({
+                        "reqId": req_id,
+                        "ok": true,
+                        "value": {
+                            "Ok": {
+                                "providers": [],
+                                "providerHandoff": false,
+                                "value": {}
+                            }
+                        }
+                    });
+                    let _ = ws.send(Message::Text(ok.to_string().into())).await;
+                }
+                while ws.next().await.is_some() {}
+                return;
+            }
+            if path == "/mesh/panel_stream" {
+                let mut current_sub = String::new();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let frame: Value = serde_json::from_str(&text).unwrap();
+                    if frame["type"] == "subscribe_providers" {
+                        current_sub = frame["subId"].as_str().unwrap().to_owned();
+                        let ver = if version_is_fresh.load(std::sync::atomic::Ordering::SeqCst) {
+                            "2.0.0"
+                        } else {
+                            "1.0.0"
+                        };
+                        let initial = Self::provider_frame(&current_sub, ver);
+                        let _ = ws.send(Message::Text(initial.to_string().into())).await;
+                    } else if frame["type"] == "refresh_providers" {
+                        let req_id = frame["reqId"].as_str().unwrap().to_owned();
+                        let idx =
+                            panel_refreshes_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if current_sub == "sib-1" && idx == 1 {
+                            first_panel_refresh_received.notify_one();
+                            allow_first_panel_refresh_reply.notified().await;
+                            version_is_fresh.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let fresh = Self::provider_frame(&current_sub, "2.0.0");
+                        let ok = json!({
+                            "type": "command_result",
+                            "reqId": req_id,
+                            "ok": true,
+                            "value": {}
+                        });
+                        let _ = ws.send(Message::Text(fresh.to_string().into())).await;
+                        let _ = ws.send(Message::Text(ok.to_string().into())).await;
+                    }
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn remote_refresh_flushes_concurrent_late_subscribe_before_command_result() {
+    let mesh = Mesh::new().await;
+    let dialer = Arc::new(ConcurrentLateSubscribeDialer {
+        rpc_received: Arc::new(tokio::sync::Notify::new()),
+        allow_rpc_reply: Arc::new(tokio::sync::Notify::new()),
+        first_panel_refresh_received: Arc::new(tokio::sync::Notify::new()),
+        allow_first_panel_refresh_reply: Arc::new(tokio::sync::Notify::new()),
+        panel_refreshes_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        version_is_fresh: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    });
+    mesh.a.host.set_peer_dialer(dialer.clone());
+    let mut ws = mesh.connect().await;
+
+    // Scenario A: refresh starts with 0 streams (/mesh/rpc fallback), and `late-sub` opens
+    // WHILE the RPC is still in flight and receives an older "1.0.0" initial snapshot.
+    // `late-sub` MUST receive the flushed "2.0.0" frame BEFORE `command_result` arrives!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "late-rpc-ref",
+            "clientRequestId": "late-rpc-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), dialer.rpc_received.notified())
+        .await
+        .expect("rpc refresh did not reach peer");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "late-sub",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let initial_late = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "late-sub"
+    })
+    .await;
+    assert_eq!(initial_late["providers"][0]["probe"]["version"], "1.0.0");
+
+    // Now allow the in-flight RPC refresh to complete on the peer.
+    dialer.allow_rpc_reply.notify_one();
+
+    let mut late_sub_fresh_before_result = false;
+    let rpc_res = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v["type"] == "providers" && v["subId"] == "late-sub" {
+                if v["providers"][0]["probe"]["version"] == "2.0.0" {
+                    late_sub_fresh_before_result = true;
+                }
+            } else if v["type"] == "command_result" && v["reqId"] == "late-rpc-ref" {
+                return v;
+            }
+        }
+        panic!("socket closed before late-rpc-ref");
+    })
+    .await
+    .expect("timed out waiting for late-rpc-ref");
+    assert_eq!(rpc_res["ok"], true, "{rpc_res}");
+    assert!(
+        late_sub_fresh_before_result,
+        "late subscribe registered during /mesh/rpc refresh must flush 2.0.0 before command_result"
+    );
+
+    // Drain via a local ping/pong roundtrip and verify NO stale 1.0.0 frame follows command_result.
+    send_json(
+        &mut ws,
+        json!({ "type": "unsubscribe", "subId": "late-sub" }),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({ "type": "subscribe_settings", "subId": "drain-a" }),
+    )
+    .await;
+    let _ = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "providers"
+                && v["subId"] == "late-sub"
+                && v["providers"][0]["probe"]["version"] == "1.0.0"),
+            "stale 1.0.0 frame arrived after command_result: {v}"
+        );
+        v["type"] == "settings" && v["subId"] == "drain-a"
+    })
+    .await;
+
+    // Scenario B: `sib-1` is open when refresh starts, and `sib-2` subscribes WHILE `sib-1`'s
+    // refresh is in flight (getting stale 1.0.0). Both `sib-1` AND `sib-2` MUST flush 2.0.0
+    // before `command_result` reaches the UI socket.
+    dialer
+        .version_is_fresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "sib-1",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_sib1 = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "sib-1"
+    })
+    .await;
+    assert_eq!(init_sib1["providers"][0]["probe"]["version"], "1.0.0");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "refresh_providers",
+            "reqId": "sib-ref",
+            "clientRequestId": "sib-ref-k",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        dialer.first_panel_refresh_received.notified(),
+    )
+    .await
+    .expect("sib-1 refresh did not reach peer");
+
+    // Register sib-2 while sib-1's refresh is in flight.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_providers",
+            "subId": "sib-2",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_sib2 = read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "sib-2"
+    })
+    .await;
+    assert_eq!(init_sib2["providers"][0]["probe"]["version"], "1.0.0");
+
+    // Release sib-1's refresh reply; fixed-point barrier must flush sib-2 too before command_result.
+    dialer.allow_first_panel_refresh_reply.notify_one();
+
+    let mut sib1_fresh = false;
+    let mut sib2_fresh = false;
+    let sib_res = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v["type"] == "providers" && v["providers"][0]["probe"]["version"] == "2.0.0" {
+                if v["subId"] == "sib-1" {
+                    sib1_fresh = true;
+                } else if v["subId"] == "sib-2" {
+                    sib2_fresh = true;
+                }
+            } else if v["type"] == "command_result" && v["reqId"] == "sib-ref" {
+                return v;
+            }
+        }
+        panic!("socket closed before sib-ref");
+    })
+    .await
+    .expect("timed out waiting for sib-ref");
+    assert_eq!(sib_res["ok"], true, "{sib_res}");
+    assert!(sib1_fresh, "sib-1 must receive 2.0.0 before command_result");
+    assert!(
+        sib2_fresh,
+        "concurrently registered sib-2 must receive 2.0.0 before command_result"
+    );
+
+    drop(ws);
+    mesh.close().await;
+}
