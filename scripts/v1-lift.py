@@ -6,13 +6,14 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
+GOAT_V1_LIFT_SOURCE=<git dir> reads V1_REF from another checkout instead (CI: the workspace itself, after fetching V1_REF).
 Every import of a lifted file is classified LIFT (target lifted), BRIDGE (seam module apps/web/src/v1/seam/<v1 path>,
 reached through a one-line re-export at the mirrored path or an alias) or EXTERNAL (npm package, v1 lock version).
 """
 import hashlib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-V1 = os.path.expanduser("~/Developer/goat")
+V1 = os.path.expanduser(os.environ.get("GOAT_V1_LIFT_SOURCE") or "~/Developer/goat")
 V1_REF = "916b5ccc1b2"
 OUT = os.path.join(ROOT, "apps/web/src/v1")
 SEAM = os.path.join(OUT, "seam")

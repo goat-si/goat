@@ -430,6 +430,8 @@ export const ChannelUpdateBotInput = Schema.Struct({
   tools: BotProfile.fields.tools,
   defaultModelSelection: Schema.optionalKey(BotProfile.fields.defaultModelSelection),
   color: Schema.optionalKey(Schema.NullOr(BotColor)),
+  /** Needs `goatBotMemoryIsolation`; the bot's session picks it up with its next message. */
+  excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
 });
 export const ChannelUpdateBotResult = Schema.Struct({ bot: BotProfile });
 
