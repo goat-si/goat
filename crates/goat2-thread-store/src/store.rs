@@ -3710,6 +3710,17 @@ impl Store {
         )))
     }
 
+    /// This thread's incarnation: a number no other slot of this process had, fixed when the
+    /// thread is created, restored or loaded, so it changes whenever the thread is deleted and
+    /// created or restored again under the same id (a restore keeps the log's epoch and seqs).
+    /// Readers that keep what they read of a log (the host's approval gates) check it across
+    /// their read. `None` for a missing or deleted thread.
+    pub fn incarnation(&self, id: &ThreadId) -> Option<u64> {
+        let slot = self.slot(id)?;
+        let slot = lock(&slot);
+        (!slot.is_deleted()).then_some(slot.log_key)
+    }
+
     /// Cards matching the filter, from memory (the card index), newest update first.
     pub fn find(&self, filter: &CardFilter) -> Vec<ThreadCard> {
         let shared = lock(&self.shared);

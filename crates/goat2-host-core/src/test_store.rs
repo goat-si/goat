@@ -50,6 +50,10 @@ pub(crate) fn filler(n: usize) -> Vec<LogEvent> {
 pub(crate) struct Counting {
     pub inner: LaneAStore,
     pub lines_read: AtomicUsize,
+    /// Runs once, right after the next `read_after` returned: a thread replaced between a
+    /// reader's read and its decision.
+    #[allow(clippy::type_complexity)]
+    pub after_read: std::sync::Mutex<Option<Box<dyn FnOnce(&LaneAStore) + Send>>>,
 }
 
 impl Counting {
@@ -57,6 +61,7 @@ impl Counting {
         Counting {
             inner: LaneAStore::open(dir).unwrap().0,
             lines_read: AtomicUsize::new(0),
+            after_read: std::sync::Mutex::new(None),
         }
     }
 
@@ -126,12 +131,19 @@ impl ThreadStore for Counting {
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
         self.inner.thread_epoch(id)
     }
+    fn thread_incarnation(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.thread_incarnation(id)
+    }
     fn last_seq(&self, id: &ThreadId) -> Option<u64> {
         self.inner.last_seq(id)
     }
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
         let lines = self.inner.read_after(id, after)?;
         self.count(lines.len());
+        let hook = self.after_read.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&self.inner);
+        }
         Ok(lines)
     }
     fn read_page(

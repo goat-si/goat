@@ -27,6 +27,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod files;
 pub mod forge;
+pub mod gate_log;
 pub mod gateway;
 pub mod grants;
 pub mod html_render;
