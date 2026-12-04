@@ -700,6 +700,44 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
 }
 
 #[tokio::test]
+async fn checkout_records_branch_when_thread_directory_is_removed() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "without-sub"]);
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("tracked.txt"), "tracked\n").unwrap();
+    run_git(&work, &["add", "sub/tracked.txt"]);
+    run_git(&work, &["commit", "-m", "add subdirectory"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &sub).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":sub, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":"remove-sub", "clientRequestId":"remove-sub", "cwd":sub, "threadId":thread, "branch":"without-sub"})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "remove-sub").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(!sub.exists());
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("without-sub")
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn checkout_updates_thread_rooted_below_repository_root() {
     let (_repo, _bare, work) = init_repo_with_origin();
     run_git(&work, &["branch", "feature"]);

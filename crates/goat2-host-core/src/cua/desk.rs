@@ -2322,6 +2322,7 @@ mod tests {
                 cwd: "/tmp".into(),
             },
             follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         store.create(&t, created).unwrap();
         let card = store.card(&t).unwrap();

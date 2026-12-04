@@ -390,19 +390,25 @@ impl PricingFetcher for CurlPricingFetcher {
         if !trimmed.starts_with("https://") {
             return Err("pricing URL must start with https://".to_owned());
         }
-        let output = std::process::Command::new("curl")
-            .args([
-                "-fsSL",
-                "--connect-timeout",
-                "3",
-                "--max-time",
-                "15",
-                "--max-filesize",
-                "16777216",
-                "--",
-                trimmed,
-            ])
-            .output()
+        let mut curl = std::process::Command::new("curl");
+        curl.args([
+            "-fsSL",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "15",
+            "--max-filesize",
+            "16777216",
+            "--",
+            trimmed,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+        // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+        // the wait runs outside it.
+        let output = goat2_engine_api::spawn_guard::spawn_locked(|| curl.spawn())
+            .and_then(std::process::Child::wait_with_output)
             .map_err(|err| format!("failed to invoke curl: {err}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

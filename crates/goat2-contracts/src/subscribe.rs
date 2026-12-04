@@ -2006,6 +2006,42 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_remote: Option<bool>,
+        /// Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
+        /// (null is invalid); a host without the capability ignores it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::CardsOptions")]
+        options: Option<crate::CardsOptions>,
+    },
+    /// This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,
+    /// the default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every
+    /// cards subscription of the connection holds a card frame for at most `coalesceMs` and sends
+    /// only the newest version of each card (machine, thread), several of them as one `cards_changed`;
+    /// any other frame of that subscription sends what it holds first, so frames keep their order
+    /// across types (card frames of different cards may go out in either order). A card of a thread this
+    /// connection has a `subscribe_thread` for is never held: it goes out at once, possibly before
+    /// other cards' held versions.
+    /// The fleet, fleet summary, host status and usage feeds send at most one frame per `coalesceMs`,
+    /// the latest (a fleet delta then covers every change since the previous one). No `command_result`; a bad value or a host without the capability answers `error`.
+    SetPush {
+        coalesce_ms: u32,
+    },
+    /// The launch groups and launched threads the client shows open on a `foldLaunched` cards
+    /// subscription (capability [crate::PUSH_CAPABILITY]); replaces the set (at most
+    /// [crate::CARDS_OPEN_MAX]). A launched thread whose launcher or itself is open is not folded; on
+    /// opening, the host sends the newest card of each such thread whose newest version this
+    /// subscription has not sent, or whose version the client holds it does not know (a card an answer
+    /// for the client's cursor did not send). No `command_result`; an unknown `subId` or a host without the capability answers `error`.
+    SetCardsOpen {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        #[schemars(length(max = 256))]
+        open: Vec<crate::CardKey>,
     },
     /// Start `subscribeThread`. No cursor means "from the latest checkpoint".
     SubscribeThread {
@@ -6754,6 +6790,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_secret_answers: bool,
+        /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
+        /// `set_cards_open`, `subscribe_cards.options`). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        push: bool,
         /// This host serves images, files and pages of a thread on another machine
         /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
         /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -7089,6 +7130,25 @@ pub enum HostFrame {
         sub_id: String,
         card: Box<ThreadCard>,
     },
+    /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
+    /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned
+    /// coalescing on (`set_push`).
+    CardsChanged {
+        sub_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        cards: Vec<ThreadCard>,
+    },
+    /// How the threads folded under one launcher stand, on a `foldLaunched` cards subscription: sent
+    /// after the launcher's own card for every launcher with folded threads (again after each answer
+    /// for the client's cursor), then whenever the summary changes; `summary` absent when none is
+    /// folded under it any more.
+    LaunchFold {
+        sub_id: String,
+        launcher: crate::CardKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<crate::LaunchFoldSummary>,
+    },
     /// A deleted thread.
     CardRemoved {
         /// Forwarded origin; absent for this host.
@@ -7132,6 +7192,16 @@ pub enum HostFrame {
         #[ts(optional, as = "Option<Vec<RemoteCardsTruncated>>")]
         #[schemars(length(max = 256), extend("uniqueItems" = true))]
         remotes_truncated: Vec<RemoteCardsTruncated>,
+        /// `true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's
+        /// previous `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it
+        /// holds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),
+        /// where every flush of held cards ends with one `cards_caught_up`; never on the first one of a
+        /// subscription, nor on the first one after a machine left it, after any `cards_reset` (this
+        /// host's or a machine's) or after an answer for the client's cursor (those carry the whole
+        /// cursor). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        delta: bool,
     },
     /// The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router
     /// (path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;

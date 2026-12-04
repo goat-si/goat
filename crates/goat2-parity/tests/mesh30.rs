@@ -84,6 +84,7 @@ fn until_caught_up(ws: &mut Ws, sub: &str) -> (Option<ResetReason>, usize, CardC
                 remotes_truncated: _,
                 sub_id,
                 cursor,
+                ..
             } if sub_id == sub => {
                 return (reset, cards, cursor);
             }
@@ -100,6 +101,7 @@ fn subscribe(ws: &mut Ws, sub: &str, after: Option<CardCursor>) {
             include_remote: None,
             sub_id: sub.into(),
             after,
+            options: None,
         },
     );
 }

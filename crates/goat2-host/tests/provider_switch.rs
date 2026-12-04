@@ -383,6 +383,7 @@ async fn a_native_fork_without_input_switches() {
                 request_hash: None,
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                bot_work_kind: None,
             },
         )
         .unwrap();

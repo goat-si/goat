@@ -2,6 +2,8 @@
 //! over authenticated Pen 2 peer RPC (`/mesh/rpc`, `PeerRpcBody::UiSettings`) and
 //! streaming (`/mesh/panel_stream`, `MESH_CAP_UI_REMOTE_SETTINGS`).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

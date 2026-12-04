@@ -10,6 +10,8 @@ pub mod card_forward;
 pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -658,6 +660,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
+    /// lines written since the previous one.
+    pub gate_logs: crate::gate_log::GateLogs,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
     pub title_jobs: Arc<tokio::sync::Semaphore>,
@@ -1331,6 +1336,7 @@ impl Host {
                 machine: OnceLock::new(),
                 opts,
                 store,
+                gate_logs: Default::default(),
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
@@ -4908,6 +4914,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -5182,6 +5189,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5616,6 +5624,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -5915,6 +5924,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -6119,6 +6129,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");

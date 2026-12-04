@@ -104,6 +104,18 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
     }
 }
 
+/// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
+/// `set_cards_open` and `subscribe_cards.options`).
+pub fn phone_hello_for(services: &PhoneServices, push: bool) -> MeshHello {
+    let mut hello = phone_mesh_hello_for(services);
+    if push {
+        hello
+            .capabilities
+            .push(goat2_contracts::PUSH_CAPABILITY.to_owned());
+    }
+    hello
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -444,7 +456,7 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_mesh_hello_for(&app.services),
+        hello: phone_hello_for(&app.services, app.options.push),
         environment_id,
         label,
         phone_id: client.id.clone(),
@@ -796,7 +808,8 @@ pub enum PhoneFramePolicy {
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         // Protocol housekeeping allowed for any authenticated Pen session.
-        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } => {
+        // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
+        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
             PhoneFramePolicy::SessionControl
         }
 
@@ -805,6 +818,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReadPage { .. }
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
+        | ClientFrame::SetCardsOpen { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
@@ -1179,6 +1193,25 @@ mod tests {
     }
 
     #[test]
+    fn phone_hello_lists_push_only_when_the_host_serves_it() {
+        let services = PhoneServices::default();
+        for push in [false, true] {
+            let caps = phone_hello_for(&services, push).capabilities;
+            assert_eq!(
+                caps.iter().any(|c| c == goat2_contracts::PUSH_CAPABILITY),
+                push,
+                "{caps:?}"
+            );
+            let base = phone_mesh_hello_for(&services).capabilities;
+            assert_eq!(
+                caps.len(),
+                base.len() + usize::from(push),
+                "nothing else changes"
+            );
+        }
+    }
+
+    #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
         let browse: ClientFrame = serde_json::from_value(json!({
             "type": "browse_directory",
@@ -1254,6 +1287,8 @@ mod tests {
     fn phone_frame_policy_allows_mobile_and_denies_local_admin_frames() {
         let allowed_samples = [
             json!({"type": "subscribe_cards", "subId": "c1"}),
+            json!({"type": "set_push", "coalesceMs": 300}),
+            json!({"type": "set_cards_open", "subId": "c1", "open": [{"threadId": "th-1"}]}),
             json!({"type": "subscribe_thread", "subId": "t1", "threadId": "th-1"}),
             json!({"type": "unsubscribe", "subId": "c1"}),
             json!({"type": "pong", "at": "2026-12-01T00:00:00Z"}),

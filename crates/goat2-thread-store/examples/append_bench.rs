@@ -56,6 +56,7 @@ fn created() -> ThreadCreated {
             cwd: "/w".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 
