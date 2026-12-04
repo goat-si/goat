@@ -447,6 +447,8 @@ async fn change_thread_workspace_reuses_sibling_worktree() {
         MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-source", &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
     let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
         "mode": "local", "root": work, "worktreePath": null, "branch": "main",
@@ -540,6 +542,7 @@ async fn concurrent_checkout_and_workspace_move_never_record_the_old_checkout_on
         MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let (host, _ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
     let id = goat2_contracts::ThreadId::new(thread.clone());
     let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
     host.append(
@@ -586,6 +589,7 @@ async fn workspace_move_rejects_registered_path_replaced_by_another_repository()
         MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
     let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread = start_thread(&host, &work).await;
+    start_thread_keyed(&host, "known-sibling", &sibling).await;
     send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replaced", "clientRequestId":"replaced", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling}})).await;
     let response = recv_until(&mut ws, |v| v["reqId"] == "replaced").await;
     assert_eq!(response["ok"], false, "{response}");

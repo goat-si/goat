@@ -901,7 +901,7 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
 }
 
 #[tokio::test]
-async fn remote_workspace_rebind_runs_on_thread_owner() {
+async fn remote_workspace_rebind_cannot_escape_thread_workspace() {
     let mesh = Mesh::new(false).await;
     let repo = tempfile::tempdir().unwrap();
     let sibling_parent = tempfile::tempdir().unwrap();
@@ -910,6 +910,8 @@ async fn remote_workspace_rebind_runs_on_thread_owner() {
     std::fs::write(repo.path().join("README"), "base\n").unwrap();
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-q", "-m", "initial"]);
+    let restricted = repo.path().join("restricted");
+    std::fs::create_dir(&restricted).unwrap();
     git(
         repo.path(),
         &[
@@ -920,20 +922,28 @@ async fn remote_workspace_rebind_runs_on_thread_owner() {
             sibling.to_str().unwrap(),
         ],
     );
-    let tid = start_thread_in(&mesh.b.host, repo.path()).await;
+    let tid = start_thread_in(&mesh.b.host, &restricted).await;
+    let _known_sibling = start_thread_in(&mesh.b.host, &sibling).await;
+    let before = mesh.b.host.store().card(&tid).unwrap();
     let mut ws = mesh.connect().await;
     send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"remote-move", "clientRequestId":"remote-move", "threadId":tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
     let reply = read_until(&mut ws, |v| {
         v["type"] == "command_result" && v["reqId"] == "remote-move"
     })
     .await;
-    assert_eq!(reply["ok"], true, "{reply}");
-    let workspace = mesh.b.host.store().card(&tid).unwrap().workspace.unwrap();
-    assert_eq!(
-        workspace.worktree_path.as_deref(),
-        Some(sibling.canonicalize().unwrap().to_str().unwrap())
-    );
-    assert_eq!(workspace.branch.as_deref(), Some("feature"));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "unavailable", "{reply}");
+    assert_eq!(reply["error"]["reason"], "remote_unsupported", "{reply}");
+    let after = mesh.b.host.store().card(&tid).unwrap();
+    assert_eq!(after.workspace, before.workspace);
+    assert_eq!(after.resolved_cwd(), before.resolved_cwd());
+    send_json(&mut ws, json!({"type":"workspace_read_file", "reqId":"escape-after", "clientRequestId":"escape-after", "threadId":tid.as_str(), "machine":remote_machine(), "cwd":sibling, "relativePath":"README"})).await;
+    let escaped = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "escape-after"
+    })
+    .await;
+    assert_eq!(escaped["ok"], false, "{escaped}");
+    assert_eq!(escaped["error"]["reason"], "not_allowed", "{escaped}");
     mesh.close().await;
 }
 

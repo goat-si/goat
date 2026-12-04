@@ -723,6 +723,16 @@ async fn change_thread_workspace(
     let target = path
         .canonicalize()
         .map_err(|_| Refused::passing(Reason::InvalidRequest, "worktree path does not exist"))?;
+    let target_text = target.to_str().ok_or_else(|| {
+        Refused::passing(Reason::InvalidRequest, "worktree path is not valid UTF-8")
+    })?;
+    let known = crate::forge::ws::known_workspaces(host);
+    if !crate::files::file_io::known_workspace(target_text, &known) {
+        return Err(Refused::passing(
+            Reason::NotAllowed,
+            "target is outside known workspaces",
+        ));
+    }
     let lock = host
         .inner
         .forge

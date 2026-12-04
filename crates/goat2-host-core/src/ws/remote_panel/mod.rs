@@ -108,9 +108,12 @@ pub(crate) async fn execute_peer_panel_frame(
             Box::pin(execute_forge_panel(host, &thread_id, frame)).await
         }
         ClientFrame::ChangeThreadWorkspace { .. } => {
-            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Write).await?;
-            let value = Box::pin(WsHost::command(host, *frame)).await?;
-            serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
+            let mut error = command_error(
+                Reason::NotAvailable,
+                "Changing a remote thread's workspace is not available.",
+            );
+            error.reason = "remote_unsupported".into();
+            Err(error)
         }
         // A person's composer on another machine: this thread's skills (global and workspace roots).
         // Only the thread names the workspace; a cwd from the sender is never read.

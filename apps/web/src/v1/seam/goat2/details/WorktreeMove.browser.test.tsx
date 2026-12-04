@@ -19,6 +19,7 @@ for (const active of [false, true]) it(active ? "warns when a running thread tri
   await page.viewport(1440, 900);
   const world = withProjectScripts(demoWorld());
   world.projects = world.projects!.map((p) => p.id === "api-server" ? { ...p, workspaceRoot: "/repo" } : p);
+  world.projects.push({ ...world.projects[0]!, id: "sibling-project", workspaceRoot: "/sibling" });
   setGoat2HostProjects(world.projects);
   const thread = world.threads["t-billing"]!;
   thread.card = { ...thread.card, engine: { ...thread.card.engine, cwd: "/repo" }, effectiveCwd: "/repo", status: active ? "running" : "idle", workspace: { mode: "local", root: "/repo", worktreePath: null, branch: "main", baseRef: null, managed: false, preparation: null } };
