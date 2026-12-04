@@ -35,6 +35,8 @@ import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
+import { BotCodingFold } from "./BotCodingFold.tsx";
+import { hiddenAsBotConversation } from "./botCodingFold.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -232,9 +234,12 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
 /** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
- * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on. */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations = false): ThreadCard | null {
-  if ((c.kind === "bot" && !showBotConversations) || c.archivedAt) return null;
+ * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on: a bot's own thread,
+ * the threads under it that are not coding work, and its coding work while it runs (the "Bots · N running" line at the
+ * top shows that, BotCodingFold.tsx; botCodingFold.ts walks the lineage). */
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations: boolean, cards: Readonly<Record<string, ThreadCard>>): ThreadCard | null {
+  if (c.archivedAt) return null;
+  if (!showBotConversations && (c.kind === "bot" || hiddenAsBotConversation(c, cards))) return null;
   const unread = unreadOf(c, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
@@ -242,7 +247,7 @@ export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: Lis
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations);
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations, cards);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -526,7 +531,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads());
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards);
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -664,10 +669,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
-      search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
+      search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
         <ThreadSidebarHeader projects={hostProjects.projects} projectsUnavailable={hostProjects.unavailable} onNewThread={() => { setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }} onOpenThread={open} />
-      </V1Boundary>}
+      </V1Boundary>
+      {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
+      <BotCodingFold activeThreadId={ui.threadId} onOpenThread={open} /></>}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflowX: "hidden", overflowY: "auto" }}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
