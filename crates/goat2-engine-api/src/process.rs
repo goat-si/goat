@@ -349,7 +349,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sealed_payload_file_reads_back_and_refuses_changes() {
-        use std::io::{Read, Write};
+        use std::io::Read;
+        #[cfg(target_os = "linux")]
+        use std::io::Write;
         use std::os::fd::AsRawFd;
         let file = sealed_payload_file(b"{\"policy\":1}").unwrap();
         let mut copy = file;
