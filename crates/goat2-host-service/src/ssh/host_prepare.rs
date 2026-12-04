@@ -1,10 +1,11 @@
 //! Headless SSH host preparation (`ssh_host_prepare` / `ssh.host_prepare`).
 //!
-//! Prepares a remote macOS or Linux host over non-interactive SSH (`BatchMode=yes`, key-based auth
-//! only): validates inputs, probes OS/arch/existing installation, stages and SHA-256-verifies the
-//! release artifact or delegates to a validated release base URL, runs `install-goat2-server.sh`,
-//! ensures the host service is running, waits for HTTP 200 on `/health`, and diagnoses installed
-//! provider CLIs.
+//! Prepares a remote macOS, Linux or native Windows (OpenSSH) host over non-interactive SSH
+//! (`BatchMode=yes`, key-based auth only): validates inputs, probes OS/arch/existing installation,
+//! stages and SHA-256-verifies the release artifact or delegates to a validated release base URL,
+//! runs `install-goat2-server.sh` (`install-goat2-server.ps1` on Windows, see [windows]), ensures
+//! the host service is running, waits for HTTP 200 on `/health`, and diagnoses installed provider
+//! CLIs.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -436,7 +437,12 @@ fn shell_quote_remote_path(path: &str) -> String {
 pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {
     let mut out = if let Some(code) = join_code.filter(|s| !s.is_empty()) {
         let quoted = shell_quote(code);
-        redact_exact_needles(text, &[code, quoted.as_str()], REDACTED_MARKER)
+        let ps_quoted = windows::ps_quote(code);
+        redact_exact_needles(
+            text,
+            &[code, quoted.as_str(), ps_quoted.as_str()],
+            REDACTED_MARKER,
+        )
     } else {
         text.to_owned()
     };
@@ -513,7 +519,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
     };
     state.host = validated.host.clone();
 
-    // Stage 2: Probe
+    // Stage 2: Probe (POSIX first; a host whose sh cannot start is asked through PowerShell)
     let probe_cmd = build_probe_command(&validated.data_dir, validated.port);
     let probe_output = match exec_on(
         transport,
@@ -527,21 +533,27 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         Ok(out) => out,
         Err(err) => return state.fail(SshHostPrepareStage::Probe, err.to_string()),
     };
-    if probe_output.exit_code != 0 {
-        return state.fail(
-            SshHostPrepareStage::Probe,
-            format_exec_failure(
-                "remote host probe",
-                &probe_output,
-                validated.join_code.as_deref(),
-            ),
-        );
-    }
-
-    let probe = match parse_probe_output(&probe_output.stdout, validated.join_code.as_deref()) {
-        Ok(info) => info,
-        Err(msg) => return state.fail(SshHostPrepareStage::Probe, msg),
-    };
+    let (platform, probe) =
+        match windows::native_probe(transport, &validated, config, &probe_output).await {
+            Some(Ok(info)) => (Platform::Windows, info),
+            Some(Err(msg)) => return state.fail(SshHostPrepareStage::Probe, msg),
+            None if probe_output.exit_code != 0 => {
+                return state.fail(
+                    SshHostPrepareStage::Probe,
+                    format_exec_failure(
+                        "remote host probe",
+                        &probe_output,
+                        validated.join_code.as_deref(),
+                    ),
+                );
+            }
+            None => {
+                match parse_probe_output(&probe_output.stdout, validated.join_code.as_deref()) {
+                    Ok(info) => (Platform::Posix, info),
+                    Err(msg) => return state.fail(SshHostPrepareStage::Probe, msg),
+                }
+            }
+        };
     state.os = Some(probe.os.clone());
     state.arch = Some(probe.arch.clone());
     state.version = probe.installed_version.clone();
@@ -559,10 +571,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
     if !already_ready {
         if !probe.writable {
-            return state.fail(
-                SshHostPrepareStage::Probe,
-                "remote install paths (~/.local/share/goat2-host and ~/.local/bin) are not writable",
-            );
+            return state.fail(SshHostPrepareStage::Probe, platform.not_writable());
         }
 
         if validated.artifact.is_none() && validated.base_url.is_none() {
@@ -573,20 +582,38 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         }
 
         // Stage 3: Transfer
-        let remote_stage_dir = match create_remote_staging_dir(
-            transport,
-            &validated.host,
-            config.command_timeout,
-            validated.join_code.as_deref(),
-        )
-        .await
+        let remote_stage_dir = match platform
+            .create_staging_dir(
+                transport,
+                &validated.host,
+                config.command_timeout,
+                validated.join_code.as_deref(),
+            )
+            .await
         {
             Ok(dir) => dir,
             Err(msg) => return state.fail(SshHostPrepareStage::Transfer, msg),
         };
+        let cleanup = |stage: &str| {
+            let cmd = platform.cleanup_command(stage);
+            let host = validated.host.clone();
+            let join_code = validated.join_code.clone();
+            async move {
+                if let Ok(cmd) = cmd {
+                    let _ = exec_on(
+                        transport,
+                        &host,
+                        &cmd,
+                        config.command_timeout,
+                        join_code.as_deref(),
+                    )
+                    .await;
+                }
+            }
+        };
 
-        let remote_script_path = format!("{remote_stage_dir}/install-goat2-server.sh");
-        let script_source = effective_install_script(config);
+        let remote_script_path = format!("{remote_stage_dir}/{}", platform.install_script_name());
+        let script_source = platform.install_script(config);
         let upload_script_res = upload_script_content(
             transport,
             &validated.host,
@@ -596,22 +623,12 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         )
         .await;
         if let Err(msg) = upload_script_res {
-            cleanup_remote_staging(
-                transport,
-                &validated.host,
-                &remote_stage_dir,
-                config.command_timeout,
-                validated.join_code.as_deref(),
-            )
-            .await;
+            cleanup(&remote_stage_dir).await;
             return state.fail(SshHostPrepareStage::Transfer, msg);
         }
 
         let staged_artifact = if let Some(ref artifact) = validated.artifact {
-            let remote_name = match artifact.kind {
-                ArtifactKind::Archive => "goat2-host.tar.gz",
-                ArtifactKind::Binary => "goat2-host",
-            };
+            let remote_name = platform.artifact_name(artifact.kind);
             let remote_artifact_path = format!("{remote_stage_dir}/{remote_name}");
             if let Err(err) = transport
                 .upload_file(
@@ -622,14 +639,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 )
                 .await
             {
-                cleanup_remote_staging(
-                    transport,
-                    &validated.host,
-                    &remote_stage_dir,
-                    config.command_timeout,
-                    validated.join_code.as_deref(),
-                )
-                .await;
+                cleanup(&remote_stage_dir).await;
                 return state.fail(
                     SshHostPrepareStage::Transfer,
                     format!("failed to upload artifact: {err}"),
@@ -637,26 +647,23 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             }
 
             // Stage 4: Verify remote SHA-256 against local expected digest
-            let verify_cmd = build_remote_sha256_command(&remote_artifact_path);
-            let verify_out = match exec_on(
-                transport,
-                &validated.host,
-                &verify_cmd,
-                config.command_timeout,
-                validated.join_code.as_deref(),
-            )
-            .await
-            {
-                Ok(out) => out,
-                Err(err) => {
-                    cleanup_remote_staging(
+            let verify_out = match platform.sha256_command(&remote_artifact_path) {
+                Ok(verify_cmd) => {
+                    exec_on(
                         transport,
                         &validated.host,
-                        &remote_stage_dir,
+                        &verify_cmd,
                         config.command_timeout,
                         validated.join_code.as_deref(),
                     )
-                    .await;
+                    .await
+                }
+                Err(msg) => Err(SshTransportError::Io(msg)),
+            };
+            let verify_out = match verify_out {
+                Ok(out) => out,
+                Err(err) => {
+                    cleanup(&remote_stage_dir).await;
                     return state.fail(
                         SshHostPrepareStage::Verify,
                         format!("remote SHA-256 verification failed: {err}"),
@@ -664,14 +671,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 }
             };
             if verify_out.exit_code != 0 {
-                cleanup_remote_staging(
-                    transport,
-                    &validated.host,
-                    &remote_stage_dir,
-                    config.command_timeout,
-                    validated.join_code.as_deref(),
-                )
-                .await;
+                cleanup(&remote_stage_dir).await;
                 return state.fail(
                     SshHostPrepareStage::Verify,
                     format_exec_failure(
@@ -684,26 +684,12 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             let remote_sha = match parse_remote_sha256(&verify_out.stdout) {
                 Ok(hash) => hash,
                 Err(msg) => {
-                    cleanup_remote_staging(
-                        transport,
-                        &validated.host,
-                        &remote_stage_dir,
-                        config.command_timeout,
-                        validated.join_code.as_deref(),
-                    )
-                    .await;
+                    cleanup(&remote_stage_dir).await;
                     return state.fail(SshHostPrepareStage::Verify, msg);
                 }
             };
             if remote_sha != artifact.sha256 {
-                cleanup_remote_staging(
-                    transport,
-                    &validated.host,
-                    &remote_stage_dir,
-                    config.command_timeout,
-                    validated.join_code.as_deref(),
-                )
-                .await;
+                cleanup(&remote_stage_dir).await;
                 return state.fail(
                     SshHostPrepareStage::Verify,
                     format!(
@@ -719,26 +705,26 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         };
 
         // Stage 5: Install
-        let install_cmd =
-            build_install_command(&remote_script_path, staged_artifact.as_ref(), &validated);
-        let install_res = exec_on(
-            transport,
-            &validated.host,
-            &install_cmd,
-            config.install_timeout,
-            validated.join_code.as_deref(),
-        )
-        .await;
+        let install_res = match platform.install_command(
+            &remote_script_path,
+            staged_artifact.as_ref(),
+            &validated,
+        ) {
+            Ok(install_cmd) => {
+                exec_on(
+                    transport,
+                    &validated.host,
+                    &install_cmd,
+                    config.install_timeout,
+                    validated.join_code.as_deref(),
+                )
+                .await
+            }
+            Err(msg) => Err(SshTransportError::Io(msg)),
+        };
 
         // Always clean up remote staging directory after install completes or fails.
-        cleanup_remote_staging(
-            transport,
-            &validated.host,
-            &remote_stage_dir,
-            config.command_timeout,
-            validated.join_code.as_deref(),
-        )
-        .await;
+        cleanup(&remote_stage_dir).await;
 
         let install_out = match install_res {
             Ok(out) => out,
@@ -762,16 +748,20 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
         if is_upgrade || !installer_confirmed_running {
             let service_subcmd = if is_upgrade { "restart" } else { "install" };
-            let service_cmd = build_service_command(service_subcmd, &validated.data_dir);
-            let service_out = match exec_on(
-                transport,
-                &validated.host,
-                &service_cmd,
-                config.command_timeout,
-                validated.join_code.as_deref(),
-            )
-            .await
-            {
+            let service_out = match platform.service_command(service_subcmd, &validated.data_dir) {
+                Ok(service_cmd) => {
+                    exec_on(
+                        transport,
+                        &validated.host,
+                        &service_cmd,
+                        config.command_timeout,
+                        validated.join_code.as_deref(),
+                    )
+                    .await
+                }
+                Err(msg) => Err(SshTransportError::Io(msg)),
+            };
+            let service_out = match service_out {
                 Ok(out) => out,
                 Err(err) => {
                     state.server_healthy = false;
@@ -793,7 +783,10 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
         // Stage 6: HealthWait
         state.server_healthy = false;
-        let health_cmd = build_health_check_command(validated.port);
+        let health_cmd = match platform.health_command(validated.port) {
+            Ok(cmd) => cmd,
+            Err(msg) => return state.fail(SshHostPrepareStage::HealthWait, msg),
+        };
         match wait_for_remote_health(
             transport,
             &validated.host,
@@ -820,7 +813,10 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         }
     } else if let Some(ref join_code) = validated.join_code {
         // Host binary and service are already healthy, but caller explicitly requested Pen 2 join.
-        let join_cmd = build_pen_join_command(join_code);
+        let join_cmd = match platform.pen_join_command(join_code, &validated.data_dir) {
+            Ok(cmd) => cmd,
+            Err(msg) => return state.fail(SshHostPrepareStage::Install, msg),
+        };
         let join_out = match exec_on(
             transport,
             &validated.host,
@@ -846,7 +842,10 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
     }
 
     // Stage 7: ProviderDiagnosis
-    let diag_cmd = build_provider_diagnosis_command();
+    let diag_cmd = match platform.provider_diagnosis_command() {
+        Ok(cmd) => cmd,
+        Err(msg) => return state.fail(SshHostPrepareStage::ProviderDiagnosis, msg),
+    };
     let diag_out = match exec_on(
         transport,
         &validated.host,
@@ -1194,14 +1193,6 @@ fn compute_file_sha256(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn effective_install_script(config: &SshHostPrepareConfig) -> &str {
-    config
-        .install_script_source
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_INSTALL_SCRIPT)
-}
-
 fn format_scp_target(host: &str, remote_path: &str) -> String {
     let formatted_host = match host.split_once('@') {
         Some((user, host_part))
@@ -1242,7 +1233,8 @@ fn is_ssh_unreachable(stderr: &str) -> bool {
 }
 
 /// Runs one remote command: an ssh exit 255 becomes a transport error, built here with the join
-/// code redacted before the text is bounded (GOAT 1 #3262, review R2).
+/// code redacted before the text is bounded (GOAT 1 #3262, review R2). A leading UTF-8 byte order
+/// mark (Windows PowerShell may write one) is dropped so the first KEY=VALUE line still parses.
 async fn exec_on<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
@@ -1250,7 +1242,10 @@ async fn exec_on<T: SshTransport + ?Sized>(
     timeout_duration: Duration,
     join_code: Option<&str>,
 ) -> Result<SshExecOutput, SshTransportError> {
-    let out = transport.exec(host, remote_cmd, timeout_duration).await?;
+    let mut out = transport.exec(host, remote_cmd, timeout_duration).await?;
+    if let Some(rest) = out.stdout.strip_prefix('\u{feff}') {
+        out.stdout = rest.to_owned();
+    }
     match classify_ssh_exec_failure(out.exit_code, &out.stderr, join_code) {
         Some(err) => Err(err),
         None => Ok(out),
@@ -1330,7 +1325,8 @@ printf 'OS=%s\\nARCH=%s\\nBIN=%s\\nVERSION=%s\\nHEALTHY=%s\\nWRITABLE=%s\\n' \"$
     )
 }
 
-fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo, String> {
+/// The KEY=VALUE lines of a probe's output (POSIX or Windows), trimmed.
+fn probe_fields(stdout: &str) -> HashMap<&str, &str> {
     let mut kv: HashMap<&str, &str> = HashMap::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -1338,11 +1334,16 @@ fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo
             kv.insert(k.trim(), v.trim());
         }
     }
+    kv
+}
+
+fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo, String> {
+    let kv = probe_fields(stdout);
 
     let raw_os = kv.get("OS").copied().unwrap_or_default();
     let os = match raw_os {
-        "Linux" | "linux" => "linux".to_owned(),
-        "Darwin" | "darwin" => "darwin".to_owned(),
+        "Linux" | "linux" => "linux",
+        "Darwin" | "darwin" => "darwin",
         other => {
             return Err(format!(
                 "unsupported remote OS: {}",
@@ -1357,8 +1358,8 @@ fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo
 
     let raw_arch = kv.get("ARCH").copied().unwrap_or_default();
     let arch = match raw_arch {
-        "x86_64" | "amd64" | "x64" => "x64".to_owned(),
-        "arm64" | "aarch64" => "arm64".to_owned(),
+        "x86_64" | "amd64" | "x64" => "x64",
+        "arm64" | "aarch64" => "arm64",
         other => {
             return Err(format!(
                 "unsupported remote architecture: {}",
@@ -1370,7 +1371,16 @@ fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo
             ));
         }
     };
+    Ok(probe_info(&kv, os, arch, join_code))
+}
 
+/// The installation half of a probe (binary, version, health, writable), for an OS and arch already accepted.
+fn probe_info(
+    kv: &HashMap<&str, &str>,
+    os: &str,
+    arch: &str,
+    join_code: Option<&str>,
+) -> ProbeInfo {
     let installed_bin = kv
         .get("BIN")
         .copied()
@@ -1383,14 +1393,14 @@ fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo
     let healthy = matches!(kv.get("HEALTHY").copied(), Some("yes" | "true" | "1"));
     let writable = matches!(kv.get("WRITABLE").copied(), Some("yes" | "true" | "1"));
 
-    Ok(ProbeInfo {
-        os,
-        arch,
+    ProbeInfo {
+        os: os.to_owned(),
+        arch: arch.to_owned(),
         installed_bin,
         installed_version,
         healthy,
         writable,
-    })
+    }
 }
 
 /// The host version a command printed, redacted (join code included) before it is cut to
@@ -1458,17 +1468,6 @@ async fn create_remote_staging_dir<T: SshTransport + ?Sized>(
         return Err("remote staging directory path from mktemp is invalid".into());
     }
     Ok(dir)
-}
-
-async fn cleanup_remote_staging<T: SshTransport + ?Sized>(
-    transport: &T,
-    host: &str,
-    remote_stage_dir: &str,
-    cmd_timeout: Duration,
-    join_code: Option<&str>,
-) {
-    let cmd = format!("rm -rf -- {}", shell_quote(remote_stage_dir));
-    let _ = exec_on(transport, host, &cmd, cmd_timeout, join_code).await;
 }
 
 async fn upload_script_content<T: SshTransport + ?Sized>(
@@ -1673,8 +1672,11 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     ))
 }
 
-fn build_pen_join_command(join_code: &str) -> String {
+/// Joins the remote host's Pen node: the one goat2-host supervises at <data dir>/pen
+/// (goat2-host-peer pen_node), as install-goat2-server.sh does with GOAT2_PEN_HOME.
+fn build_pen_join_command(join_code: &str, data_dir: &str) -> String {
     let quoted_code = shell_quote(join_code);
+    let pen_home = shell_quote_remote_path(&format!("{}/pen", data_dir.trim_end_matches('/')));
     format!(
         "PATH=\"$HOME/.local/bin:$PATH\"\n\
 pen=$(command -v goat2-pen 2>/dev/null || true)\n\
@@ -1688,7 +1690,7 @@ if [ \"$probe_code\" -ne 2 ] || [ \"$probe\" != 'usage: goat2-pen identity [--js
   printf 'goat2-pen binary could not be verified\\n' >&2\n\
   exit 1\n\
 fi\n\
-\"$pen\" join {quoted_code}"
+GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
     )
 }
 
@@ -1811,8 +1813,31 @@ fn format_exec_failure(label: &str, out: &SshExecOutput, join_code: Option<&str>
     }
 }
 
+#[path = "host_prepare_windows.rs"]
+mod windows;
+
+pub use windows::DEFAULT_WINDOWS_INSTALL_SCRIPT;
+use windows::Platform;
+pub(crate) use windows::pen_identity_command as windows_pen_identity_command;
+
 #[cfg(test)]
 mod tests {
+
+    /// The join of an already-installed host targets the Pen node goat2-host supervises (<data dir>/pen), as the
+    /// installer does, so a non-default data dir never joins ~/.goat2/pen.
+    #[test]
+    fn pen_join_uses_the_data_dirs_pen_home() {
+        let cmd = super::build_pen_join_command("code", "/srv/goat2 data");
+        assert!(
+            cmd.contains(r#"GOAT2_PEN_HOME='/srv/goat2 data/pen' "$pen" join 'code'"#),
+            "{cmd}"
+        );
+        let cmd = super::build_pen_join_command("code", "~/.goat2");
+        assert!(
+            cmd.contains(r#"GOAT2_PEN_HOME="$HOME"/'.goat2/pen' "$pen" join"#),
+            "{cmd}"
+        );
+    }
     use super::*;
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -2545,6 +2570,8 @@ WRITABLE=yes";
     async fn failed_prepare_result_error_is_redacted_and_bounded() {
         let transport = MockTransport::new();
         transport.push_exec_output(1, String::new(), noisy_output_with_token());
+        // A failed POSIX probe is asked again through PowerShell (Windows OpenSSH); a POSIX host has none.
+        transport.push_exec_output(127, "", "sh: 1: powershell.exe: not found");
         let req = SshHostPrepareRequest {
             host: "devbox".into(),
             ..Default::default()

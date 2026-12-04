@@ -19,6 +19,8 @@ struct FakeSsh {
     sign_in_ok: StdMutex<bool>,
     goat_hostname: StdMutex<Option<String>>,
     identity_ok: StdMutex<bool>,
+    /// The host is native Windows: cmd.exe refuses POSIX commands, PowerShell answers.
+    windows: StdMutex<bool>,
     calls: StdMutex<Vec<Vec<String>>>,
 }
 
@@ -45,6 +47,7 @@ impl FakeSsh {
             sign_in_ok: StdMutex::new(true),
             goat_hostname: StdMutex::new(None),
             identity_ok: StdMutex::new(true),
+            windows: StdMutex::new(false),
             calls: StdMutex::default(),
         })
     }
@@ -71,6 +74,18 @@ fn err(stderr: &str) -> SshExecOutput {
         stdout: String::new(),
         stderr: stderr.into(),
     }
+}
+
+/// The script inside \`powershell.exe ... -EncodedCommand <base64 of UTF-16LE>\`, or None for any other command.
+fn powershell_script(cmd: &str) -> Option<String> {
+    use base64::Engine as _;
+    let b64 = cmd.strip_prefix("powershell.exe ")?.rsplit(' ').next()?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16(&units).ok()
 }
 
 #[async_trait]
@@ -125,12 +140,31 @@ impl SshRunner for FakeSsh {
             if !*self.identity_ok.lock().unwrap() {
                 return Ok(err("goat2-pen: command not found"));
             }
+            if *self.windows.lock().unwrap() {
+                return Ok(SshExecOutput {
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: "'PATH' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n".into(),
+                });
+            }
             let node = if dest == "goat2-pen-mini" {
                 "pen-mini"
             } else {
                 "pen-new"
             };
             return Ok(ok(format!("{{\"nodeId\":\"{node}\",\"signPub\":\"x\"}}\n")));
+        }
+        if let Some(script) = args.last().and_then(|a| powershell_script(a))
+            && script.contains("identity --json")
+        {
+            if !*self.windows.lock().unwrap() {
+                return Ok(SshExecOutput {
+                    exit_code: 127,
+                    stdout: String::new(),
+                    stderr: "sh: 1: powershell.exe: not found\n".into(),
+                });
+            }
+            return Ok(ok("{\"nodeId\":\"pen-new\",\"signPub\":\"x\"}\r\n".into()));
         }
         let pinned = dest.starts_with("goat2-") && !dest.starts_with("goat2-pen-");
         let collecting = args.iter().any(|a| a == "StrictHostKeyChecking=accept-new");
@@ -183,6 +217,7 @@ struct FakeJoin {
     joins: StdMutex<Vec<(String, Option<String>)>>,
     options: StdMutex<Vec<Vec<String>>>,
     joins_fleet: bool,
+    windows: bool,
 }
 
 #[async_trait]
@@ -215,7 +250,7 @@ impl FleetJoin for FakeJoin {
             status: SshHostPrepareStatus::Ready,
             stage: SshHostPrepareStage::Complete,
             version: Some("0.1.20".into()),
-            os: Some("linux".into()),
+            os: Some(if self.windows { "windows" } else { "linux" }.into()),
             arch: Some("x64".into()),
             server_healthy: true,
             providers_diagnosed: vec![],
@@ -704,5 +739,32 @@ async fn an_earlier_user_stanza_cannot_take_over_a_goat_alias() {
         join.joins.lock().unwrap().len(),
         before,
         "nothing installed"
+    );
+}
+
+/// A Windows OpenSSH host (cmd.exe as DefaultShell) is found by the Pen identity PowerShell reads; the POSIX
+/// command would never answer there.
+#[tokio::test(start_paused = true)]
+async fn a_windows_host_is_found_by_its_pen_identity_read_through_powershell() {
+    let (_home, ssh, connector, mut join) = setup();
+    join.windows = true;
+    *ssh.windows.lock().unwrap() = true;
+    *ssh.key_state.lock().unwrap() = "trusted";
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(r.outcome, SshConnectOutcome::Connected, "{r:?}");
+    assert_eq!(r.machine.unwrap().node_id, "dev-new");
+    let calls = ssh.calls.lock().unwrap().clone();
+    let identity: Vec<_> = calls
+        .iter()
+        .filter_map(|c| c.last().and_then(|a| powershell_script(a)))
+        .filter(|s| s.contains("identity --json"))
+        .collect();
+    assert_eq!(identity.len(), 1, "{calls:?}");
+    assert!(identity[0].contains("goat2-pen.exe"), "{}", identity[0]);
+    assert!(
+        !calls.iter().any(|c| c
+            .last()
+            .is_some_and(|a| a.ends_with("goat2-pen identity --json"))),
+        "the POSIX identity command never runs on a Windows host"
     );
 }
