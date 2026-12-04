@@ -30,6 +30,9 @@ import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-ho
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
+import { BotOverviewBody } from "./bot-home/BotOverviewBody.tsx";
+import { BOT_HOME_MACHINES_SETTINGS_PATH, HostBotOverviewComputers } from "./bot-home/BotOverviewComputers.tsx";
+import { HostBotOverviewRoutines } from "./bot-home/BotOverviewRoutines.tsx";
 import { taskListState } from "./bot-home/taskListState.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
@@ -696,7 +699,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} /></V1Boundary>
-          : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
+          : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} onOpenMachines={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }); }} onOpenRoutines={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "routines" }); }} />)
     : null;
   const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen && !ui.splitThreadId ? (
     <>
@@ -1588,7 +1591,7 @@ function UserBubble({ text }: { text: string }) {
 
 // ---------------------------------------------------------------- right panel
 
-function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onOpenMemory: () => void; onEdit: () => void }) {
+function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit, onOpenMachines, onOpenRoutines }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onOpenMemory: () => void; onEdit: () => void; onOpenMachines: () => void; onOpenRoutines: () => void }) {
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const listState = useHostSelector(
     (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
@@ -1608,7 +1611,11 @@ function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRo
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
       <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={btn(webTForLocale("nav.memory"), onOpenMemory)} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
-      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+      <BotOverviewBody>
+        <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+        <HostBotOverviewRoutines onOpenRoutines={onOpenRoutines} />
+        <HostBotOverviewComputers onManageMachines={onOpenMachines} />
+      </BotOverviewBody>
     </P.Panel>
   );
 }
