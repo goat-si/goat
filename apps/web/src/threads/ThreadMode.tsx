@@ -947,6 +947,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const [sideDraft, setSideDraft] = sideChat.useSideChatDraft(sideChatOf && card ? card.id : null);
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  const [composerAreaNode, setComposerAreaNode] = useState<HTMLDivElement | null>(null);
+  const composerAreaRefProp = useRef(composerAreaRef);
+  composerAreaRefProp.current = composerAreaRef;
+  const [attachComposerArea] = useState(() => (element: HTMLDivElement | null) => {
+    setComposerAreaNode(element);
+    composerAreaRefProp.current?.(element);
+  });
   const [editing, setEditing] = useState<string | null>(null);
   // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
   const [editingDraft, setEditingDraft] = useState("");
@@ -1660,7 +1667,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={composerStopButtonProps(stopState)} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
-    <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
+    <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && startPending && <div role="status" style={{ padding: "8px 16px" }}>Starting thread…</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
@@ -1686,7 +1693,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             pending={pending}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)} backgroundWork={backgroundWork}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
-            onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined} />
+            onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            composerArea={composerAreaNode} />
           </div>
         </V1Boundary>
       ) : card ? (
@@ -1698,7 +1706,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           <NewThreadHero />
         </div>
       )}
-      <div ref={composerAreaRef} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+      <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label="Dismiss" onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Dismiss</button>

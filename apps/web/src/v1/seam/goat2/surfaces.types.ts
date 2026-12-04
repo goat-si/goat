@@ -817,6 +817,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   botName?: string | null | undefined;
   /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
   locale?: "en" | "ko" | undefined;
+  /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
+  composerArea?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
