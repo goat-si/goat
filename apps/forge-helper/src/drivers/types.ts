@@ -5,6 +5,8 @@ import type {
 } from "../protocol.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
 import type { ProviderRuntime } from "./runtime.ts";
+import type { DiffKey, ContentsKey } from "../pr-reads.ts";
+import type { PullRequestActivity as Timeline, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
 
 export interface ProviderStatusRequest {
   readonly cwd?: string;
@@ -20,6 +22,9 @@ export interface ProviderStatusRequest {
  * throws ForgeError("unavailable") from every read.
  */
 export interface ProviderAdapter {
+  getPullRequestTimeline?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<Timeline>;
+  getPullRequestDiff?(key: DiffKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffResult>;
+  getPullRequestDiffFileContents?(key: ContentsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffFileContentsResult>;
   /** v1 SourceControlProviderKind, for example "github". */
   readonly kind: string;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;

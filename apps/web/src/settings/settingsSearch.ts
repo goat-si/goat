@@ -106,6 +106,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     scope: "device",
     keywords: ["clock", "timestamp", "12-hour", "24-hour", "am", "pm", "display"],
   },
+  {
+    id: "general-import-from-dev",
+    title: "Import settings from GOAT 2 (Dev)",
+    description: "Copy provider instances, settings, projects, and approved setup scripts from GOAT 2 (Dev).",
+    section: "General",
+    path: "/settings/general",
+    pageLabel: "General",
+    targetId: "import-from-dev",
+    scope: "host",
+    keywords: ["import", "dev", "nightly", "migrate", "providers", "projects", "setup scripts"],
+  },
 
   // Reading & accessibility
   {

@@ -1,0 +1,713 @@
+//! Sending-host UI socket bridge for remote-thread Files, terminal and Git/Version Control frames.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{ClientFrame, CommandValue, HostFrame, MachineRef};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+use super::{panel_machine, panel_thread_id};
+use crate::api::{Reason, command_error};
+use crate::mcp::remote_dispatch::PeerDialer;
+use crate::remote_links::{HelloCheck, read_hello, ws_config};
+use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_CARDS_PATH, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::{Sub, Tx, WsHost, error, send};
+
+type TerminalInputMap =
+    Arc<Mutex<HashMap<(String, String), (String, mpsc::UnboundedSender<ClientFrame>)>>>;
+
+/// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases).
+#[derive(Default)]
+pub(crate) struct RemotePanelConn {
+    terminal_inputs: TerminalInputMap,
+    terminal_sub_keys: HashMap<String, (String, String)>,
+    workspace_updates: HashMap<String, (String, mpsc::UnboundedSender<ClientFrame>)>,
+}
+
+impl RemotePanelConn {
+    pub(crate) fn unsubscribe(&mut self, sub_id: &str) {
+        self.workspace_updates.remove(sub_id);
+        if let Some(key) = self.terminal_sub_keys.remove(sub_id) {
+            let mut guard = self
+                .terminal_inputs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if guard.get(&key).is_some_and(|(id, _)| id == sub_id) {
+                guard.remove(&key);
+            }
+        }
+    }
+}
+
+fn machine_label(machine: &MachineRef) -> &str {
+    let name = machine.name.trim();
+    if name.is_empty() {
+        &machine.node_id
+    } else {
+        name
+    }
+}
+
+/// Intercepts remote-addressed Files, terminal, and Git/Version Control frames on the UI socket.
+/// Returns `None` if handled, or `Some(frame)` for local processing.
+pub(in crate::ws) fn handle_ui_frame(
+    frame: ClientFrame,
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    conn: &mut RemotePanelConn,
+    subs: &mut HashMap<String, Sub>,
+) -> Option<ClientFrame> {
+    if let ClientFrame::Unsubscribe { ref sub_id } = frame {
+        conn.unsubscribe(sub_id);
+        return Some(frame);
+    }
+    let Some(machine) = panel_machine(&frame).cloned() else {
+        clear_reused_local_sub(conn, &frame);
+        return Some(frame);
+    };
+    if !crate::ws::remote_thread::is_remote(&**host, Some(&machine)) {
+        clear_reused_local_sub(conn, &frame);
+        return Some(frame);
+    }
+    // N7 remote worktree base picker sends `list_refs` with `machine` and no `threadId` over
+    // `ui_list_refs/1`; let it fall through to `ws/mod.rs` (`vcs_refs::reply_for_host`).
+    if matches!(
+        frame,
+        ClientFrame::ListRefs {
+            thread_id: None,
+            ..
+        }
+    ) {
+        return Some(frame);
+    }
+
+    // Streaming & high-rate remote frames go over `/mesh/panel_stream`.
+    match frame {
+        ClientFrame::TerminalInput {
+            terminal_id,
+            data,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    None,
+                    None,
+                    "terminal_error",
+                    format!("{terminal_id}: remote terminal input requires threadId"),
+                );
+                return None;
+            };
+            let peer_frame = ClientFrame::TerminalInput {
+                terminal_id: terminal_id.clone(),
+                data,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let key = (machine.node_id.clone(), terminal_id.clone());
+            let sent = conn
+                .terminal_inputs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&key)
+                .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
+            if !sent {
+                // Standalone input before `subscribe_terminal` (or when no stream is open) falls
+                // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
+                let (host, tx) = (host.clone(), tx.clone());
+                tokio::spawn(async move {
+                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
+                        error(
+                            &tx,
+                            None,
+                            None,
+                            "terminal_error",
+                            format!("{terminal_id}: {}", err.message),
+                        );
+                    }
+                });
+            }
+            None
+        }
+        ClientFrame::TerminalResize {
+            terminal_id,
+            cols,
+            rows,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    None,
+                    None,
+                    "terminal_error",
+                    format!("{terminal_id}: remote terminal resize requires threadId"),
+                );
+                return None;
+            };
+            let peer_frame = ClientFrame::TerminalResize {
+                terminal_id: terminal_id.clone(),
+                cols,
+                rows,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let key = (machine.node_id.clone(), terminal_id.clone());
+            let sent = conn
+                .terminal_inputs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&key)
+                .is_some_and(|(_, sender)| sender.send(peer_frame.clone()).is_ok());
+            if !sent {
+                let (host, tx) = (host.clone(), tx.clone());
+                tokio::spawn(async move {
+                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
+                        error(
+                            &tx,
+                            None,
+                            None,
+                            "terminal_error",
+                            format!("{terminal_id}: {}", err.message),
+                        );
+                    }
+                });
+            }
+            None
+        }
+        ClientFrame::SubscribeTerminal {
+            sub_id,
+            terminal_id,
+            after,
+            cols,
+            rows,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_terminal requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            let key = (machine.node_id.clone(), terminal_id.clone());
+            conn.terminal_sub_keys.insert(sub_id.clone(), key.clone());
+            conn.terminal_inputs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(key.clone(), (sub_id.clone(), cmd_tx));
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let initial = ClientFrame::SubscribeTerminal {
+                sub_id: sub_id.clone(),
+                terminal_id,
+                after,
+                cols,
+                rows,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let cleanup_map = conn.terminal_inputs.clone();
+            let cleanup_sub_id = sub_id.clone();
+            let host = host.clone();
+            let handle: JoinHandle<()> = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    cleanup_sub_id.clone(),
+                    initial,
+                    Some(cmd_rx),
+                    StreamKind::Terminal,
+                )
+                .await;
+                let mut guard = cleanup_map.lock().unwrap_or_else(|p| p.into_inner());
+                if guard.get(&key).is_some_and(|(id, _)| id == &cleanup_sub_id) {
+                    guard.remove(&key);
+                }
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::SubscribeWorkspace {
+            sub_id,
+            cwd,
+            directories,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_workspace requires threadId",
+                );
+                return None;
+            };
+            let peer_frame = ClientFrame::SubscribeWorkspace {
+                sub_id: sub_id.clone(),
+                cwd,
+                directories,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            if let Some((node_id, sender)) = conn.workspace_updates.get(&sub_id)
+                && node_id == &machine.node_id
+                && sender.send(peer_frame.clone()).is_ok()
+            {
+                return None;
+            }
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+            conn.workspace_updates
+                .insert(sub_id.clone(), (machine.node_id.clone(), cmd_tx));
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    Some(cmd_rx),
+                    StreamKind::Workspace,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::SubscribePullRequest {
+            sub_id,
+            cwd,
+            pull_request,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_pull_request requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribePullRequest {
+                sub_id: sub_id.clone(),
+                cwd,
+                pull_request,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::PullRequest,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
+            send(
+                tx,
+                HostFrame::command_err(
+                    req_id,
+                    command_error(
+                        Reason::NotAvailable,
+                        format!(
+                            "Binary and media file preview on {} isn't available yet",
+                            machine_label(&machine)
+                        ),
+                    ),
+                ),
+            );
+            None
+        }
+        other => {
+            let (host, tx) = (host.clone(), tx.clone());
+            let boxed = Box::new(other);
+            tokio::spawn(async move {
+                forward_unary(host, tx, machine, boxed).await;
+            });
+            None
+        }
+    }
+}
+
+fn clear_reused_local_sub(conn: &mut RemotePanelConn, frame: &ClientFrame) {
+    match frame {
+        ClientFrame::SubscribeTerminal { sub_id, .. }
+        | ClientFrame::SubscribeWorkspace { sub_id, .. }
+        | ClientFrame::SubscribePullRequest { sub_id, .. } => conn.unsubscribe(sub_id),
+        _ => {}
+    }
+}
+
+async fn forward_unary(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    machine: MachineRef,
+    frame: Box<ClientFrame>,
+) {
+    let is_vcs_diff = matches!(*frame, ClientFrame::VcsDiff { .. });
+    let is_vcs_patch = matches!(*frame, ClientFrame::VcsPatch { .. });
+    let req_id = match &*frame {
+        ClientFrame::VcsDiff { req_id, .. } | ClientFrame::VcsPatch { req_id, .. } => {
+            req_id.clone()
+        }
+        _ => match serde_json::to_value(&*frame)
+            .ok()
+            .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
+        {
+            Some(id) => id,
+            None => {
+                error(&tx, None, None, "bad_frame", "missing reqId");
+                return;
+            }
+        },
+    };
+    let thread_id = match panel_thread_id(&frame) {
+        Some(id) => id.clone(),
+        None => {
+            let err = command_error(
+                Reason::InvalidRequest,
+                "remote panel request requires threadId",
+            );
+            if is_vcs_diff || is_vcs_patch {
+                error(&tx, None, Some(req_id), &err.reason, &err.message);
+            } else {
+                send(&tx, HostFrame::command_err(req_id, err));
+            }
+            return;
+        }
+    };
+
+    match Box::pin(host.remote_panel_rpc(&machine, *frame)).await {
+        Ok((value, actual_machine)) => {
+            if is_vcs_diff {
+                match serde_json::from_value(value) {
+                    Ok(diff) => send(
+                        &tx,
+                        HostFrame::VcsDiff {
+                            machine: Some(actual_machine),
+                            req_id,
+                            thread_id,
+                            diff,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid diff response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
+            } else if is_vcs_patch {
+                match serde_json::from_value(value) {
+                    Ok(patch) => send(
+                        &tx,
+                        HostFrame::VcsPatch {
+                            machine: Some(actual_machine),
+                            req_id,
+                            thread_id,
+                            patch,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid patch response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
+            } else {
+                match serde_json::from_value::<CommandValue>(value) {
+                    Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
+                    Err(_) => send(
+                        &tx,
+                        HostFrame::command_err(
+                            req_id,
+                            command_error(
+                                Reason::Internal,
+                                format!(
+                                    "{} returned an invalid panel response",
+                                    machine_label(&machine)
+                                ),
+                            ),
+                        ),
+                    ),
+                }
+            }
+        }
+        Err(err) => {
+            if is_vcs_diff || is_vcs_patch {
+                error(&tx, None, Some(req_id), &err.reason, &err.message);
+            } else {
+                send(&tx, HostFrame::command_err(req_id, err));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StreamKind {
+    Terminal,
+    Workspace,
+    PullRequest,
+}
+
+async fn open_panel_stream(
+    dialer: &dyn PeerDialer,
+    machine: &MachineRef,
+    path: &str,
+) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
+    let opened = dialer
+        .open_rpc_stream(&machine.node_id)
+        .await
+        .map_err(|_| ())?;
+    if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
+        return Err(());
+    }
+    let (mut socket, _) = tokio_tungstenite::client_async_with_config(
+        format!("ws://goat2{path}"),
+        opened.stream,
+        Some(ws_config()),
+    )
+    .await
+    .map_err(|_| ())?;
+    let hello = read_hello(
+        &mut socket,
+        &HelloCheck {
+            expect_device: opened.expect_device,
+        },
+    )
+    .await
+    .map_err(|_| ())?;
+    Ok((socket, hello))
+}
+
+async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), socket.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn write_text(socket: &mut WebSocketStream<PeerIo>, text: String) -> bool {
+    write_message(socket, Message::Text(text.into())).await
+}
+
+pub(super) fn is_terminal_stream_error(kind: StreamKind, code: Option<&str>) -> bool {
+    if code == Some("payload_too_large") {
+        return false;
+    }
+    if matches!(kind, StreamKind::PullRequest) {
+        // Local `serve_pull_request_subscription` keeps the lease open across transient poll
+        // errors (`rate_limited`, `timeout`, `busy`, `not_available`, `internal`, etc.); only
+        // stop forwarding on permanent setup/validation rejections.
+        return matches!(code, Some("thread_not_found" | "not_allowed" | "bad_frame"));
+    }
+    true
+}
+
+async fn forward_panel_stream(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    machine: MachineRef,
+    sub_id: String,
+    initial: ClientFrame,
+    mut commands: Option<mpsc::UnboundedReceiver<ClientFrame>>,
+    kind: StreamKind,
+) {
+    let fail = |code: &str, message: String| {
+        error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
+    };
+    let offline = || format!("{} is offline or unreachable", machine_label(&machine));
+    let Some(dialer) = host.peer_dialer() else {
+        fail("remote_unreachable", offline());
+        return;
+    };
+    let setup = async {
+        let (cards, hello) = open_panel_stream(&*dialer, &machine, PEER_CARDS_PATH)
+            .await
+            .map_err(|_| false)?;
+        drop(cards);
+        if !hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
+        {
+            return Err(true);
+        }
+        open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
+            .await
+            .map_err(|_| false)
+    };
+    let (mut socket, _hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
+        Ok(Ok(result))
+            if result
+                .1
+                .hello
+                .capabilities
+                .iter()
+                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
+        {
+            result
+        }
+        Ok(Err(true)) => {
+            fail(
+                "remote_outdated",
+                format!(
+                    "{} runs an older GOAT 2; update it to use remote Files, terminal and Git",
+                    machine_label(&machine)
+                ),
+            );
+            return;
+        }
+        _ => {
+            fail("remote_unreachable", offline());
+            return;
+        }
+    };
+    let Ok(encoded) = serde_json::to_string(&initial) else {
+        fail("remote_unreachable", offline());
+        return;
+    };
+    if !write_text(&mut socket, encoded).await {
+        fail("remote_unreachable", offline());
+        return;
+    }
+    let deadline = tokio::time::sleep(Duration::from_secs(75));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => {
+                fail("remote_unreachable", offline());
+                break;
+            }
+            cmd = async {
+                match &mut commands {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if commands.is_some() => {
+                let Some(cmd) = cmd else {
+                    commands = None;
+                    continue;
+                };
+                let Ok(encoded) = serde_json::to_string(&cmd) else { continue };
+                if !write_text(&mut socket, encoded).await {
+                    fail("remote_unreachable", offline());
+                    break;
+                }
+            }
+            incoming = socket.next() => {
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if !write_message(&mut socket, Message::Pong(payload)).await {
+                            fail("remote_unreachable", offline());
+                            break;
+                        }
+                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                        continue;
+                    }
+                    Some(Ok(Message::Pong(_))) => {
+                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                        continue;
+                    }
+                    _ => {
+                        fail("remote_unreachable", offline());
+                        break;
+                    }
+                };
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    fail("remote_unreachable", offline());
+                    break;
+                };
+                let frame_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+                if frame_type == "ping" {
+                    let at = value.get("at").and_then(Value::as_str).unwrap_or("");
+                    if !write_text(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await {
+                        fail("remote_unreachable", offline());
+                        break;
+                    }
+                    deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                    continue;
+                }
+                let allowed = match kind {
+                    StreamKind::Terminal => matches!(frame_type, "terminal_output" | "terminal_exited" | "error"),
+                    StreamKind::Workspace => matches!(frame_type, "workspace_watching" | "workspace_changed" | "error"),
+                    StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
+                };
+                if !allowed {
+                    fail("remote_unreachable", offline());
+                    break;
+                }
+                let frame_sub = value.get("subId").and_then(Value::as_str);
+                if frame_type != "error" && frame_sub != Some(sub_id.as_str()) {
+                    fail("remote_unreachable", offline());
+                    break;
+                }
+                if frame_type == "error" && frame_sub.is_some() && frame_sub != Some(sub_id.as_str()) {
+                    continue;
+                }
+                let terminal_error = frame_type == "error"
+                    && frame_sub == Some(sub_id.as_str())
+                    && is_terminal_stream_error(kind, value.get("code").and_then(Value::as_str));
+                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                tx.wait_drained().await;
+                send(&tx.unbounded(), value);
+                tx.burst_done();
+                if terminal_error {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+}

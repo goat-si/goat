@@ -160,13 +160,23 @@ async fn the_host_ui_token_is_not_inherited_but_other_host_settings_are() {
         std::env::set_var("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret");
         std::env::set_var("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock");
         std::env::set_var("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper");
+        std::env::set_var("GOAT2_DATA_DIR", "/tmp/live-goat2-data");
+        std::env::set_var("GOAT2_HOST_PORT", "3874");
+        std::env::set_var("GOAT2_HOST_OWNER", "app");
+        std::env::set_var("GOAT2_APP_OWNER_ID", "live-owner-id");
+        std::env::set_var("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine-helper.js");
+        std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js");
+        std::env::set_var("ELECTRON_RUN_AS_NODE", "1");
         std::env::set_var("GOAT2_PARITY_FAKE_DIR", "/tmp/parity");
     }
     let launch = sh(
-        "echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_PARITY_FAKE_DIR]\"",
+        "echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_ENGINE_HELPER_ENTRY][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE][$GOAT2_PARITY_FAKE_DIR]\"",
     )
     .without_host_identity();
     let mut child = ChildProcess::spawn(&launch).unwrap();
-    assert_eq!(first_line(&mut child).await, "[][][][][/tmp/parity]");
+    assert_eq!(
+        first_line(&mut child).await,
+        "[][][][][][][][][][][][/tmp/parity]"
+    );
     child.shutdown().await;
 }

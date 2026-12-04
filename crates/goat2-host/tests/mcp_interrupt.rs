@@ -1,3 +1,6 @@
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::{
     McpHost, SurfaceResult, ThreadInterruptArgs, ThreadSendArgs, ThreadStartMcpInput, WsHost,
@@ -108,6 +111,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     .unwrap();
     let args = |thread_id: ThreadId, run_id| ThreadInterruptArgs {
         thread_id,
+        host: None,
         run_id,
         reason: Some("test".into()),
         stop_cascade: false,

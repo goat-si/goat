@@ -1,13 +1,18 @@
 //! `goat2-host stop` against the real binary: the recorded server is asked to stop with the token
 //! from host.json, and stop reports success only once that process has exited.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
 fn stop_ends_the_recorded_server_and_waits_for_its_process() {
     let dir = tempfile::tempdir().unwrap();
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_goat2-host"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-host"));
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    let mut serve = cmd
         .args(["serve", "--port", "0", "--data-dir"])
         .arg(dir.path())
         .env("GOAT2_ENGINE", "fake")

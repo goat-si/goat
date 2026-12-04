@@ -32,6 +32,8 @@ export default defineConfig({
           include: ["src/**/*.test.{ts,tsx}"],
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
           environment: "node",
+          // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts"],
         },
       },
       {
@@ -54,6 +56,22 @@ export default defineConfig({
         test: {
           name: "browser",
           include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
+          exclude: ["src/**/*.performance.browser.test.tsx"],
+          // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
+          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
+          browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
+        },
+      },
+      {
+        // Frame-rate and commit-time gates in Chromium, run on their own (`vitest run --project browser-perf`): beside
+        // the browser project's parallel tabs the 100-row scroll fell to 51.8 fps against its 55 fps floor.
+        extends: true,
+        plugins: [react({ compiler: true })],
+        test: {
+          name: "browser-perf",
+          include: ["src/v1/seam/**/*.performance.browser.test.tsx"],
+          fileParallelism: false,
+          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },

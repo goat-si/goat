@@ -19,7 +19,7 @@ export interface GitActionMenuItem {
 export interface GitQuickAction {
   readonly label: string;
   readonly disabled: boolean;
-  readonly kind: "run_action" | "show_hint";
+  readonly kind: "run_action" | "show_hint" | "run_pull";
   readonly action?: GitStackedAction;
   readonly hint?: string;
 }
@@ -112,12 +112,13 @@ export function buildGitActionMenuItems(
   ];
 }
 
-/** v1 GitActionsControl.logic.ts:216-366 @ 916b5ccc1b2 (git_pull gated until Host Slice 2). */
+/** v1 GitActionsControl.logic.ts:216-366 @ 916b5ccc1b2; pull requires host capability. */
 export function resolveGitQuickAction(
   gitStatus: GitStatusResult | null,
   isBusy: boolean,
   isDefaultRef = false,
   hasPrimaryRemote = true,
+  gitPullSupported = false,
 ): GitQuickAction {
   if (isBusy) {
     return { label: "Commit", disabled: true, kind: "show_hint", hint: "Git action in progress." };
@@ -212,7 +213,9 @@ export function resolveGitQuickAction(
   }
 
   if (isBehind) {
-    // Host Slice 1 does not expose `git_pull` yet: show an honest disabled hint rather than sending an unknown frame.
+    // v1 GitActionsControl.logic.ts:216-366 @ 064e2b2814d uses run_pull here.
+    if (gitPullSupported) return { label: "Pull", disabled: false, kind: "run_pull" };
+    // Hosts that do not advertise git_pull cannot service the command.
     return {
       label: "Pull",
       disabled: true,

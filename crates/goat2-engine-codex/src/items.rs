@@ -582,7 +582,11 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             dynamic("view_image".into(), path.as_deref().map(summary_line), true)
         }
         ThreadItem::ImageGeneration {
-            status: s, failure, ..
+            status: s,
+            saved_path,
+            result,
+            failure,
+            ..
         } => {
             title = Some("Generate image".into());
             if completed {
@@ -594,8 +598,31 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                     TurnItemStatus::Completed
                 };
             }
+            let inline_output = if completed
+                && status == TurnItemStatus::Completed
+                && saved_path
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                && let Some(data) = result.as_deref().map(str::trim).filter(|d| !d.is_empty())
+            {
+                kept_json(Some(json!([{
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": data,
+                }])))
+            } else {
+                None
+            };
             // The prompt is the call's input and is not stored (see [dynamic]).
-            dynamic("image_gen.imagegen".into(), None, completed)
+            tool_call(
+                "image_gen.imagegen".into(),
+                Value::Null,
+                saved_path.as_deref().map(summary_line),
+                inline_output,
+                None,
+                completed,
+            )
         }
         ThreadItem::ContextCompaction { .. } => {
             title = Some(

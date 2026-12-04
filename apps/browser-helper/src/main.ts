@@ -33,6 +33,14 @@ function optionalFiniteNumber(value: unknown, name: string): number | undefined 
   return value;
 }
 
+function optionalStringArray(value: unknown, name: string): ReadonlyArray<string> | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.every((v): v is string => typeof v === "string")) {
+    throw new ProtocolError("bad_request", `'${name}' must be an array of strings.`);
+  }
+  return value;
+}
+
 /** Wires protocol handlers to a TabManager instance (exported for tests). */
 export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
   return {
@@ -48,12 +56,14 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
       const maxTabsPerThread = optionalPositiveInt(params["maxTabsPerThread"], "maxTabsPerThread");
       const maxTabsTotal = optionalPositiveInt(params["maxTabsTotal"], "maxTabsTotal");
       const idleTimeoutMs = optionalPositiveInt(params["idleTimeoutMs"], "idleTimeoutMs");
+      const allowedUploadRoots = optionalStringArray(params["allowedUploadRoots"], "allowedUploadRoots");
 
       manager.configure({
         ...(executablePath !== undefined ? { executablePath } : {}),
         ...(maxTabsPerThread !== undefined ? { maxTabsPerThread } : {}),
         ...(maxTabsTotal !== undefined ? { maxTabsTotal } : {}),
         ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+        ...(allowedUploadRoots !== undefined ? { allowedUploadRoots } : {}),
       });
 
       const browser = manager.discoverBrowser();
@@ -91,12 +101,14 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
       }
       const budgetMs = optionalFiniteNumber(params["budgetMs"], "budgetMs");
       const deadlineAtMs = optionalFiniteNumber(params["deadlineAtMs"], "deadlineAtMs");
+      const allowedUploadRoots = optionalStringArray(params["allowedUploadRoots"], "allowedUploadRoots");
 
       return manager.handleTabRequest({
         id: rawId,
         threadKey,
         ...(budgetMs !== undefined ? { budgetMs } : {}),
         ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
+        ...(allowedUploadRoots !== undefined ? { allowedUploadRoots } : {}),
         request: request as Readonly<Record<string, unknown>>,
       });
     },

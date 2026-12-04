@@ -1,7 +1,7 @@
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
 import { useActiveNewTask } from "../../state/active-new-task";
-import { NonBlockingSyncStrip, ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
+import { ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef } from "@legendapp/list/react-native";
@@ -110,6 +110,7 @@ import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-sw
 import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
+import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
 import { deriveHomeEmptyState, NO_THREADS_DETAIL } from "./home-empty-state";
@@ -222,6 +223,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns
@@ -759,7 +761,7 @@ export function HomeScreen(props: HomeScreenProps) {
           )}
           style={{
             paddingBottom: Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-            paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED ? insets.top + 72 : 0,
+            paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED && !tabHeaderAbove ? insets.top + 72 : 0,
             paddingLeft: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.left ?? 0),
             paddingRight: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.right ?? 0),
           }}
@@ -805,14 +807,12 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-  const showNonBlockingSyncStrip =
-    props.catalogState.hasSyncingConnectedEnvironment ||
-    (props.catalogState.hasReadyEnvironment && props.catalogState.hasPendingShellSnapshot);
 
+  // WorkspaceConnectionTitle in the home/tab header owns the single sync and connection status
+  // indicator, matching GOAT 1 mobile (v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785).
   const v2ListHeader = (
     <>
       {listHeader}
-      <NonBlockingSyncStrip visible={showNonBlockingSyncStrip} label="Syncing…" />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={primaryColumn ? 8 : 0}

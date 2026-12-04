@@ -496,7 +496,7 @@ it.each([false, true])("saves a thread file with capability %s", async (supporte
   await userEvent.click(findEditor(viewer())!);
   await userEvent.keyboard("{End}x");
   await expect.poll(() => host.writeFrames.length, { timeout: 10_000 }).toBeGreaterThan(0);
-  expect(host.writeFrames[0]?.threadId).toBe(supported ? threadRef.threadId : undefined);
+  expect(host.writeFrames[0]?.threadId).toBe(threadRef.threadId);
   expect(host.writeFrames[0]).not.toHaveProperty("machine");
 });
 

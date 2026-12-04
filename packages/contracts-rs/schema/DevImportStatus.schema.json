@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Availability and one-time prompt state advertised on `HostFrame::HostStatus` for a Nightly or\nRelease host when a distinct GOAT 2 (Dev) data directory exists on the same machine.",
+  "properties": {
+    "available": {
+      "description": "True when this Nightly/Release host found a local GOAT 2 (Dev) data dir with importable\nsettings, provider instances, projects, or approved setup scripts.",
+      "type": "boolean"
+    },
+    "offerPrompt": {
+      "description": "True at most once on a fresh Nightly/Release data dir until the person imports or\ndismisses the prompt.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "available",
+    "offerPrompt"
+  ],
+  "title": "DevImportStatus",
+  "type": "object"
+}

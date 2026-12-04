@@ -1,0 +1,5 @@
+{
+  "type": "dismiss_dev_import_offer",
+  "reqId": "example",
+  "clientRequestId": "example"
+}

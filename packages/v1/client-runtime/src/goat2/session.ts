@@ -1,12 +1,31 @@
 import {
+  AuthDiagnosticsReadScope,
+  AuthEnvironmentScope,
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionState,
+  authScopeResponse,
+  ComputerUseApp,
+  CuaHostStatus,
   EnvironmentId,
+  GLOBAL_SKILLS_WS_METHODS,
+  GlobalSkillsRpcError,
+  MESSAGE_NAMED_BUILTIN_SKILLS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ServerConfig,
+  ServerProviderSkill,
+  ServerSettings,
   WS_METHODS,
   type ServerConfigStreamProviderStatusesEvent,
+  type ServerConfigStreamSettingsUpdatedEvent,
   type ServerProvider,
 } from "@goat/contracts";
 import type {
+  ComputerUsePermissions,
+  ComputerUsePlatform,
+  DesktopAppsUnavailableReason,
+  HostSettings,
   MachineInterest,
   MachineRef,
   MemoryFileDocument,
@@ -50,6 +69,7 @@ import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
+import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import type { HostFrame } from "./frames.ts";
 import {
   makeGoat2Wire,
@@ -134,6 +154,8 @@ export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER;
 
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
+/** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */
+export const GOAT2_SOFT_DELETE_RECEIPTS_METHOD = "goat2.softDeleteReceipts" as const;
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
 export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
 export const GOAT2_COMPUTER_USE_STATES_METHOD = "goat2.computerUseStates" as const;
@@ -356,6 +378,243 @@ export function searchGoat2Memory(
   });
 }
 
+const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeCuaHostStatus = Schema.decodeUnknownSync(CuaHostStatus);
+const decodeComputerUseApp = Schema.decodeUnknownSync(ComputerUseApp);
+const decodeServerProviderSkill = Schema.decodeUnknownSync(ServerProviderSkill);
+const decodeAuthSessionState = Schema.decodeUnknownSync(AuthSessionState);
+const isAuthEnvironmentScope = Schema.is(AuthEnvironmentScope);
+
+/** Legacy-host fallback when `phone_hello.scopes` is absent on an older GOAT 2 host. */
+const GOAT2_PEN_LEGACY_SESSION_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthDiagnosticsReadScope,
+  AuthFilesystemReadScope,
+];
+
+function buildGoat2SessionState(announcedScopes: ReadonlyArray<string> | undefined): AuthSessionState {
+  const scopes: ReadonlyArray<AuthEnvironmentScope> =
+    announcedScopes === undefined
+      ? GOAT2_PEN_LEGACY_SESSION_SCOPES
+      : reconcileGoat2PhoneScopes(announcedScopes.filter(isAuthEnvironmentScope));
+  return decodeAuthSessionState({
+    authenticated: true,
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+      sessionCookieName: "goat-session",
+    },
+    ...authScopeResponse(scopes),
+  });
+}
+
+function mapComputerUsePlatform(platform: ComputerUsePlatform): "darwin" | "linux" | "win32" | "other" {
+  switch (platform) {
+    case "macos":
+      return "darwin";
+    case "windows":
+      return "win32";
+    case "linux":
+      return "linux";
+    default:
+      return "other";
+  }
+}
+
+const DESKTOP_APPS_UNAVAILABLE_REASON_TEXT: Readonly<
+  Record<DesktopAppsUnavailableReason, string>
+> = {
+  computer_use_disabled: "Computer use is off for this host.",
+  unsupported_platform: "Computer use isn't available on this host.",
+  permissions_needed: "Computer use needs Accessibility and Screen Recording permission.",
+  helper_unavailable: "The computer use helper is not running.",
+};
+
+function isUnavailableComputerUseCommandError(error: unknown): error is Goat2CommandError {
+  if (!(error instanceof Goat2CommandError)) return false;
+  const reason = error.reason.trim().toLowerCase();
+  const code = error.code.trim().toLowerCase();
+  return (
+    reason === "not_available" ||
+    reason === "unsupported" ||
+    reason === "unknown_command" ||
+    code === "unavailable" ||
+    code === "not_available" ||
+    code === "unsupported" ||
+    code === "unknown_command" ||
+    code === "bad_frame"
+  );
+}
+
+function toV1CuaHostStatus(permissions: ComputerUsePermissions | undefined): CuaHostStatus {
+  if (!permissions) {
+    const reason = "Computer use isn't available on this host.";
+    return decodeCuaHostStatus({
+      platform: "other",
+      running: false,
+      failure: reason,
+      display: { capability: "unavailable", reason },
+      tools: "unavailable",
+    });
+  }
+  const platform = mapComputerUsePlatform(permissions.platform);
+  const enabled = permissions.enabled ?? true;
+  const ready = permissions.state === "ready";
+  const reason = permissions.nextStep?.trim() || permissions.diagnosticReason?.trim() || undefined;
+  const display =
+    !ready && reason !== undefined
+      ? platform !== "darwin" ||
+        permissions.state === "driver_unavailable" ||
+        permissions.state === "identity_unverified" ||
+        permissions.state === "helper_unreachable"
+        ? { capability: "unavailable" as const, reason }
+        : permissions.state === "permission_missing"
+          ? { capability: "partial" as const, reason }
+          : undefined
+      : undefined;
+  return decodeCuaHostStatus({
+    platform,
+    running: ready,
+    ...(reason !== undefined && !ready ? { failure: reason } : {}),
+    ...(display !== undefined ? { display } : {}),
+    tools: !enabled ? "off" : ready ? "available" : "unavailable",
+  });
+}
+
+function checkGoat2ComputerUse(wire: Wire): Effect.Effect<CuaHostStatus, unknown> {
+  return wire.command({ type: "computer_use_permissions" }).pipe(
+    Effect.map((value) => toV1CuaHostStatus(value?.computerUsePermissions)),
+    Effect.catchIf(isUnavailableComputerUseCommandError, (error) => {
+      const reason = error.message.trim() || "Computer use isn't available on this host.";
+      return Effect.succeed(
+        decodeCuaHostStatus({
+          platform: "other",
+          running: false,
+          failure: reason,
+          display: { capability: "unavailable", reason },
+          tools: "unavailable",
+        }),
+      );
+    }),
+  );
+}
+
+function listGoat2ComputerUseApps(
+  wire: Wire,
+): Effect.Effect<{ readonly apps: ReadonlyArray<ComputerUseApp> }, unknown> {
+  return wire.command({ type: "list_desktop_apps" }).pipe(
+    Effect.flatMap((value) => {
+      const listing = value?.desktopApps;
+      if (!listing) {
+        return Effect.fail(
+          new Goat2CommandError({
+            code: "unavailable",
+            reason: "not_available",
+            message: "Desktop apps listing is not available on this host.",
+          }),
+        );
+      }
+      const unavailableReason =
+        listing.unavailableReason ??
+        (listing.computerUseEnabled === false ? "computer_use_disabled" : undefined);
+      if (unavailableReason !== undefined) {
+        return Effect.fail(
+          new Goat2CommandError({
+            code: "unavailable",
+            reason: unavailableReason,
+            message:
+              DESKTOP_APPS_UNAVAILABLE_REASON_TEXT[unavailableReason] ??
+              "Computer use isn't available on this host.",
+          }),
+        );
+      }
+      const apps: Array<ComputerUseApp> = [];
+      for (const app of listing.apps ?? []) {
+        const id = app.id.trim();
+        const name = app.name.trim();
+        if (id.length === 0 || name.length === 0) continue;
+        try {
+          apps.push(decodeComputerUseApp({ id, name }));
+        } catch {
+          // Skip malformed entries rather than dropping the whole list.
+        }
+      }
+      return Effect.succeed({ apps });
+    }),
+  );
+}
+
+function rescanGoat2GlobalSkills(
+  wire: Wire,
+): Effect.Effect<
+  { readonly globalSkillsDir: string; readonly skills: ReadonlyArray<ServerProviderSkill> },
+  GlobalSkillsRpcError
+> {
+  return wire.command({ type: "rescan_global_skills" }).pipe(
+    Effect.map((value) => {
+      const inventory = value?.globalSkills;
+      const skills: Array<ServerProviderSkill> = [];
+      for (const entry of inventory?.skills ?? []) {
+        const name = entry.name.trim();
+        const path = entry.path.trim();
+        if (name.length === 0 || path.length === 0) continue;
+        const displayName = entry.displayName?.trim() || undefined;
+        const description = entry.description?.trim() || undefined;
+        const scope = entry.scope.trim() || undefined;
+        try {
+          skills.push(
+            decodeServerProviderSkill({
+              name,
+              path,
+              enabled: entry.enabled,
+              ...(scope !== undefined ? { scope } : {}),
+              ...(displayName !== undefined ? { displayName } : {}),
+              ...(description !== undefined ? { description } : {}),
+              ...(entry.userInvocationOnly !== undefined
+                ? { userInvocationOnly: entry.userInvocationOnly }
+                : {}),
+              ...(entry.userInvocable !== undefined ? { userInvocable: entry.userInvocable } : {}),
+            }),
+          );
+        } catch {
+          // Skip malformed entries rather than failing the whole catalog.
+        }
+      }
+      return {
+        globalSkillsDir: inventory?.globalSkillsDir ?? "",
+        skills,
+      };
+    }),
+    Effect.mapError(
+      (error) =>
+        new GlobalSkillsRpcError({
+          message:
+            error instanceof Goat2CommandError || error instanceof Goat2WireError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : String(error),
+        }),
+    ),
+  );
+}
+
+interface Goat2ServerSettingsInput {
+  readonly enableCua: boolean;
+  readonly disabledBuiltInSkills: ReadonlyArray<string>;
+  readonly disabledGlobalSkills: ReadonlyArray<string>;
+}
+
+function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
+  return {
+    enableCua: hostSettings.computerUseEnabled ?? true,
+    disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
+    disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
+  };
+}
+
 export const registerGoat2ComputerUseMethods = () => ({
   [GOAT2_COMPUTER_USE_STATES_METHOD]: (wire: Wire) => wire.computerUseStates,
   [GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]: (wire: Wire) =>
@@ -364,6 +623,8 @@ export const registerGoat2ComputerUseMethods = () => ({
     stopGoat2ComputerUse(wire, (input ?? {}) as StopGoat2ComputerUseInput),
   [GOAT2_RESUME_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput),
+  [WS_METHODS.serverCheckComputerUse]: (wire: Wire) => checkGoat2ComputerUse(wire),
+  [WS_METHODS.computerUseApps]: (wire: Wire) => listGoat2ComputerUseApps(wire),
   [WS_METHODS.computerUseStatusChanges]: (wire: Wire) =>
     Stream.suspend(() => {
       let revision = 0;
@@ -379,6 +640,10 @@ export const registerGoat2ComputerUseMethods = () => ({
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput).pipe(Effect.as({})),
 });
 
+export const registerGoat2SkillsMethods = () => ({
+  [GLOBAL_SKILLS_WS_METHODS.globalRescan]: (wire: Wire) => rescanGoat2GlobalSkills(wire),
+});
+
 export const registerGoat2MemoryLibraryMethods = () => ({
   [GOAT2_MEMORY_STATUS_METHOD]: (wire: Wire, input: unknown) =>
     readGoat2MemoryStatus(wire, (input ?? {}) as Goat2MemoryStatusInput),
@@ -392,6 +657,7 @@ export const registerGoat2MemoryLibraryMethods = () => ({
 
 export const registerGoat2MachineMethods = () => ({
   [GOAT2_PHONE_CAPABILITIES_METHOD]: (wire: Wire) => readGoat2PhoneCapabilities(wire),
+  [GOAT2_SOFT_DELETE_RECEIPTS_METHOD]: (wire: Wire) => Effect.sync(() => wire.softDeleteReceipts()),
   [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
   [GOAT2_SET_MACHINE_INTEREST_METHOD]: (wire: Wire, input: unknown) =>
@@ -406,6 +672,7 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
+  registerGoat2SkillsMethods(),
   registerGoat2MemoryLibraryMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
@@ -432,15 +699,19 @@ export const makeGoat2RpcSession = (
   } = {},
 ) =>
   Effect.gen(function* () {
-    const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
-    const newId = options.newId ?? Option.getOrUndefined(identity)?.newId;
-    const wire = yield* makeGoat2Wire(socket, { ...(newId ? { newId } : {}), ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }) });
     const target = connection.target;
     if (target._tag !== "Goat2PenConnectionTarget")
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         detail: "Expected a Pen target.",
       });
+    const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
+    const newId = options.newId ?? Option.getOrUndefined(identity)?.newId;
+    const wire = yield* makeGoat2Wire(socket, {
+      ...(newId ? { newId } : {}),
+      ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }),
+      hostNodeId: target.nodeId,
+    });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
       if (error instanceof Goat2WireError && error.kind === "unsupported_version") {
@@ -497,33 +768,82 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
+      yield* getHello.pipe(
+        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
     }
-    const liveProvidersRef = yield* Ref.make<{
+    const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly providerHandoff: boolean;
-    }>({ revision: 0, providers: [], providerHandoff: false });
-    const providerUpdates = yield* PubSub.sliding<{
+      readonly settingsInput: Goat2ServerSettingsInput;
+    }>({
+      revision: 0,
+      providers: [],
+      providerHandoff: false,
+      settingsInput: {
+        enableCua: true,
+        disabledBuiltInSkills: [],
+        disabledGlobalSkills: [],
+      },
+    });
+    const configUpdates = yield* PubSub.sliding<{
       readonly revision: number;
-      readonly event: ServerConfigStreamProviderStatusesEvent;
-    }>(16);
+      readonly event:
+        | ServerConfigStreamProviderStatusesEvent
+        | ServerConfigStreamSettingsUpdatedEvent;
+    }>(32);
     const providersStreamStarted = yield* Ref.make(false);
+    const settingsStreamStarted = yield* Ref.make(false);
     const ensureProvidersSubscription = Effect.gen(function* () {
       if (yield* Ref.getAndSet(providersStreamStarted, true)) return;
       yield* getHello.pipe(
         Effect.andThen(
           subscribeGoat2ProviderUpdates(wire).pipe(
             Stream.runForEach(({ event, providerHandoff }) =>
-              Ref.updateAndGet(liveProvidersRef, (current) => ({
+              Ref.updateAndGet(liveConfigStateRef, (current) => ({
+                ...current,
                 revision: current.revision + 1,
                 providers: event.payload.providers,
                 providerHandoff,
               })).pipe(
                 Effect.flatMap((next) =>
-                  PubSub.publish(providerUpdates, { revision: next.revision, event }),
+                  PubSub.publish(configUpdates, { revision: next.revision, event }),
                 ),
               ),
             ),
+          ),
+        ),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
+    });
+    const ensureSettingsSubscription = Effect.gen(function* () {
+      if (yield* Ref.getAndSet(settingsStreamStarted, true)) return;
+      yield* getHello.pipe(
+        Effect.andThen(
+          wire.subscribe({ type: "subscribe_settings" }).pipe(
+            Stream.runForEach((frame) => {
+              if (frame.type !== "settings") return Effect.void;
+              const settingsInput = toV1ServerSettingsInput(frame.settings);
+              const settings = decodeServerSettings(settingsInput);
+              const event: ServerConfigStreamSettingsUpdatedEvent = {
+                version: 1,
+                type: "settingsUpdated",
+                payload: { settings },
+              };
+              return Ref.updateAndGet(liveConfigStateRef, (current) => ({
+                ...current,
+                revision: current.revision + 1,
+                settingsInput,
+              })).pipe(
+                Effect.flatMap((next) =>
+                  PubSub.publish(configUpdates, { revision: next.revision, event }),
+                ),
+              );
+            }),
           ),
         ),
         Effect.catch(() => Effect.void),
@@ -534,6 +854,7 @@ export const makeGoat2RpcSession = (
       options.subscribeProvidersOnConnect ?? options.recordIdentity !== false;
     if (shouldSubscribeProvidersOnConnect) {
       yield* ensureProvidersSubscription;
+      yield* ensureSettingsSubscription;
     }
     if (options.recordIdentity !== false && Option.isSome(identity)) {
       const service = identity.value;
@@ -576,7 +897,7 @@ export const makeGoat2RpcSession = (
       const hostCapabilities = new Set(h.hello.capabilities);
       const attachmentsSupported =
         hostCapabilities.has("attachments") || hostCapabilities.has("http_tunnel");
-      const { revision, providers } = yield* Ref.get(liveProvidersRef);
+      const { revision, providers, settingsInput } = yield* Ref.get(liveConfigStateRef);
       const config = Schema.decodeUnknownSync(ServerConfig)({
         environment: {
           environmentId: h.environmentId,
@@ -584,6 +905,9 @@ export const makeGoat2RpcSession = (
           platform: { os: "linux", arch: "x64" },
           serverVersion: h.hello.hostVersion,
           capabilities: {
+            builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
+            devDisciplineSkill: true,
+            inlineMessageContext: true,
             serverResolvedCommandContext: true,
             threadStop: true,
             threadForkWorkspace: true,
@@ -640,13 +964,14 @@ export const makeGoat2RpcSession = (
           otlpMetricsEnabled: false,
           otlpLogsEnabled: false,
         },
-        settings: {},
+        settings: settingsInput,
         threadSnapshotPagination: true,
         threadResumeCompletionMarker: true,
       });
       return { revision, config };
     });
     const initialConfig = initialConfigWithRevision.pipe(Effect.map(({ config }) => config));
+    const sessionState = getHello.pipe(Effect.map((h) => buildGoat2SessionState(h.scopes)));
     const closed = wire.closed.pipe(Effect.mapError(mapError));
     const client = new Proxy(
       {},
@@ -677,11 +1002,13 @@ export const makeGoat2RpcSession = (
       client,
       ready,
       initialConfig,
+      sessionState,
       subscribeServerConfig: () =>
         Stream.unwrap(
           Effect.gen(function* () {
-            const subscription = yield* PubSub.subscribe(providerUpdates);
+            const subscription = yield* PubSub.subscribe(configUpdates);
             yield* ensureProvidersSubscription;
+            yield* ensureSettingsSubscription;
             const { revision, config } = yield* initialConfigWithRevision;
             return Stream.concat(
               Stream.succeed({ version: 1 as const, type: "snapshot" as const, config }),
@@ -717,7 +1044,8 @@ export const makeGoat2RpcSession = (
             ),
           ),
         ),
-      // M-A P3 item 5: replace this with a cheap host probe when available.
+      // A real round trip (GOAT 1 probed with an RPC too): a socket the OS killed while the app
+      // was in background still reports open here and only a reply proves the host hears it.
       probe: ready.pipe(
         Effect.andThen(
           Effect.suspend(() => {
@@ -732,7 +1060,7 @@ export const makeGoat2RpcSession = (
                 }),
               );
             }
-            return Effect.void;
+            return wire.probe.pipe(Effect.mapError(mapError));
           }),
         ),
       ),

@@ -1,0 +1,910 @@
+//! Device hub HTTP operations (`list_devices`, `boot_device`, `attach_device`, `shutdown_device`,
+//! `erase_device`, `screenshot`) and PNG extraction/header parsing.
+//!
+//! Port of GOAT 1 `DeviceHubOperations.ts` and `packages/shared/src/png.ts` (`916b5ccc1b2`).
+//! Re-exports `read_detail` and `run_action` from `actions.rs`.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub use super::actions::{read_detail, run_action};
+
+use super::actions::{ACTION_TIMEOUT, run_direct_command};
+use super::{DeviceError, DevicePlatform, DeviceScreenshot, DeviceSummary};
+
+const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(20);
+const HUB_JSON_TIMEOUT: Duration = Duration::from_secs(15);
+const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
+const LIST_TIMEOUT: Duration = Duration::from_secs(40);
+const ERASE_TIMEOUT: Duration = Duration::from_secs(60);
+
+const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+const AVDMANAGER_LIST_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
+
+fn simulator_list_failed_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )",
+        )
+        .expect("valid simulator list failure regex")
+    })
+}
+
+fn core_sim_plist_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"/CoreSimulator/Devices/[^/]+/device\.plist:$").expect("valid plist regex")
+    })
+}
+
+fn enoent_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?:^Error:\s*ENOENT:|\bcode:\s*['"]ENOENT['"])"#).expect("valid enoent regex")
+    })
+}
+
+fn disk_space_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)insufficient.*(?:disk|space)|not enough.*(?:disk|space)|no space left")
+            .expect("valid disk space regex")
+    })
+}
+
+fn timeout_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)timed? out|timeout").expect("valid timeout regex"))
+}
+
+/// Strictly validate a simulator UDID or device identifier (never shell-injectable or flag-like).
+pub fn validate_udid(udid: &str) -> Result<(), DeviceError> {
+    if udid.is_empty()
+        || udid.len() > 256
+        || udid.starts_with('-')
+        || !udid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(DeviceError::invalid_input(format!(
+            "Invalid device identifier: {udid}"
+        )));
+    }
+    Ok(())
+}
+
+/// Strictly validate an iOS Simulator RFC-4122 UUID (`8-4-4-4-12` hex digits) so bulk `simctl`
+/// selectors such as `"all"`, `"booted"`, or `"unavailable"` can never reach `simctl`.
+pub fn validate_simulator_uuid(udid: &str) -> Result<(), DeviceError> {
+    let parts: Vec<&str> = udid.split('-').collect();
+    let valid = udid.len() == 36
+        && parts.len() == 5
+        && parts[0].len() == 8
+        && parts[1].len() == 4
+        && parts[2].len() == 4
+        && parts[3].len() == 4
+        && parts[4].len() == 12
+        && parts
+            .iter()
+            .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !valid {
+        return Err(DeviceError::invalid_input(format!(
+            "Invalid iOS Simulator UUID: {udid}"
+        )));
+    }
+    Ok(())
+}
+
+/// Return the first complete PNG image embedded in `bytes`, or `None`.
+pub fn extract_png(bytes: &[u8]) -> Option<&[u8]> {
+    let start = bytes
+        .windows(PNG_SIGNATURE.len())
+        .position(|w| w == PNG_SIGNATURE)?;
+    let mut chunk = start.checked_add(PNG_SIGNATURE.len())?;
+    while chunk.checked_add(12)? <= bytes.len() {
+        let len = u32::from_be_bytes([
+            bytes[chunk],
+            bytes[chunk + 1],
+            bytes[chunk + 2],
+            bytes[chunk + 3],
+        ]) as usize;
+        let end = chunk.checked_add(12)?.checked_add(len)?;
+        if end > bytes.len() {
+            return None;
+        }
+        if &bytes[chunk + 4..chunk + 8] == b"IEND" {
+            return Some(&bytes[start..end]);
+        }
+        chunk = end;
+    }
+    None
+}
+
+/// Parse PNG width and height from the leading IHDR chunk.
+pub fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || png[0..8] != PNG_SIGNATURE || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    Some((width, height))
+}
+
+fn vendor_prefix(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Ios => "/vendor/serve-sim",
+        DevicePlatform::Android => "/vendor/serve-emu",
+    }
+}
+
+pub(crate) fn bound_diagnostics(text: &str) -> String {
+    if text.chars().count() <= 2_000 {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(1_999).collect();
+    out.push('…');
+    out
+}
+
+fn error_head(error: &str) -> String {
+    let lines: Vec<&str> = error.lines().collect();
+    let first_frame = lines
+        .iter()
+        .position(|line| {
+            let trimmed_start = line.trim_start();
+            line.len() > trimmed_start.len() && trimmed_start.starts_with("at ")
+        })
+        .unwrap_or(lines.len());
+    lines[..first_frame]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Debug, Deserialize)]
+struct HubDevice {
+    id: String,
+    name: String,
+    version: String,
+    platform: DevicePlatform,
+    booted: bool,
+    physical: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct HubErrorEntry {
+    message: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HubDeviceList {
+    #[serde(default)]
+    simulators: Vec<HubDevice>,
+    #[serde(default)]
+    emulators: Vec<HubDevice>,
+    #[serde(default)]
+    errors: Vec<HubErrorEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HubActionResult {
+    ok: bool,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    errors: Vec<HubErrorEntry>,
+}
+
+/// Output of `list_devices`, preserving incomplete-platform diagnostics.
+#[derive(Debug, Clone)]
+pub struct ListedDevices {
+    pub devices: Vec<DeviceSummary>,
+    pub detail: Option<String>,
+    pub android_discovery_incomplete: bool,
+    pub incomplete_platforms: Vec<DevicePlatform>,
+}
+
+/// Query `GET {origin}/api/devices` and classify warnings/incomplete platforms.
+pub async fn list_devices(
+    http: &reqwest::Client,
+    origin: &str,
+    host_id: &str,
+    ios_available: bool,
+    android_available: bool,
+) -> Result<ListedDevices, DeviceError> {
+    let url = format!("{origin}/api/devices");
+    let response = match tokio::time::timeout(LIST_TIMEOUT, http.get(&url).send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(err)) => {
+            return Err(DeviceError::operation_failed(
+                "list",
+                "request_failed",
+                format!("Device list failed: {err}"),
+                true,
+            ));
+        }
+        Err(_) => {
+            let mut incomplete = Vec::new();
+            if ios_available {
+                incomplete.push(DevicePlatform::Ios);
+            }
+            if android_available {
+                incomplete.push(DevicePlatform::Android);
+            }
+            return Ok(ListedDevices {
+                devices: Vec::new(),
+                detail: Some(format!(
+                    "The device hub did not answer within {} seconds.",
+                    LIST_TIMEOUT.as_secs()
+                )),
+                android_discovery_incomplete: false,
+                incomplete_platforms: incomplete,
+            });
+        }
+    };
+    if !response.status().is_success() {
+        return Err(DeviceError::operation_failed(
+            "list",
+            "request_failed",
+            format!(
+                "Device hub returned HTTP {} while listing devices.",
+                response.status()
+            ),
+            true,
+        ));
+    }
+    let hub_list: HubDeviceList = response.json().await.map_err(|err| {
+        DeviceError::operation_failed(
+            "list",
+            "request_failed",
+            format!("Could not decode device list from hub: {err}"),
+            true,
+        )
+    })?;
+
+    let devices: Vec<DeviceSummary> = hub_list
+        .simulators
+        .iter()
+        .chain(hub_list.emulators.iter())
+        .map(|d| DeviceSummary {
+            host_id: host_id.to_owned(),
+            id: d.id.clone(),
+            platform: d.platform,
+            name: d.name.clone(),
+            version: d.version.clone(),
+            booted: d.booted,
+            physical: d.physical,
+        })
+        .collect();
+
+    let mut details = Vec::new();
+    for entry in &hub_list.errors {
+        if !android_available
+            && (entry.message.starts_with("[android-utils] ")
+                || entry.message.starts_with(AVDMANAGER_LIST_FAILED))
+        {
+            continue;
+        }
+        if entry
+            .message
+            .starts_with("[apple-utils] Failed to read CoreSimulator plist at ")
+            && core_sim_plist_re().is_match(&entry.message)
+            && enoent_re().is_match(entry.error.as_deref().unwrap_or(""))
+        {
+            continue;
+        }
+        let head = error_head(entry.error.as_deref().unwrap_or(""));
+        let msg = if head.is_empty() {
+            entry.message.clone()
+        } else {
+            format!("{} {head}", entry.message)
+        };
+        details.push(bound_diagnostics(&msg));
+    }
+
+    let simulators_unlisted = hub_list.simulators.is_empty()
+        && hub_list
+            .errors
+            .iter()
+            .any(|e| simulator_list_failed_re().is_match(&e.message));
+    Ok(ListedDevices {
+        devices,
+        detail: (!details.is_empty()).then(|| details.join("\n")),
+        android_discovery_incomplete: false,
+        incomplete_platforms: if simulators_unlisted {
+            vec![DevicePlatform::Ios]
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+async fn post_hub_action(
+    http: &reqwest::Client,
+    origin: &str,
+    path: &str,
+    body: &Value,
+    operation: &str,
+    timeout: Duration,
+) -> Result<HubActionResult, DeviceError> {
+    let url = format!("{origin}{path}");
+    let response = tokio::time::timeout(timeout, http.post(&url).json(body).send())
+        .await
+        .map_err(|_| {
+            DeviceError::operation_failed(
+                operation,
+                "request_failed",
+                format!(
+                    "Device {operation} timed out after {} seconds.",
+                    timeout.as_secs()
+                ),
+                true,
+            )
+        })?
+        .map_err(|err| {
+            DeviceError::operation_failed(
+                operation,
+                "request_failed",
+                format!("Could not communicate with device support during {operation}: {err}"),
+                true,
+            )
+        })?;
+    if !response.status().is_success() {
+        return Err(DeviceError::operation_failed(
+            operation,
+            "hub_rejected",
+            format!(
+                "The device hub rejected {operation} with HTTP {}.",
+                response.status()
+            ),
+            true,
+        ));
+    }
+    response.json::<HubActionResult>().await.map_err(|err| {
+        DeviceError::operation_failed(
+            operation,
+            "request_failed",
+            format!("Invalid JSON response from device hub during {operation}: {err}"),
+            true,
+        )
+    })
+}
+
+/// Attach `serve-sim` streaming helper to an already-booted iOS simulator (idempotent).
+pub async fn attach_device(
+    http: &reqwest::Client,
+    origin: &str,
+    device: &DeviceSummary,
+) -> Result<(), DeviceError> {
+    validate_udid(&device.id)?;
+    if device.platform != DevicePlatform::Ios {
+        return Ok(());
+    }
+    let result = post_hub_action(
+        http,
+        origin,
+        "/vendor/serve-sim/grid/api/start",
+        &json!({ "udid": device.id }),
+        "attach stream",
+        BOOT_TIMEOUT,
+    )
+    .await?;
+    if !result.ok {
+        return Err(DeviceError::operation_failed(
+            "attach stream",
+            "hub_rejected",
+            result.error.unwrap_or_else(|| {
+                "The device hub could not attach the simulator stream.".to_owned()
+            }),
+            true,
+        ));
+    }
+    Ok(())
+}
+
+/// Boot a simulator via `expo-device-hub` and attach `serve-sim` on iOS.
+pub async fn boot_device(
+    http: &reqwest::Client,
+    origin: &str,
+    host_id: &str,
+    device: &DeviceSummary,
+) -> Result<String, DeviceError> {
+    validate_udid(&device.id)?;
+    let result = post_hub_action(
+        http,
+        origin,
+        "/api/devices/boot",
+        &json!({ "platform": device.platform.as_str(), "id": device.id, "name": device.name }),
+        "boot",
+        BOOT_TIMEOUT,
+    )
+    .await?;
+    if !result.ok {
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(ref e) = result.error
+            && !e.trim().is_empty()
+        {
+            parts.push(e.as_str());
+        }
+        for entry in &result.errors {
+            if !entry.message.trim().is_empty() {
+                parts.push(entry.message.as_str());
+            }
+            if let Some(ref e) = entry.error
+                && !e.trim().is_empty()
+            {
+                parts.push(e.as_str());
+            }
+        }
+        let diagnostics = bound_diagnostics(&parts.join("\n\n"));
+        let reason = if disk_space_re().is_match(&diagnostics) {
+            "disk_space"
+        } else if timeout_re().is_match(&diagnostics) {
+            "timeout"
+        } else {
+            "launch_failed"
+        };
+        let explanation = match reason {
+            "disk_space" => "There is not enough free disk space on the environment server.",
+            "timeout" => "The device did not become ready in time.",
+            _ => {
+                "The simulator or emulator could not start. Check its configuration on the environment server."
+            }
+        };
+        let summary = format!(
+            "Device {} on {host_id} failed to boot: {explanation}",
+            device.id
+        );
+        let message = if diagnostics.is_empty() {
+            summary
+        } else {
+            format!("{summary}\n\n{diagnostics}")
+        };
+        return Err(DeviceError::boot_failed(reason, message));
+    }
+    if device.platform == DevicePlatform::Ios {
+        attach_device(http, origin, device).await?;
+    }
+    Ok(result
+        .serial
+        .or(result.id)
+        .unwrap_or_else(|| device.id.clone()))
+}
+
+/// Shut down an iOS simulator (via `serve-sim` so its capture session closes cleanly) or Android device.
+pub async fn shutdown_device(
+    http: &reqwest::Client,
+    origin: &str,
+    host_id: &str,
+    device_id: &str,
+    platform: DevicePlatform,
+) -> Result<(), DeviceError> {
+    validate_udid(device_id)?;
+    match platform {
+        DevicePlatform::Ios => {
+            let res = post_hub_action(
+                http,
+                origin,
+                "/vendor/serve-sim/grid/api/shutdown",
+                &json!({ "udid": device_id }),
+                "shutdown",
+                HUB_JSON_TIMEOUT,
+            )
+            .await
+            .and_then(|r| {
+                if r.ok {
+                    Ok(())
+                } else {
+                    Err(DeviceError::operation_failed(
+                        "shutdown",
+                        "hub_rejected",
+                        r.error
+                            .unwrap_or_else(|| "Simulator shutdown rejected.".to_owned()),
+                        true,
+                    ))
+                }
+            });
+            match res {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    if let Ok(listed) = list_devices(http, origin, host_id, true, false).await
+                        && listed
+                            .devices
+                            .iter()
+                            .any(|d| d.id == device_id && !d.booted)
+                    {
+                        return Ok(());
+                    }
+                    Err(err)
+                }
+            }
+        }
+        DevicePlatform::Android => {
+            let result = post_hub_action(
+                http,
+                origin,
+                "/api/devices/shutdown",
+                &json!({ "platform": "android", "id": device_id }),
+                "shutdown",
+                ANDROID_SHUTDOWN_TIMEOUT,
+            )
+            .await?;
+            if result.ok {
+                Ok(())
+            } else {
+                Err(DeviceError::operation_failed(
+                    "shutdown",
+                    "hub_rejected",
+                    result
+                        .error
+                        .unwrap_or_else(|| "Android shutdown rejected.".to_owned()),
+                    true,
+                ))
+            }
+        }
+    }
+}
+
+/// Erase an existing iOS simulator in place (shuts down first if booted; never creates new simulators).
+pub async fn erase_device(
+    http: &reqwest::Client,
+    origin: Option<&str>,
+    host_id: &str,
+    device_id: &str,
+    platform: DevicePlatform,
+    booted: bool,
+) -> Result<(), DeviceError> {
+    validate_simulator_uuid(device_id)?;
+    if platform != DevicePlatform::Ios {
+        return Err(DeviceError::action_unavailable(
+            "erase",
+            platform,
+            "unsupported",
+        ));
+    }
+    if booted {
+        if let Some(hub_origin) = origin {
+            let _ = shutdown_device(http, hub_origin, host_id, device_id, platform).await;
+        }
+        let _ = run_direct_command(
+            "xcrun",
+            &["simctl", "shutdown", device_id],
+            None,
+            ACTION_TIMEOUT,
+        )
+        .await;
+    }
+    let output = run_direct_command(
+        "xcrun",
+        &["simctl", "erase", device_id],
+        None,
+        ERASE_TIMEOUT,
+    )
+    .await
+    .map_err(|err| DeviceError::operation_failed("erase", "command_failed", err, true))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(DeviceError::operation_failed(
+            "erase",
+            "command_failed",
+            format!(
+                "xcrun simctl erase failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ),
+            true,
+        ));
+    }
+    Ok(())
+}
+
+/// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` on iOS `hub_rejected`.
+pub async fn screenshot(
+    http: &reqwest::Client,
+    origin: &str,
+    device: &DeviceSummary,
+) -> Result<DeviceScreenshot, DeviceError> {
+    let udid = device.id.clone();
+    screenshot_with_fallback(http, origin, device, move || async move {
+        simctl_screenshot_fallback(&udid).await
+    })
+    .await
+}
+
+async fn screenshot_with_fallback<F, Fut>(
+    http: &reqwest::Client,
+    origin: &str,
+    device: &DeviceSummary,
+    fallback: F,
+) -> Result<DeviceScreenshot, DeviceError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, DeviceError>>,
+{
+    validate_udid(&device.id)?;
+    let encoded_id: String = url::form_urlencoded::byte_serialize(device.id.as_bytes()).collect();
+    let url = format!(
+        "{origin}{}/api/screenshot?device={encoded_id}",
+        vendor_prefix(device.platform)
+    );
+    let hub_result: Result<Vec<u8>, DeviceError> =
+        match tokio::time::timeout(SCREENSHOT_TIMEOUT, http.post(&url).send()).await {
+            Ok(Ok(resp)) if resp.status().is_success() => {
+                resp.bytes().await.map(|b| b.to_vec()).map_err(|err| {
+                    DeviceError::operation_failed(
+                        "screenshot",
+                        "request_failed",
+                        format!("Failed reading screenshot body: {err}"),
+                        true,
+                    )
+                })
+            }
+            Ok(Ok(resp)) => Err(DeviceError::operation_failed(
+                "screenshot",
+                "hub_rejected",
+                format!(
+                    "Device hub rejected screenshot with HTTP {}.",
+                    resp.status()
+                ),
+                true,
+            )),
+            Ok(Err(err)) => Err(DeviceError::operation_failed(
+                "screenshot",
+                "request_failed",
+                format!("Device screenshot request failed: {err}"),
+                true,
+            )),
+            Err(_) => Err(DeviceError::operation_failed(
+                "screenshot",
+                "request_failed",
+                "Device screenshot timed out.",
+                true,
+            )),
+        };
+
+    let raw_bytes = match hub_result {
+        Ok(bytes) => bytes,
+        Err(err) if device.platform == DevicePlatform::Ios && err.reason == "hub_rejected" => {
+            fallback().await?
+        }
+        Err(err) => return Err(err),
+    };
+    let png = extract_png(&raw_bytes).ok_or_else(|| {
+        DeviceError::operation_failed(
+            "screenshot",
+            "hub_rejected",
+            format!(
+                "The hub returned {} bytes without a complete PNG.",
+                raw_bytes.len()
+            ),
+            true,
+        )
+    })?;
+    let (width, height) = png_dimensions(png)
+        .map(|(w, h)| (Some(w), Some(h)))
+        .unwrap_or((None, None));
+    Ok(DeviceScreenshot {
+        bytes: png.to_vec(),
+        mime_type: "image/png",
+        width,
+        height,
+    })
+}
+
+async fn simctl_screenshot_fallback(udid: &str) -> Result<Vec<u8>, DeviceError> {
+    validate_udid(udid)?;
+    let tmp_path = std::env::temp_dir().join(format!(
+        "goat2-sim-shot-{}.png",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _cleanup = TempFileGuard(tmp_path.clone());
+    let path_str = tmp_path.to_string_lossy().into_owned();
+    let output = run_direct_command(
+        "xcrun",
+        &["simctl", "io", udid, "screenshot", "--type=png", &path_str],
+        None,
+        SCREENSHOT_TIMEOUT,
+    )
+    .await
+    .map_err(|err| DeviceError::operation_failed("screenshot", "command_failed", err, true))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(DeviceError::operation_failed(
+            "screenshot",
+            "command_failed",
+            format!(
+                "xcrun simctl io screenshot failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ),
+            true,
+        ));
+    }
+    tokio::fs::read(&tmp_path).await.map_err(|err| {
+        DeviceError::operation_failed(
+            "screenshot",
+            "command_failed",
+            format!("Failed reading fallback screenshot file: {err}"),
+            true,
+        )
+    })
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::Query;
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn minimal_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&PNG_SIGNATURE);
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&[8, 6, 0, 0, 0]);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IEND");
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn validate_udid_enforces_strict_identifier_charset() {
+        assert!(validate_udid("A1B2C3D4-E5F6-7890-ABCD-EF1234567890").is_ok());
+        assert!(validate_udid("emulator-5554").is_ok());
+        assert!(validate_udid("").is_err());
+        assert!(validate_udid("-flag").is_err());
+        assert!(validate_udid("abc; rm -rf /").is_err());
+        assert!(validate_udid("../etc/passwd").is_err());
+        assert!(validate_udid("id with space").is_err());
+    }
+
+    #[test]
+    fn extract_png_and_dimensions_parse_valid_and_wrapped_payloads() {
+        let png = minimal_png(390, 844);
+        assert_eq!(extract_png(&png), Some(png.as_slice()));
+        assert_eq!(png_dimensions(&png), Some((390, 844)));
+
+        let mut wrapped = b"WARNING: multiple displays\n".to_vec();
+        wrapped.extend_from_slice(&png);
+        wrapped.extend_from_slice(b"trailing noise");
+        let extracted = extract_png(&wrapped).expect("extract wrapped png");
+        assert_eq!(extracted, png.as_slice());
+        assert_eq!(png_dimensions(extracted), Some((390, 844)));
+        assert_eq!(extract_png(&png[..png.len() - 2]), None);
+        assert_eq!(png_dimensions(&png[..16]), None);
+    }
+
+    #[tokio::test]
+    async fn mock_hub_list_boot_attach_and_screenshot_fallback() {
+        let attach_hits = Arc::new(AtomicUsize::new(0));
+        let attach_hits_clone = attach_hits.clone();
+        let shot_png = minimal_png(120, 240);
+        let shot_png_clone = shot_png.clone();
+
+        let app = Router::new()
+            .route(
+                "/api/devices",
+                get(|| async {
+                    Json(json!({
+                        "simulators": [{
+                            "id": "SIM-1234",
+                            "name": "iPhone 16 Pro",
+                            "version": "iOS 26.0",
+                            "platform": "ios",
+                            "booted": false,
+                            "physical": false
+                        }],
+                        "emulators": [],
+                        "errors": []
+                    }))
+                }),
+            )
+            .route(
+                "/api/devices/boot",
+                post(|| async { Json(json!({ "ok": true, "id": "SIM-1234" })) }),
+            )
+            .route(
+                "/vendor/serve-sim/grid/api/start",
+                post(move || {
+                    let hits = attach_hits_clone.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/vendor/serve-sim/api/screenshot",
+                post(move |Query(params): Query<HashMap<String, String>>| {
+                    let png = shot_png_clone.clone();
+                    async move {
+                        if params.get("device").map(String::as_str) == Some("FALLBACK-SIM") {
+                            (StatusCode::INTERNAL_SERVER_ERROR, Vec::<u8>::new())
+                        } else {
+                            (StatusCode::OK, png)
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let origin = format!("http://{addr}");
+        let http = reqwest::Client::new();
+
+        let listed = list_devices(&http, &origin, "local", true, false)
+            .await
+            .unwrap();
+        assert_eq!(listed.devices.len(), 1);
+        assert_eq!(listed.devices[0].id, "SIM-1234");
+
+        let booted_id = boot_device(&http, &origin, "local", &listed.devices[0])
+            .await
+            .unwrap();
+        assert_eq!(booted_id, "SIM-1234");
+        assert_eq!(attach_hits.load(Ordering::SeqCst), 1);
+
+        attach_device(&http, &origin, &listed.devices[0])
+            .await
+            .unwrap();
+        assert_eq!(attach_hits.load(Ordering::SeqCst), 2);
+
+        let shot = screenshot(&http, &origin, &listed.devices[0])
+            .await
+            .unwrap();
+        assert_eq!(shot.mime_type, "image/png");
+        assert_eq!(shot.width, Some(120));
+        assert_eq!(shot.height, Some(240));
+
+        let mut fallback_dev = listed.devices[0].clone();
+        fallback_dev.id = "FALLBACK-SIM".to_owned();
+        let fallback_png = minimal_png(320, 640);
+        let fallback_shot = screenshot_with_fallback(
+            &http,
+            &origin,
+            &fallback_dev,
+            || async move { Ok(fallback_png) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback_shot.width, Some(320));
+        assert_eq!(fallback_shot.height, Some(640));
+
+        server.abort();
+    }
+}

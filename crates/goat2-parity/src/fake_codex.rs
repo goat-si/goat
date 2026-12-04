@@ -394,10 +394,10 @@ impl Replay {
         if m.is_empty() {
             return self.reply(frame);
         }
-        // The GOAT 2 Codex driver's account/rateLimits/read as a session opens, which no v1
-        // recording has: answered (an account without limits), and not counted against the
+        // The GOAT 2 Codex driver's open-time account/rateLimits/read and skills/extraRoots/set
+        // calls, which no v1 recording has: answered synthetically and not counted against the
         // recording's outbound frames. A recording that has the call replays it as usual.
-        if m == "account/rateLimits/read"
+        if matches!(m, "account/rateLimits/read" | "skills/extraRoots/set")
             && !self.exchanges.iter().any(|e| method(&e.outbound) == m)
         {
             return self.synthesize(frame);
@@ -632,6 +632,38 @@ mod tests {
                 .synthesized
                 .iter()
                 .any(|m| m == "account/rateLimits/read")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    /// The GOAT 2 Codex driver registers extra skill roots as a session opens; a v1 recording
+    /// predates `skills/extraRoots/set`, so it is answered with an empty object, not a mismatch.
+    #[test]
+    fn the_drivers_skills_extra_roots_set_at_open_is_not_a_mismatch() {
+        let (mut r, dir) = setup("simple_turn");
+        r.handle(&json!({"id":1,"method":"initialize","params":{}}))
+            .unwrap();
+        r.handle(&json!({"method":"initialized"})).unwrap();
+        let set_roots = r
+            .handle(&json!({"id":2,"method":"skills/extraRoots/set","params":{"extraRoots":["/skills"]}}))
+            .unwrap();
+        assert_eq!(set_roots.len(), 1, "{set_roots:?}");
+        assert_eq!(set_roots[0]["id"], 2);
+        assert_eq!(set_roots[0]["result"], json!({}));
+        r.handle(&json!({"id":3,"method":"thread/start","params":{"model":"gpt-6-luna"}}))
+            .unwrap();
+        r.handle(&json!({"id":4,"method":"config/read","params":{}}))
+            .unwrap();
+        let thread = r.thread().to_owned();
+        let events = r.handle(&json!({"id":5,"method":"turn/start","params":{"threadId":thread,"model":"gpt-6-luna","input":[{"type":"text","text":"Respond with the following text: fixture simple ok"}]}})).unwrap();
+        assert!(events.iter().any(|f| method(f) == "turn/completed"));
+        assert_eq!(r.report.outbound_checked, 5);
+        assert_eq!(r.report.significant_total, r.report.significant_consumed);
+        assert!(r.report.mismatches.is_empty(), "{:?}", r.report.mismatches);
+        assert!(
+            r.report
+                .synthesized
+                .iter()
+                .any(|m| m == "skills/extraRoots/set")
         );
         fs::remove_dir_all(dir).unwrap();
     }

@@ -5,6 +5,9 @@
 //! - runOnSettle project scripts on manual and automatic thread settlement
 //! - runAsCheck project scripts on run completion (v1 ObservedCheckService)
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

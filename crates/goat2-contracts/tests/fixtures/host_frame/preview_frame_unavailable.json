@@ -1,0 +1,9 @@
+{
+  "event": {
+    "reason": "private",
+    "type": "unavailable"
+  },
+  "subId": "pf-1",
+  "threadId": "t-1",
+  "type": "preview_frame"
+}

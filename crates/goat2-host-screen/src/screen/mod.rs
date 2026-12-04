@@ -1,0 +1,21 @@
+//! Host-side screen and code cell process management.
+pub mod app_port;
+pub mod audit_error;
+pub mod binding_hints;
+pub mod browser_helper;
+pub mod child;
+pub mod goat_port;
+pub mod journal;
+pub mod relay;
+pub mod supervisor;
+mod tabs;
+#[doc(hidden)]
+pub mod test_support;
+mod upload_guard;
+pub mod win_sandbox;
+
+pub use binding_hints::{
+    AppBindingHint, ResolvedRemoteThreadContext, ScreenBindingHints, TabBindingHint,
+    WindowBindingHint, format_context_records_for_prompt,
+    format_context_records_for_prompt_with_threads,
+};

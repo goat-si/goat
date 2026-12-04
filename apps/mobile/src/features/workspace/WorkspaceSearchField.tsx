@@ -13,6 +13,7 @@ export function WorkspaceSearchField({
   readonly ref?: Ref<TextInputInstance>;
   readonly tab: WorkspaceSearchTab;
   readonly query: string;
+  readonly autoFocus?: boolean;
   readonly onChangeQuery: (query: string) => void;
   readonly onFocus: () => void;
   readonly onBlur?: () => void;
@@ -37,6 +38,7 @@ export function WorkspaceSearchField({
         <SymbolView name="magnifyingglass" size={20} tintColorClassName="accent-icon-muted" />
         <TextInput
           ref={ref}
+          autoFocus={props.autoFocus}
           accessibilityLabel={label}
           placeholder={label}
           placeholderTextColor={placeholderStyle.color}

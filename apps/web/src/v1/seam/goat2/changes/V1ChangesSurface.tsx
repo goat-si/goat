@@ -38,6 +38,7 @@ import {
 } from "../../state/review";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
+import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import {
   CheckpointRollbackDialog,
   type CheckpointRollbackDialogRequest,
@@ -328,7 +329,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   );
   const defaultSelection = resolveDefaultDiffSelection(card);
   const activeRunId = (thread.activeRunId ?? card?.activeRunId ?? null) as RunId | null;
-  const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd);
+  const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd, threadId);
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isReverting = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
 
@@ -556,30 +557,32 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col">
-        <Suspense fallback={null}>
-          <DiffPanel
-            key={threadKey}
-            mode="embedded"
-            composerDraftTarget={threadRef}
-            workspaceMutationId={revision}
-            visible={visible}
-            threadRef={threadRef}
-            cwd={cwd}
-            activeRunId={activeRunId}
-            revealFileRequest={activeRevealRequest}
-            defaultSelection={defaultSelection}
-            fileFilter={
-              filterActive
-                ? (file) => matchesChangesFilter(file, effectiveFilter)
-                : null
-            }
-            onResetFileFilter={
-              filterActive
-                ? () => useChangesFilterStore.getState().resetFilter(threadId)
-                : null
-            }
-          />
-        </Suspense>
+        <TimelineThreadContext.Provider value={threadId}>
+          <Suspense fallback={null}>
+            <DiffPanel
+              key={threadKey}
+              mode="embedded"
+              composerDraftTarget={threadRef}
+              workspaceMutationId={revision}
+              visible={visible}
+              threadRef={threadRef}
+              cwd={cwd}
+              activeRunId={activeRunId}
+              revealFileRequest={activeRevealRequest}
+              defaultSelection={defaultSelection}
+              fileFilter={
+                filterActive
+                  ? (file) => matchesChangesFilter(file, effectiveFilter)
+                  : null
+              }
+              onResetFileFilter={
+                filterActive
+                  ? () => useChangesFilterStore.getState().resetFilter(threadId)
+                  : null
+              }
+            />
+          </Suspense>
+        </TimelineThreadContext.Provider>
       </div>
       <CheckpointRollbackDialog
         request={activeRollbackDialog}

@@ -1,0 +1,305 @@
+//! Private PR-read frames; credential admission and response fencing match helper.rs.
+use super::*;
+use crate::forge::PrReadParams;
+
+fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
+    match operation {
+        PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
+        PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
+        PrReadParams::Contents { .. } => {
+            serde_json::from_value(value).map(ForgeRead::DiffFileContents)
+        }
+    }
+    .map_err(|_| ForgeError::Transport)
+}
+
+fn input_for(
+    request: &PullRequestRef,
+    params: &PrReadParams,
+) -> Result<(&'static str, Value), ForgeError> {
+    let cwd = request
+        .cwd
+        .to_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(ForgeError::Transport)?;
+    let mut input = json!({"cwd":cwd,"host":request.host,"repository":request.repository,"number":request.number.get()});
+    let method = match params {
+        PrReadParams::Timeline => "pr.timeline",
+        PrReadParams::Diff {
+            cursor,
+            commit,
+            path,
+            revision,
+        } => {
+            if let Some(v) = cursor {
+                input["cursor"] = json!(v);
+            }
+            if let Some(v) = commit {
+                input["commit"] = json!(v);
+            }
+            if let Some(v) = path {
+                input["path"] = json!(v);
+            }
+            if let Some((base, head)) = revision {
+                input["revision"] = json!({"baseSha":base,"headSha":head});
+            }
+            "pr.diff"
+        }
+        PrReadParams::Contents {
+            commit,
+            change_type,
+            old_path,
+            new_path,
+        } => {
+            if let Some(v) = commit {
+                input["commit"] = json!(v);
+            }
+            input["changeType"] = json!(change_type);
+            input["oldPath"] = json!(old_path);
+            input["newPath"] = json!(new_path);
+            "pr.diff_file_contents"
+        }
+    };
+    Ok((method, input))
+}
+
+pub(super) async fn read_fake(
+    backend: &HelperBackend,
+    request: &PullRequestRef,
+    params: &PrReadParams,
+) -> Result<ForgeRead, ForgeBackendError> {
+    let (method, input) = input_for(request, params)?;
+    let deadline = tokio::time::Instant::now() + backend.inner.config.timeout;
+    let result = tokio::time::timeout_at(deadline, async {
+        let generation = backend.inner.ready(deadline).await?;
+        let value = generation.call(method, input, deadline).await?;
+        let result = decode(params, value);
+        if result.is_err() {
+            generation.retire(ForgeError::Transport);
+        }
+        result
+    })
+    .await
+    .unwrap_or(Err(ForgeError::Timeout));
+    result.map_err(|error| Box::new(error) as ForgeBackendError)
+}
+
+pub(super) fn dispatch(
+    backend: &HelperBackend,
+    request: &PullRequestRef,
+    params: &PrReadParams,
+    context: &ExecutionContext,
+    identity: &CredentialIdentity,
+    value: Option<&SecretValue>,
+    fence: DispatchFence,
+) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+    if context.operation != params.operation() {
+        return Err(Box::new(ForgeError::Unavailable));
+    }
+    let mut credential = json!({"provider":identity.provider(),"origin":identity.origin(),"account":identity.account(),"sourceFingerprint":identity.source_fingerprint()});
+    if identity.is_gitlab_cli() {
+        if value.is_some() {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        credential["source"] = json!("glab-cli");
+    } else {
+        credential["value"] = json!(value.ok_or(ForgeError::Unavailable)?.expose());
+    }
+    if let Some(kind) = identity.secret_kind() {
+        credential["secretKind"] = serde_json::to_value(kind).map_err(|_| ForgeError::Transport)?;
+    }
+    if let Some((id, generation)) = identity.configured() {
+        if generation > MAX_ID {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        credential["credentialId"] = json!(id.as_str());
+        credential["generation"] = json!(generation);
+    }
+    let (method, mut input) = input_for(request, params)?;
+    input["credential"] = credential;
+    let id = next_id()?;
+    let frame = PreparedFrame {
+        id,
+        bytes: encode(id, method, input)?,
+        fence: Some(fence),
+        identity: Some(identity.clone()),
+    };
+    let inner = backend.inner.clone();
+    let operation = params.clone();
+    let deadline = tokio::time::Instant::now() + inner.config.timeout;
+    Ok(async move {
+        let result = tokio::time::timeout_at(deadline, async {
+            let generation = inner.ready(deadline).await?;
+            let frame = inner.restore_frame(frame)?;
+            let value = generation.call_prepared(frame, false, deadline).await?;
+            let parsed = decode(&operation, value);
+            if parsed.is_err() {
+                generation.retire(ForgeError::Transport);
+            }
+            parsed
+        })
+        .await
+        .unwrap_or(Err(ForgeError::Timeout));
+        result.map_err(|error| Box::new(error) as ForgeBackendError)
+    }
+    .boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::poll;
+    #[test]
+    fn helper_results_reject_unknown_fields_and_invalid_ids() {
+        let good = json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
+        assert!(decode(&PrReadParams::Timeline, good.clone()).is_ok());
+        let mut bad = good;
+        bad["extra"] = json!(true);
+        assert!(decode(&PrReadParams::Timeline, bad).is_err());
+        let diff = json!({"patch":"","truncated":false,"nextCursor":""});
+        assert!(
+            decode(
+                &PrReadParams::Diff {
+                    cursor: None,
+                    commit: None,
+                    path: None,
+                    revision: None
+                },
+                diff
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn helper_frames_keep_every_diff_and_file_parameter() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let params = PrReadParams::Diff {
+            cursor: Some("page".into()),
+            commit: Some("abc".into()),
+            path: Some("src/a".into()),
+            revision: Some(("base".into(), "head".into())),
+        };
+        let (method, value) = input_for(&request, &params).unwrap();
+        assert_eq!(method, "pr.diff");
+        assert_eq!(
+            value,
+            json!({"cwd":"/repo","host":"github.com","repository":"owner/repo","number":7,"cursor":"page","commit":"abc","path":"src/a","revision":{"baseSha":"base","headSha":"head"}})
+        );
+        let params = PrReadParams::Contents {
+            commit: Some("abc".into()),
+            change_type: "rename-changed".into(),
+            old_path: "old".into(),
+            new_path: "new".into(),
+        };
+        let (method, value) = input_for(&request, &params).unwrap();
+        assert_eq!(method, "pr.diff_file_contents");
+        assert_eq!(value["changeType"], "rename-changed");
+        assert_eq!(value["oldPath"], "old");
+        assert_eq!(value["newPath"], "new");
+        assert_eq!(value["commit"], "abc");
+    }
+
+    #[tokio::test]
+    async fn scoped_reads_send_bound_frames_and_validate_replies() {
+        use crate::forge::credentials::CredentialMetadata;
+        let (writer, mut receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Ready);
+        let (stop, _) = watch::channel(false);
+        let generation = Arc::new(Generation {
+            owner: Weak::new(),
+            pending: Mutex::new(PendingState {
+                calls: HashMap::new(),
+                late: HashMap::new(),
+            }),
+            writer,
+            frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+            frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            shutdown_slot: Arc::new(Semaphore::new(1)),
+            shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+            status,
+            stop,
+            reader_done: watch::channel(false).0,
+            retired: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            timeout: Duration::from_secs(10),
+        });
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(10),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let context = ExecutionContext {
+            execution: "local".into(),
+            operation: ForgeOperation::PullRequestActivity,
+        };
+        let params = PrReadParams::Diff {
+            cursor: Some("page".into()),
+            commit: None,
+            path: None,
+            revision: None,
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: Arc::new(Mutex::new(crate::forge::State::default())),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let mut read = backend
+            .dispatch_pr_read(
+                &request,
+                &params,
+                &context,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+            .unwrap();
+        assert!(poll!(read.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        let input: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(input["method"], "pr.diff");
+        assert_eq!(input["params"]["cursor"], "page");
+        assert_eq!(input["params"]["host"], "github.com");
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(
+                &json!({"id":frame.id,"result":{"patch":"ok","truncated":false,"nextCursor":null}})
+            )
+            .unwrap()
+        ));
+        assert!(matches!(read.await.unwrap(), ForgeRead::Diff(_)));
+    }
+}

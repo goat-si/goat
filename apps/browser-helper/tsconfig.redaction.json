@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "../../packages/secret-redaction",
+    "outDir": "dist/node_modules/@goat2/secret-redaction",
+    "types": ["node"]
+  },
+  "files": ["../../packages/secret-redaction/src/index.ts", "../../packages/secret-redaction/rules.json"]
+}

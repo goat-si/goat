@@ -50,7 +50,7 @@ export function useThreadTerminalCwd(threadId: string | null, cwd: string | null
     const card = findThreadCard(client.getSnapshot().state.cards, threadId);
     if (isLegacyWorktreeCard(card) || isWorktreeCardNotReady(card)) return "blocked";
     if (cwd) return "cwd";
-    return card?.projectId ? `project:${card.projectId}` : "none";
+    return card?.projectId && !card.machine ? `project:${card.projectId}` : "none";
   });
   const projectId = state.startsWith("project:") ? state.slice("project:".length) : null;
   const [feed, setFeed] = useState<ProjectsFeed>(NO_PROJECTS);

@@ -1544,6 +1544,7 @@ function renderFeedEntry(
       activities={entry.activities}
       continuesWorkLog={entry.continuesWorkLog}
       environmentId={props.environmentId}
+      threadId={props.threadId}
       workspaceRoot={props.workspaceRoot}
       anchorKey={entry.id}
       copiedRowId={props.copiedRowId}
@@ -2530,6 +2531,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       workRowSizing,
       iconSubtleColor,
       markdownStyles,
+      resolveImageSource,
       reviewCommentColors,
       themeAppearance,
       userBubbleColor,
@@ -2563,6 +2565,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       workRowSizing,
       iconSubtleColor,
       markdownStyles,
+      resolveImageSource,
       reviewCommentColors,
       themeAppearance,
       userBubbleColor,

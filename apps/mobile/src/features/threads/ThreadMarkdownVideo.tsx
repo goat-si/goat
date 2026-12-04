@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { useContext } from "react";
 import type { EnvironmentId } from "@goat/contracts";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
 import { routedActionsSource, useEnvironmentMediaUri } from "../../lib/environmentMediaUri";
@@ -9,7 +9,9 @@ import {
   type MediaVideoPreviewSource,
 } from "../../lib/videoPreviewSource";
 
-export const ThreadMediaVisibleContext = createContext(false);
+import { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
+
+export { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
 
 export function ThreadMarkdownVideo(props: {
   readonly source: MediaVideoPreviewSource;
@@ -25,6 +27,8 @@ export function ThreadMarkdownVideo(props: {
   const asset = useAssetUrlState(
     "environmentId" in source ? source.environmentId : null,
     "resource" in source ? source.resource : null,
+    undefined,
+    { priority: visible ? "high" : "low", mediaKind: "video" },
   );
   const refreshAssetUrl = useRefreshAssetUrl(
     "environmentId" in source ? source.environmentId : null,
@@ -61,7 +65,11 @@ export function ThreadMarkdownVideo(props: {
       thumbnailVisible={visible}
       visible={visible}
       onPlaybackStart={props.onPlaybackStart}
-      unavailable={"resource" in source ? asset._tag === "Failure" : routed.uri === null}
+      unavailable={
+        "resource" in source
+          ? asset._tag === "Failure"
+          : routed.uri === null && routed.loading !== true
+      }
       actionsSource={
         "uri" in source
           ? routedActionsSource(source.actionsSource, routed.uri)

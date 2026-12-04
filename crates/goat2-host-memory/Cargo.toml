@@ -1,0 +1,52 @@
+[package]
+name = "goat2-host-memory"
+version = "0.0.0"
+description = "GOAT 2 host: memory (access, bot_notes, extract, model_manager, receipts, watcher in PART_HOT Wave 1c; service, dream, mcp, commands, context, recall, links, peer in Wave 2 W2-memA) and bot/notes, moved out of goat2-host."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 2
+
+[features]
+# Watcher test hooks (reconcile now, tracked hash) that the memory service tests call; turned on only from
+# goat2-host's dev-dependencies.
+test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-memory.workspace = true
+goat2-mesh.workspace = true
+goat2-host-api.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-peer.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+notify.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+unicode-general-category.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

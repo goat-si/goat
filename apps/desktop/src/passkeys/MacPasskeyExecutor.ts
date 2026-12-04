@@ -2,6 +2,7 @@ import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { redactDiagnosticText } from "@goat2/secret-redaction";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "./passkeyBridgeEnv.ts";
 import {
@@ -32,6 +33,8 @@ export interface MacPasskeyExecutorOptions {
   ) => ChildProcess;
   /** Grace window in ms between SIGTERM and SIGKILL when aborting a helper (defaults to 1500ms). */
   readonly killGraceMs?: number;
+  /** Watchdog timeout in ms for `--probe` execution (defaults to 5000ms). */
+  readonly probeTimeoutMs?: number;
   readonly log?: (line: string) => void;
 }
 
@@ -40,6 +43,7 @@ type MacPasskeyProbeResult = PasskeyBackendStatus;
 const HELPER_BINARY_NAME = "goat2-passkey-helper";
 const ABORT_KILL_GRACE_MS = 1_500;
 const POST_SIGKILL_SAFETY_MS = 2_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 const MAX_HELPER_DETAIL_CHARS = 256;
 
 function defaultIsExecutable(filePath: string): boolean {
@@ -132,6 +136,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     options: { readonly env: NodeJS.ProcessEnv },
   ) => ChildProcess;
   readonly #killGraceMs: number;
+  readonly #probeTimeoutMs: number;
   readonly #log: ((line: string) => void) | undefined;
 
   constructor(options: MacPasskeyExecutorOptions = {}) {
@@ -143,6 +148,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     this.#isExecutable = options.isExecutable ?? defaultIsExecutable;
     this.#spawnHelper = options.spawnHelper ?? defaultSpawnHelper;
     this.#killGraceMs = Math.max(10, Math.floor(options.killGraceMs ?? ABORT_KILL_GRACE_MS));
+    this.#probeTimeoutMs = Math.max(10, Math.floor(options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS));
     this.#log = options.log;
   }
 
@@ -158,14 +164,15 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
   }
 
   /** Check the bundled helper without starting a passkey ceremony. */
-  async probe(): Promise<boolean> {
+  async probe(signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) throw mapAbortReason(signal.reason);
     const path = this.resolveHelperPath();
     if (path === null) return false;
     const unavailable: MacPasskeyProbeResult = {
       available: false, platform: "mac_os", supportsAssertion: false, supportsRegistration: false,
       requiresUserPresence: true, unavailableReason: "macOS passkey helper probe failed",
     };
-    const result = await new Promise<MacPasskeyProbeResult>((resolve) => {
+    const result = await new Promise<MacPasskeyProbeResult>((resolve, reject) => {
       let child: ChildProcess;
       try {
         child = this.#spawnHelper(path, ["--probe"], { env: buildHelperEnv(this.#env) });
@@ -173,26 +180,69 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
         resolve(unavailable);
         return;
       }
-      let output = "";
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
       let finished = false;
+      let aborting = false;
+      let abortError: PasskeyBridgeError | null = null;
+      let abortSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (abortSafetyTimer !== null) {
+          clearTimeout(abortSafetyTimer);
+          abortSafetyTimer = null;
+        }
+        signal?.removeEventListener("abort", onAbort);
+      };
       const finish = (value: MacPasskeyProbeResult) => {
         if (finished) return;
         finished = true;
-        clearTimeout(timer);
+        cleanup();
         resolve(value);
       };
+      const settleAborted = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(abortError ?? mapAbortReason(signal?.reason));
+      };
+      const failAborted = () => {
+        if (finished || aborting) return;
+        aborting = true;
+        abortError = mapAbortReason(signal?.reason);
+        clearTimeout(timer);
+        try { child.kill("SIGKILL"); } catch { /* already exited */ }
+        abortSafetyTimer = setTimeout(settleAborted, POST_SIGKILL_SAFETY_MS);
+      };
+      const onAbort = () => failAborted();
       const stop = () => { try { child.kill("SIGKILL"); } catch { /* already exited */ } finish(unavailable); };
-      const timer = setTimeout(stop, 5_000);
+      const timer = setTimeout(stop, this.#probeTimeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) { failAborted(); return; }
       child.stderr?.resume();
       child.stdin?.on("error", () => { /* early helper exit */ });
       child.stdin?.end();
       child.stdout?.on("data", (chunk: Buffer) => {
-        output += chunk.toString("utf8");
-        if (Buffer.byteLength(output) > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) stop();
+        if (finished || aborting) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) {
+          stop();
+          return;
+        }
+        chunks.push(chunk);
       });
-      child.once("error", () => finish(unavailable));
+      child.once("error", () => {
+        if (aborting) settleAborted();
+        else finish(unavailable);
+      });
       child.once("close", (code) => {
+        if (finished) return;
+        if (aborting) {
+          settleAborted();
+          return;
+        }
         try {
+          const output = Buffer.concat(chunks).toString("utf8");
           const p: unknown = JSON.parse(output);
           if (code !== 0 || p === null || typeof p !== "object" || Array.isArray(p)) return finish(unavailable);
           const v = p as Record<string, unknown>;
@@ -200,9 +250,15 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
               v.requiresUserPresence !== true || typeof v.supportsAssertion !== "boolean" || typeof v.supportsRegistration !== "boolean") return finish(unavailable);
           const available = v.supportsAssertion || v.supportsRegistration;
           const fallbackReason = available ? null : "macOS passkey helper is unavailable";
+          const unavailableReason =
+            v.unavailableReason == null
+              ? fallbackReason
+              : available
+                ? sanitizeHelperDetailOrNull(v.unavailableReason)
+                : sanitizeHelperDetail(v.unavailableReason, "macOS passkey helper is unavailable");
           finish({ available, platform: "mac_os", supportsAssertion: v.supportsAssertion,
             supportsRegistration: v.supportsRegistration, requiresUserPresence: true,
-            unavailableReason: v.unavailableReason == null ? fallbackReason : sanitizeHelperDetail(v.unavailableReason, "macOS passkey helper is unavailable") });
+            unavailableReason });
         } catch { finish(unavailable); }
       });
     });
@@ -264,7 +320,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
       throw mapAbortReason(signal.reason);
     }
 
-    if (!this.#probeResults.has(helperPath)) await this.probe();
+    if (!this.#probeResults.has(helperPath)) await this.probe(signal);
     if (signal.aborted) throw mapAbortReason(signal.reason);
     const cached = this.#probeResults.get(helperPath);
     if (!cached || (request.operation === "assert" && !cached.supportsAssertion) ||
@@ -441,19 +497,40 @@ function mapAbortReason(reason: unknown): PasskeyBridgeError {
   return new PasskeyBridgeError("user_cancelled", "Passkey ceremony was cancelled");
 }
 
-function sanitizeHelperDetail(raw: unknown, fallback: string): string {
-  if (typeof raw !== "string") return fallback;
-  let cleaned = "";
-  for (const ch of stripVTControlCharacters(raw).replace(/<[^>]*>/g, "")) {
+const C1_CSI_RE = /\u009b[0-?]*[ -/]*[@-~]/g;
+const C1_STRING_SEQ_RE = /[\u0090\u0098\u009d\u009e\u009f][\s\S]*?(?:\u0007|\u001b\\|\u009c|$)/g;
+const HTML_TAG_RE = /<[^<>]*>/g;
+const INVISIBLE_FORMAT_RE = /\p{Cf}/gu;
+
+function sanitizeHelperDetailOrNull(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let stripped = stripVTControlCharacters(raw).replace(C1_STRING_SEQ_RE, "").replace(C1_CSI_RE, "");
+  let converged = false;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = stripped.replace(HTML_TAG_RE, "");
+    if (next === stripped) {
+      converged = true;
+      break;
+    }
+    stripped = next;
+  }
+  // Fail closed to fallback if markup did not converge or left stray/unclosed angle brackets.
+  if (!converged || stripped.includes("<") || stripped.includes(">")) return null;
+  let withoutControls = "";
+  for (const ch of stripped.replace(INVISIBLE_FORMAT_RE, "")) {
     const code = ch.codePointAt(0) ?? 0;
     if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       continue;
     }
-    cleaned += ch;
+    withoutControls += ch;
   }
-  const trimmed = cleaned.trim();
-  if (trimmed.length === 0) return fallback;
+  const trimmed = redactDiagnosticText(withoutControls).trim();
+  if (trimmed.length === 0) return null;
   return Array.from(trimmed).slice(0, MAX_HELPER_DETAIL_CHARS).join("");
+}
+
+function sanitizeHelperDetail(raw: unknown, fallback: string): string {
+  return sanitizeHelperDetailOrNull(raw) ?? fallback;
 }
 
 function parseHelperOutput(

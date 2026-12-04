@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { HostClient } from "./client.ts";
-import { parseComputerUseApps, readComputerUseApps, revokeComputerUseApp } from "./computerUseApps.ts";
+import {
+  ComputerUseAppsError,
+  isRetryableComputerUseAppsError,
+  parseComputerUseApps,
+  readComputerUseApps,
+  revokeComputerUseApp,
+} from "./computerUseApps.ts";
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
@@ -138,5 +144,44 @@ describe("computerUseApps wire helpers and HostClient/FakeHost integration", () 
 
     stop();
     client.close();
+  });
+
+  it("classifies 4xx/permission, not_available, and invalid responses as non-retryable and timeout/unavailable/5xx as retryable", async () => {
+    const command = vi.fn();
+    for (const code of ["permission_denied", "unauthenticated", "invalid_request", "not_found", "conflict", "failed_precondition", "expired", "cancelled"] as const) {
+      command.mockResolvedValueOnce({
+        type: "command_result",
+        reqId: `r-${code}`,
+        ok: false,
+        error: { code, reason: code, message: "Denied", retryable: false },
+      });
+      const err = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ComputerUseAppsError);
+      expect(isRetryableComputerUseAppsError(err)).toBe(false);
+    }
+
+    command.mockResolvedValueOnce({
+      type: "command_result",
+      reqId: "r-not-avail",
+      ok: false,
+      error: { code: "unavailable", reason: "not_available", message: "Not available", retryable: false },
+    });
+    const notAvailErr = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
+    expect(notAvailErr).toBeInstanceOf(ComputerUseAppsError);
+    expect(isRetryableComputerUseAppsError(notAvailErr)).toBe(false);
+
+    for (const code of ["timeout", "unavailable", "internal"] as const) {
+      command.mockResolvedValueOnce({
+        type: "command_result",
+        reqId: `r-${code}`,
+        ok: false,
+        error: { code, reason: "transient", message: "Transient", retryable: true },
+      });
+      const err = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ComputerUseAppsError);
+      expect(isRetryableComputerUseAppsError(err)).toBe(true);
+    }
+
+    expect(isRetryableComputerUseAppsError(new Error("network offline"))).toBe(true);
   });
 });

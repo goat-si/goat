@@ -1,9 +1,31 @@
 // PR search is separate from the other composer mention sources so it can use the thread's own directory.
+// Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts:136-244 (@916b5ccc1b2, docs/PROVENANCE.md).
 import { useEffect, useRef, useState } from "react";
+import type { MachineRef, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
+import type { PullRequestSearchScope } from "../../../../composer/pullRequestSearchContext.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { webT, type WebLocale } from "../../../../i18n/index.ts";
 import { useForgePort } from "../forge/forgePort.ts";
-import type { PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";
+import { normalizeTriggerQuery, scoreWeightedFields } from "./composerTriggerSearch.ts";
+
+export interface ComposerPullRequestTriggerItem {
+  readonly id: string;
+  readonly kind: "pull-request";
+  readonly category: "Pull requests";
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state?: "open" | "draft" | "merged" | "closed";
+  readonly label: string;
+  readonly description: string;
+}
+
+export type { PullRequestSearchScope };
+
+export const PR_SEARCH_DEBOUNCE_MS = 180;
+export const PR_SEARCH_LOADING_DELAY_MS = 300;
+export const PR_SILENT_RETRY_DELAY_MS = 250;
 
 export interface ComposerPullRequestSuggestion {
   readonly number: number;
@@ -13,63 +35,544 @@ export interface ComposerPullRequestSuggestion {
 }
 
 export interface ComposerPullRequestPort {
-  listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number }): Promise<PullRequestListResult>;
-  getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number } }): Promise<{ summary: PullRequestSummary }>;
+  /** `machine` routes the read to another machine's host (client.ts REMOTE_PANEL_COMMAND_TYPES); absent = this host. */
+  listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number; machine?: MachineRef }): Promise<PullRequestListResult>;
+  getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number }; machine?: MachineRef }): Promise<{ summary: PullRequestSummary }>;
 }
 
-export function useComposerPullRequestSource({ trigger, pullRequestCwd, pullRequests, pullRequestPort }: {
+export type PullRequestSearchErrorCategory =
+  | "network"
+  | "authRequired"
+  | "forbidden"
+  | "rateLimited"
+  | "noRepository"
+  | "tooLarge"
+  | "unavailable"
+  | "remoteOutdated"
+  | "generic";
+
+const PR_ERROR_TRANSLATION_KEY: Record<
+  PullRequestSearchErrorCategory,
+  | "composer.pr.error.network"
+  | "composer.pr.error.authRequired"
+  | "composer.pr.error.forbidden"
+  | "composer.pr.error.rateLimited"
+  | "composer.pr.error.noRepository"
+  | "composer.pr.error.tooLarge"
+  | "composer.pr.error.unavailable"
+  | "composer.pr.error.generic"
+> = {
+  network: "composer.pr.error.network",
+  authRequired: "composer.pr.error.authRequired",
+  forbidden: "composer.pr.error.forbidden",
+  rateLimited: "composer.pr.error.rateLimited",
+  noRepository: "composer.pr.error.noRepository",
+  tooLarge: "composer.pr.error.tooLarge",
+  unavailable: "composer.pr.error.unavailable",
+  // Shown as the remote notice instead (formatPullRequestEmptyMessage), never as error text.
+  remoteOutdated: "composer.pr.error.unavailable",
+  generic: "composer.pr.error.generic",
+};
+
+const NETWORK_OR_TIMEOUT_REASONS = new Set([
+  "timeout",
+  "timed_out",
+  "network",
+  "transport",
+  "connection_closed",
+  "disconnected",
+  "offline",
+  "not_connected",
+  "no_answer",
+]);
+
+const NETWORK_OR_TIMEOUT_CODES = new Set([
+  "timeout",
+  "etimedout",
+  "econnreset",
+  "econnrefused",
+  "enotfound",
+  "eai_again",
+]);
+
+const NETWORK_OR_TIMEOUT_PATTERN =
+  /\b(timeout|timed out|network|transport|not connected|no answer|econnreset|econnrefused|enotfound|fetch failed|disconnected|socket|offline)\b/i;
+
+const PR_NOT_FOUND_PATTERN =
+  /\b(could not resolve to a pull request|pull request\s+#?\d*\s*not found|no pull request|merge request\s+!?\d*\s*not found)\b/i;
+
+// `pull_request_get` failures go through the host's map_forge_error (crates/goat2-host/src/forge/ws.rs:40), which folds
+// forge auth, forbidden and no-repository errors into `not_available` (crates/goat2-host-forge/src/forge/host.rs:268-271)
+// and keeps only the ForgeError text (crates/goat2-host-forge/src/forge/mod.rs:214-221). Recover the real cause from it.
+const HOST_NOT_AVAILABLE_CAUSES: ReadonlyArray<readonly [RegExp, PullRequestSearchErrorCategory]> = [
+  [/^forge authentication required$/i, "authRequired"],
+  [/^forge access forbidden$/i, "forbidden"],
+  [/^no repository origin found$/i, "noRepository"],
+];
+
+function hostNotAvailableCause(message: string): PullRequestSearchErrorCategory | null {
+  const text = message.trim();
+  for (const [pattern, category] of HOST_NOT_AVAILABLE_CAUSES) {
+    if (pattern.test(text)) return category;
+  }
+  return null;
+}
+
+export function isPullRequestNotFoundError(error: unknown): boolean {
+  const errObj = error && typeof error === "object" ? (error as { reason?: unknown; code?: unknown }) : null;
+  const reason = typeof errObj?.reason === "string" ? errObj.reason.trim().toLowerCase() : "";
+  const code = typeof errObj?.code === "string" ? errObj.code.trim().toLowerCase() : "";
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return (
+    reason === "not_found" ||
+    reason === "pull_request_not_found" ||
+    code === "not_found" ||
+    PR_NOT_FOUND_PATTERN.test(message)
+  );
+}
+
+export function classifyPullRequestSearchError(error: unknown): {
+  readonly category: PullRequestSearchErrorCategory;
+  readonly retryableSilently: boolean;
+} {
+  const errObj = error && typeof error === "object" ? (error as { reason?: unknown; code?: unknown }) : null;
+  const reason = typeof errObj?.reason === "string" ? errObj.reason.trim().toLowerCase() : "";
+  const code = typeof errObj?.code === "string" ? errObj.code.trim().toLowerCase() : "";
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+
+  // The host client refuses a remote read when this host predates remote panels (client.ts remotePanelsOutdatedError).
+  if (reason === "remote_outdated") {
+    return { category: "remoteOutdated", retryableSilently: false };
+  }
+  if (reason === "no_repository") {
+    return { category: "noRepository", retryableSilently: false };
+  }
+  if (
+    reason === "authentication_required" ||
+    reason === "unauthenticated" ||
+    reason === "unauthorized" ||
+    code === "unauthenticated" ||
+    code === "unauthorized"
+  ) {
+    return { category: "authRequired", retryableSilently: false };
+  }
+  if (reason === "forbidden" || code === "forbidden" || code === "permission_denied") {
+    return { category: "forbidden", retryableSilently: false };
+  }
+  if (reason === "rate_limited" || code === "rate_limited") {
+    return { category: "rateLimited", retryableSilently: false };
+  }
+  if (reason === "payload_too_large" || code === "payload_too_large") {
+    return { category: "tooLarge", retryableSilently: false };
+  }
+  if (reason === "not_available" || code === "not_available" || code === "unavailable") {
+    const cause = hostNotAvailableCause(message);
+    if (cause !== null) return { category: cause, retryableSilently: false };
+  }
+  if (reason === "not_available") {
+    return { category: "unavailable", retryableSilently: false };
+  }
+  if (
+    NETWORK_OR_TIMEOUT_REASONS.has(reason) ||
+    NETWORK_OR_TIMEOUT_CODES.has(code) ||
+    NETWORK_OR_TIMEOUT_PATTERN.test(message)
+  ) {
+    return { category: "network", retryableSilently: true };
+  }
+  if (code === "not_available" || code === "unavailable") {
+    return { category: "unavailable", retryableSilently: false };
+  }
+  return { category: "generic", retryableSilently: false };
+}
+
+export function resolvePullRequestSearchScope(input: {
+  readonly pullRequestScope?: PullRequestSearchScope | undefined;
+  readonly pullRequestCwd?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+  readonly remoteThread?: boolean | undefined;
+  readonly machine?: MachineRef | null | undefined;
+  readonly locale: WebLocale;
+}): PullRequestSearchScope {
+  const effectiveCwd =
+    input.pullRequestScope?.kind === "local"
+      ? input.pullRequestScope.cwd
+      : input.pullRequestScope?.kind === "remote"
+        ? input.pullRequestScope.cwd
+        : input.pullRequestCwd !== undefined
+          ? input.pullRequestCwd
+          : (input.cwd ?? null);
+  if (input.pullRequestScope?.kind === "remote") {
+    return input.pullRequestScope.machineRef || !input.machine
+      ? input.pullRequestScope
+      : { ...input.pullRequestScope, machineRef: input.machine };
+  }
+  if (input.remoteThread || input.machine) {
+    const machineLabel =
+      input.machine?.name.trim() ||
+      input.machine?.nodeId ||
+      webT("composer.pr.remoteMachineFallback", undefined, input.locale);
+    return {
+      kind: "remote",
+      machine: machineLabel,
+      cwd: effectiveCwd,
+      ...(input.machine ? { machineRef: input.machine } : {}),
+    };
+  }
+  if (input.pullRequestScope) return input.pullRequestScope;
+  if (effectiveCwd) {
+    return { kind: "local", cwd: effectiveCwd };
+  }
+  return { kind: "none" };
+}
+
+/**
+ * Where a `#` search runs: this host for a local repository, or another machine's host for a remote
+ * thread or draft whose machine is known (v1 asked each environment directly, useComposerMenuItems.ts:183-199).
+ */
+export function pullRequestSearchTarget(
+  scope: PullRequestSearchScope,
+): { readonly cwd: string; readonly machine: MachineRef | null } | null {
+  if (scope.kind === "local") return { cwd: scope.cwd, machine: null };
+  if (scope.kind === "remote" && scope.machineRef && scope.cwd) return { cwd: scope.cwd, machine: scope.machineRef };
+  return null;
+}
+
+/** Builds `#` pull request suggestions when a pluggable source is supplied. */
+export function buildPullRequestItems(
+  pullRequests: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined,
+  query: string,
+): ReadonlyArray<ComposerPullRequestTriggerItem> {
+  if (!pullRequests || pullRequests.length === 0) return [];
+  const q = normalizeTriggerQuery(query);
+  const scored: Array<{
+    item: ComposerPullRequestTriggerItem;
+    score: number;
+  }> = [];
+  for (const pr of pullRequests) {
+    const score = scoreWeightedFields(q, [
+      { value: String(pr.number), exactBase: 0, prefixBase: 2, includesBase: 6 },
+      {
+        value: pr.title,
+        exactBase: 10,
+        prefixBase: 12,
+        boundaryBase: 14,
+        includesBase: 16,
+        fuzzyBase: 100,
+        boundaryMarkers: [" ", "-", "_", "/", ":"],
+      },
+    ]);
+    if (score === null) continue;
+    scored.push({
+      score,
+      item: {
+        id: `pr:${pr.number}`,
+        kind: "pull-request",
+        category: "Pull requests",
+        number: pr.number,
+        title: pr.title,
+        url: pr.url,
+        ...(pr.state ? { state: pr.state } : {}),
+        label: `#${pr.number} ${pr.title}`,
+        description: pr.url,
+      },
+    });
+  }
+  scored.sort((a, b) => a.score - b.score || b.item.number - a.item.number);
+  return scored.map((entry) => entry.item);
+}
+
+export function formatPullRequestEmptyMessage(input: {
+  readonly scope: PullRequestSearchScope;
+  readonly query: string;
+  readonly hasSource: boolean;
+  readonly quietPending: boolean;
+  /** The remote machine's host cannot serve the search (an older GOAT 2 there). */
+  readonly remoteUnavailable?: boolean;
+  readonly locale: WebLocale;
+}): string {
+  if (input.scope.kind === "remote" && (!input.scope.machineRef || input.remoteUnavailable)) {
+    return webT("composer.pr.remoteUnavailable", { machine: input.scope.machine }, input.locale);
+  }
+  if (input.scope.kind === "none" || (input.scope.kind === "remote" && !input.scope.cwd)) {
+    return webT("composer.pr.openRepository", undefined, input.locale);
+  }
+  if (input.quietPending) return "";
+  if (!input.hasSource) {
+    return webT("composer.pr.error.unavailable", undefined, input.locale);
+  }
+  const q = input.query.trim();
+  return q
+    ? webT("composer.pr.emptyQuery", { query: q }, input.locale)
+    : webT("composer.pr.empty", undefined, input.locale);
+}
+
+interface PrSearchState {
+  readonly key: string;
+  readonly cwd: string | null;
+  readonly items: ReadonlyArray<ComposerPullRequestSuggestion>;
+  /** Query string that produced `items`, kept while a newer query is in flight so prior results stay visible. */
+  readonly itemsQuery: string;
+  readonly inFlight: boolean;
+  readonly showSearching: boolean;
+  readonly retrying: boolean;
+  readonly errorCategory?: PullRequestSearchErrorCategory;
+}
+
+const INITIAL_PR_STATE: PrSearchState = {
+  key: "",
+  cwd: null,
+  items: [],
+  itemsQuery: "",
+  inFlight: false,
+  showSearching: false,
+  retrying: false,
+};
+
+export function useComposerPullRequestSource({
+  trigger,
+  pullRequestScope,
+  pullRequests,
+  pullRequestPort,
+  locale,
+}: {
   readonly trigger: ComposerTrigger | null;
-  readonly pullRequestCwd: string | null;
+  readonly pullRequestScope: PullRequestSearchScope;
   readonly pullRequests: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
   readonly pullRequestPort: ComposerPullRequestPort | undefined;
+  readonly locale: WebLocale;
 }) {
   const client = useOptionalHostClient();
-  const prClient = trigger?.kind === "pull-request" && pullRequests === undefined && !pullRequestPort && typeof client?.watchForgeCapability === "function" ? client : null;
+  const searchTarget = pullRequestSearchTarget(pullRequestScope);
+  const searchCwd = searchTarget?.cwd ?? null;
+  const machineNodeId = searchTarget?.machine?.nodeId ?? null;
+  const machineName = searchTarget?.machine?.name ?? null;
+  // Identical paths on two machines are different repositories: results never carry across machines.
+  const scopeKey = searchCwd === null ? null : JSON.stringify([machineNodeId, searchCwd]);
+  const prClient =
+    trigger?.kind === "pull-request" &&
+    searchCwd !== null &&
+    pullRequests === undefined &&
+    !pullRequestPort &&
+    typeof client?.watchForgeCapability === "function"
+      ? client
+      : null;
   const { port: forgePort, enabled: forgeEnabled } = useForgePort(prClient);
   const portCache = useRef<{ source: typeof forgePort; value: ComposerPullRequestPort } | null>(null);
   const listPullRequests = forgePort.listPullRequests;
   if (listPullRequests && portCache.current?.source !== forgePort) {
-    portCache.current = { source: forgePort, value: {
-      listPullRequests: (input) => listPullRequests(input),
-      getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
-    } };
+    portCache.current = {
+      source: forgePort,
+      value: {
+        listPullRequests: (input) => listPullRequests(input),
+        getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
+      },
+    };
   }
   const defaultPrPort = prClient && forgeEnabled && listPullRequests ? portCache.current?.value ?? null : null;
   const activePrPort = pullRequestPort ?? defaultPrPort;
   const prQuery = trigger?.kind === "pull-request" ? trigger.query.trim() : null;
-  const [prResult, setPrResult] = useState<{ key: string; items: ReadonlyArray<ComposerPullRequestSuggestion>; loading: boolean; error?: string }>({ key: "", items: [], loading: false });
-  const prKey = JSON.stringify([pullRequestCwd, prQuery]);
-  // ratchet-allow react-effect-hooks -- debounces host searches and cancels stale responses when the query or thread changes
+  const [prResult, setPrResult] = useState<PrSearchState>(INITIAL_PR_STATE);
+  const prKey = JSON.stringify([scopeKey, prQuery]);
+  const queryEpochRef = useRef<{ key: string; epoch: number }>({ key: prKey, epoch: 0 });
+  if (queryEpochRef.current.key !== prKey) {
+    queryEpochRef.current = { key: prKey, epoch: queryEpochRef.current.epoch + 1 };
+  }
+  const queryEpoch = queryEpochRef.current.epoch;
+  const [retryRequest, setRetryRequest] = useState<{ readonly nonce: number; readonly epoch: number }>({
+    nonce: 0,
+    epoch: -1,
+  });
+  const retryRef = useRef<() => void>(() => {
+    setRetryRequest((prev) => ({ nonce: prev.nonce + 1, epoch: queryEpochRef.current.epoch }));
+  });
+
+  // Track whether the previous render had an active PR session so reopening `#` with the
+  // exact same query never flashes stale error/empty/searching state for 1 frame before useEffect runs.
+  const activeLocal = prQuery !== null && scopeKey !== null && activePrPort !== null;
+  const wasActiveLocalRef = useRef(false);
+  const justReopened = activeLocal && !wasActiveLocalRef.current;
+  wasActiveLocalRef.current = activeLocal;
+
+  // ratchet-allow react-effect-hooks -- debounces host PR searches, runs 1 silent network retry, delays loading indicator past 300ms, and cancels stale responses
   useEffect(() => {
-    if (pullRequests !== undefined || prQuery === null || !pullRequestCwd || !activePrPort) return;
+    if (pullRequests !== undefined || prQuery === null || !searchCwd || !scopeKey || !activePrPort) {
+      setPrResult((prev) => (prev === INITIAL_PR_STATE ? prev : INITIAL_PR_STATE));
+      setRetryRequest((prev) => (prev.nonce === 0 ? prev : { nonce: 0, epoch: -1 }));
+      return;
+    }
     let cancelled = false;
-    setPrResult({ key: prKey, items: [], loading: true });
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const numeric = /^[1-9]\d*$/.test(prQuery);
-          const page = await activePrPort.listPullRequests({ cwd: pullRequestCwd, ...(prQuery && !numeric ? { query: prQuery } : {}), state: "all", involvement: "all", limit: 20 });
-          if (cancelled) return;
-          let items = page.items;
-          if (numeric && Number.isSafeInteger(Number(prQuery)) && !items.some((item) => item.number === Number(prQuery))) {
-            try {
-              const exact = await activePrPort.getPullRequest({ cwd: pullRequestCwd, pullRequest: { host: page.host, repository: page.repository, number: Number(prQuery) } });
-              items = [exact.summary, ...items];
-            } catch (error) { if ((error as { reason?: string }).reason !== "not_found") throw error; }
-          }
-          if (!cancelled) setPrResult({ key: prKey, loading: false, items: items.map((item) => ({ number: item.number, title: item.title, url: item.url, state: item.isDraft && item.state === "open" ? "draft" : item.state as "open" | "merged" | "closed" })) });
-        } catch (error) {
-          if (!cancelled) {
-            const reason = (error as { reason?: string }).reason;
-            const message = reason === "no_repository" ? "No repository origin found." : reason === "authentication_required" ? "Sign in to search pull requests." : reason === "forbidden" ? "You don't have access to these pull requests." : reason === "rate_limited" ? "Pull request search is rate limited." : reason === "payload_too_large" ? "Pull request list is too large. Narrow your search." : reason === "not_available" ? "Pull request search is unavailable." : "Couldn't search pull requests.";
-            setPrResult({ key: prKey, items: [], loading: false, error: message });
+    const isManualRetry = retryRequest.nonce > 0 && retryRequest.epoch === queryEpoch;
+    const machineArg = machineNodeId !== null ? { machine: { nodeId: machineNodeId, name: machineName ?? "" } } : {};
+
+    setPrResult((prev) => ({
+      key: prKey,
+      cwd: scopeKey,
+      items: prev.cwd === scopeKey ? prev.items : [],
+      itemsQuery: prev.cwd === scopeKey ? prev.itemsQuery : prQuery,
+      inFlight: true,
+      showSearching: false,
+      retrying: isManualRetry,
+      ...(isManualRetry && prev.errorCategory ? { errorCategory: prev.errorCategory } : {}),
+    }));
+
+    const loadingTimer = setTimeout(() => {
+      if (cancelled) return;
+      setPrResult((prev) =>
+        prev.key === prKey && prev.inFlight && !prev.retrying
+          ? { ...prev, showSearching: true }
+          : prev,
+      );
+    }, PR_SEARCH_LOADING_DELAY_MS);
+
+    let silentRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const runFetch = async (attempt: number): Promise<void> => {
+      try {
+        const numeric = /^[1-9]\d*$/.test(prQuery);
+        const page = await activePrPort.listPullRequests({
+          cwd: searchCwd,
+          ...(prQuery && !numeric ? { query: prQuery } : {}),
+          state: "all",
+          involvement: "all",
+          limit: 20,
+          ...machineArg,
+        });
+        if (cancelled) return;
+        let items = page.items;
+        // v1 runs the exact-number lookup as its own query and never lets its failure hide the listed
+        // pull requests (apps/web/src/components/chat/useComposerMenuItems.ts:227-243,466-471 @origin/dev).
+        // Its error only surfaces when nothing listed matches the typed number.
+        let exactLookupError: { readonly error: unknown } | null = null;
+        if (
+          numeric &&
+          Number.isSafeInteger(Number(prQuery)) &&
+          page.host.trim().length > 0 &&
+          page.repository.trim().length > 0 &&
+          !items.some((item) => item.number === Number(prQuery))
+        ) {
+          try {
+            const exact = await activePrPort.getPullRequest({
+              cwd: searchCwd,
+              pullRequest: { host: page.host, repository: page.repository, number: Number(prQuery) },
+              ...machineArg,
+            });
+            items = [exact.summary, ...items];
+          } catch (error) {
+            if (!isPullRequestNotFoundError(error)) exactLookupError = { error };
           }
         }
-      })();
-    }, prQuery ? 180 : 0);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [activePrPort, pullRequestCwd, prKey, prQuery, pullRequests]);
-  const currentPr = activePrPort && prResult.key === prKey ? prResult : { key: prKey, items: [], loading: prQuery !== null && !!pullRequestCwd && !!activePrPort };
-  const effectivePullRequests = pullRequests !== undefined ? pullRequests : currentPr.items;
-  return { activePrPort, prQuery, currentPr, effectivePullRequests };
+        if (cancelled) return;
+        const suggestions: ComposerPullRequestSuggestion[] = items.map((item) => ({
+          number: item.number,
+          title: item.title,
+          url: item.url,
+          state:
+            item.isDraft && item.state === "open"
+              ? "draft"
+              : (item.state as "open" | "merged" | "closed"),
+        }));
+        if (exactLookupError !== null && buildPullRequestItems(suggestions, prQuery).length === 0) {
+          throw exactLookupError.error;
+        }
+        clearTimeout(loadingTimer);
+        setPrResult({
+          key: prKey,
+          cwd: scopeKey,
+          itemsQuery: prQuery,
+          inFlight: false,
+          showSearching: false,
+          retrying: false,
+          items: suggestions,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        const classified = classifyPullRequestSearchError(error);
+        if (!isManualRetry && attempt === 0 && classified.retryableSilently) {
+          silentRetryTimer = setTimeout(() => {
+            if (!cancelled) void runFetch(1);
+          }, PR_SILENT_RETRY_DELAY_MS);
+          return;
+        }
+        clearTimeout(loadingTimer);
+        setPrResult({
+          key: prKey,
+          cwd: scopeKey,
+          items: [],
+          itemsQuery: prQuery,
+          inFlight: false,
+          showSearching: false,
+          retrying: false,
+          errorCategory: classified.category,
+        });
+      }
+    };
+
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    if (isManualRetry) {
+      void runFetch(0);
+    } else {
+      debounceTimer = setTimeout(
+        () => {
+          if (!cancelled) void runFetch(0);
+        },
+        prQuery ? PR_SEARCH_DEBOUNCE_MS : 0,
+      );
+    }
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+      clearTimeout(loadingTimer);
+      if (silentRetryTimer !== undefined) clearTimeout(silentRetryTimer);
+    };
+  }, [activePrPort, machineName, machineNodeId, prKey, scopeKey, searchCwd, prQuery, pullRequests, queryEpoch, retryRequest]);
+
+  const matchedState: PrSearchState = !activeLocal
+    ? INITIAL_PR_STATE
+    : !justReopened && prResult.key === prKey
+      ? prResult
+      : {
+          key: prKey,
+          cwd: scopeKey,
+          items: !justReopened && prResult.cwd === scopeKey ? prResult.items : [],
+          itemsQuery: !justReopened && prResult.cwd === scopeKey ? prResult.itemsQuery : (prQuery ?? ""),
+          inFlight: true,
+          showSearching: false,
+          retrying: false,
+        };
+
+  const remoteUnavailable = matchedState.errorCategory === "remoteOutdated";
+  const error =
+    matchedState.errorCategory !== undefined && !remoteUnavailable
+      ? webT(PR_ERROR_TRANSLATION_KEY[matchedState.errorCategory], undefined, locale)
+      : undefined;
+
+  const effectivePullRequests =
+    pullRequests !== undefined
+      ? pullRequests
+      : searchTarget !== null
+        ? matchedState.items
+        : [];
+
+  return {
+    activePrPort,
+    prQuery,
+    currentPr: {
+      /** A host search runs for this scope (local repository, or a remote one whose machine is known). */
+      searchable: searchTarget !== null,
+      remoteUnavailable,
+      items: matchedState.items,
+      itemsQuery: pullRequests !== undefined ? (prQuery ?? "") : matchedState.itemsQuery,
+      inFlight: matchedState.inFlight,
+      showSearching: matchedState.showSearching,
+      retrying: matchedState.retrying,
+      quietPending:
+        matchedState.inFlight && !matchedState.showSearching && !matchedState.retrying && error === undefined && !remoteUnavailable,
+      error,
+      retry: retryRef.current,
+    },
+    effectivePullRequests,
+  };
 }

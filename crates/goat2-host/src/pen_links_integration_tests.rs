@@ -2129,3 +2129,445 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
         srv.abort();
     }
 }
+
+/// Regression for Nightly + paired phone simultaneously sending `open_machine` and
+/// `set_machine_interest` over separate connections (or back-to-back from `MachineInterestCoordinator`):
+/// concurrent reconciliation must attach exactly one card link with zero `AttachError::Attached`
+/// collisions and must leave the link connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_open_machine_and_set_machine_interest_over_real_transport_never_collide() {
+    let fx = setup_two_hosts().await;
+
+    for round in 0..10u64 {
+        fx.pen_links.disconnect_ui(1);
+        fx.pen_links.disconnect_ui(2);
+        assert!(
+            !fx.remote_links.has_link(REMOTE_DEVICE_ID),
+            "round {round}: expected clean unlinked state before concurrent open"
+        );
+
+        let p1 = fx.pen_links.clone();
+        let p2 = fx.pen_links.clone();
+        let p3 = fx.pen_links.clone();
+        let p4 = fx.pen_links.clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let b1 = barrier.clone();
+        let b2 = barrier.clone();
+        let b3 = barrier.clone();
+        let b4 = barrier.clone();
+
+        let t1 = tokio::spawn(async move {
+            b1.wait().await;
+            p1.open_machine(1, None, REMOTE_DEVICE_ID).await
+        });
+        let t2 = tokio::spawn(async move {
+            b2.wait().await;
+            p2.set_machine_interest(1, None, REMOTE_DEVICE_ID, MachineInterest::Focus)
+        });
+        let t3 = tokio::spawn(async move {
+            b3.wait().await;
+            p3.open_machine(2, None, REMOTE_DEVICE_ID).await
+        });
+        let t4 = tokio::spawn(async move {
+            b4.wait().await;
+            p4.set_machine_interest(2, None, REMOTE_DEVICE_ID, MachineInterest::Visible)
+        });
+
+        let (r1, r2, r3, r4) = tokio::join!(t1, t2, t3, t4);
+        r1.unwrap().unwrap();
+        r2.unwrap().unwrap();
+        r3.unwrap().unwrap();
+        r4.unwrap().unwrap();
+
+        assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
+        assert!(fx.remote_links.is_connected(REMOTE_DEVICE_ID));
+    }
+
+    fx.pen_links.stop();
+}
+
+/// Regression for concurrent detach (`Summary` / `disconnect_ui` / `evict_idle_links`) racing
+/// against attach (`Focus` / `hold_machine`) on the same peer: link presence must always match
+/// folded interest, active holders must never have their link dropped by a racing detach, and
+/// clearing all holders must never leave an orphaned link behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn detach_vs_attach_concurrency_never_drops_wanted_link_or_leaks_unwanted_link() {
+    struct NeverConnectTransport;
+
+    impl PeerTransport for NeverConnectTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            Box::pin(async { std::future::pending().await })
+        }
+    }
+
+    const CONN_1: u64 = 1;
+    const CONN_2: u64 = 2;
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(REMOTE_DEVICE_ID, REMOTE_PEN_NODE, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let remote_links = RemoteLinks::new();
+    let pen_links = PenLinks::with_transport_and_config(
+        Arc::new(NeverConnectTransport),
+        LOCAL_PEN_NODE.to_owned(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(crate::pen_links::IdentityAlerts::default()),
+        None,
+        PenLinksConfig {
+            max_active_links: 8,
+            idle_evict_after: Duration::ZERO,
+        },
+    );
+    pen_links.sync(&[
+        member(LOCAL_PEN_NODE, "Local Mac", true),
+        member(REMOTE_PEN_NODE, "Remote Box", true),
+    ]);
+    tokio::task::yield_now().await;
+
+    for round in 0..40u64 {
+        pen_links
+            .set_machine_interest(CONN_1, None, REMOTE_DEVICE_ID, MachineInterest::Visible)
+            .unwrap();
+        assert!(
+            remote_links.has_link(REMOTE_DEVICE_ID),
+            "round {round}: initial Visible interest must attach link"
+        );
+
+        let expect_wanted = match round % 4 {
+            0 => {
+                // Detaching conn_1 via Summary + idle eviction raced against conn_2 Focus.
+                let barrier = Arc::new(tokio::sync::Barrier::new(3));
+                let (p1, p2, p3) = (pen_links.clone(), pen_links.clone(), pen_links.clone());
+                let (b1, b2, b3) = (barrier.clone(), barrier.clone(), barrier.clone());
+                let t1 = tokio::spawn(async move {
+                    b1.wait().await;
+                    p1.set_machine_interest(
+                        CONN_1,
+                        None,
+                        REMOTE_DEVICE_ID,
+                        MachineInterest::Summary,
+                    )
+                    .unwrap();
+                });
+                let t2 = tokio::spawn(async move {
+                    b2.wait().await;
+                    let _ = p2.evict_idle_links();
+                });
+                let t3 = tokio::spawn(async move {
+                    b3.wait().await;
+                    p3.set_machine_interest(CONN_2, None, REMOTE_DEVICE_ID, MachineInterest::Focus)
+                        .unwrap();
+                });
+                let (r1, r2, r3) = tokio::join!(t1, t2, t3);
+                r1.unwrap();
+                r2.unwrap();
+                r3.unwrap();
+                true
+            }
+            1 => {
+                // Detaching conn_1 via disconnect_ui + idle eviction raced against hold_machine.
+                let barrier = Arc::new(tokio::sync::Barrier::new(3));
+                let (p1, p2, p3) = (pen_links.clone(), pen_links.clone(), pen_links.clone());
+                let (b1, b2, b3) = (barrier.clone(), barrier.clone(), barrier.clone());
+                let t1 = tokio::spawn(async move {
+                    b1.wait().await;
+                    p1.disconnect_ui(CONN_1);
+                });
+                let t2 = tokio::spawn(async move {
+                    b2.wait().await;
+                    let _ = p2.evict_idle_links();
+                });
+                let t3 = tokio::spawn(async move {
+                    b3.wait().await;
+                    p3.hold_machine(REMOTE_DEVICE_ID);
+                });
+                let (r1, r2, r3) = tokio::join!(t1, t2, t3);
+                r1.unwrap();
+                r2.unwrap();
+                r3.unwrap();
+                true
+            }
+            2 => {
+                // Detaching conn_1 + idle eviction raced against both conn_2 Focus and hold_machine.
+                let barrier = Arc::new(tokio::sync::Barrier::new(4));
+                let (p1, p2, p3, p4) = (
+                    pen_links.clone(),
+                    pen_links.clone(),
+                    pen_links.clone(),
+                    pen_links.clone(),
+                );
+                let (b1, b2, b3, b4) = (
+                    barrier.clone(),
+                    barrier.clone(),
+                    barrier.clone(),
+                    barrier.clone(),
+                );
+                let t1 = tokio::spawn(async move {
+                    b1.wait().await;
+                    p1.disconnect_ui(CONN_1);
+                });
+                let t2 = tokio::spawn(async move {
+                    b2.wait().await;
+                    let _ = p2.evict_idle_links();
+                });
+                let t3 = tokio::spawn(async move {
+                    b3.wait().await;
+                    p3.set_machine_interest(CONN_2, None, REMOTE_DEVICE_ID, MachineInterest::Focus)
+                        .unwrap();
+                });
+                let t4 = tokio::spawn(async move {
+                    b4.wait().await;
+                    p4.hold_machine(REMOTE_DEVICE_ID);
+                });
+                let (r1, r2, r3, r4) = tokio::join!(t1, t2, t3, t4);
+                r1.unwrap();
+                r2.unwrap();
+                r3.unwrap();
+                r4.unwrap();
+                true
+            }
+            _ => {
+                // Concurrent full teardown of conn_1, conn_2, host hold, and idle eviction.
+                pen_links
+                    .set_machine_interest(CONN_2, None, REMOTE_DEVICE_ID, MachineInterest::Focus)
+                    .unwrap();
+                pen_links.hold_machine(REMOTE_DEVICE_ID);
+                let barrier = Arc::new(tokio::sync::Barrier::new(4));
+                let (p1, p2, p3, p4) = (
+                    pen_links.clone(),
+                    pen_links.clone(),
+                    pen_links.clone(),
+                    pen_links.clone(),
+                );
+                let (b1, b2, b3, b4) = (
+                    barrier.clone(),
+                    barrier.clone(),
+                    barrier.clone(),
+                    barrier.clone(),
+                );
+                let t1 = tokio::spawn(async move {
+                    b1.wait().await;
+                    p1.set_machine_interest(
+                        CONN_1,
+                        None,
+                        REMOTE_DEVICE_ID,
+                        MachineInterest::Summary,
+                    )
+                    .unwrap();
+                });
+                let t2 = tokio::spawn(async move {
+                    b2.wait().await;
+                    p2.disconnect_ui(CONN_2);
+                });
+                let t3 = tokio::spawn(async move {
+                    b3.wait().await;
+                    p3.release_machine(REMOTE_DEVICE_ID);
+                });
+                let t4 = tokio::spawn(async move {
+                    b4.wait().await;
+                    let _ = p4.evict_idle_links();
+                });
+                let (r1, r2, r3, r4) = tokio::join!(t1, t2, t3, t4);
+                r1.unwrap();
+                r2.unwrap();
+                r3.unwrap();
+                r4.unwrap();
+                false
+            }
+        };
+
+        let interest = pen_links.interest_level(REMOTE_DEVICE_ID);
+        let is_wanted = interest != MachineInterest::Summary;
+        assert_eq!(
+            remote_links.has_link(REMOTE_DEVICE_ID),
+            is_wanted,
+            "round {round}: link presence must match folded interest ({interest:?})"
+        );
+        assert_eq!(
+            is_wanted, expect_wanted,
+            "round {round}: unexpected folded interest ({interest:?})"
+        );
+        assert_eq!(
+            remote_links.has_link(REMOTE_DEVICE_ID),
+            expect_wanted,
+            "round {round}: active holder must keep link and cleared peer must detach"
+        );
+
+        // Clear all remaining interests and holds; link must never remain orphaned.
+        pen_links.disconnect_ui(CONN_1);
+        pen_links.disconnect_ui(CONN_2);
+        pen_links.release_machine(REMOTE_DEVICE_ID);
+        assert_eq!(
+            pen_links.interest_level(REMOTE_DEVICE_ID),
+            MachineInterest::Summary,
+            "round {round}: folded interest must return to Summary after clearing all holders"
+        );
+        assert!(
+            !remote_links.has_link(REMOTE_DEVICE_ID),
+            "round {round}: link must not be orphaned after clearing all interests and holds"
+        );
+    }
+
+    pen_links.stop();
+    remote_links.stop_all();
+}
+
+/// Regression: `decide()` logs the refusing Pen node id, claimed device id, and colliding holder /
+/// prior device id when refusing an identity collision, while keeping `FleetAlert.detail` equal
+/// to the contract's fixed string (never leaking peer-supplied text).
+#[test]
+fn decide_identity_refusal_logs_device_and_node_ids() {
+    use std::sync::Mutex;
+
+    use goat2_contracts::{FleetAlertKind, MeshHello};
+
+    use crate::pen_links::{Decision, IdentityAlerts, Refusal, UNKNOWN_MACHINE, decide};
+    use crate::remote_links::PeerHello;
+
+    #[derive(Clone, Default)]
+    struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl SharedLogBuffer {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
+        }
+    }
+
+    struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedLogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
+        type Writer = SharedLogWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            SharedLogWriter(self.0.clone())
+        }
+    }
+
+    let capture_warnings = |buf: &SharedLogBuffer| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish()
+    };
+
+    let make_hello = |device_id: &str, name: &str| PeerHello {
+        hello: MeshHello {
+            protocol_version: 1,
+            min_protocol_version: 1,
+            capabilities: vec!["cards".into()],
+            host_version: "1".into(),
+        },
+        machine: MachineRef {
+            node_id: device_id.to_owned(),
+            name: name.to_owned(),
+        },
+    };
+
+    const HOLDER_NODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const IMPOSTER_NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const BOUND_DEVICE: &str = "dev-bound-01";
+    const CHANGED_DEVICE: &str = "dev-changed-02";
+    const NOW: &str = "2026-12-01T00:00:00Z";
+
+    let bindings = Bindings::in_memory();
+    let alerts = IdentityAlerts::default();
+    let holder_name = |node: &str| (node == HOLDER_NODE).then(|| "Trusted Mac".to_owned());
+
+    // Seed TOFU binding for HOLDER_NODE -> BOUND_DEVICE.
+    let initial = make_hello(BOUND_DEVICE, "Trusted Mac");
+    assert_eq!(
+        decide(&bindings, &alerts, HOLDER_NODE, &initial, NOW, holder_name),
+        Decision::Link(initial.machine.clone())
+    );
+
+    // 1. DeviceHeld: IMPOSTER_NODE claims BOUND_DEVICE already held by HOLDER_NODE.
+    let held_logs = SharedLogBuffer::default();
+    let colliding = make_hello(BOUND_DEVICE, "Untrusted Imposter Name");
+    let held_decision = tracing::subscriber::with_default(capture_warnings(&held_logs), || {
+        decide(
+            &bindings,
+            &alerts,
+            IMPOSTER_NODE,
+            &colliding,
+            NOW,
+            holder_name,
+        )
+    });
+    assert_eq!(
+        held_decision,
+        Decision::Refused(Refusal::DeviceHeld {
+            holder: HOLDER_NODE.to_owned(),
+        })
+    );
+    let held_text = held_logs.text();
+    assert!(
+        (held_text.contains(&format!("node={IMPOSTER_NODE}"))
+            || held_text.contains(&format!("node=\"{IMPOSTER_NODE}\"")))
+            && held_text.contains(&format!("device={BOUND_DEVICE}"))
+            && held_text.contains(&format!("holder={HOLDER_NODE}")),
+        "DeviceHeld refusal log must include node, device, and holder; got: {held_text}"
+    );
+    let held_alert = alerts
+        .list()
+        .into_iter()
+        .find(|a| a.key == format!("{IMPOSTER_NODE}:identity"))
+        .expect("identity alert raised for DeviceHeld");
+    assert_eq!(held_alert.kind, FleetAlertKind::Identity);
+    assert_eq!(held_alert.machine.node_id, IMPOSTER_NODE);
+    assert_eq!(held_alert.machine.name, UNKNOWN_MACHINE);
+    assert_eq!(
+        held_alert.detail,
+        "Refused: the device id it named is bound to another Pen node"
+    );
+
+    // 2. NodeChanged: HOLDER_NODE presents CHANGED_DEVICE instead of BOUND_DEVICE.
+    let changed_logs = SharedLogBuffer::default();
+    let renamed = make_hello(CHANGED_DEVICE, "Untrusted Renamed Peer");
+    let changed_decision =
+        tracing::subscriber::with_default(capture_warnings(&changed_logs), || {
+            decide(&bindings, &alerts, HOLDER_NODE, &renamed, NOW, holder_name)
+        });
+    assert_eq!(
+        changed_decision,
+        Decision::Refused(Refusal::NodeChanged {
+            before: BOUND_DEVICE.to_owned(),
+        })
+    );
+    let changed_text = changed_logs.text();
+    assert!(
+        (changed_text.contains(&format!("node={HOLDER_NODE}"))
+            || changed_text.contains(&format!("node=\"{HOLDER_NODE}\"")))
+            && changed_text.contains(&format!("device={CHANGED_DEVICE}"))
+            && changed_text.contains(&format!("before={BOUND_DEVICE}")),
+        "NodeChanged refusal log must include node, device, and before; got: {changed_text}"
+    );
+    let changed_alert = alerts
+        .list()
+        .into_iter()
+        .find(|a| a.key == format!("{HOLDER_NODE}:identity"))
+        .expect("identity alert raised for NodeChanged");
+    assert_eq!(changed_alert.kind, FleetAlertKind::Identity);
+    assert_eq!(changed_alert.machine.node_id, HOLDER_NODE);
+    assert_eq!(changed_alert.machine.name, UNKNOWN_MACHINE);
+    assert_eq!(
+        changed_alert.detail,
+        "Refused: this Pen node named a different device id before"
+    );
+}

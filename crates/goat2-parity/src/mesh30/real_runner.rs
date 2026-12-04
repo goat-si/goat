@@ -212,6 +212,7 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
         .ok_or("remotes ready line has no control URL")?;
     let token = format!("mesh30-{}-{}", std::process::id(), millis());
     let mut host = Command::new(bin.join("goat2-host"));
+    crate::goat2_runner::drive::scrub_inherited_host_env(&mut host);
     host.env("GOAT2_DATA_DIR", work.join("data"))
         .env("GOAT2_HOST_PORT", "0")
         .env("GOAT2_HOST_TOKEN", &token)

@@ -5,23 +5,35 @@
 # Identity (docs/structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 # --channel nightly builds "GOAT 2 (Nightly)" instead (owner 2026-12-03): bundle id si.goat.goat2.nightly, data
 # ~/.goat2 (Release Pen channel, the existing ~/.goat2/pen node), host port 3874, renderer scheme goat2-nightly,
-# its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required. The channel is
-# stamped into build-info.json, so the app needs no environment variable (apps/desktop/src/app/desktopChannel.ts).
+# its own computer use helper (si.goat.goat2.nightly.computer-use), Developer ID signing required.
+# --channel stable builds "GOAT 2": bundle id si.goat.goat2, data ~/.goat2-release (Release Pen channel), host
+# port 3875, renderer scheme goat2, its own computer use helper (si.goat.goat2.computer-use), Developer ID
+# signing required. The channel is stamped into build-info.json, so the app needs no environment variable
+# (apps/desktop/src/app/desktopChannel.ts).
 #
-# Usage: scripts/build-dev-app.sh [--channel dev|nightly] [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
-#   --channel     dev (default) or nightly; both apps install and run side by side
+# Usage: scripts/build-dev-app.sh [--channel dev|nightly|stable] [--version <semver>] [--no-install] [--no-open] [--allow-self-replace] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
+#   --channel     dev (default), nightly, or stable; all three apps install and run side by side
+#   --version     override CFBundleShortVersionString and package.json version (default 0.0.$BUILD_NUMBER)
 #   (default)     build origin/goat2 and install it here
 #   --no-install  build the checkout this script lives in, into build/goat2-<channel>/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
+#   --allow-self-replace  override the self-hosting guard when replacing the app that encloses this shell
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
 #   --sign-identity <id>  sign app, goat2-host, and helper with this codesigning identity (or "auto" to
-#                 prefer GOAT Developer ID team U9ATA49N28 and fall back cleanly to ad-hoc; also via
-#                 GOAT2_MAC_SIGN_IDENTITY)
+#                 prefer GOAT Developer ID team U9ATA49N28; Dev falls back cleanly to ad-hoc, Nightly and
+#                 Stable never do; also via GOAT2_MAC_SIGN_IDENTITY)
 #   --ad-hoc      force ad-hoc signing (equivalent to --sign-identity -)
 #   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/.cache/goat2/devbuild
 #                 and hand the app over in ~/.cache/goat2/devbuild_out/<tag>/
+#
+# Developer ID signing (Nightly, Stable, or an explicit --sign-identity) needs the build Mac's login keychain,
+# which SSH sessions cannot use (codesign then fails with errSecInternalComponent minutes into the build). The
+# machine that signs runs scripts/release/mac-runner-preflight.sh --signing right after the checkout, before
+# any build step: keychain unlocked, the identity present, one real codesign, gh on PATH. On failure it stops
+# within seconds; run the build from the build Mac's logged-in GUI session instead (a GOAT 2 thread on that
+# Mac, whose host is a GUI LaunchAgent) or log in at its console. Dev with auto or --ad-hoc skips the check.
 #
 # Installing (owner 2026-11-28, docs/lanes/PART1.md):
 # - reads the pushed goat2 head with git ls-remote (owner 2026-11-29: only gated merges are pushed, so
@@ -40,22 +52,35 @@
 set -euo pipefail
 
 CHANNEL="dev"
+VERSION_ARG=""
 INSTALL_DIR="/Applications"
 INSTALL=1
 OPEN=1
+ALLOW_SELF_REPLACE=0
 RUN_TESTS=0
 BUILD_SHA=""
 OUT_TAG_ARG=""
 SIGN_IDENTITY_ARG="${GOAT2_MAC_SIGN_IDENTITY:-}"
+RELEASE_KEY_FILE="${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}"
+if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
+  RELEASE_KEY_FILE="$(realpath "$RELEASE_KEY_FILE")"
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --channel)
       CHANNEL="${2:-}"
-      [[ "$CHANNEL" == "dev" || "$CHANNEL" == "nightly" ]] || { echo "--channel needs dev or nightly" >&2; exit 2; }
+      [[ "$CHANNEL" == "dev" || "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]] || { echo "--channel needs dev, nightly, or stable" >&2; exit 2; }
+      shift
+      ;;
+    --version)
+      VERSION_ARG="${2:-}"
+      VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+      [[ "$VERSION_ARG" =~ $VERSION_RE ]] || { echo "--version needs a valid semver (e.g. 2.0.0 or 2.0.0-nightly.20261203.1)" >&2; exit 2; }
       shift
       ;;
     --no-install) INSTALL=0 ;;
     --no-open) OPEN=0 ;;
+    --allow-self-replace) ALLOW_SELF_REPLACE=1 ;;
     --with-tests) RUN_TESTS=1 ;;
     --skip-tests) RUN_TESTS=0 ;;
     --ad-hoc) SIGN_IDENTITY_ARG="-" ;;
@@ -100,6 +125,17 @@ case "$CHANNEL" in
       exit 2
     fi
     ;;
+  stable)
+    APP_NAME="GOAT 2"
+    BUNDLE_ID="si.goat.goat2"
+    APP_SCHEME="goat2"
+    CU_HELPER_ID="si.goat.goat2.computer-use"
+    # Release builds require the GOAT Developer ID team and refuse ad-hoc signing.
+    if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
+      echo "GOAT 2 needs a Developer ID signature; --ad-hoc is Dev only" >&2
+      exit 2
+    fi
+    ;;
 esac
 
 if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
@@ -109,6 +145,16 @@ if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_
 fi
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "$APP_NAME packaging is macOS only" >&2; exit 1; }
+# fetch-cua-driver.sh needs gh, and a non-login shell (a GOAT thread, launchd) may lack Homebrew's folder.
+if ! command -v gh >/dev/null 2>&1 && [[ -x /opt/homebrew/bin/gh ]]; then
+  PATH="/opt/homebrew/bin:$PATH"
+fi
+# Developer ID signing is needed for Nightly and Stable (ad-hoc already refused above) and for an explicit
+# identity on Dev; Dev with no identity or "auto" falls back to ad-hoc, and --ad-hoc never signs with a key.
+NEEDS_DEVELOPER_ID=0
+if [[ "$CHANNEL" != "dev" ]] || [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "-" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+  NEEDS_DEVELOPER_ID=1
+fi
 # GOAT2_DEV_INSPECT=1 builds an app that still accepts a Node inspector (--inspect, SIGUSR1); by default
 # the Electron fuse is off, so no other process can attach to the installed Dev app (owner 2026-11-30).
 GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
@@ -164,6 +210,30 @@ cleanup() {
 }
 # Installed before any mkdir so no exit path after taking a lock can leave it behind (SIGKILL aside).
 trap cleanup EXIT
+
+# Runs on the machine that signs, in the checkout it builds ($1), before any build step: proves within
+# seconds that this session can sign with Developer ID (scripts/release/mac-runner-preflight.sh --signing).
+signing_preflight() {
+  local preflight="$1/scripts/release/mac-runner-preflight.sh" args out
+  [[ $NEEDS_DEVELOPER_ID == 1 ]] || return 0
+  if [[ ! -f "$preflight" ]] || ! grep -q -- '--signing)' "$preflight"; then
+    echo "==> checks: $COMMIT predates the signing preflight: the keychain is NOT checked before the build"
+    return 0
+  fi
+  args=(--signing)
+  if [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
+    args+=(--identity "$SIGN_IDENTITY_ARG")
+    [[ "$CHANNEL" == "dev" ]] && args+=(--any-team)
+  fi
+  echo "==> checks: Developer ID signing preflight on $(hostname -s)"
+  if ! out="$(bash "$preflight" "${args[@]}" 2>&1)"; then
+    printf '%s\n' "$out" | grep -v '^  ok ' >&2
+    echo "$APP_NAME needs Developer ID signing, and this session on $(hostname -s) cannot sign (see FAIL above): not building." >&2
+    echo "SSH sessions cannot use the login keychain. Run the build from the logged-in GUI session on $(hostname -s) (e.g. a GOAT 2 thread on that Mac, whose host is a GUI LaunchAgent), or log in at its console; Dev builds can use --channel dev or --ad-hoc." >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | grep -E '^  (ok    (signing identity|codesign can)|info)' || true
+}
 
 # On-disk form of a path that may not exist yet: realpath of the existing parent + the last name.
 # On a case-insensitive disk git can record ~/Developer while the folder is ~/developer, and bash's
@@ -296,16 +366,113 @@ cu_helper_check() {
   id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$helper/Contents/Info.plist" 2>/dev/null || true)"
   cdhash="$(codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')"
   driver="$(env -i "$helper/Contents/Resources/cua-driver/cua-driver" --version 2>&1 || true)"
+  # shellcheck disable=SC2015 # the message must run when either the match or the verify fails
   [[ "$id" == "$CU_HELPER_ID" && "$cdhash" == "$want_cdhash" \
     && "$driver" == "cua-driver $want_driver" ]] && codesign --verify --strict --deep "$helper" \
     || { echo "the embedded computer use helper is '$id' cdhash '$cdhash' driver '$driver' (expected $CU_HELPER_ID, $want_cdhash, cua-driver $want_driver) or does not verify: not installing" >&2; return 1; }
 }
 
+# Self-hosting safety: scrub ambient GOAT 2 host/agent runtime vars inside test subshells so
+# --with-tests never inherits a running GOAT 2 app's data dir, port, owner id, or bundled helpers.
+scrub_test_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GOAT2_*|GOAT_*|T3CODE_*|T3_ACP_MCP_*|ELECTRON_RUN_AS_NODE) unset "$name" ;;
+    esac
+  done < <(compgen -e)
+}
+
+# Self-hosting safety: refuse to quit/delete/replace the app bundle that is currently running this
+# script (via macOS TCC responsible process or ancestor executable path). Replacing the enclosing
+# app kills this shell mid-install and can leave /Applications/<APP_NAME>.app deleted or partial.
+# Installing another channel side-by-side (e.g. Dev while running inside Nightly) is allowed.
+check_not_replacing_self() {
+  [[ $ALLOW_SELF_REPLACE == 1 ]] && return 0
+  local target="$INSTALL_DIR/$APP_NAME.app"
+  local detected=""
+  if [[ -n "${GOAT2_SELF_INSTALL_CHECK_ONLY:-}" && ( -n "${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-}" || -n "${GOAT2_SELF_INSTALL_MOCK_APP:-}" ) ]]; then
+    if [[ "${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-}" == "$BUNDLE_ID" || "${GOAT2_SELF_INSTALL_MOCK_APP:-}" == "$target" ]]; then
+      detected="${GOAT2_SELF_INSTALL_MOCK_BUNDLE_ID:-${GOAT2_SELF_INSTALL_MOCK_APP:-}}"
+    fi
+  else
+    detected="$(python3 - "$BUNDLE_ID" "$target" <<'PY' 2>/dev/null || true
+import ctypes, os, pathlib, plistlib, subprocess, sys
+
+want_bundle, want_app = sys.argv[1], os.path.realpath(sys.argv[2])
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+lib.responsibility_get_pid_responsible_for_pid.argtypes = [ctypes.c_int]
+lib.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
+lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+lib.proc_pidpath.restype = ctypes.c_int
+
+def pid_exe(pid: int) -> str:
+    if pid <= 1:
+        return ""
+    buf = ctypes.create_string_buffer(4096)
+    n = lib.proc_pidpath(pid, buf, len(buf))
+    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+
+def enclosing_app(exe: str):
+    if not exe:
+        return "", ""
+    p = pathlib.Path(exe)
+    for parent in [p, *p.parents]:
+        if parent.suffix == ".app":
+            plist = parent / "Contents" / "Info.plist"
+            bid = ""
+            if plist.is_file():
+                try:
+                    with plist.open("rb") as f:
+                        bid = str(plistlib.load(f).get("CFBundleIdentifier", ""))
+                except Exception:
+                    pass
+            return os.path.realpath(str(parent)), bid
+    return "", ""
+
+pids = []
+rpid = lib.responsibility_get_pid_responsible_for_pid(os.getpid())
+if rpid > 1:
+    pids.append(rpid)
+cur = os.getpid()
+for _ in range(32):
+    if cur <= 1:
+        break
+    pids.append(cur)
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True, text=True)
+    try:
+        nxt = int(out.stdout.strip())
+    except ValueError:
+        break
+    if nxt <= 1 or nxt == cur:
+        break
+    cur = nxt
+
+seen = set()
+for pid in pids:
+    if pid in seen:
+        continue
+    seen.add(pid)
+    app_path, bid = enclosing_app(pid_exe(pid))
+    if bid == want_bundle or (app_path and app_path == want_app):
+        print(bid or app_path)
+        sys.exit(0)
+PY
+)"
+  fi
+  if [[ -n "$detected" ]]; then
+    echo "REFUSED: scripts/build-dev-app.sh is running inside $APP_NAME ($detected); quitting and replacing it would terminate this session mid-install. Run with --no-install, install from outside $APP_NAME, or pass --allow-self-replace only from a detached process." >&2
+    exit 1
+  fi
+}
+
 install_app() {
   local src="$1" stamp="$2"
   local target="$INSTALL_DIR/$APP_NAME.app"
+  check_not_replacing_self
   # pgrep -f takes a regex; escape the parentheses and dots in the app path.
   local target_re
+  # shellcheck disable=SC2016 # the sed expression is literal: it escapes regex characters, $ among them
   target_re="$(printf '%s' "$target/Contents/MacOS/" | sed 's/[][\.*^$()+?{}|]/\\&/g')"
   local was_running=0
   if pgrep -f "$target_re" >/dev/null; then
@@ -371,6 +538,19 @@ LOCK_EOF
     || echo "warning: could not prune ~/.cache/goat2/devbuild/target on $BUILD_HOST (the install itself succeeded)" >&2
 }
 
+if [[ -n "${GOAT2_SELF_INSTALL_CHECK_ONLY:-}" ]]; then
+  # Test hook for the self-replace refusal and --with-tests env scrubber: no lock, build, or install.
+  if [[ "${GOAT2_SELF_INSTALL_CHECK_ONLY}" == "env" ]]; then
+    ( scrub_test_env; compgen -e | grep -E '^(GOAT2_|GOAT_|T3CODE_|T3_ACP_MCP_|ELECTRON_RUN_AS_NODE)' | sort || true )
+    exit 0
+  fi
+  if [[ $INSTALL == 1 ]]; then
+    check_not_replacing_self
+  fi
+  echo "self-install check ok: channel=$CHANNEL install=$INSTALL"
+  exit 0
+fi
+
 if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
   # Test hook for the build-folder guard: no lock, fetch, checkout, clean, build or install.
   INVOKED_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -381,6 +561,7 @@ if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
 fi
 
 if [[ $INSTALL == 1 ]]; then
+  check_not_replacing_self
   INVOKED_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   # Held for the whole run (build, copy, install): one Dev build at a time on this Mac.
   if ! take_lock "$BUILD_LOCK" OWN_BUILD_LOCK; then
@@ -408,6 +589,7 @@ if [[ $INSTALL == 1 ]]; then
     {
       printf 'GOAT2_DEV_INSPECT=%q\n' "$GOAT2_DEV_INSPECT"
       printf 'CHANNEL=%q\n' "$CHANNEL"
+      printf 'VERSION_ARG=%q\n' "$VERSION_ARG"
       printf 'REMOTE_SCRIPT=%q\n' "$REMOTE_SCRIPT"
       printf 'SHA=%q\n' "$SHA"
       printf 'OUT_TAG=%q\n' "$OUT_TAG"
@@ -415,6 +597,9 @@ if [[ $INSTALL == 1 ]]; then
       printf 'SIGN_IDENTITY_ARG=%q\n' "$SIGN_IDENTITY_ARG"
       cat <<'REMOTE_BUILD_EOF'
 args=(--channel "$CHANNEL" --build-sha "$SHA" --out-tag "$OUT_TAG" "$TEST_FLAG")
+if [[ -n "$VERSION_ARG" ]]; then
+  args+=(--version "$VERSION_ARG")
+fi
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   args+=(--ad-hoc)
 elif [[ -n "$SIGN_IDENTITY_ARG" ]]; then
@@ -435,6 +620,13 @@ REMOTE_BUILD_EOF
     # Files copied off another machine can carry quarantine; macOS would then refuse the ad-hoc app.
     xattr -cr "$FETCHED"
     codesign --verify --deep --strict "$FETCHED"
+    if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+      FETCHED_TEAM="$(codesign -dvvv "$FETCHED" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+      if [[ "$FETCHED_TEAM" != "U9ATA49N28" ]]; then
+        echo "$APP_NAME ($CHANNEL) from $BUILD_HOST has TeamIdentifier '${FETCHED_TEAM:-none}', expected U9ATA49N28: not installing" >&2
+        exit 1
+      fi
+    fi
     cu_helper_check "$FETCHED" || exit 1
     STAMP="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Commit' "$FETCHED/Contents/Info.plist")"
     STAMP_DIRTY="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2Dirty' "$FETCHED/Contents/Info.plist")"
@@ -476,8 +668,12 @@ DIRTY=false
 DIRTY_MARK=""
 [[ $DIRTY == true ]] && DIRTY_MARK="+dirty"
 BUILD_NUMBER="$(git rev-list --count HEAD)"
+APP_VERSION="${VERSION_ARG:-0.0.$BUILD_NUMBER}"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
+
+# Before any build step: a Developer ID build that cannot sign here stops now, not after the compile.
+signing_preflight "$REPO"
 
 # AGENTS.md section 4 and 7, on the machine that builds: enough free space, and kache 2.4.0+ with its
 # daemon and cache settings (disk-preflight.sh runs dev-machine-check.sh). Refuses before any build.
@@ -500,43 +696,51 @@ if [[ ! -d "$ELECTRON_PKG/dist/Electron.app" ]]; then
 fi
 
 if [[ $RUN_TESTS == 1 ]]; then
-  echo "==> checks: pnpm -r typecheck"
-  if ! pnpm -r typecheck; then
-    echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  fi
-  echo "==> checks: cargo test --workspace --locked"
-  # Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
-  # tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
-  if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
-    echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  fi
+  (
+    scrub_test_env
+    echo "==> checks: pnpm -r typecheck"
+    if ! pnpm -r typecheck; then
+      echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    fi
+    echo "==> checks: cargo test --workspace --locked"
+    # Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
+    # tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
+    if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
+      echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    fi
 
-  # macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
-  # default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
-  # real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
-  # one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
-  FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
-  echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
-  FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
-    printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
-    echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-    exit 1
-  }
-  grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
-    printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
-    echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
-    exit 1
-  }
+    # macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
+    # default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
+    # real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
+    # one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
+    FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
+    echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
+    FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
+      printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
+      echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+      exit 1
+    }
+    grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
+      printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
+      echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
+      exit 1
+    }
+  ) || exit 1
 else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
-# GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
-# running service host of another build from its own (lane R-L, PRD /lifecycle).
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+# GOAT2_BUILD_VERSION stamps release builds to the exact release tag (matching `latest` for
+# `goat2-host update` remote staging). Local Dev builds leave it empty so `server::version()`
+# keeps `0.0.0+<sha12>` via GOAT2_BUILD_COMMIT (lane R-L, PRD /lifecycle).
+BUILD_VERSION_ENV="${GOAT2_BUILD_VERSION:-}"
+if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; then
+  BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
+fi
+GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
 HOST_BIN="$REPO/target/release/goat2-host"
 # Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).
 CLI_BIN="$REPO/target/release/goat2"
@@ -571,6 +775,12 @@ HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
 echo "==> apps/forge-helper (vite build, pnpm deploy --prod, prune)"
 FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
 "$REPO/scripts/stage-forge-helper.sh" "$FORGE_HELPER_DEPLOY"
+# Lane N4: the browser helper (apps/browser-helper) ships as package.json + dist/ (including
+# dist/node_modules/@goat2/secret-redaction) + production node_modules, slimmed and checked by
+# scripts/stage-browser-helper.sh (zero *.map, size budget).
+echo "==> apps/browser-helper (tsc, pnpm deploy --prod, prune)"
+BROWSER_HELPER_DEPLOY="$REPO/build/browser-helper-deploy"
+"$REPO/scripts/stage-browser-helper.sh" "$BROWSER_HELPER_DEPLOY"
 
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched by URL and must match this SHA-256,
@@ -581,7 +791,7 @@ HC_VERSION="0.1.22"
 HC_URL="https://releases.herdr.dev/core/$HC_VERSION/herdr-core-macos-aarch64.tar.gz"
 HC_SHA256="90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e"
 echo "==> herdr-core hc $HC_VERSION"
-HC_PINNED="$(sed -n 's/^pub const HC_PINNED_VERSION: &str = "\(.*\)";$/\1/p' crates/goat2-host/src/terminal/mod.rs)"
+HC_PINNED="$(sed -n 's/^pub const HC_PINNED_VERSION: &str = "\(.*\)";$/\1/p' crates/goat2-host-terminal/src/terminal/mod.rs)"
 [[ "$HC_PINNED" == "$HC_VERSION" ]] \
   || { echo "goat2-host pins hc '$HC_PINNED', this script bundles $HC_VERSION: not building" >&2; exit 1; }
 [[ "$(uname -m)" == "arm64" ]] || { echo "the bundled hc is macos-aarch64; this Mac is $(uname -m)" >&2; exit 1; }
@@ -606,11 +816,11 @@ tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 # a packaged goat2-host runs computer use only through that helper and never an inherited GOAT2_CUA_DRIVER. MIT: LICENSE and THIRD_PARTY_NOTICES.md ship in the helper (Resources/notices). Cached
 # in fetch-cua-driver.sh's own folder (~/.cache/goat2/cua-driver/<version>/<platform>); it re-checks a cached
 # copy every build.
-CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' crates/goat2-host/src/cua/pin.rs)"
+CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' crates/goat2-host-cua/src/cua/pin.rs)"
 echo "==> goat-cu cua-driver $CUA_DRIVER_VERSION"
 CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
   || { echo "the pinned cua-driver could not be fetched and proved: not building $APP_NAME" >&2; exit 1; }
-CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
+[[ -x "$CUA_DRIVER_BIN" ]] || { echo "fetch-cua-driver.sh printed no executable ($CUA_DRIVER_BIN): not building $APP_NAME" >&2; exit 1; }
 # Lane P3-U computer use helper (G36, owner 2026-12-01): "GOAT 2 Computer Use (Dev)" holds computer
 # use's Accessibility and Screen Recording grants and runs the pinned driver as its child (v1's GOAT
 # Computer Use.app, ADR-0023). scripts/build-computer-use-helper.sh builds it from
@@ -650,7 +860,7 @@ plist "Set :CFBundleExecutable $APP_NAME" "$INFO"
 plist "Set :CFBundleIdentifier $BUNDLE_ID" "$INFO"
 plist "Set :CFBundleName $APP_NAME" "$INFO"
 plist "Set :CFBundleDisplayName $APP_NAME" "$INFO"
-plist "Set :CFBundleShortVersionString 0.0.$BUILD_NUMBER" "$INFO"
+plist "Set :CFBundleShortVersionString $APP_VERSION" "$INFO"
 plist "Set :CFBundleVersion $BUILD_NUMBER" "$INFO"
 plist "Delete :ElectronAsarIntegrity" "$INFO" 2>/dev/null || true
 # Full SHA (review devbuild-3); the 12-character form is for display only.
@@ -670,7 +880,10 @@ plist_set NSCalendarsUsageDescription "Commands you run in GOAT 2 may need acces
 plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may need to read and write your calendar events." "$INFO"
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
-# Links to the app's own origin (goat2-dev://app/... or goat2-nightly://app/...) open in this app (apps/desktop/src/main.ts).
+# Lifted from v1 scripts/mac-after-pack.ts:27-32: Electron's default Info.plist declares camera usage,
+# which GOAT never claims (verified by scripts/release/verify-release-artifacts.ts).
+plist "Delete :NSCameraUsageDescription" "$INFO" 2>/dev/null || true
+# Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
 plist "Add :CFBundleURLTypes:0 dict" "$INFO"
@@ -708,7 +921,7 @@ cp assets/goat2/goat2-512.png "$APP_STAGE/icon.png"
 cp -R apps/desktop/dist "$APP_STAGE/dist"
 cp -R apps/web/dist "$APP_STAGE/web"
 cat > "$APP_STAGE/package.json" <<EOF
-{ "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
+{ "name": "goat2-$CHANNEL", "productName": "$APP_NAME", "version": "$APP_VERSION", "type": "module", "main": "dist/main.js" }
 EOF
 cat > "$APP_STAGE/build-info.json" <<EOF
 { "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false), "channel": "$CHANNEL" }
@@ -738,9 +951,19 @@ mkdir -p "$RES/forge-helper"
 cp "$FORGE_HELPER_DEPLOY/package.json" "$RES/forge-helper/package.json"
 ditto "$FORGE_HELPER_DEPLOY/dist" "$RES/forge-helper/dist"
 ditto "$FORGE_HELPER_DEPLOY/node_modules" "$RES/forge-helper/node_modules"
+mkdir -p "$RES/browser-helper"
+cp "$BROWSER_HELPER_DEPLOY/package.json" "$RES/browser-helper/package.json"
+ditto "$BROWSER_HELPER_DEPLOY/dist" "$RES/browser-helper/dist"
+ditto "$BROWSER_HELPER_DEPLOY/node_modules" "$RES/browser-helper/node_modules"
 
 echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
+
+if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
+  cp "$RELEASE_KEY_FILE" "$RES/release-public-key.pem"
+elif [[ -f "apps/desktop/resources/release-public-key.pem" ]]; then
+  cp "apps/desktop/resources/release-public-key.pem" "$RES/release-public-key.pem"
+fi
 
 echo "==> macOS signing (@electron/osx-sign + goat2-host, Developer ID U9ATA49N28 auto with ad-hoc fallback, 4-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
@@ -755,6 +978,12 @@ codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+  if [[ "$APP_TEAM" != "U9ATA49N28" ]]; then
+    echo "$APP_NAME ($CHANNEL) requires Developer ID team U9ATA49N28, got TeamIdentifier '${APP_TEAM:-none}': refusing ad-hoc or unsigned build" >&2
+    exit 1
+  fi
+fi
 PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-passkey-helper TeamIdentifier '$PASSKEY_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
@@ -799,15 +1028,63 @@ FORGE_CHECK="$(printf '%s\n%s\n' \
   || { echo "the bundled forge helper failed to run: not installing $APP_NAME" >&2; exit 1; }
 [[ "$FORGE_CHECK" == *'"driver":"v1"'* ]] \
   || { echo "the bundled forge helper did not initialize with driver v1: not installing $APP_NAME" >&2; exit 1; }
+echo "==> checks: browser helper initializes, probes, and shuts down in the signed app"
+BROWSER_CHECK="$(printf '%s\n%s\n%s\n' \
+  '{"id":1,"method":"initialize","params":{"protocol":1}}' \
+  '{"id":2,"method":"probe","params":{}}' \
+  '{"id":3,"method":"shutdown"}' | \
+  env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
+    "$APP/Contents/MacOS/$APP_NAME" "$RES/browser-helper/dist/main.js")" \
+  || { echo "the bundled browser helper failed to run: not installing $APP_NAME" >&2; exit 1; }
+node -e '
+  const lines = process.argv[1].trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+  const byId = new Map(lines.map((m) => [m.id, m]));
+  const init = byId.get(1);
+  const probe = byId.get(2);
+  const shut = byId.get(3);
+  if (!init || init.error || init.result?.protocol !== 1 || !Array.isArray(init.result?.capabilities) || !init.result.capabilities.includes("headless_browser")) {
+    throw new Error("browser helper initialize failed: " + JSON.stringify(init));
+  }
+  if (!probe || probe.error || typeof probe.result?.available !== "boolean") {
+    throw new Error("browser helper probe failed: " + JSON.stringify(probe));
+  }
+  if (!shut || shut.error || shut.result?.ok !== true) {
+    throw new Error("browser helper shutdown failed: " + JSON.stringify(shut));
+  }
+' "$BROWSER_CHECK" \
+  || { echo "the bundled browser helper smoke check failed: not installing $APP_NAME" >&2; exit 1; }
 # The bundled goat2 CLI must run and print its usage text.
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
   || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
-# The bundled macOS passkey helper must run its read-only probe cleanly.
+# The bundled macOS passkey helper must run its read-only probe cleanly and fail closed on bad args.
 PASSKEY_CHECK="$(env -i "$RES/bin/goat2-passkey-helper" --probe)" \
   || { echo "the bundled passkey helper failed to run: not installing $APP_NAME" >&2; exit 1; }
-[[ "$PASSKEY_CHECK" == *'"status":"ok"'* && "$PASSKEY_CHECK" == *'"helper":"goat2-passkey-helper"'* ]] \
-  || { echo "the bundled passkey helper failed its probe: not installing $APP_NAME" >&2; exit 1; }
+node -e '
+  const p = JSON.parse(process.argv[1]);
+  const expectTeam = process.argv[2] !== "" && process.argv[2] !== "not set";
+  const ok = p && typeof p === "object" && !Array.isArray(p) && p.status === "ok" && p.version === 1 &&
+    p.helper === "goat2-passkey-helper" && p.platform === "mac_os" && p.requiresUserPresence === true &&
+    typeof p.supportsAssertion === "boolean" && typeof p.supportsRegistration === "boolean" &&
+    (p.unavailableReason === null || typeof p.unavailableReason === "string") &&
+    p.checks && typeof p.checks === "object" &&
+    p.checks.osSupported === true && p.checks.authenticationServicesAvailable === true &&
+    typeof p.checks.signedWithTeam === "boolean" &&
+    typeof p.checks.passkeyEntitlementPresent === "boolean" &&
+    typeof p.checks.provisioningProfilePresent === "boolean" &&
+    (!expectTeam || p.checks.signedWithTeam === true);
+  if (!ok) process.exit(1);
+' -- "$PASSKEY_CHECK" "${APP_TEAM:-}" \
+  || { echo "the bundled passkey helper failed probe schema check: not installing $APP_NAME" >&2; exit 1; }
+PASSKEY_BAD_RC=0
+PASSKEY_BAD_ARG="$(env -i "$RES/bin/goat2-passkey-helper" --invalid-arg 2>/dev/null)" || PASSKEY_BAD_RC=$?
+[[ "$PASSKEY_BAD_RC" -ne 0 ]] \
+  || { echo "the bundled passkey helper exited 0 on invalid args: not installing $APP_NAME" >&2; exit 1; }
+node -e '
+  const p = JSON.parse(process.argv[1]);
+  if (!p || typeof p !== "object" || p.status !== "error" || p.version !== 1 || p.error?.code !== "invalid_request") process.exit(1);
+' -- "$PASSKEY_BAD_ARG" \
+  || { echo "the bundled passkey helper did not fail closed on invalid args: not installing $APP_NAME" >&2; exit 1; }
 # Without its endpoint the bridge refuses with this message and exit 2: proof the bundled binary runs.
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
@@ -820,11 +1097,15 @@ HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 # same code directory hash), intact (strict, deep), and carry the pinned driver.
 cu_helper_check "$APP" || exit 1
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
+# shellcheck disable=SC2015 # the message must run when either the file check or the verify fails
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
 # The bundled forge helper must carry no sourcemaps.
 [[ -z "$(find "$RES/forge-helper" -name '*.js.map' -print -quit)" ]] \
   || { echo "the bundled forge helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
+# The bundled browser helper must carry no sourcemaps.
+[[ -z "$(find "$RES/browser-helper" -name '*.js.map' -print -quit)" ]] \
+  || { echo "the bundled browser helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
 # The bundle must carry no .dSYM (AGENTS.md disk hygiene).
 [[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
   || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }

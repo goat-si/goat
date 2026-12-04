@@ -15,6 +15,7 @@ import mobile.Mobile
 import org.json.JSONObject
 import penbridge.AccountRoom
 import penbridge.AccountRoomListener
+import penbridge.MediaProxy
 import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
@@ -50,12 +51,6 @@ private class SerialExecutor(private val delegate: Executor) : Executor {
 }
 
 class GoatPenModule : Module() {
-  companion object {
-    private const val BATCH_WINDOW_NS = 8_000_000L
-    private const val MAX_BATCH_FRAMES = 64
-    private const val MAX_BATCH_BYTES = 256 * 1024
-  }
-
   private val lock = Any()
   private val sockets = mutableMapOf<String, Socket>()
   private val sendExecutors = mutableMapOf<String, SerialExecutor>()
@@ -63,14 +58,21 @@ class GoatPenModule : Module() {
   private val opens = mutableMapOf<String, Op>()
   private val accountRooms = mutableMapOf<String, AccountRoom>()
   private val sleepIngresses = mutableMapOf<String, SleepIngress>()
+  private var mediaProxy: MediaProxy? = null
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
   private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
-  // Inbound frame coalescing state; accessed exclusively on `batchScheduler`.
-  private val pendingTextsById = mutableMapOf<String, MutableList<String>>()
-  private val pendingBytesById = mutableMapOf<String, Int>()
-  private val flushFutureById = mutableMapOf<String, ScheduledFuture<*>>()
-  private val lastEmitNsById = mutableMapOf<String, Long>()
+  // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); accessed exclusively on `batchScheduler`.
+  private val batcher = InboundBatcher<String, String>(
+    schedule = { delayNs, work ->
+      val future: ScheduledFuture<*> = batchScheduler.schedule({ work() }, delayNs, TimeUnit.NANOSECONDS)
+      val cancel: () -> Unit = { future.cancel(false) }
+      cancel
+    },
+    deliver = { id, texts -> if (!isDestroyed()) emitBatch(id, texts) },
+  )
+  // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context.
+  private val lanDiscovery: PenLanDiscovery? by lazy { appContext.reactContext?.let { PenLanDiscovery(it) } }
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -82,7 +84,30 @@ class GoatPenModule : Module() {
     val pairings: List<Pairing>,
     val rooms: List<AccountRoom>,
     val ingresses: List<SleepIngress>,
+    val mediaProxy: MediaProxy?,
   )
+  private fun ensureMediaProxy(): MediaProxy {
+    synchronized(lock) {
+      check(!destroyed) { "module destroyed" }
+      mediaProxy?.let { return it }
+    }
+    val created = Penbridge.newMediaProxy()
+    val winner = synchronized(lock) {
+      if (destroyed) {
+        null
+      } else {
+        mediaProxy ?: created.also { mediaProxy = it }
+      }
+    }
+    if (winner == null) {
+      runCatching { created.close() }
+      error("module destroyed")
+    }
+    if (winner !== created) {
+      runCatching { created.close() }
+    }
+    return winner
+  }
   // penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
   private fun openCode(e: Exception) = when {
     e.message?.startsWith("ERR_PEN_REFUSED: ") == true -> "ERR_PEN_REFUSED"
@@ -117,15 +142,35 @@ class GoatPenModule : Module() {
     }
     return result
   }
+  // The direct addresses nodes told this phone live in no-backup storage (hints for this device only). Called when the
+  // module is created and before each dial, since the React context may not exist yet at creation; Go keeps the cache
+  // when the path is unchanged.
+  private fun useDirectAddrCacheFile() {
+    appContext.reactContext?.let { Penbridge.setDirectAddrCacheFile(java.io.File(it.noBackupFilesDir, "goat-pen-direct-addrs.json").path) }
+  }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
-    val node = Mobile.newNode(options["nodeId"] as String, options["noisePub"] as String, (options["relays"] as List<*>).joinToString("\n"))
+    val nodeId = options["nodeId"] as String
+    useDirectAddrCacheFile()
+    // Direct candidates come from LAN discovery (the first call starts it) and from what the node itself told this
+    // phone on an earlier session (penbridge's cache, contract "Direct addresses"); Go drops any that cannot be dialed
+    // and the relays stay in the race.
+    val discovery = lanDiscovery
+    discovery?.start()
+    val hints = discovery?.candidates(nodeId) ?: ""
+    val node = Penbridge.nodeWithDirectHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
+    OnCreate {
+      useDirectAddrCacheFile()
+      lanDiscovery?.startIfUsedBefore()
+    }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
+    AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
+    AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
@@ -133,6 +178,7 @@ class GoatPenModule : Module() {
     AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
     AsyncFunction("signPubFromKey") { key: String -> makeIdentity(decode(key)).signPub() }
     AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
+    AsyncFunction("evictPenTunnelSessions") { Penbridge.evictTunnelSessions().toInt() }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
@@ -259,7 +305,9 @@ class GoatPenModule : Module() {
           val headersJson = encodeHeaders(options["headers"])
           val sinkPath = normalizeFilePath(options["sinkPath"] as String)
           val maxBytes = (options["maxBytes"] as? Number)?.toLong() ?: 0L
-          val result = op.fetchToSink(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout)
+          val keepPartial = (options["keepPartial"] as? Boolean) ?: false
+          val appendOn206 = (options["appendOn206"] as? Boolean) ?: false
+          val result = op.fetchToSinkResume(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout, keepPartial, appendOn206)
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(mapOf(
             "status" to result.status(),
@@ -308,6 +356,24 @@ class GoatPenModule : Module() {
         }
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
+    }
+
+    AsyncFunction("registerMediaProxyRoute") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val target = target(options)
+          val path = options["path"] as String
+          val proxy = ensureMediaProxy()
+          val url = proxy.registerRoute(target.id, target.node, target.service, path)
+          promise.resolve(url)
+        } catch (e: Exception) {
+          promise.reject(openCode(e), e.message, e)
+        }
+      }
+    }
+    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String ->
+      synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
+      Unit
     }
 
     // Account Room
@@ -569,26 +635,22 @@ class GoatPenModule : Module() {
     }
 
     OnDestroy {
+      lanDiscovery?.stop()
       val all = synchronized(lock) {
         destroyed = true
         opens.values.forEach { it.cancel() }
         opens.clear()
         sendExecutors.clear()
-        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList())
+        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
         sockets.clear()
         pairings.clear()
         accountRooms.clear()
         sleepIngresses.clear()
+        mediaProxy = null
         result
       }
       runCatching {
-        batchScheduler.execute {
-          flushFutureById.values.forEach { it.cancel(false) }
-          flushFutureById.clear()
-          pendingTextsById.clear()
-          pendingBytesById.clear()
-          lastEmitNsById.clear()
-        }
+        batchScheduler.execute { batcher.reset() }
       }
       batchScheduler.shutdown()
       ioExecutor.execute {
@@ -596,6 +658,7 @@ class GoatPenModule : Module() {
         all.pairings.forEach { runCatching { it.close() } }
         all.rooms.forEach { runCatching { it.stop() } }
         all.ingresses.forEach { runCatching { it.stop() } }
+        all.mediaProxy?.let { runCatching { it.close() } }
       }
       readers.shutdown()
       ioExecutor.shutdown()
@@ -624,53 +687,21 @@ class GoatPenModule : Module() {
     return bytes
   }
 
+  // Inbound frames go through the batcher: an idle stream's frame reaches JS at once, a burst within 2 ms goes as one
+  // onSocketMessages event (InboundBatcher).
   private fun enqueueMessage(id: String, text: String) {
     val byteCount = utf8ByteLength(text)
     runCatching {
       batchScheduler.execute {
-        if (isDestroyed()) return@execute
-        val nowNs = System.nanoTime()
-        val lastNs = lastEmitNsById[id] ?: 0L
-        if (!pendingTextsById.containsKey(id) && (lastNs == 0L || nowNs - lastNs >= BATCH_WINDOW_NS)) {
-          lastEmitNsById[id] = nowNs
-          sendEvent("onSocketMessage", mapOf("socketId" to id, "text" to text))
-          return@execute
-        }
-        val texts = pendingTextsById.getOrPut(id) { ArrayList() }
-        texts.add(text)
-        val nextBytes = (pendingBytesById[id] ?: 0) + byteCount
-        pendingBytesById[id] = nextBytes
-        if (texts.size >= MAX_BATCH_FRAMES || nextBytes >= MAX_BATCH_BYTES) {
-          flushPendingOnBatchThread(id)
-          return@execute
-        }
-        if (!flushFutureById.containsKey(id)) {
-          flushFutureById[id] = batchScheduler.schedule(
-            { flushPendingOnBatchThread(id) },
-            8L,
-            TimeUnit.MILLISECONDS,
-          )
-        }
+        if (!isDestroyed()) batcher.enqueue(id, text, byteCount)
       }
     }
   }
 
-  // Must only run on `batchScheduler`, guaranteeing strict FIFO delivery before close.
-  private fun flushPendingOnBatchThread(id: String) {
-    flushFutureById.remove(id)?.cancel(false)
-    pendingBytesById.remove(id)
-    val texts = pendingTextsById.remove(id)
-    if (texts == null || texts.isEmpty() || isDestroyed()) return
-    lastEmitNsById[id] = System.nanoTime()
-    emitBatch(id, texts)
-  }
-
+  // Delivers what the socket holds before its close, on the batch thread, so frames keep their order.
   private fun flushAndClearBatch(id: String) {
     runCatching {
-      batchScheduler.submit {
-        flushPendingOnBatchThread(id)
-        lastEmitNsById.remove(id)
-      }.get()
+      batchScheduler.submit { batcher.finish(id) }.get()
     }
   }
 

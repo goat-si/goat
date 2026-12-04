@@ -11,6 +11,8 @@ type SubType =
   | "subscribe_inbox"
   | "subscribe_terminal"
   | "subscribe_providers"
+  | "subscribe_settings"
+  | "subscribe_host_status"
   | "subscribe_usage"
   | "subscribe_memory"
   | "subscribe_storage_cleanup";
@@ -58,6 +60,14 @@ const resolveSubscription = (
     }
     case "subscribe_providers": {
       const entry = subs?.subscribe_providers;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_settings": {
+      const entry = subs?.subscribe_settings;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_host_status": {
+      const entry = subs?.subscribe_host_status;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
     case "subscribe_usage": {
@@ -128,6 +138,7 @@ export function makeHostDouble(options: Options = {}) {
         frame.type === "subscribe_inbox" ||
         frame.type === "subscribe_terminal" ||
         frame.type === "subscribe_providers" ||
+        frame.type === "subscribe_host_status" ||
         frame.type === "subscribe_usage" ||
         frame.type === "subscribe_memory" ||
         frame.type === "subscribe_storage_cleanup"
@@ -135,6 +146,18 @@ export function makeHostDouble(options: Options = {}) {
         const items = resolveSubscription(options.subscriptions, frame);
         if (items.length > 0) {
           for (const item of items) push({ ...item, subId: frame.subId });
+        } else if (
+          frame.type === "subscribe_host_status" &&
+          !pushedInOnSend &&
+          !options.subscriptions?.subscribe_host_status
+        ) {
+          // A host without a status feed answers like this (goat2-host ws/mod.rs SubscribeHostStatus).
+          push({
+            type: "error",
+            subId: frame.subId,
+            code: "not_available",
+            message: "this feed is not available yet",
+          });
         } else if (
           frame.type === "subscribe_usage" &&
           !pushedInOnSend &&

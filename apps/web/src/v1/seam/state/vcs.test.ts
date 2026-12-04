@@ -5,7 +5,9 @@ import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { EnvironmentId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { __resetNewThreadDraftForTests, targetNewThreadMachine } from "../goat2/newThreadDraft";
 import { getWorkspaceMutationRevision } from "../goat2/forge/forgePort";
 import {
   checkoutGoat2Branch,
@@ -432,6 +434,130 @@ describe("vcs seam branch operations", () => {
     }
 
     unsub();
+    h.client.close();
+  });
+
+  it("isolates remote environmentId reads from local git_status and forwards machine on list_refs", async () => {
+    __resetNewThreadDraftForTests();
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+    const remoteEnv = EnvironmentId.make("studio-node");
+    targetNewThreadMachine({ nodeId: "studio-node", name: "Mac Studio" });
+
+    // Remote environment never issues local git_status reads.
+    expect(vcsEnvironment.status({ environmentId: remoteEnv, input: { cwd: "/shared/repo" } })).toBeNull();
+    expect(vcsEnvironment.branch({ environmentId: remoteEnv, input: { cwd: "/shared/repo" } })).toBeNull();
+
+    // refreshLocalStatusForPicker bumps refs revision without calling local git_status.
+    const revBefore = goat2RefsRevision();
+    const refreshResult = await vcsEnvironment.refreshLocalStatusForPicker.run(appAtomRegistry, {
+      environmentId: remoteEnv,
+      input: { cwd: "/shared/repo", localOnly: true },
+    });
+    expect(goat2RefsRevision()).toBe(revBefore + 1);
+    expect(AsyncResult.isFailure(refreshResult)).toBe(true);
+    expect(h.sent.filter((frame) => frame.type === "git_status")).toHaveLength(0);
+
+    // readRefs sends machine for remote environment and omits machine for local environment (even while a remote draft is active).
+    const remotePending = vcsEnvironment.readRefs.run(appAtomRegistry, {
+      environmentId: remoteEnv,
+      input: { cwd: "/shared/repo" },
+    });
+    const remoteFrame = h.sent.find((frame) => frame.type === "list_refs");
+    expect(remoteFrame).toMatchObject({
+      type: "list_refs",
+      cwd: "/shared/repo",
+      machine: { nodeId: "studio-node", name: "Mac Studio" },
+    });
+    if (remoteFrame?.type === "list_refs") {
+      h.emit({
+        type: "command_result",
+        reqId: remoteFrame.reqId,
+        ok: true,
+        value: {
+          listRefs: {
+            refs: [{ name: "remote-main", current: false, isDefault: true, isRemote: false, worktreePath: null }],
+            isRepo: true,
+            hasPrimaryRemote: true,
+            nextCursor: null,
+            totalCount: 1,
+          },
+        },
+      } as HostFrame);
+    }
+    const remoteAnswer = await remotePending;
+    expect(AsyncResult.isSuccess(remoteAnswer)).toBe(true);
+    if (AsyncResult.isSuccess(remoteAnswer)) {
+      expect(remoteAnswer.value.refs.map((r) => r.name)).toEqual(["remote-main"]);
+    }
+
+    const localPending = vcsEnvironment.readRefs.run(appAtomRegistry, {
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      input: { cwd: "/shared/repo" },
+    });
+    const localFrame = h.sent.filter((frame) => frame.type === "list_refs").at(-1);
+    expect(localFrame).toMatchObject({ type: "list_refs", cwd: "/shared/repo" });
+    expect((localFrame as { machine?: unknown }).machine).toBeUndefined();
+    if (localFrame?.type === "list_refs") {
+      h.emit({
+        type: "command_result",
+        reqId: localFrame.reqId,
+        ok: true,
+        value: {
+          listRefs: {
+            refs: [{ name: "local-main", current: true, isDefault: true, isRemote: false, worktreePath: null }],
+            isRepo: true,
+            hasPrimaryRemote: false,
+            nextCursor: null,
+            totalCount: 1,
+          },
+        },
+      } as HostFrame);
+    }
+    const localAnswer = await localPending;
+    expect(AsyncResult.isSuccess(localAnswer)).toBe(true);
+    if (AsyncResult.isSuccess(localAnswer)) {
+      expect(localAnswer.value.refs.map((r) => r.name)).toEqual(["local-main"]);
+    }
+
+    // Remote list_refs failure propagates cleanly.
+    const failedPending = vcsEnvironment.readRefs.run(appAtomRegistry, {
+      environmentId: remoteEnv,
+      input: { cwd: "/shared/offline" },
+    });
+    const failedFrame = h.sent.filter((frame) => frame.type === "list_refs").at(-1);
+    if (failedFrame?.type === "list_refs") {
+      h.emit({
+        type: "command_result",
+        reqId: failedFrame.reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "not_available", message: "Studio offline", retryable: true },
+      } as HostFrame);
+    }
+    expect(AsyncResult.isFailure(await failedPending)).toBe(true);
+
+    // listRefs atoms for the same cwd on local vs remote are distinct and forward machine only for remote.
+    const localAtom = vcsEnvironment.listRefs({ environmentId: GOAT2_ENVIRONMENT_ID, input: { cwd: "/shared/atom-repo", limit: 10 } });
+    const remoteAtom = vcsEnvironment.listRefs({ environmentId: remoteEnv, input: { cwd: "/shared/atom-repo", limit: 10 } });
+    expect(localAtom).not.toBe(remoteAtom);
+    const unsubLocal = appAtomRegistry.subscribe(localAtom, () => {});
+    const unsubRemote = appAtomRegistry.subscribe(remoteAtom, () => {});
+    await Promise.resolve();
+    const atomFrames = h.sent.filter((frame) => frame.type === "list_refs" && frame.cwd === "/shared/atom-repo");
+    expect(atomFrames).toHaveLength(2);
+    expect(atomFrames.some((f) => (f as { machine?: { nodeId: string } }).machine?.nodeId === "studio-node")).toBe(true);
+    expect(atomFrames.some((f) => (f as { machine?: unknown }).machine === undefined)).toBe(true);
+    unsubLocal();
+    unsubRemote();
+
+    // Branch write mutations refuse remote environments without issuing local git commands.
+    expect(AsyncResult.isFailure(await vcsEnvironment.createRef.run(appAtomRegistry, { environmentId: remoteEnv, input: { cwd: "/shared/repo", refName: "x" } }))).toBe(true);
+    expect(AsyncResult.isFailure(await vcsEnvironment.switchRef.run(appAtomRegistry, { environmentId: remoteEnv, input: { cwd: "/shared/repo", refName: "x" } }))).toBe(true);
+    expect(AsyncResult.isFailure(await vcsEnvironment.deleteRef.run(appAtomRegistry, { environmentId: remoteEnv, input: { cwd: "/shared/repo", branch: "x" } }))).toBe(true);
+    expect(h.sent.filter((f) => f.type === "git_create_branch" || f.type === "git_checkout_branch" || f.type === "git_delete_branch")).toHaveLength(0);
+
+    __resetNewThreadDraftForTests();
     h.client.close();
   });
 });

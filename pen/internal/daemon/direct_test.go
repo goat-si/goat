@@ -153,8 +153,8 @@ func TestDirectListenerServesOnlyThisNodeAndKeepsTheRelaysFirstMessageRule(t *te
 	}
 }
 
-// At most DirectMaxPending sockets wait for the node's answer; one more is refused before the upgrade, and a slot
-// comes back when a pending socket closes.
+// At most DirectMaxPendingPerAddr sockets from one address wait for the node's answer (DirectMaxPending in all); one
+// more is refused before the upgrade, and a slot comes back when a pending socket closes.
 func TestDirectListenerCapsPendingSockets(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -163,7 +163,7 @@ func TestDirectListenerCapsPendingSockets(t *testing.T) {
 	a := directFounder(t, ctx, rs, "a")
 	url := directURL(a) + "/v1/client/" + a.d.NodeID()
 	var held []*websocket.Conn
-	for range relay.DirectMaxPending {
+	for range relay.DirectMaxPendingPerAddr {
 		ws, _, err := websocket.Dial(ctx, url, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -171,7 +171,7 @@ func TestDirectListenerCapsPendingSockets(t *testing.T) {
 		held = append(held, ws)
 	}
 	if _, res, err := websocket.Dial(ctx, url, nil); err == nil || res == nil || res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("socket %d: %v (%v), want HTTP 429", relay.DirectMaxPending+1, err, res)
+		t.Fatalf("socket %d: %v (%v), want HTTP 429", relay.DirectMaxPendingPerAddr+1, err, res)
 	}
 	held[0].Close(websocket.StatusNormalClosure, "")
 	var err error

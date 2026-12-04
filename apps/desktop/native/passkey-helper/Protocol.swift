@@ -127,6 +127,55 @@ func validOriginHost(_ host: String) -> Bool {
     host == "localhost" || (validHost(host) && !host.hasSuffix(".localhost"))
 }
 
+struct ParsedOrigin {
+    let scheme: String
+    let host: String
+    let port: Int?
+    let canonical: String
+}
+
+func parseCanonicalOrigin(_ raw: String) -> ParsedOrigin? {
+    guard
+        raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+        (raw.hasPrefix("https://") || raw.hasPrefix("http://")),
+        !raw.contains("?") && !raw.contains("#") && !raw.contains("\\")
+    else { return nil }
+    let afterScheme = String(raw.dropFirst(raw.hasPrefix("https://") ? "https://".count : "http://".count))
+    if let firstSlash = afterScheme.firstIndex(of: "/"),
+        afterScheme.index(after: firstSlash) != afterScheme.endIndex
+    {
+        return nil
+    }
+    let hostPort = afterScheme.hasSuffix("/") ? String(afterScheme.dropLast()) : afterScheme
+    if hostPort.isEmpty || hostPort.hasSuffix(":") {
+        return nil
+    }
+    guard
+        let url = URLComponents(string: raw),
+        let scheme = url.scheme?.lowercased(),
+        (scheme == "https" || scheme == "http"),
+        url.user == nil,
+        url.password == nil,
+        url.query == nil,
+        url.fragment == nil,
+        (url.path == "" || url.path == "/"),
+        let encodedHost = url.encodedHost?.lowercased(),
+        validOriginHost(encodedHost),
+        (scheme == "https" || encodedHost == "localhost"),
+        let portOk = url.port.map({ $0 > 0 && $0 <= 65535 }) ?? Optional(true),
+        portOk
+    else { return nil }
+    let defaultPort = scheme == "http" ? 80 : 443
+    let effectivePort = url.port.flatMap { $0 == defaultPort ? nil : $0 }
+    let portSuffix = effectivePort.map { ":\($0)" } ?? ""
+    return ParsedOrigin(
+        scheme: scheme,
+        host: encodedHost,
+        port: effectivePort,
+        canonical: "\(scheme)://\(encodedHost)\(portSuffix)"
+    )
+}
+
 struct Ceremony {
     let operation: String
     let rpId: String
@@ -159,33 +208,13 @@ func parseRequest(_ data: Data) throws -> Ceremony {
     else { throw BridgeFailure("invalid_request", "Invalid request") }
     guard
         let origin = r["origin"] as? String,
-        origin == origin.trimmingCharacters(in: .whitespacesAndNewlines),
-        (origin.hasPrefix("https://") || origin.hasPrefix("http://")),
-        !origin.contains("?") && !origin.contains("#") && !origin.contains("\\")
+        let parsedOrigin = parseCanonicalOrigin(origin)
     else { throw BridgeFailure("invalid_request", "Invalid origin") }
-    let afterScheme = String(origin.dropFirst(origin.hasPrefix("https://") ? "https://".count : "http://".count))
-    if let firstSlash = afterScheme.firstIndex(of: "/"),
-        afterScheme.index(after: firstSlash) != afterScheme.endIndex
-    {
-        throw BridgeFailure("invalid_request", "Invalid origin")
-    }
-    guard
-        let url = URLComponents(string: origin),
-        (url.scheme == "https" || url.scheme == "http"),
-        url.user == nil,
-        url.password == nil,
-        url.query == nil,
-        url.fragment == nil,
-        (url.path == "" || url.path == "/"),
-        let host = url.host?.lowercased(),
-        validOriginHost(host),
-        (url.scheme == "https" || host == "localhost"),
-        let portOk = url.port.map({ $0 > 0 && $0 <= 65535 }) ?? Optional(true),
-        portOk
-    else { throw BridgeFailure("invalid_request", "Invalid origin") }
+    let host = parsedOrigin.host
     guard host == rp || (rp != "localhost" && host.hasSuffix("." + rp)) else {
         throw BridgeFailure("origin_rp_id_mismatch", "Origin does not match relying party")
     }
+    let canonicalOrigin = parsedOrigin.canonical
     guard
         let challenge = decode64(r["challengeB64url"], min: 16, max: 1024),
         let timeout = r["timeoutMs"] as? NSNumber,
@@ -224,7 +253,7 @@ func parseRequest(_ data: Data) throws -> Ceremony {
     return Ceremony(
         operation: op,
         rpId: rp,
-        origin: origin,
+        origin: canonicalOrigin,
         challenge: challenge,
         timeout: timeout.intValue,
         request: r
@@ -242,16 +271,20 @@ func verifyClientDataJson(
         let type = data["type"] as? String,
         let challenge = data["challenge"] as? String,
         let actual = data["origin"] as? String,
-        let actualComponents = URLComponents(string: actual),
-        let expectedComponents = URLComponents(string: expectedOrigin)
+        let actualParsed = parseCanonicalOrigin(actual),
+        let expectedParsed = parseCanonicalOrigin(expectedOrigin)
     else { return false }
-    let defaultPort = expectedComponents.scheme?.lowercased() == "http" ? 80 : 443
+    if let crossOrigin = data["crossOrigin"] {
+        guard
+            let crossOriginNum = crossOrigin as? NSNumber,
+            CFGetTypeID(crossOriginNum) == CFBooleanGetTypeID(),
+            crossOriginNum.boolValue == false
+        else { return false }
+    }
     let expectedType = expectedOperation == "assert" ? "webauthn.get" : "webauthn.create"
     return type == expectedType
         && challenge == encode64(expectedChallenge)
-        && actualComponents.scheme?.lowercased() == expectedComponents.scheme?.lowercased()
-        && actualComponents.host?.lowercased() == expectedComponents.host?.lowercased()
-        && (actualComponents.port ?? defaultPort) == (expectedComponents.port ?? defaultPort)
+        && actualParsed.canonical == expectedParsed.canonical
 }
 
 func verifyAllowedCredential(_ credentialId: Data, allowedB64url: [String]) -> Bool {
@@ -267,10 +300,20 @@ private func collectErrorText(_ error: NSError, depth: Int = 0) -> String {
     if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
         parts.append(collectErrorText(underlying, depth: depth + 1))
     }
+    if let multiple = error.userInfo["NSMultipleUnderlyingErrorsKey"] as? [NSError] {
+        for nested in multiple {
+            parts.append(collectErrorText(nested, depth: depth + 1))
+        }
+    }
     return parts.joined(separator: " ").lowercased()
 }
 
 func mapAuthorizationError(_ error: NSError) -> BridgeFailure {
+    if error.domain == ASAuthorizationError.errorDomain,
+        error.code == ASAuthorizationError.canceled.rawValue
+    {
+        return BridgeFailure("user_cancelled", "Passkey ceremony was cancelled")
+    }
     // Inspect text only for classification; never return raw system descriptions, which may contain secrets.
     let text = collectErrorText(error)
     let configIndicators = [
@@ -290,12 +333,12 @@ func mapAuthorizationError(_ error: NSError) -> BridgeFailure {
     }
     if error.domain == ASAuthorizationError.errorDomain {
         switch error.code {
-        case ASAuthorizationError.canceled.rawValue:
-            return BridgeFailure("user_cancelled", "Passkey ceremony was cancelled")
         case ASAuthorizationError.notInteractive.rawValue:
             return BridgeFailure("human_presence_required", "User interaction is required")
         case ASAuthorizationError.notHandled.rawValue:
             return BridgeFailure("credential_not_found", "No credential was available")
+        case 1010: // ASAuthorizationError.deviceNotConfiguredForPasskeyCreation
+            return BridgeFailure("bridge_unavailable", "This Mac is not configured for passkey creation")
         default:
             break
         }

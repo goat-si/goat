@@ -1,6 +1,8 @@
 //! Cross-platform OS sandbox policy compiler and fail-closed runtime enforcement.
 
 pub mod error;
+#[cfg(unix)]
+pub mod launch;
 pub mod limits;
 pub mod linux;
 pub mod macos;
@@ -23,6 +25,8 @@ pub use windows::{
     build_windows_plan,
 };
 
+#[cfg(unix)]
+pub use launch::LaunchStatus;
 #[cfg(unix)]
 pub use limits::{apply_rlimits, clear_process_environment, close_extra_fds, read_policy_from_fd};
 #[cfg(target_os = "linux")]

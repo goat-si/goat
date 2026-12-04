@@ -19,6 +19,10 @@ import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../n
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { environmentThreadShells } from "../../state/threads";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import {
+  collectPendingBackgroundTasks,
+  isPullRequestWatchTaskId,
+} from "./floating-working-status";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
 const KIND_LABELS = {
@@ -38,7 +42,15 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const thread = useAtomValue(
     environmentThreadShells.threadShellAtom(scopeThreadRef(target.environmentId, target.threadId)),
   );
-  const presentation = presentPendingBackgroundWork(thread?.pendingBackgroundTasks ?? []);
+  const activeThreadBusy =
+    thread?.runtime?.status === "running" || thread?.runtime?.status === "queued";
+  const presentation = presentPendingBackgroundWork(
+    collectPendingBackgroundTasks(
+      thread?.pendingBackgroundTasks ?? [],
+      thread?.pullRequests,
+      activeThreadBusy,
+    ),
+  );
   const openThread = (threadId: ThreadId) => {
     void Haptics.selectionAsync();
     // A thread replaces the leaf sheet so workspace back navigation still works.
@@ -122,7 +134,13 @@ function BackgroundWorkRow(props: {
     <View className="flex-row items-center gap-3 border-b border-border py-3.5">
       <SymbolView
         name={
-          item.kind === "subagent" ? "person.2" : item.kind === "monitor" ? "clock" : "terminal"
+          item.kind === "subagent"
+            ? "person.2"
+            : isPullRequestWatchTaskId(item.taskId)
+              ? "eye"
+              : item.kind === "monitor"
+                ? "clock"
+                : "terminal"
         }
         size={15}
         tintColorClassName="accent-foreground-muted"

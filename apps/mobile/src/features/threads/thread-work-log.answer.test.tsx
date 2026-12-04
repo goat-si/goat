@@ -152,6 +152,7 @@ it("shows a structured answer without repeating raw question JSON", async () => 
       activities={[row]}
       anchorKey="a"
       environmentId={nativeEnv}
+      threadId={ThreadId.make("thread-1")}
       copiedRowId={null}
       expandedRows={{ [row.id]: true }}
       rowSizing={deriveThreadWorkLogSizing({ baseFontSize: 14, fontScale: 1 })}

@@ -405,38 +405,59 @@ export function PullRequestsScreen(
             </View>
           ) : undefined
         }
-        ListEmptyComponent={
-          result.isPending && connectedTargets.length > 0 ? (
-            <View className="items-center py-12">
-              <AppActivityIndicator colorClassName="accent-icon" />
-            </View>
-          ) : (
+        ListEmptyComponent={(() => {
+          if (result.isPending && connectedTargets.length > 0) {
+            return (
+              <View className="items-center py-12">
+                <AppActivityIndicator colorClassName="accent-icon" />
+              </View>
+            );
+          }
+          const emptyError =
+            result.error ??
+            (result.data.errors.length > 0
+              ? pullRequestListErrorMessages(result.data.errors, environmentLabels).join("\n")
+              : null);
+          const noRepository =
+            emptyError === null &&
+            !query &&
+            (result.data.loadedSourceCount ?? 0) > 0 &&
+            result.data.hasProviders === false;
+          return (
             <View className="px-8 py-12">
               <EmptyState
                 title={
-                  result.error
+                  emptyError
                     ? "Couldn't load pull requests"
                     : targets.length && connectedTargets.length === 0
                       ? "Environment offline"
                       : targets.length
-                        ? query
-                          ? "No results"
-                          : "No matching pull requests"
+                        ? noRepository
+                          ? controls.projectId
+                            ? "Pull requests are unavailable for this project."
+                            : "No repositories found"
+                          : query
+                            ? "No results"
+                            : "No matching pull requests"
                         : "Connect an environment"
                 }
                 detail={
-                  result.error ??
+                  emptyError ??
                   (targets.length && connectedTargets.length === 0
                     ? "Reconnect to load pull requests that aren't saved on this device."
                     : targets.length
-                      ? "Pull requests from the selected environments' projects appear here."
+                      ? noRepository
+                        ? controls.projectId
+                          ? "No supported Git remote found for this project."
+                          : "None of the selected environments' projects have a supported Git repository."
+                        : "Pull requests from the selected environments' projects appear here."
                       : "Add an environment in Settings to browse its pull requests.")
                 }
                 variant="plain"
               />
             </View>
-          )
-        }
+          );
+        })()}
       />
     </View>
   );

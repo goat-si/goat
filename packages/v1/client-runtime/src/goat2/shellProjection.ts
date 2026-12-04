@@ -79,7 +79,114 @@ function requestKind(kind: string | undefined): "permission" | "user_input" | "a
     default: return null;
   }
 }
-function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: readonly DecisionItem[]) {
+export function isActiveChildBackgroundCard(child: ThreadCard): boolean {
+  if (child.archivedAt !== null || child.fenced) return false;
+  return (
+    child.activeRunId != null ||
+    child.status === "running" ||
+    child.status === "queued" ||
+    child.status === "needs_you"
+  );
+}
+
+function hasActiveParentRun(card: ThreadCard): boolean {
+  if (card.fenced) return false;
+  // Match GOAT 1 derivePendingBackgroundWork: hide background-work rows only while the parent itself
+  // is actively executing (not while waiting on user input `needs_you`, idle, or failed).
+  return (
+    card.status === "running" ||
+    card.status === "queued" ||
+    (card.activeRunId != null && card.status !== "needs_you" && card.status !== "idle" && card.status !== "failed")
+  );
+}
+
+interface PendingBackgroundSubagentTask {
+  readonly taskId: string;
+  readonly kind: "subagent";
+  readonly description: string;
+  readonly childThreadId?: string;
+  readonly startedAt?: string;
+}
+
+export function indexActiveBackgroundChildren(
+  cards: Iterable<ThreadCard>,
+): Map<string, Array<PendingBackgroundSubagentTask>> {
+  const byParent = new Map<string, Array<PendingBackgroundSubagentTask>>();
+  for (const candidate of cards) {
+    if (candidate.machine) continue;
+    const parentThreadId = candidate.parent?.threadId;
+    if (!parentThreadId || !isActiveChildBackgroundCard(candidate)) continue;
+    let list = byParent.get(parentThreadId);
+    if (list === undefined) {
+      list = [];
+      byParent.set(parentThreadId, list);
+    }
+    list.push({
+      taskId: candidate.id,
+      kind: "subagent",
+      description: candidate.title.trim() || "Subagent",
+      childThreadId: candidate.id,
+      ...(candidate.activeRunStartedAt ? { startedAt: candidate.activeRunStartedAt } : {}),
+    });
+  }
+  return byParent;
+}
+
+function pendingBackgroundTasksFor(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
+  // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
+  if (hasActiveParentRun(card)) return [];
+  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent));
+}
+
+/** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
+ * children not relayed): the missing ones still hold the thread, as in the web sidebar (cardShell.ts). */
+function withCountedChildren(
+  card: ThreadCard,
+  tasks: ReadonlyArray<PendingBackgroundSubagentTask>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
+  if (card.fenced) return tasks;
+  const running = card.children?.running ?? 0;
+  if (tasks.length >= running) return tasks;
+  const counted: PendingBackgroundSubagentTask[] = [...tasks];
+  for (let i = tasks.length; i < running; i++) {
+    counted.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  return counted;
+}
+
+function childTasksFor(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
+  if (activeChildrenByParent !== undefined) {
+    return activeChildrenByParent.get(card.id) ?? [];
+  }
+  const tasks: Array<PendingBackgroundSubagentTask> = [];
+  for (const candidate of byId.values()) {
+    if (candidate.parent?.threadId !== card.id) continue;
+    if (!isActiveChildBackgroundCard(candidate)) continue;
+    tasks.push({
+      taskId: candidate.id,
+      kind: "subagent",
+      description: candidate.title.trim() || "Subagent",
+      childThreadId: candidate.id,
+      ...(candidate.activeRunStartedAt ? { startedAt: candidate.activeRunStartedAt } : {}),
+    });
+  }
+  return tasks;
+}
+
+function shell(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  inbox: readonly DecisionItem[],
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
   const status = card.fenced ? "interrupted" : ({ idle: "idle", queued: "queued", running: "running", needs_you: "waiting", failed: "failed" } as Record<string, string>)[card.status] ?? "idle";
@@ -119,13 +226,18 @@ function shell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: r
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
     runtimeMode: card.engine.runtimeMode, interactionMode: "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
+    ...(card.effectiveCwd?.trim() ? { effectiveCwd: card.effectiveCwd.trim() } : {}),
+    ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
+    // P0 "A turn waits forever when the model never answers": the run's wait on its model.
+    ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
+    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent),
     pendingRuntimeRequest:
       item && item.dock?.requestId && kind
         ? {
@@ -155,8 +267,9 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
   void environmentId;
   const candidates = cards.filter((card) => !card.machine);
   const byCandidateId = new Map(candidates.map((card) => [card.id, card]));
+  const candidateChildren = indexActiveBackgroundChildren(candidates);
   const local = candidates.filter((card) => {
-    try { shell(card, byCandidateId, inbox); return true; }
+    try { shell(card, byCandidateId, inbox, candidateChildren); return true; }
     catch { reportSkipped(card); return false; }
   });
   const folders = new Map<string, ThreadCard[]>();
@@ -177,7 +290,8 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
     return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
   });
   const byId = new Map(local.map((card) => [card.id, card]));
-  const threads = local.map((card) => shell(card, byId, inbox));
+  const localChildren = indexActiveBackgroundChildren(local);
+  const threads = local.map((card) => shell(card, byId, inbox, localChildren));
   return { // v1 origin/dev apps/server/src/orchestration-v2/ProjectionStore.ts:926.
   schemaVersion: 2, snapshotSequence: local.reduce((n, card) => Math.max(n, card.cardSeq), 0), projects: [...real, ...synthetic], threads: threads.filter((thread) => thread.archivedAt === null), archivedThreads: threads.filter((thread) => thread.archivedAt !== null) };
 }
@@ -194,9 +308,14 @@ export function applyCardRemoved(card: ThreadCard, sequence: number = card.cardS
 }
 
 // Incremental helpers for the live shell stream (shellMethod.ts): one card, one folder, the real projects.
-export function projectThreadShell(card: ThreadCard, byId: ReadonlyMap<string, ThreadCard>, inbox: readonly DecisionItem[]): OrchestrationV2ThreadShell | null {
+export function projectThreadShell(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  inbox: readonly DecisionItem[],
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent); } catch { reportSkipped(card); return null; }
 }
 export const folderProjectIdOf = (card: ThreadCard): string | null => card.projectId === null ? folderId(card) : null;
 export function folderProjectShell(id: string, members: Iterable<ThreadCard>): OrchestrationProjectShell | null {

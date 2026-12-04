@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "DevImportSectionStatus": {
+      "description": "Outcome for one imported category during `import_from_dev`.",
+      "oneOf": [
+        {
+          "const": "imported",
+          "description": "Imported cleanly into a target file that did not yet exist.",
+          "type": "string"
+        },
+        {
+          "const": "skipped_existing",
+          "description": "Target already had its own file on disk, so it was left untouched.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "Source GOAT 2 (Dev) data dir had no data for this category.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Summary returned by `import_from_dev` (`command_result.value.devImport`).",
+  "properties": {
+    "approvedSetupScripts": {
+      "$ref": "#/$defs/DevImportSectionStatus"
+    },
+    "approvedSetupScriptsImported": {
+      "description": "Number of approved setup script / hook digests imported from Dev's `approved-setup-scripts.json`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "projects": {
+      "$ref": "#/$defs/DevImportSectionStatus"
+    },
+    "projectsImported": {
+      "description": "Number of live projects re-registered from Dev's `projects.json`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "projectsSkipped": {
+      "description": "Number of Dev projects skipped (missing folder, duplicate workspace, or inside Dev's data dir).",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "providerInstances": {
+      "$ref": "#/$defs/DevImportSectionStatus"
+    },
+    "providerInstancesImported": {
+      "description": "Number of provider instances imported from Dev's `provider-instances.json`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "settings": {
+      "$ref": "#/$defs/DevImportSectionStatus"
+    }
+  },
+  "required": [
+    "settings",
+    "providerInstances",
+    "providerInstancesImported",
+    "projects",
+    "projectsImported",
+    "projectsSkipped",
+    "approvedSetupScripts",
+    "approvedSetupScriptsImported"
+  ],
+  "title": "DevImportReport",
+  "type": "object"
+}

@@ -1,16 +1,19 @@
 // Leaf VCS client/ref state and Git branch command helpers shared by `state/vcs.ts` and UI seams
 // (keeps `state/vcs.ts` <-> `palette/branchDelete.tsx` acyclic).
-import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type { EnvironmentId, VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import type {
   GitCheckoutBranchResult,
   GitCreateBranchResult,
   GitDeleteBranchResult,
+  MachineRef,
 } from "@goat2/contracts-rs";
 import { Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { webT } from "../../../i18n/index.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { notifyWorkspaceMutation } from "../goat2/forge/forgePort";
+import { remoteMachineForEnvironment } from "../goat2/newThreadDraft";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
 /** Fallback message when no host client is connected for branch mutations. */
@@ -61,11 +64,18 @@ export function resolveGoat2VcsClient(): HostClient | null {
   return refsClient ?? appAtomRegistry.get(timelineHostAtom);
 }
 
-/** One list_refs read: v1's input, v1's result, or the host's error. */
-export async function listGoat2Refs(input: VcsListRefsInput): Promise<VcsListRefsResult> {
+/** One list_refs read: v1's input (plus target machine/thread when remote), v1's result, or the host's error. */
+export async function listGoat2Refs(
+  input: VcsListRefsInput & { readonly threadId?: string; readonly machine?: MachineRef },
+  environmentId?: EnvironmentId | null,
+): Promise<VcsListRefsResult> {
   const client = resolveGoat2VcsClient();
   if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
-  const answer = await client.listRefs(input as unknown as Parameters<HostClient["listRefs"]>[0]);
+  const machine = environmentId ? remoteMachineForEnvironment(environmentId) : null;
+  const answer = await client.listRefs({
+    ...(input as unknown as Parameters<HostClient["listRefs"]>[0]),
+    ...(machine ? { machine } : {}),
+  });
   if (!answer.ok) throw new Error(answer.error.message);
   return answer.value as unknown as VcsListRefsResult;
 }
@@ -76,7 +86,14 @@ export interface CreateGoat2BranchInput {
   readonly startPoint?: string;
   readonly checkout?: boolean;
   readonly threadId?: string;
+  readonly machine?: MachineRef;
   readonly cwdOnlyIntent?: "local_draft" | "project";
+}
+
+function branchMachineNodeId(client: HostClient, threadId?: string, machine?: MachineRef): string | undefined {
+  if (machine?.nodeId) return machine.nodeId;
+  if (!threadId || typeof client.getSnapshot !== "function") return undefined;
+  return findThreadCard(client.getSnapshot().state.cards, threadId)?.machine?.nodeId;
 }
 
 /** Creates a local Git branch via `git_create_branch`, bumping ref & workspace mutation revisions. */
@@ -91,6 +108,7 @@ export async function createGoat2Branch(
     ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
     ...(input.checkout !== undefined ? { checkout: input.checkout } : {}),
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.machine !== undefined ? { machine: input.machine } : {}),
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
@@ -101,7 +119,7 @@ export async function createGoat2Branch(
     throw new Error("Invalid git_create_branch response from host.");
   }
   bumpGoat2Refs();
-  notifyWorkspaceMutation(input.cwd);
+  notifyWorkspaceMutation(input.cwd, branchMachineNodeId(client, input.threadId, input.machine));
   return created;
 }
 
@@ -109,6 +127,7 @@ export interface CheckoutGoat2BranchInput {
   readonly cwd: string;
   readonly branch: string;
   readonly threadId?: string;
+  readonly machine?: MachineRef;
   readonly cwdOnlyIntent?: "local_draft" | "project";
 }
 
@@ -122,6 +141,7 @@ export async function checkoutGoat2Branch(
     cwd: input.cwd,
     branch: input.branch,
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.machine !== undefined ? { machine: input.machine } : {}),
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
@@ -132,7 +152,7 @@ export async function checkoutGoat2Branch(
     throw new Error("Invalid git_checkout_branch response from host.");
   }
   bumpGoat2Refs();
-  notifyWorkspaceMutation(input.cwd);
+  notifyWorkspaceMutation(input.cwd, branchMachineNodeId(client, input.threadId, input.machine));
   return checkedOut;
 }
 
@@ -141,6 +161,7 @@ export interface DeleteGoat2BranchInput {
   readonly branch: string;
   readonly force?: boolean;
   readonly threadId?: string;
+  readonly machine?: MachineRef;
   readonly cwdOnlyIntent?: "local_draft" | "project";
 }
 
@@ -155,6 +176,7 @@ export async function deleteGoat2Branch(
     branch: input.branch,
     ...(input.force !== undefined ? { force: input.force } : {}),
     ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+    ...(input.machine !== undefined ? { machine: input.machine } : {}),
     ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
   });
   if (!answer.ok) {
@@ -165,7 +187,7 @@ export async function deleteGoat2Branch(
     throw new Error("Invalid git_delete_branch response from host.");
   }
   bumpGoat2Refs();
-  notifyWorkspaceMutation(input.cwd);
+  notifyWorkspaceMutation(input.cwd, branchMachineNodeId(client, input.threadId, input.machine));
   return deleted;
 }
 

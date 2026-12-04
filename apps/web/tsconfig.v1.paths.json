@@ -47,8 +47,29 @@
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
       ],
+      "@goat/client-runtime/device/duo-control": [
+        "./src/v1/packages/client-runtime/src/device/duoControl.ts"
+      ],
+      "@goat/client-runtime/device/frame": [
+        "./src/v1/packages/client-runtime/src/device/frame.ts"
+      ],
+      "@goat/client-runtime/device/model": [
+        "./src/v1/packages/client-runtime/src/device/model.ts"
+      ],
+      "@goat/client-runtime/device/phone-interaction": [
+        "./src/v1/packages/client-runtime/src/device/phoneInteraction.ts"
+      ],
+      "@goat/client-runtime/device/phone-viewer": [
+        "./src/v1/packages/client-runtime/src/device/phoneViewer.ts"
+      ],
+      "@goat/client-runtime/device/screenshot": [
+        "./src/v1/packages/client-runtime/src/device/screenshot.ts"
+      ],
+      "@goat/client-runtime/device/shape-profile": [
+        "./src/v1/packages/client-runtime/src/device/shapeProfile.ts"
+      ],
       "@goat/client-runtime/device/stream": [
-        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
+        "./src/v1/packages/client-runtime/src/device/stream.ts"
       ],
       "@goat/client-runtime/diff-count": [
         "./src/v1/packages/client-runtime/src/diffCount.ts"
@@ -136,6 +157,9 @@
       ],
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
+      ],
+      "@goat/client-runtime/state/deviceHubAccess": [
+        "./src/v1/seam/packages/client-runtime/src/state/deviceHubAccess.ts"
       ],
       "@goat/client-runtime/state/environment-hue": [
         "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
@@ -499,6 +523,9 @@
       ],
       "@goat/shared/path": [
         "./src/v1/packages/shared/src/path.ts"
+      ],
+      "@goat/shared/png": [
+        "./src/v1/packages/shared/src/png.ts"
       ],
       "@goat/shared/preview": [
         "./src/v1/packages/shared/src/preview.ts"

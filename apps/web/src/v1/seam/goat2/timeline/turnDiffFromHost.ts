@@ -3,7 +3,7 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
-import { useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
+import { isTurnSummaryReverted, useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
 import type { DiffList } from "../../../../host/wire.ts";
 import type { TurnDiffSummary } from "../../../types.ts";
 import { useTimelineIsGitRepo } from "./threadContext.ts";
@@ -76,6 +76,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   const client = useOptionalHostClient();
   const isGitRepo = useTimelineIsGitRepo();
   const epoch = useCheckpointRollbackStore((s) => threadId ? (s.diffEpochByThread[threadId] ?? 0) : 0);
+  const revertedState = useCheckpointRollbackStore((s) => threadId ? (s.revertedByThread[threadId] ?? null) : null);
   const cwd = useSyncExternalStore(
     client?.subscribe ?? (() => () => {}),
     () => {
@@ -131,5 +132,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
     });
     return () => { live = false; unsubscribe(); if (timer) clearTimeout(timer); };
   }, [client, threadId, turnSummary.runId, key, identity, isGitRepo]);
-  return hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
+  const resolved = hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
+  const reverted = isTurnSummaryReverted(resolved, revertedState);
+  return reverted ? (resolved.reverted === true ? resolved : { ...resolved, reverted: true }) : resolved;
 }

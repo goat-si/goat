@@ -1,3 +1,10 @@
+# core.autocrlf=true (the Windows default, also on GitHub's Windows runners) turns LF into CRLF on checkout:
+# pnpm then refuses patches/*.patch (ERR_PNPM_INVALID_PATCH) and bash scripts break. Keep LF everywhere, as v1
+# does (goat-si/goat origin/dev .gitattributes).
+* text=auto eol=lf
+# Batch files need CRLF for cmd.exe to parse them reliably.
+*.cmd text eol=crlf
+*.bat text eol=crlf
 docs/PROVENANCE.md merge=union
 docs/structure/*.md merge=union
 # PDF xref lines must end in a space: never treat PDFs as text (diff --check, line endings).

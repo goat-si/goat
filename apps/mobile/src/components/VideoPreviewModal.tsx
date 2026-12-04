@@ -37,7 +37,10 @@ function useMediaPlayback(source: MediaVideoPreviewSource): PlaybackState {
   const environmentId = "environmentId" in source ? source.environmentId : null;
   const resource = "resource" in source ? source.resource : null;
   const connection = usePreparedConnection(environmentId);
-  const asset = useAssetUrlState(environmentId, resource);
+  const asset = useAssetUrlState(environmentId, resource, undefined, {
+    priority: "high",
+    mediaKind: "video",
+  });
   const refreshAssetUrl = useRefreshAssetUrl(environmentId, resource);
   const uri = mediaVideoPreviewUri(source, asset._tag === "Success" ? asset.url : null);
   return {

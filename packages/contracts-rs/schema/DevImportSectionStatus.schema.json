@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Outcome for one imported category during `import_from_dev`.",
+  "oneOf": [
+    {
+      "const": "imported",
+      "description": "Imported cleanly into a target file that did not yet exist.",
+      "type": "string"
+    },
+    {
+      "const": "skipped_existing",
+      "description": "Target already had its own file on disk, so it was left untouched.",
+      "type": "string"
+    },
+    {
+      "const": "not_found",
+      "description": "Source GOAT 2 (Dev) data dir had no data for this category.",
+      "type": "string"
+    }
+  ],
+  "title": "DevImportSectionStatus"
+}

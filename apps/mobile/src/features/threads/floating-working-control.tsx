@@ -91,7 +91,10 @@ export function FloatingWorkingControl(props: {
   const [actionWidth, setActionWidth] = useState(0);
   const [extensionWidth, setExtensionWidth] = useState(0);
   const extensionStatus = props.extensionStatus ?? null;
-  const action = props.status?.kind === "stop" ? props.status.action : null;
+  const action =
+    props.status?.kind === "stop" || props.status?.kind === "background"
+      ? props.status.action
+      : null;
   const [agentsWidth, setAgentsWidth] = useState(0);
   const hasQueue = props.queuedCount > 0;
   const hasPreview = props.devicePreview !== null || props.browserPreview !== null;
@@ -168,7 +171,8 @@ export function FloatingWorkingControl(props: {
     props.status?.kind === "connection" ||
     props.status?.kind === "extension" ||
     props.status?.kind === "child-input" ||
-    props.status?.kind === "held";
+    props.status?.kind === "held" ||
+    props.status?.kind === "background";
   const capsuleInteractive =
     statusInteractive ||
     extensionStatus !== null ||
@@ -192,7 +196,8 @@ export function FloatingWorkingControl(props: {
             key={
               props.status.kind === "working" ||
               props.status.kind === "compacting" ||
-              props.status.kind === "extension"
+              props.status.kind === "extension" ||
+              props.status.kind === "background"
                 ? props.status.kind
                 : `${props.status.kind}:${props.status.label}`
             }
@@ -223,6 +228,57 @@ export function FloatingWorkingControl(props: {
           </Text>
         </Pressable>
       ) : null}
+      {hasPreview ? (
+        <View
+          className="h-[44px] flex-row items-center"
+          onLayout={(event) => setPreviewWidth(settleWidth(event.nativeEvent.layout.width))}
+        >
+          {hasStatus || extensionStatus !== null ? <View className="h-4 w-px bg-border" /> : null}
+          {props.devicePreview !== null ? (
+            <DevicePreviewButton {...props.devicePreview} compact={previewCompact} />
+          ) : null}
+          {props.browserPreview !== null ? (
+            <BrowserPreviewButton {...props.browserPreview} compact={previewCompact} />
+          ) : null}
+        </View>
+      ) : null}
+      {agents !== null ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open agents, ${agents.accessibilityLabel}`}
+          accessibilityHint="Opens this turn's subagents"
+          onPress={props.onOpenAgents}
+          onLayout={(event) => setAgentsWidth(settleWidth(event.nativeEvent.layout.width))}
+          className="h-[44px] flex-row items-center gap-1.5 px-3 active:opacity-70"
+        >
+          {hasStatus || extensionStatus !== null || hasPreview ? (
+            <View className="absolute left-0 h-4 w-px bg-border" />
+          ) : null}
+          <SymbolView name="person.2" size={13} tintColorClassName="accent-foreground-muted" />
+          <Text className="font-goat-medium text-xs tabular-nums" numberOfLines={1}>
+            {agents.label}
+          </Text>
+        </Pressable>
+      ) : null}
+      {hasQueue ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open queue, ${props.queuedCount} messages`}
+          accessibilityHint="Opens queued messages for reordering, steering, or removal"
+          onPress={props.onOpenQueue}
+          onLayout={(event) => setQueueWidth(settleWidth(event.nativeEvent.layout.width))}
+          style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}
+          className="h-[44px] flex-row items-center gap-2 px-3 active:opacity-70"
+        >
+          {hasStatus || extensionStatus !== null || hasPreview || hasAgents ? (
+            <View className="absolute left-0 h-4 w-px bg-border" />
+          ) : null}
+          <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground-muted" />
+          <Text className="shrink font-goat-medium text-xs tabular-nums" numberOfLines={1}>
+            {props.queuedCount} queued
+          </Text>
+        </Pressable>
+      ) : null}
       {action !== null ? (
         <View
           onLayout={(event) => setActionWidth(settleWidth(event.nativeEvent.layout.width))}
@@ -242,55 +298,6 @@ export function FloatingWorkingControl(props: {
             </Text>
           </Pressable>
         </View>
-      ) : null}
-      {hasPreview ? (
-        <View
-          className="h-[44px] flex-row items-center"
-          onLayout={(event) => setPreviewWidth(settleWidth(event.nativeEvent.layout.width))}
-        >
-          {hasStatus ? <View className="h-4 w-px bg-border" /> : null}
-          {props.devicePreview !== null ? (
-            <DevicePreviewButton {...props.devicePreview} compact={previewCompact} />
-          ) : null}
-          {props.browserPreview !== null ? (
-            <BrowserPreviewButton {...props.browserPreview} compact={previewCompact} />
-          ) : null}
-        </View>
-      ) : null}
-      {agents !== null ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open agents, ${agents.accessibilityLabel}`}
-          accessibilityHint="Opens this turn's subagents"
-          onPress={props.onOpenAgents}
-          onLayout={(event) => setAgentsWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-[44px] flex-row items-center gap-1.5 px-3 active:opacity-70"
-        >
-          {hasStatus || hasPreview ? <View className="absolute left-0 h-4 w-px bg-border" /> : null}
-          <SymbolView name="person.2" size={13} tintColorClassName="accent-foreground-muted" />
-          <Text className="font-goat-medium text-xs tabular-nums" numberOfLines={1}>
-            {agents.label}
-          </Text>
-        </Pressable>
-      ) : null}
-      {hasQueue ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open queue, ${props.queuedCount} messages`}
-          accessibilityHint="Opens queued messages for reordering, steering, or removal"
-          onPress={props.onOpenQueue}
-          onLayout={(event) => setQueueWidth(settleWidth(event.nativeEvent.layout.width))}
-          style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}
-          className="h-[44px] flex-row items-center gap-2 px-3 active:opacity-70"
-        >
-          {hasStatus || hasPreview || hasAgents ? (
-            <View className="absolute left-0 h-4 w-px bg-border" />
-          ) : null}
-          <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground-muted" />
-          <Text className="shrink font-goat-medium text-xs tabular-nums" numberOfLines={1}>
-            {props.queuedCount} queued
-          </Text>
-        </Pressable>
       ) : null}
     </View>
   );
@@ -488,6 +495,28 @@ function FloatingStatusLabel(props: {
           className="max-w-[260px] shrink font-goat-medium text-xs text-foreground"
           numberOfLines={1}
         >
+          {props.status.label}
+        </Text>
+      </StatusLabelRow>
+    );
+  }
+  if (props.status.kind === "background") {
+    return (
+      <StatusLabelRow
+        key="background"
+        accessibilityLabel={props.status.accessibilityLabel}
+        accessibilityRole="button"
+        className="gap-1.5"
+        onLayout={props.onLayout}
+        onPress={props.status.onPress}
+      >
+        <SymbolView
+          name={props.status.icon}
+          size={13}
+          tintColorClassName="accent-foreground-muted"
+          type="monochrome"
+        />
+        <Text className="shrink font-goat-medium text-xs text-foreground" numberOfLines={1}>
           {props.status.label}
         </Text>
       </StatusLabelRow>

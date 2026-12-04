@@ -6,10 +6,12 @@ import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent
 import type { El } from "../../../paper/parts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
-export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
+export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
+/** A remote thread's read mark that its machine could not take now (threads/remoteReadSync.ts). */
+export declare function remoteReadToast(message: string): void;
 export declare function forkOperation(input: { client: Pick<import("../../../host/client").HostClient, "command">; threadId: string; open: (id: string) => void }): Promise<boolean>;
 /** Copies active thread reference markdown via threadLinkMarkdown + copyThreadReference with v1 toast feedback (W8-4). */
 export declare function copyThreadReferenceMarkdown(card: import("@goat2/contracts-rs").ThreadCard): Promise<void>;
@@ -212,7 +214,7 @@ export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNo
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
 export declare const V1StartedThreadDetailsProvider: ComponentType<{ readonly children: ReactNode }>;
-export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; readonly children: ReactNode }>;
+export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; stamp?: ReactNode; readonly children: ReactNode }>;
 export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
@@ -746,6 +748,8 @@ export declare const V1ThreadTimeline: ComponentType<{
     readonly text: string;
     readonly createdAt: string;
     readonly attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachment | import("@goat2/contracts-rs").ChatAttachmentInput> | undefined;
+    /** A steer into the running turn (inline Steer marker, v1 UserMessageIntentMarker). */
+    readonly inputIntent?: "steer" | undefined;
     readonly outbox?: {
       readonly status: import("../../../host/outbox.ts").OutboxStatus;
       readonly error: string | null;
@@ -759,6 +763,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
+  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
+  backgroundWork?: boolean;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
@@ -878,6 +884,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  readonly bannerDock?: ReactNode;
   readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
@@ -913,6 +920,7 @@ export declare const V1ThreadComposer: ComponentType<{
   } | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: V1ComposerEditorHandle | null } | undefined;
   readonly folderDropRemote?: boolean | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
@@ -922,6 +930,72 @@ export declare const V1ThreadComposer: ComponentType<{
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
 }>;
+
+/** Attached GOAT 1 ComposerBannerStack + ThreadActivityBanners + ComposerTasksBadge for desktop thread composers. */
+export interface V1ComposerRunStopBannerInput {
+  readonly state: "stopping" | "unresponsive";
+  readonly runId: string;
+  readonly requestedAt: string;
+  readonly background: boolean;
+  readonly cloud: boolean;
+  readonly forceStopSupported: boolean;
+}
+
+export declare const V1ThreadComposerBannerStack: ComponentType<{
+  readonly threadId: string;
+  readonly card: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
+  readonly runningItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  readonly agents: ReadonlyArray<import("../../../agents/model.ts").AgentEntry>;
+  readonly isRunning: boolean;
+  readonly fenced: boolean;
+  readonly parentAwaitingUser: boolean;
+  readonly hasBlockingTopDrawer: boolean;
+  readonly composerHasContent: boolean;
+  readonly runStop?: V1ComposerRunStopBannerInput | null;
+  readonly forceStopping?: boolean;
+  readonly onForceStop?: () => void;
+  readonly stoppingBackgroundWork: boolean;
+  readonly currentCheckoutBranch: string | null;
+  readonly restoringBranch: boolean;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onStopBackgroundWork: () => Promise<void>;
+  readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
+  readonly onRestoreBranch: (branch: string) => void;
+  /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
+  readonly onRetryProviderWait?: (runId: string) => void;
+  /** Opens the composer's model picker. */
+  readonly onChangeModel?: () => void;
+  readonly attachedAbove?: ReactNode;
+}>;
+
+/** Collects active direct child thread targets for stopping pending background subagents. */
+export declare function deriveStopAgentsTargetsForChildren(
+  parentThreadId: string,
+  cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
+  parentMachine?: { readonly nodeId: string } | null,
+): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
+
+/** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
+ * background-work banner's tasks): the timeline keeps its working row. */
+export declare function pendingBackgroundWorkHoldsTurn(input: {
+  readonly parentThreadId: string;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly agents?: ReadonlyArray<import("../../../agents/model.ts").AgentEntry>;
+  readonly runningItems?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>> | null;
+  readonly isParentRunning: boolean;
+  readonly fenced: boolean;
+}): boolean;
+
+/** The run a thread's card says is active, when the card has folded at least as far as the newest loaded log line. */
+export declare function cardActiveRun(
+  card:
+    | Pick<import("@goat2/contracts-rs").ThreadCard, "status" | "activeRunId" | "activeRunStartedAt" | "appliedSeq" | "fenced">
+    | null
+    | undefined,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+): { readonly runId: string | null; readonly startedAt: string | null } | null;
 
 /** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)` or `thread:<host>:<id>`, W5-S3). */
 export declare function createV1ThreadChipInsertion(
@@ -1059,7 +1133,7 @@ export interface V1ComposerEditorHandle {
 }
 
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
-export declare function notifyFileAttachmentsUnavailable(): void;
+export declare function notifyFileAttachmentsUnavailable(reason?: string | null): void;
 
 /** TipTap rich composer editor component (W5-S1/W5-S2/W5-S3). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<
@@ -1110,6 +1184,15 @@ export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
   readonly pullRequestCwd?: string | null;
   readonly remoteThread?: boolean;
+  readonly pullRequestScope?:
+    | { readonly kind: "local"; readonly cwd: string }
+    | {
+        readonly kind: "remote";
+        readonly machine: string;
+        readonly cwd: string | null;
+        readonly machineRef?: import("@goat2/contracts-rs").MachineRef;
+      }
+    | { readonly kind: "none" };
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   readonly sideChatAvailable: boolean;
@@ -1439,6 +1522,13 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onRefreshUsage?: () => Promise<void>;
   readonly now?: number;
 }>;
+/** Full-screen Pull Requests route (`mode: "pulls"`, `/pull-requests`) adapted from GOAT 1 PullRequestsPage. */
+export declare const V1PullRequestsScreen: ComponentType<{
+  readonly projects: ReadonlyArray<
+    Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
+  >;
+  readonly projectsUnavailable: string | null;
+}>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
   readonly diskUsageSection?: ReactNode;
@@ -1559,6 +1649,7 @@ export interface UseEscEmergencyStopOptions {
   readonly active: boolean;
   readonly onEmergencyStop: (source: EmergencyStopSource) => void;
   readonly target?: EventTarget | null;
+  readonly capture?: boolean;
 }
 
 export interface ThreadComputerUseStripProps {
@@ -1590,6 +1681,7 @@ export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopN
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
+export declare const ComputerUseEmergencyStopCoordinator: ComponentType;
 
 /** Fail-closed SHA-256 worktree setup-script approval card (staged for dock/settings integration). */
 export interface V1SetupScriptApprovalCardProps {
@@ -1606,9 +1698,9 @@ export interface V1SetupScriptApprovalCardProps {
 }
 export declare const V1SetupScriptApprovalCard: ComponentType<V1SetupScriptApprovalCardProps>;
 
-/** Collapsible 7-day soft-deleted threads restore shelf for sidebar integration. */
+/** Collapsible 7-day soft-deleted threads restore list (Settings › Archived threads). */
 export interface V1SoftDeletedThreadReceipt {
-  readonly receiptId?: string | undefined;
+  readonly receiptId: string;
   readonly threadId: string;
   readonly title?: string | null | undefined;
   readonly projectName?: string | null | undefined;
@@ -1623,12 +1715,24 @@ export interface V1SoftDeletedThreadsShelfProps {
   readonly nowMs?: number | undefined;
   readonly defaultExpanded?: boolean | undefined;
   readonly loading?: boolean | undefined;
-  readonly pendingThreadId?: string | null | undefined;
+  readonly pendingReceiptId?: string | null | undefined;
+  readonly pendingAction?: "restore" | "delete" | null | undefined;
   readonly error?: string | null | undefined;
-  readonly onRestore: (threadId: string) => void;
-  readonly onDeletePermanently: (threadId: string) => void;
+  readonly onRetry?: (() => void) | undefined;
+  readonly onDismissError?: (() => void) | undefined;
+  readonly onRestore: (receiptId: string) => void;
+  readonly onDeletePermanently: (receiptId: string) => void;
 }
 export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThreadsShelfProps>;
+export interface ShowThreadDeletedUndoToastInput {
+  readonly client: Pick<import("../../../host/client.ts").HostClient, "command">;
+  readonly receipt: import("../../../host/wire.ts").ThreadDeleteReceipt;
+  readonly title?: string | null | undefined;
+  readonly onRestored?: ((threadId: string) => void) | undefined;
+}
+export declare function showThreadDeletedUndoToast(input: ShowThreadDeletedUndoToastInput): string;
+export declare function notifyDeleteReceiptsChanged(): void;
+export declare function subscribeDeleteReceiptsChanged(listener: () => void): () => void;
 
 /** GOAT 1 parity Fleet Update modal trigger and dialog (`App & servers` | `Runtimes`). */
 export type FleetUpdateTab = "app_and_servers" | "runtimes";

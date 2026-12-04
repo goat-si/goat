@@ -334,3 +334,226 @@ func TestHTTPTunnelTimeoutCancelsHungServer(t *testing.T) {
 		t.Fatalf("server did not read request")
 	}
 }
+
+func TestHTTPTunnelIdleTimeoutAllowsSlowProgressingTransferAndAbortsStall(t *testing.T) {
+	// 1. Slow progressing transfer: 6 chunks of 64 bytes spaced 35ms apart (210ms total)
+	// must SUCCEED with a 100ms idle timeout because progress arrives every 35ms.
+	client, server := net.Pipe()
+	defer server.Close()
+	reqReady := make(chan struct{})
+	chunkSize := 64
+	chunks := 6
+	totalLen := chunkSize * chunks
+	go func() {
+		defer server.Close()
+		_, err := http.ReadRequest(bufio.NewReader(server))
+		if err != nil {
+			return
+		}
+		close(reqReady)
+		_, _ = fmt.Fprintf(
+			server,
+			"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			totalLen,
+		)
+		chunk := bytes.Repeat([]byte("V"), chunkSize)
+		for i := 0; i < chunks; i++ {
+			time.Sleep(35 * time.Millisecond)
+			if _, err := server.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+
+	sinkPath := filepath.Join(t.TempDir(), "slow-progress.mp4")
+	res, err := fetchToSinkOverStreamWithIdle(
+		context.Background(),
+		client,
+		"node-1",
+		"GET",
+		"/api/assets/tok/slow.mp4",
+		"",
+		sinkPath,
+		0,
+		100*time.Millisecond,
+		false,
+		false,
+	)
+	<-reqReady
+	if err != nil {
+		t.Fatalf("expected slow progressing transfer to succeed under 100ms idle timeout, got: %v", err)
+	}
+	if res.Status() != 200 || res.BytesWritten() != int64(totalLen) {
+		t.Fatalf("unexpected result: status=%d bytes=%d", res.Status(), res.BytesWritten())
+	}
+
+	// 2. Stalled transfer: sends 1 chunk then stalls forever -> must abort on 100ms idle timeout.
+	client2, server2 := net.Pipe()
+	defer server2.Close()
+	stallReady := make(chan struct{})
+	go func() {
+		defer server2.Close()
+		_, err := http.ReadRequest(bufio.NewReader(server2))
+		if err != nil {
+			return
+		}
+		close(stallReady)
+		_, _ = fmt.Fprintf(
+			server2,
+			"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+		)
+		_, _ = server2.Write([]byte("partial-data"))
+		_, _ = io.Copy(io.Discard, server2)
+	}()
+
+	sinkPath2 := filepath.Join(t.TempDir(), "stalled.mp4")
+	_, stallErr := fetchToSinkOverStreamWithIdle(
+		context.Background(),
+		client2,
+		"node-1",
+		"GET",
+		"/api/assets/tok/stalled.mp4",
+		"",
+		sinkPath2,
+		0,
+		100*time.Millisecond,
+		false,
+		false,
+	)
+	<-stallReady
+	if stallErr == nil || !strings.Contains(stallErr.Error(), "timeout") {
+		t.Fatalf("expected idle timeout error on stalled transfer, got: %v", stallErr)
+	}
+}
+
+func TestHTTPTunnelKeepPartialAndAppendOn206Resume(t *testing.T) {
+	full := make([]byte, 1024)
+	for i := range full {
+		full[i] = byte((i*17 + 3) & 0xff)
+	}
+	dir := t.TempDir()
+	partPath := filepath.Join(dir, "video.mp4.part")
+	strongETag := `"v1-strong-etag"`
+
+	// Attempt 1: server sends first 400 bytes of 1024 with strong ETag then drops the stream.
+	c1, s1 := net.Pipe()
+	go func() {
+		_, _ = http.ReadRequest(bufio.NewReader(s1))
+		_, _ = fmt.Fprintf(
+			s1,
+			"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nETag: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			strongETag,
+			len(full),
+		)
+		_, _ = s1.Write(full[:400])
+		_ = s1.Close()
+	}()
+	_, err1 := fetchToSinkOverStreamWithIdle(
+		context.Background(),
+		c1,
+		"node-1",
+		"GET",
+		"/api/assets/tok/video.mp4",
+		"",
+		partPath,
+		0,
+		2*time.Second,
+		true,
+		false,
+	)
+	if err1 == nil {
+		t.Fatalf("expected truncated stream error on attempt 1")
+	}
+	gotPartial, readErr := os.ReadFile(partPath)
+	if readErr != nil || !bytes.Equal(gotPartial, full[:400]) {
+		t.Fatalf("expected 400 partial bytes preserved on disk, got len=%d err=%v", len(gotPartial), readErr)
+	}
+	savedETag, ok := readETagSidecar(partPath)
+	if !ok || savedETag != strongETag {
+		t.Fatalf("expected strong ETag sidecar %q, got %q (ok=%v)", strongETag, savedETag, ok)
+	}
+
+	// Attempt 2: client requests Range: bytes=400- + If-Range with appendOn206=true, receives matching ETag 206.
+	var gotRange, gotIfRange string
+	c2, s2Done := startPipeHTTPServer(t, func(req *http.Request, w io.Writer) {
+		gotRange = req.Header.Get("Range")
+		gotIfRange = req.Header.Get("If-Range")
+		_, _ = fmt.Fprintf(
+			w,
+			"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nETag: %s\r\nContent-Range: bytes 400-1023/1024\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			strongETag,
+			len(full)-400,
+		)
+		_, _ = w.Write(full[400:])
+	})
+	res2, err2 := fetchToSinkOverStreamWithIdle(
+		context.Background(),
+		c2,
+		"node-1",
+		"GET",
+		"/api/assets/tok/video.mp4",
+		fmt.Sprintf(`{"Range":"bytes=400-","If-Range":%q}`, strongETag),
+		partPath,
+		0,
+		2*time.Second,
+		true,
+		true,
+	)
+	if err2 != nil {
+		t.Fatalf("resume attempt 2 failed: %v", err2)
+	}
+	if err := <-s2Done; err != nil {
+		t.Fatalf("server 2 error: %v", err)
+	}
+	if gotRange != "bytes=400-" || gotIfRange != strongETag {
+		t.Fatalf("expected Range bytes=400- + If-Range %q, got %q / %q", strongETag, gotRange, gotIfRange)
+	}
+	if res2.Status() != 206 || res2.BytesWritten() != 624 {
+		t.Fatalf("unexpected resume result: status=%d bytes=%d", res2.Status(), res2.BytesWritten())
+	}
+	assembled, readErr2 := os.ReadFile(partPath)
+	if readErr2 != nil || !bytes.Equal(assembled, full) {
+		t.Fatalf("assembled file mismatch: len=%d err=%v", len(assembled), readErr2)
+	}
+
+	// Negative case 1: partial response WITHOUT strong ETag (or weak ETag) is NOT retained on disk.
+	noEtagPart := filepath.Join(dir, "no-etag.mp4.part")
+	c3, s3 := net.Pipe()
+	go func() {
+		_, _ = http.ReadRequest(bufio.NewReader(s3))
+		_, _ = fmt.Fprintf(
+			s3,
+			"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nETag: W/\"weak\"\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n",
+		)
+		_, _ = s3.Write(full[:200])
+		_ = s3.Close()
+	}()
+	if _, err := fetchToSinkOverStreamWithIdle(context.Background(), c3, "node-1", "GET", "/api/assets/tok/weak.mp4", "", noEtagPart, 0, 2*time.Second, true, false); err == nil {
+		t.Fatalf("expected error on truncated weak-etag stream")
+	}
+	if _, statErr := os.Stat(noEtagPart); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("weak ETag partial must not be kept, statErr=%v", statErr)
+	}
+
+	// Negative case 2: 206 with mismatched ETag refuses to splice and deletes partial + sidecar.
+	mismatchPart := filepath.Join(dir, "mismatch.mp4.part")
+	if err := os.WriteFile(mismatchPart, full[:400], 0o600); err != nil {
+		t.Fatalf("write mismatchPart: %v", err)
+	}
+	if err := writeETagSidecar(mismatchPart, `"old-v1"`); err != nil {
+		t.Fatalf("writeETagSidecar: %v", err)
+	}
+	c4, _ := startPipeHTTPServer(t, func(req *http.Request, w io.Writer) {
+		_, _ = fmt.Fprintf(
+			w,
+			"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nETag: \"new-v2\"\r\nContent-Range: bytes 400-1023/1024\r\nContent-Length: 624\r\nConnection: close\r\n\r\n",
+		)
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 624))
+	})
+	if _, err := fetchToSinkOverStreamWithIdle(context.Background(), c4, "node-1", "GET", "/api/assets/tok/video.mp4", `{"Range":"bytes=400-","If-Range":"\"old-v1\""}`, mismatchPart, 0, 2*time.Second, true, true); err == nil || !strings.Contains(err.Error(), "validator mismatch") {
+		t.Fatalf("expected validator mismatch error, got %v", err)
+	}
+	if _, statErr := os.Stat(mismatchPart); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected mismatched partial deleted, statErr=%v", statErr)
+	}
+}

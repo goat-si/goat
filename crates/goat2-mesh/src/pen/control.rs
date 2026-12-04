@@ -47,8 +47,6 @@ pub enum ControlError {
 pub(crate) type ControlStream = tokio::net::UnixStream;
 
 /// Connects to the node's control socket after checking the folder belongs to the node's channel.
-/// Pen on Windows also listens on an AF_UNIX socket, which tokio does not offer there; until GOAT 2 runs
-/// on Windows this says so instead of pretending.
 #[cfg(unix)]
 pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     node.check_channel()?;
@@ -63,10 +61,44 @@ pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
         })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) type ControlStream = windows::ControlStream;
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) type ControlStream = tokio::io::DuplexStream;
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "control_windows.rs"]
+mod windows;
+
+/// Connects to the node's control socket after checking the folder belongs to the node's channel and that the
+/// socket file admits this user alone (Pen's state.OwnerOnly). Pen on Windows listens on an AF_UNIX socket as on
+/// Unix (pen/internal/daemon/control.go:146-157); tokio has none there, so control_windows.rs bridges a blocking
+/// one. A socket others can reach is refused as PermissionDenied before anything is sent.
+#[cfg(windows)]
+pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
+    use std::io::ErrorKind;
+    node.check_channel()?;
+    let p = node.socket_path();
+    let no_node = || ControlError::NoNode(p.display().to_string());
+    match windows::owner_only(&p) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(ControlError::Io(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                format!("{} admits more than this user", p.display()),
+            )));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(no_node()),
+        Err(e) => return Err(ControlError::Io(e)),
+    }
+    windows::connect(&p).await.map_err(|e| match e.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => no_node(),
+        _ => ControlError::Io(e),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     node.check_channel()?;
     Err(ControlError::Unsupported)
@@ -513,3 +545,6 @@ where
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "control_windows_tests.rs"]
+mod windows_tests;

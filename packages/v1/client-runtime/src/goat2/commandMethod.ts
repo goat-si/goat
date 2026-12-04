@@ -6,7 +6,9 @@ import {
   OrchestrationV2ThreadProjection,
   ThreadId,
   type ChatAttachment,
+  type ComposerContextRecord as V1ComposerContextRecord,
   type ModelSelection as V1ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2Command,
   type OrchestrationV2DispatchCommandResult,
   type OrchestrationV2GetTurnItemInput,
@@ -18,8 +20,15 @@ import {
   type OrchestrationV2ThreadLaunchResult,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "@goat/contracts";
+import { serializeLegacyContextMessage } from "@goat/shared/composerContextLegacySend";
+import {
+  formatComposerContextReference,
+  replaceComposerContextReferences,
+} from "@goat/shared/composerContextReferences";
+import { capabilityRecordApp } from "@goat/shared/turnCapabilities";
 import type {
   ChatAttachmentInput,
+  ComposerContextRecord as Goat2ComposerContextRecord,
   EngineDriver,
   ForkWorktreeOptions,
   InputModeKnown,
@@ -28,10 +37,11 @@ import type {
   StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
-import { isGoat2FolderProjectId } from "./shellProjection.ts";
+import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -39,6 +49,7 @@ import {
 } from "./threadProjection.ts";
 import {
   getGoat2CheckpointTurn,
+  getGoat2ChildCards,
   getGoat2Subagent,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
@@ -211,6 +222,212 @@ function computeReorderedQueue(
   return next;
 }
 
+const MAX_GOAT2_CONTEXT_RECORDS = 32;
+const MAX_GOAT2_MENTION_ID_CHARS = 128;
+const MAX_GOAT2_CONTEXT_LABEL_CHARS = 200;
+const MAX_GOAT2_CONTEXT_FIELD_CHARS = 2048;
+const GOAT2_MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function stripControlChars(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value[i];
+  }
+  return out;
+}
+
+function truncateCodePoints(value: string, maxChars: number): string {
+  const codePoints = Array.from(value);
+  return codePoints.length <= maxChars ? value : codePoints.slice(0, maxChars).join("");
+}
+
+function sanitizeContextLabel(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = stripControlChars(raw.replace(/[\r\n\t]+/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? truncateCodePoints(cleaned, MAX_GOAT2_CONTEXT_LABEL_CHARS) : undefined;
+}
+
+function sanitizeContextField(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length === 0 || Array.from(cleaned).length > MAX_GOAT2_CONTEXT_FIELD_CHARS) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+function toValidMentionId(raw: string, used: Set<string>, index: number): string {
+  let base = raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, MAX_GOAT2_MENTION_ID_CHARS);
+  if (base.length === 0 || !GOAT2_MENTION_ID_PATTERN.test(base)) {
+    base = `ctx_${index + 1}`;
+  }
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    const tail = `_${suffix++}`;
+    candidate = `${base.slice(0, MAX_GOAT2_MENTION_ID_CHARS - tail.length)}${tail}`;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+function escapeReadableMarkdownLabel(label: string): string {
+  return label
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\[\]]/g, (ch) => (ch === "[" ? "&#91;" : ch === "]" ? "&#93;" : "\\\\"));
+}
+
+function firstNonEmptyText(...values: ReadonlyArray<string | undefined>): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return "";
+}
+
+function renderMappedReadableReference(record: V1ComposerContextRecord): string | null {
+  if (record.kind === "thread" && "threadId" in record) {
+    const remote = decodeRemoteMachineThreadId(record.threadId);
+    const rawThreadId = remote ? remote.threadId : record.threadId;
+    const title = escapeReadableMarkdownLabel(
+      firstNonEmptyText(record.title, record.label, rawThreadId),
+    );
+    const safeId = encodeURIComponent(rawThreadId.trim());
+    const host = firstNonEmptyText(
+      "host" in record && typeof record.host === "string" ? record.host : undefined,
+      remote?.nodeId,
+    ).trim();
+    return host
+      ? `[Thread: ${title}](thread:${encodeURIComponent(host)}:${safeId})`
+      : `[Thread: ${title}](thread:${safeId})`;
+  }
+  if (record.kind === "capability" && "capability" in record) {
+    const app = capabilityRecordApp(record);
+    if (app) {
+      const name = escapeReadableMarkdownLabel(firstNonEmptyText(app.name, record.label, app.id));
+      return `[@${name}](app:${encodeURIComponent(app.id.trim())})`;
+    }
+    return null;
+  }
+  if (record.kind === "preview-tab" && "tabId" in record) {
+    const title = firstNonEmptyText(record.title, record.label, record.tabId).trim();
+    return `@tab(${record.environmentId}/${record.browserInstanceId}/${record.tabId}; ${title}; ${record.url})`;
+  }
+  return null;
+}
+
+function toGoat2ContextRecord(
+  record: V1ComposerContextRecord,
+  usedIds: Set<string>,
+  index: number,
+): Goat2ComposerContextRecord | null {
+  if (record.kind === "thread" && "threadId" in record) {
+    const remote = decodeRemoteMachineThreadId(record.threadId);
+    const threadId = sanitizeContextField(remote ? remote.threadId : record.threadId);
+    if (threadId === undefined) return null;
+    const title = sanitizeContextLabel(record.title) ?? sanitizeContextLabel(record.label);
+    const hostName = sanitizeContextLabel(
+      "host" in record && typeof record.host === "string" ? record.host : undefined,
+    );
+    const mentionId = toValidMentionId(record.contextId, usedIds, index);
+    return {
+      kind: "thread",
+      mentionId,
+      threadId,
+      ...(title !== undefined ? { title } : {}),
+      ...(remote !== null
+        ? { machine: { nodeId: remote.nodeId, name: hostName ?? remote.nodeId } }
+        : {}),
+    };
+  }
+  if (record.kind === "capability" && "capability" in record) {
+    const app = capabilityRecordApp(record);
+    if (!app) return null;
+    const appBundleId = sanitizeContextField(app.id);
+    if (appBundleId === undefined) return null;
+    const name = sanitizeContextLabel(app.name) ?? sanitizeContextLabel(record.label);
+    const mentionId = toValidMentionId(record.contextId, usedIds, index);
+    return {
+      kind: "app",
+      mentionId,
+      appBundleId,
+      ...(name !== undefined ? { name } : {}),
+    };
+  }
+  if (record.kind === "preview-tab" && "tabId" in record) {
+    const tabId = sanitizeContextField(record.tabId);
+    if (tabId === undefined) return null;
+    const title = sanitizeContextLabel(record.title) ?? sanitizeContextLabel(record.label);
+    const url = sanitizeContextField(record.url);
+    const environmentId = sanitizeContextField(record.environmentId);
+    const browserInstanceId = sanitizeContextField(record.browserInstanceId);
+    const mentionId = toValidMentionId(record.contextId, usedIds, index);
+    return {
+      kind: "tab",
+      mentionId,
+      tabId,
+      ...(title !== undefined ? { title } : {}),
+      ...(url !== undefined ? { url } : {}),
+      ...(environmentId !== undefined ? { environmentId } : {}),
+      ...(browserInstanceId !== undefined ? { browserInstanceId } : {}),
+    };
+  }
+  return null;
+}
+
+function prepareGoat2MessageWithContext(
+  text: string,
+  context: OrchestrationMessageContext | undefined,
+): {
+  readonly text: string;
+  readonly contextRecords?: Array<Goat2ComposerContextRecord>;
+} {
+  const records = context?.records ?? [];
+  if (records.length === 0) return { text };
+
+  const mappedRecords: Array<Goat2ComposerContextRecord> = [];
+  const mappedById = new Map<string, V1ComposerContextRecord>();
+  const unmappedRecords: Array<V1ComposerContextRecord> = [];
+  const usedIds = new Set<string>();
+
+  for (const [i, record] of records.entries()) {
+    const mapped =
+      mappedRecords.length < MAX_GOAT2_CONTEXT_RECORDS
+        ? toGoat2ContextRecord(record, usedIds, i)
+        : null;
+    if (mapped !== null) {
+      mappedRecords.push(mapped);
+      mappedById.set(record.contextId, record);
+    } else {
+      unmappedRecords.push(record);
+    }
+  }
+
+  let preparedText = replaceComposerContextReferences(text, (ref) => {
+    const mapped = mappedById.get(ref.contextId);
+    if (mapped) {
+      return renderMappedReadableReference(mapped) ?? mapped.label;
+    }
+    return formatComposerContextReference(ref);
+  });
+
+  if (unmappedRecords.length > 0) {
+    preparedText = serializeLegacyContextMessage({
+      text: preparedText,
+      records: unmappedRecords,
+    });
+  }
+
+  return {
+    text: preparedText,
+    ...(mappedRecords.length > 0 ? { contextRecords: mappedRecords } : {}),
+  };
+}
+
 function buildCommandBody(
   wire: Wire,
   input: OrchestrationV2Command,
@@ -223,13 +440,17 @@ function buildCommandBody(
             input.dispatchMode.type === "defer_start" && input.dispatchMode.workspaceStrategy !== undefined
               ? mapWorkspaceStrategy(input.dispatchMode.workspaceStrategy)
               : undefined;
+          const prepared = prepareGoat2MessageWithContext(input.text, input.context);
           return {
             type: "send_input",
             threadId: input.threadId,
-            text: input.text,
+            text: prepared.text,
             mode: mapSendInputMode(wire, input),
             ...(attachments !== undefined ? { attachments } : {}),
             ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
+            ...(prepared.contextRecords !== undefined
+              ? { contextRecords: prepared.contextRecords }
+              : {}),
           };
         }),
       );
@@ -336,6 +557,12 @@ function buildCommandBody(
         threadId: input.threadId,
         runtimeMode: input.runtimeMode,
       });
+    case "thread.interaction-mode.set":
+      return Effect.succeed<CommandBody>({
+        type: "change_thread",
+        threadId: input.threadId,
+        interactionMode: input.interactionMode,
+      });
     case "thread.model-selection.set":
     case "provider.switch":
       return Effect.succeed<CommandBody>({
@@ -359,7 +586,7 @@ function buildCommandBody(
           ? {
               kind: "thread",
               threadId: subagent.childThreadId,
-              expectedRunId: subagent.runId ?? input.runId,
+              expectedRunId: subagent.childActiveRunId ?? subagent.runId ?? input.runId,
             }
           : subagent !== undefined
             ? {
@@ -502,14 +729,6 @@ function buildCommandBody(
         outcome: "cancel",
       });
     case "thread.create": {
-      if (input.interactionMode !== "default") {
-        return Effect.fail(
-          dispatchError(
-            input,
-            `Interaction mode "${input.interactionMode}" is not supported by this host`,
-          ),
-        );
-      }
       const initialAttachments = input.initialMessage?.attachments ?? [];
       return mapChatAttachments(initialAttachments, (attachmentType) =>
         dispatchError(input, `Attachment type "${attachmentType}" is not supported by this host`),
@@ -528,18 +747,31 @@ function buildCommandBody(
                 : input.branch
                   ? { type: "root", branch: input.branch }
                   : undefined;
+          const prepared =
+            input.initialMessage !== undefined
+              ? prepareGoat2MessageWithContext(
+                  input.initialMessage.text,
+                  input.initialMessage.context,
+                )
+              : undefined;
           return {
             type: "start_thread",
             kind: "user",
             ...(input.title ? { title: input.title } : {}),
             modelSelection: mapModelSelection(input.modelSelection),
             runtimeMode: input.runtimeMode,
+            ...(input.interactionMode !== "default"
+              ? { interactionMode: input.interactionMode }
+              : {}),
             ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
             ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
             ...(input.sideChatOf !== undefined ? { sideChatOf: input.sideChatOf } : {}),
-            ...(input.initialMessage !== undefined ? { text: input.initialMessage.text } : {}),
+            ...(prepared !== undefined ? { text: prepared.text } : {}),
             ...(attachments !== undefined ? { attachments } : {}),
             ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
+            ...(prepared?.contextRecords !== undefined
+              ? { contextRecords: prepared.contextRecords }
+              : {}),
           };
         }),
       );
@@ -584,7 +816,7 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     ) {
       return dispatchError(
         input,
-        error.message || "This operation is not supported on this connection",
+        error.message.trim() || "This operation is not supported on this connection",
         "unsupported",
         error,
       );
@@ -601,6 +833,15 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
   }
   return dispatchError(input, error instanceof Goat2WireError ? error.message : String(error), undefined, error);
 }
+
+const REMOTE_CONTROL_COMMANDS: ReadonlyArray<string> = ["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"];
+const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
+  "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
+  "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
+  "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
+  // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.
+  "thread.metadata.update",
+];
 
 export function dispatchGoat2Command(
   wire: Wire,
@@ -619,13 +860,68 @@ export function dispatchGoat2Command(
     return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
   }
   if (remote && threadId !== undefined) {
-    if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
+    if (input.type === "thread.visit") {
+      const supported = wire.remoteMarkRead();
+      if (supported !== true) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            supported === false
+              ? "Read marks for threads on other machines require updating this host."
+              : "This host has not confirmed remote read support yet; keeping remote thread unread.",
+            "unsupported",
+          ),
+        );
+      }
+      const observedSeq = getGoat2ThreadSeq(wire, threadId);
+      if (observedSeq === undefined) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            "Cannot mark remote thread read before its latest activity is observed.",
+            "unsupported",
+          ),
+        );
+      }
+      return wire
+        .command(
+          { type: "mark_read", ...wireThread(threadId, wire), seq: observedSeq },
+          { clientRequestId: input.commandId },
+        )
+        .pipe(
+          Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+          Effect.mapError((error) => mapDispatchError(input, error)),
+        );
+    }
+    // Archive and delete run on the thread's machine through a host that forwards them (host_status.remoteDeleteArchive;
+    // GOAT 1 addresses both to the thread's own environment, useThreadActionMenu.ts:346 @ 916b5ccc1b2).
+    const deleteOrArchive = input.type === "thread.archive" || input.type === "thread.unarchive" || input.type === "thread.delete";
+    if (deleteOrArchive && wire.remoteDeleteArchive() !== true) {
+      return Effect.fail(
+        dispatchError(input, "Update the GOAT 2 this phone is paired with to archive or delete threads on other machines.", "unsupported"),
+      );
+    }
+    // With host status remoteThreadCommands the paired host also forwards these (REMOTE_THREAD_OPS since
+    // "remoteThreadCommands"); the body check below still refuses anything the table does not route.
+    const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
+    if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
+    if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
+      return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
+    // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
+    // (crates/goat2-host-core/src/mcp/remote_attachments.rs). An owner without that refuses with its reason.
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
-        if (body.type !== "send_input" && body.type !== "stop_thread" && body.type !== "resolve_request") {
-          return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
+        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands() });
+        if (op?.remote !== "owner") {
+          const target = wireThread(threadId, wire);
+          const message = op?.remote === "unsupported"
+            ? remoteThreadOpRefusal(op, target.machine?.name ?? remote.nodeId)
+            : "This action is unavailable on a remote thread.";
+          return Effect.fail(dispatchError(input, message, "unsupported"));
         }
         return wire.command({ ...body, ...wireThread(threadId, wire) }, { clientRequestId: input.commandId }).pipe(
           Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
@@ -680,6 +976,119 @@ export function dispatchGoat2Command(
         Effect.flatMap((value) => {
           if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
             return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
+          }
+          if (input.type === "subagent.stop" && Array.isArray(value?.stopAgents)) {
+            const failed = value.stopAgents.find(
+              (entry) =>
+                entry.status === "unsupported" ||
+                entry.status === "failed" ||
+                entry.status === "not_running",
+            );
+            if (failed !== undefined) {
+              const message =
+                failed.status === "unsupported"
+                  ? "Stopping this subagent is not supported by its provider"
+                  : failed.status === "not_running"
+                    ? failed.target.kind === "thread"
+                      ? "Child run changed or is no longer running; check child status"
+                      : "Subagent is no longer running"
+                    : "Failed to stop subagent";
+              return Effect.fail(dispatchError(input, message, failed.status));
+            }
+          }
+          if (input.type === "thread.stop" && decodeRemoteMachineThreadId(input.threadId) === null) {
+            const activeChildren = getGoat2ChildCards(wire, input.threadId).filter(
+              (child) =>
+                !child.machine &&
+                child.parent?.threadId === input.threadId &&
+                isActiveChildBackgroundCard(child),
+            );
+            if (activeChildren.length > 0) {
+              const runningTargets: Array<StopAgentTarget> = [];
+              const noRunChildIds: Array<string> = [];
+              for (const child of activeChildren) {
+                if (typeof child.activeRunId === "string" && child.activeRunId.length > 0) {
+                  runningTargets.push({
+                    kind: "thread",
+                    threadId: child.id,
+                    expectedRunId: child.activeRunId,
+                  });
+                } else {
+                  noRunChildIds.push(child.id);
+                }
+              }
+              const titleByChildId = new Map(
+                activeChildren.map((child) => [child.id, child.title.trim() || child.id]),
+              );
+              const stopEffects: Array<Effect.Effect<void, unknown>> = [];
+              if (runningTargets.length > 0) {
+                stopEffects.push(
+                  wire
+                    .command(
+                      {
+                        type: "stop_agents",
+                        threadId: input.threadId,
+                        targets: runningTargets,
+                      },
+                      { clientRequestId: `${input.commandId}:stop-children` },
+                    )
+                    .pipe(
+                      Effect.flatMap((stopValue) => {
+                        const results = Array.isArray(stopValue?.stopAgents)
+                          ? stopValue.stopAgents
+                          : [];
+                        const failed = results.filter(
+                          (entry) =>
+                            entry.status === "failed" ||
+                            entry.status === "unsupported" ||
+                            entry.status === "not_running",
+                        );
+                        if (failed.length === 0) return Effect.void;
+                        const stoppedCount = results.filter(
+                          (entry) => entry.status === "stopped" || entry.status === "stopping",
+                        ).length;
+                        const detail = failed
+                          .map((entry) => {
+                            const label =
+                              entry.target.kind === "thread"
+                                ? (titleByChildId.get(entry.target.threadId) ??
+                                  entry.target.threadId)
+                                : entry.target.subagentId;
+                            const statusLabel =
+                              entry.status === "not_running" && entry.target.kind === "thread"
+                                ? "run changed or not running"
+                                : entry.status;
+                            return `${label} (${statusLabel})`;
+                          })
+                          .join(", ");
+                        const prefix =
+                          stoppedCount > 0 ? `Stopped ${stoppedCount}; could not stop` : "Could not stop";
+                        return Effect.fail(
+                          dispatchError(input, `${prefix} ${detail}`, failed[0]?.status),
+                        );
+                      }),
+                    ),
+                );
+              }
+              for (const childId of noRunChildIds) {
+                stopEffects.push(
+                  wire
+                    .command(
+                      { type: "stop_thread", threadId: childId },
+                      { clientRequestId: `${input.commandId}:stop-child:${childId}` },
+                    )
+                    .pipe(Effect.asVoid),
+                );
+              }
+              return Effect.all(stopEffects, { concurrency: "unbounded" }).pipe(
+                Effect.mapError((error) =>
+                  error instanceof OrchestrationV2DispatchCommandError
+                    ? error
+                    : mapDispatchError(input, error),
+                ),
+                Effect.as<OrchestrationV2DispatchCommandResult>({ sequence: nextSequence() }),
+              );
+            }
           }
           return Effect.succeed<OrchestrationV2DispatchCommandResult>({
             sequence: nextSequence(),
@@ -884,15 +1293,6 @@ export function launchGoat2Thread(
       }),
     );
   }
-  if (input.interactionMode !== "default") {
-    return Effect.fail(
-      new OrchestrationV2ThreadLaunchError({
-        commandId: input.commandId,
-        projectId: input.projectId,
-        message: `Interaction mode "${input.interactionMode}" is not supported by this host`,
-      }),
-    );
-  }
   const rawAttachments = input.initialMessage?.attachments ?? [];
   return mapChatAttachments(
     rawAttachments,
@@ -909,17 +1309,30 @@ export function launchGoat2Thread(
           ? input.workspaceStrategy.worktreePath
           : undefined;
       const target = resolveProjectTarget(input.projectId, explicitCwd);
+      const prepared =
+        input.initialMessage !== undefined
+          ? prepareGoat2MessageWithContext(
+              input.initialMessage.text,
+              input.initialMessage.context,
+            )
+          : undefined;
       const body: CommandBody = {
         type: "start_thread",
         kind: "user",
         ...(input.title ? { title: input.title } : {}),
         modelSelection: mapModelSelection(input.modelSelection),
         runtimeMode: input.runtimeMode,
+        ...(input.interactionMode !== "default"
+          ? { interactionMode: input.interactionMode }
+          : {}),
         ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
         ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
         workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
-        ...(input.initialMessage !== undefined ? { text: input.initialMessage.text } : {}),
+        ...(prepared !== undefined ? { text: prepared.text } : {}),
         ...(attachments !== undefined ? { attachments } : {}),
+        ...(prepared?.contextRecords !== undefined
+          ? { contextRecords: prepared.contextRecords }
+          : {}),
       };
       return wire.command(body, { clientRequestId: input.commandId }).pipe(
         Effect.flatMap((value) => {

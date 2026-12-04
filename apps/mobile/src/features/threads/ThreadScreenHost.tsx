@@ -49,8 +49,17 @@ function createThreadScreenStore() {
       if ("props" in content) {
         const latest = content.props as unknown as Record<string, unknown>;
         const thread = threadKey(content.props);
-        if (thread !== handlers.thread) handlers = { thread, latest, stable: new Map() };
-        else handlers.latest = latest;
+        const resolvedFrom = resolvedFromThreadKey(content.props);
+        if (thread !== handlers.thread) {
+          if (resolvedFrom !== null && resolvedFrom === handlers.thread) {
+            handlers.thread = thread;
+            handlers.latest = latest;
+          } else {
+            handlers = { thread, latest, stable: new Map() };
+          }
+        } else {
+          handlers.latest = latest;
+        }
         const shown = current !== null && "props" in current ? current : null;
         const shownProps = (shown?.props ?? {}) as Record<string, unknown>;
         // Controllers rebuild arrays and records with the same contents on most renders; the
@@ -79,6 +88,12 @@ function createThreadScreenStore() {
 function threadKey(props: ThreadDetailScreenProps): string | null {
   const thread = props.selectedThread as ThreadDetailScreenProps["selectedThread"] | undefined;
   return thread === undefined ? null : `${thread.environmentId}:${thread.id}`;
+}
+
+function resolvedFromThreadKey(props: ThreadDetailScreenProps): string | null {
+  const thread = props.selectedThread as ThreadDetailScreenProps["selectedThread"] | undefined;
+  const from = props.resolvedFromThreadId;
+  return thread === undefined || from == null ? null : `${thread.environmentId}:${from}`;
 }
 
 function sameContents(previous: unknown, next: unknown): boolean {

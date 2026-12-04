@@ -13,6 +13,8 @@ import type { Transport } from '../../../../host/transport'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
 
+// The details card opens inline beside a wide thread (37d850fe). With only running agents the Lineage section has no
+// Previous agents row (30de067e, as GOAT 1 ThreadRelationshipsControl.tsx:221); its header Agents action opens the panel.
 async function openAgentsFromDetails(host: HTMLElement) {
   const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
   const toggle = await vi.waitFor(() => {
@@ -21,12 +23,12 @@ async function openAgentsFromDetails(host: HTMLElement) {
     return button!
   })
   if (details() === null) toggle.click()
-  const previous = await vi.waitFor(() => {
-    const button = [...(details()?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
-    expect(button).toBeDefined()
+  const openAgents = await vi.waitFor(() => {
+    const button = details()?.querySelector<HTMLButtonElement>('[data-lineage-previous-open], [data-lineage-open-agents]')
+    expect(button).toBeTruthy()
     return button!
   })
-  previous.click()
+  openAgents.click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
   expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull()
 }
@@ -59,7 +61,7 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
     await vi.waitFor(() => expect(dialog.textContent).toContain('Lineage · 2 running'))
     expect(dialog.textContent).toContain('Details agent 0')
     expect(dialog.textContent).toContain('Details agent 1')
-    expect(dialog.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle]')?.textContent).toBe('0')
+    expect(dialog.querySelector('[data-lineage-previous-group]')).toBeNull()
     expect(dialog.textContent).not.toMatch(/usage/i)
     await vi.waitFor(() => {
       const card = dialog.getBoundingClientRect()
@@ -69,9 +71,9 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
       expect(composer.right).toBeLessThanOrEqual(card.left)
       expect(lane.getBoundingClientRect().right).toBeLessThanOrEqual(card.left)
     })
-    const previous = dialog.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')!
-    expect(previous).not.toBeNull()
-    previous.click()
+    const openAgents = dialog.querySelector<HTMLButtonElement>('[aria-label="Open Agents in right panel"]')!
+    expect(openAgents).not.toBeNull()
+    openAgents.click()
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 2"]')).not.toBeNull())
     expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Details agent 0'))
@@ -161,7 +163,7 @@ it('opens the real Agents panel from thread details in ThreadMode', async () => 
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Details for Panel agent 0"]')).not.toBeNull())
     document.querySelector<HTMLButtonElement>('[aria-label="Details for Panel agent 0"]')!.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Old run answer'))
-    expect(document.querySelector('[aria-label="Agent detail"] textarea[aria-label^="Message "]')).not.toBeNull()
+    expect(document.querySelector('[aria-label="Agent detail"] [data-goat2-composer-editor="true"][aria-label^="Message "]')).not.toBeNull()
     const answer = item('panel-child-0', 'run-0', 'new-answer', parent.card.updatedAt, { type: 'assistant_message', messageId: 'new', text: 'New run answer', phase: 'final_answer', streaming: false } as never)
     deliver({ type: 'thread_event', subId: childSub, threadId: 'panel-child-0', line: line(2, parent.card.updatedAt, { type: 'item.completed', runId: 'run-0', engineLocator: null, item: answer }) })
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('New run answer'))

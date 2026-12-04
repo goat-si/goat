@@ -11,12 +11,16 @@ import { setWebLocaleForTest } from "../../../i18n";
 import { updateProjectOnHost } from "../state/projects";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import type { HostClient } from "../../../host/client";
+import { setGoat2RefsClient } from "../state/vcs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
-import { __resetNewThreadDraftForTests, chooseNewThreadEnvMode, LAST_USED_PROJECT_STORAGE_KEY, listedProjects, newThreadCwd, newThreadProject, newThreadWorkspaceStrategy, readNewThreadDraft, setGoat2HostProjects, targetNewThread, targetNewThreadMachine } from "./newThreadDraft";
+import { __resetNewThreadDraftForTests, chooseNewThreadEnvMode, LAST_USED_PROJECT_STORAGE_KEY, listedProjects, newThreadCwd, newThreadProject, newThreadWorkspaceStrategy, readNewThreadDraft, setGoat2HostProjects, setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "./newThreadDraft";
 
 const command = vi.fn();
-const client = { command };
-vi.mock("../../../host/HostProvider.tsx", () => ({ useClient: () => client, useOptionalHostClient: () => null }));
+const listRefs = vi.fn();
+const gitStatus = vi.fn();
+const subscribe = vi.fn(() => () => {});
+const client = { command, listRefs, gitStatus, subscribe, getSnapshot: () => ({ connection: "open" }) };
+vi.mock("../../../host/HostProvider.tsx", () => ({ useClient: () => client, useOptionalHostClient: () => null, getActiveHostClient: () => null }));
 vi.mock("../../../fleet/useFleetFeed.ts", () => ({ useFleetFeed: () => ({ live: true, snapshot: { machines: [
   { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false },
   { status: { machine: { nodeId: "remote", name: "Studio" }, state: "online", path: "direct" }, cached: false },
@@ -30,10 +34,20 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-  localStorage.clear(); __resetNewThreadDraftForTests(); command.mockReset();
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  localStorage.clear();
+  __resetNewThreadDraftForTests();
+  command.mockReset();
+  listRefs.mockReset();
+  gitStatus.mockReset();
+  listRefs.mockResolvedValue({ ok: false, error: { code: "not_available", reason: "not_available", message: "No refs", retryable: false } });
+  setGoat2RefsClient(null);
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); __resetNewThreadDraftForTests(); setWebLocaleForTest(null); });
+afterEach(() => { act(() => root.unmount()); container.remove(); setGoat2RefsClient(null); __resetNewThreadDraftForTests(); setWebLocaleForTest(null); });
 
 describe("remote new-thread machine options", () => {
   it("offers only online remote machines and retries a failed options request inline", async () => {
@@ -68,7 +82,7 @@ describe("remote new-thread machine options", () => {
     act(() => setWebLocaleForTest("ko"));
     expect(container.textContent).toContain("현재 브랜치에서");
     await act(async () => root.render(<><NewThreadHero /><Probe /></>));
-    expect(palette).toMatchObject({ activeDraftThread: null, defaultProjectRef: { projectId: "local" } });
+    expect(palette).toMatchObject({ activeDraftThread: null, defaultProjectRef: { environmentId: GOAT2_ENVIRONMENT_ID, projectId: "local" } });
     expect(newThreadCwd()).toBe("/remote/git");
     expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
     expect(readNewThreadDraft().machine?.nodeId).toBe("remote");
@@ -104,5 +118,113 @@ describe("remote new-thread machine options", () => {
     expect(readNewThreadDraft().remoteProviders).toBeNull();
     expect(readNewThreadDraft().hostProjects).toEqual([]);
     expect(readNewThreadDraft().worktreeProjectIds).toEqual([]);
+  });
+
+  it("loads remote branches through list_refs with machine, defaults per v1, and keeps shown equal to sent", async () => {
+    command.mockResolvedValue({ ok: true, value: { machineNewThreadOptions: options } });
+    listRefs.mockResolvedValue({
+      ok: true,
+      value: {
+        refs: [
+          { name: "feature/remote", current: true, isDefault: false, isRemote: false, worktreePath: null },
+          { name: "main", current: false, isDefault: true, isRemote: false, worktreePath: null },
+          { name: "origin/release", current: false, isDefault: false, isRemote: true, remoteName: "origin", worktreePath: null },
+        ],
+        isRepo: true,
+        hasPrimaryRemote: true,
+        nextCursor: null,
+        totalCount: 3,
+      },
+    });
+    setGoat2RefsClient(client as unknown as HostClient);
+    setGoat2HostProjects([project("local", "/local")]);
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    await act(async () => {
+      const select = container.querySelector("select")!;
+      select.value = "remote";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    let target: ReturnType<typeof useNewThreadTarget> | undefined;
+    function Probe() { target = useNewThreadTarget(); return null; }
+    await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
+    await act(async () => {
+      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
+      select.value = "git";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      chooseNewThreadEnvMode("worktree");
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector<HTMLElement>('[role="combobox"]')?.getAttribute("aria-label")).toBe("Branch: From main (remote)");
+    });
+
+    // list_refs went out with the remote machine and remote project cwd; no local git_status ran.
+    expect(listRefs).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: "/remote/git",
+      machine: { nodeId: "remote", name: "Studio" },
+    }));
+    expect(gitStatus).not.toHaveBeenCalled();
+
+    // v1 resolveDefaultWorktreeBaseBranch prefers isDefault ("main") over current ("feature/remote").
+    const combobox = container.querySelector<HTMLElement>('[role="combobox"]');
+    expect(combobox?.getAttribute("aria-label")).toBe("Branch: From main (remote)");
+    expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "main", startFromOrigin: true });
+    expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "main", startFromOrigin: true });
+
+    // Turning startFromOrigin off updates both the displayed label and sent workspaceStrategy.
+    await act(async () => setNewThreadWorkspace({ startFromOrigin: false }));
+    expect(combobox?.getAttribute("aria-label")).toBe("Branch: From main");
+    expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "main", startFromOrigin: false });
+
+    // Picking a remote-tracking ref displays "From origin/release" (no duplicate "(remote)") even with startFromOrigin on.
+    await act(async () => setNewThreadWorkspace({ branch: "origin/release", startFromOrigin: true }));
+    expect(combobox?.getAttribute("aria-label")).toBe("Branch: From origin/release");
+    expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "origin/release", startFromOrigin: true });
+
+    // Switching back to Current workspace clears branch so no stale root branch is sent.
+    await act(async () => chooseNewThreadEnvMode("local"));
+    expect(readNewThreadDraft().workspace.branch).toBeNull();
+    expect(newThreadWorkspaceStrategy()).toBeUndefined();
+    expect(target?.workspaceStrategy).toBeUndefined();
+  });
+
+  it("falls back to From current branch and sends HEAD when remote list_refs fails (e.g. older peer)", async () => {
+    command.mockResolvedValue({ ok: true, value: { machineNewThreadOptions: options } });
+    listRefs.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "Studio runs an older GOAT 2 that cannot list branches for remote worktrees; update it from Fleet",
+        retryable: false,
+      },
+    });
+    setGoat2RefsClient(client as unknown as HostClient);
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    await act(async () => {
+      const select = container.querySelector("select")!;
+      select.value = "remote";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    let target: ReturnType<typeof useNewThreadTarget> | undefined;
+    function Probe() { target = useNewThreadTarget(); return null; }
+    await act(async () => root.render(<><NewThreadHero /><NewThreadToolbar /><Probe /></>));
+    await act(async () => {
+      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
+      select.value = "git";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => chooseNewThreadEnvMode("worktree"));
+    await vi.waitFor(() => {
+      expect(listRefs).toHaveBeenCalledWith(expect.objectContaining({
+        cwd: "/remote/git",
+        machine: { nodeId: "remote", name: "Studio" },
+      }));
+    });
+    const combobox = container.querySelector<HTMLElement>('[role="combobox"]');
+    expect(combobox?.getAttribute("aria-label")).toBe("Branch: From current branch");
+    expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
+    expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
   });
 });

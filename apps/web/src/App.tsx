@@ -12,6 +12,7 @@ import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
+import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
@@ -44,7 +45,7 @@ import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { cardActiveRun, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -56,6 +57,7 @@ import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, type Selection } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
+import { useMachineProviders } from "./providers/machineProviders.ts";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
@@ -68,10 +70,13 @@ import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts"
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "./components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
+import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
+import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
 
 const SettingsRouteContent = lazy(() => import("./settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
 const FleetMode = lazy(() => import("./fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
+const PullsMode = lazy(() => import("./pulls/PullsMode.tsx").then((m) => ({ default: m.PullsMode })));
 const UsageMode = lazy(() => import("./usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
 const NewBotDialog = lazy(() => import("./bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesSettingsMain = lazy(() => import("./settings/RoutinesSettingsPage.tsx").then((m) => ({ default: m.RoutinesSettingsMain })));
@@ -101,7 +106,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // <webview> keeps its page while its panel tab is hidden or another thread is open.
   // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
   // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
-  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount />
+  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
@@ -175,6 +180,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
+  // Remote threads' read marks go to the machine that owns them, whichever mode is open (threads/useRemoteReadSync.ts).
+  useRemoteReadSync(hostState.cards, ui.readPositions);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
@@ -251,7 +258,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines";
+  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage" && ui.mode !== "routines" && ui.mode !== "pulls";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
     if (!modeHasSidebar) closeSidebarOverlay();
@@ -295,7 +302,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         setUi,
         toggleSidebar: () => {
           const mode = shortcutStateRef.current.ui.mode;
-          if (mode !== "inbox" && mode !== "usage" && mode !== "routines") toggleSidebar();
+          if (mode !== "inbox" && mode !== "usage" && mode !== "routines" && mode !== "pulls") toggleSidebar();
         },
         toggleSidebarActivity: () => {
           void sidebarActivityRef.current.toggleActivity();
@@ -447,16 +454,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </svg>
       ),
       onOpen: forgeEnabled ? () => {
-        setUi({ mode: "threads" });
-        openThreadPullRequestsList(ui.threadId);
+        setUi({ mode: "pulls" });
       } : () => {},
       renderRailItem: (trigger) => forgeEnabled ? (
         <P.RailPulls
           key="pullRequests"
-          button={railTrigger(btn(webTForLocale("nav.pullRequests", undefined, locale), () => {
-            setUi({ mode: "threads" });
-            openThreadPullRequestsList(ui.threadId);
-          }), trigger)}
+          button={railTrigger(btn(
+            webTForLocale("nav.pullRequests", undefined, locale),
+            () => setUi({ mode: "pulls" }),
+            {
+              "data-active": ui.mode === "pulls",
+              ...(ui.mode === "pulls" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
         />
       ) : <P.RailPulls key="pullRequests" button={railTrigger(plannedProps("pull-requests"), trigger)} />,
     },
@@ -838,6 +848,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
         top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} /><LazyRouteLoaded route="fleet-content" /></Suspense></LazyRouteBoundary>
     );
+  } else if (ui.mode === "pulls") {
+    screen = (
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
+    );
   } else if (ui.mode === "usage") {
     screen = (
       <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
@@ -887,6 +901,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       {ui.mode === "settings"
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}</RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /></LazyRouteBoundary>}
+      {!scene ? <DevImportOfferBanner /> : null}
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}
@@ -991,7 +1006,12 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
     bot.threadId,
     bot.card?.engine.modelSelection ?? profileSelection,
   );
-  const handleSwitchNow = change === null ? null : (next: Selection) => {
+  // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
+  // would reach this host, not the bot's machine).
+  // update_bot is not thread-scoped and no host forwards it, so this stays read-only even with remoteThreadCommands.
+  const machine = bot.card?.machine;
+  const machineProviders = useMachineProviders(machine);
+  const handleSwitchNow = change === null || machine ? null : (next: Selection) => {
     if (bot.threadId && running) {
       void client.command({ type: "stop_thread", threadId: bot.threadId }).finally(() => {
         change(next);
@@ -1003,7 +1023,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
   return (
     <ModelChip
       selection={selection ?? DEFAULT_SELECTION}
-      onChange={change}
+      onChange={machine ? null : change}
       onSwitchNow={handleSwitchNow}
       label={bot.name}
       error={error}
@@ -1011,6 +1031,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
       switchingStopsTurn={running}
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
+      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason: [webTForLocale("modelChip.remoteLocked", { machine: machine.name || machine.nodeId }), machineProviders.error].filter(Boolean).join(" ") } : {})}
       {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
   );
@@ -1067,7 +1088,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       ),
     [snap.outbox, bot.botId, bot.threadId, thread.acceptedClientRequestIds],
   );
-  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null });
   // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
@@ -1115,8 +1136,18 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
-  const running = !fenced && thread.activeRunId !== null;
-  const queued = bot.threadId && !fenced ? thread.queued : [];
+  // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
+  // as in the bot's timeline, so Stop shows whenever the timeline says Working.
+  const running = !fenced && (thread.activeRunId !== null || cardActiveRun(bot.card, view?.lines ?? []) !== null);
+  // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
+  // (host/steerHandoff.ts).
+  const handoff = useSteerHandoff({
+    threadKey: bot.threadId,
+    queued: bot.threadId && !fenced ? thread.queued : NO_QUEUED,
+    steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
+    caughtUp: view?.caughtUp === true,
+  });
+  const queued = handoff.queued;
   const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   copyOutboxToComposerRef.current = (rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
@@ -1133,6 +1164,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     () =>
       buildPendingTimelineMessages({
         starting: thread.starting,
+        steering: handoff.steering,
+        running,
         outbox,
         fenced,
         connection: snap.connection,
@@ -1140,7 +1173,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
         onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, fenced, snap.connection, client],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const providerUsage = useProviderUsage(modelSelection);
@@ -1405,7 +1438,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               value={activeDraft}
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
-              title={bot.card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}

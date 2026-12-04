@@ -1,10 +1,13 @@
-// GOAT 2 desktop build channels (owner 2026-12-03): the Dev app and a Nightly app that run side by side.
+// GOAT 2 desktop build channels (owner 2026-12-03): Dev, Nightly, and Release (stable) apps that run side by side.
 // The channel is chosen when the app is packaged (scripts/build-dev-app.sh --channel), stamped into
 // build-info.json inside app.asar, so a person never sets an environment variable to pick it. A missing
 // or unknown stamp (an unpackaged run, an older bundle) is Dev, so the Dev app behaves exactly as before.
 import { join, resolve } from "node:path";
 
-export type DesktopBuildChannel = "dev" | "nightly";
+export const GOAT2_RELEASES_REPOSITORY = "goat-si/goat2-releases";
+export const GOAT2_DESKTOP_UPDATE_FEED_BASE_URL = `https://raw.githubusercontent.com/${GOAT2_RELEASES_REPOSITORY}/main/feeds`;
+
+export type DesktopBuildChannel = "dev" | "nightly" | "stable";
 
 /** The Pen channel goat2-host picks for a data folder (crates/goat2-host/src/pen_service.rs pen_channel). */
 export type PenChannelName = "dev" | "release";
@@ -28,6 +31,8 @@ export interface DesktopChannelIdentity {
   readonly hostPort: number;
   /** CFBundleIdentifier of the embedded computer use helper (scripts/build-computer-use-helper.sh). */
   readonly computerUseHelperBundleId: string;
+  /** Base URL for packaged desktop update feeds, or null when this channel has no update feed. */
+  readonly updateFeedBaseUrl: string | null;
 }
 
 const IDENTITIES: Readonly<Record<DesktopBuildChannel, DesktopChannelIdentity>> = {
@@ -40,6 +45,7 @@ const IDENTITIES: Readonly<Record<DesktopBuildChannel, DesktopChannelIdentity>> 
     dataDirName: ".goat2-dev",
     hostPort: 3873,
     computerUseHelperBundleId: "si.goat.goat2.dev.computer-use",
+    updateFeedBaseUrl: null,
   },
   nightly: {
     channel: "nightly",
@@ -52,14 +58,29 @@ const IDENTITIES: Readonly<Record<DesktopBuildChannel, DesktopChannelIdentity>> 
     dataDirName: ".goat2",
     hostPort: 3874,
     computerUseHelperBundleId: "si.goat.goat2.nightly.computer-use",
+    updateFeedBaseUrl: GOAT2_DESKTOP_UPDATE_FEED_BASE_URL,
+  },
+  stable: {
+    channel: "stable",
+    displayName: "GOAT 2",
+    runtimeAppName: "GOAT 2",
+    bundleId: "si.goat.goat2",
+    scheme: "goat2",
+    // Distinct from Dev (.goat2-dev) and Nightly (.goat2); pen_channel maps any non-.goat2-dev folder to Release.
+    dataDirName: ".goat2-release",
+    hostPort: 3875,
+    computerUseHelperBundleId: "si.goat.goat2.computer-use",
+    updateFeedBaseUrl: GOAT2_DESKTOP_UPDATE_FEED_BASE_URL,
   },
 };
 
-export const DESKTOP_BUILD_CHANNELS: readonly DesktopBuildChannel[] = ["dev", "nightly"];
+export const DESKTOP_BUILD_CHANNELS: readonly DesktopBuildChannel[] = ["dev", "nightly", "stable"];
 
 /** The stamped channel, or Dev for anything missing or unknown. */
 export function resolveDesktopBuildChannel(stamp: unknown): DesktopBuildChannel {
-  return stamp === "nightly" ? "nightly" : "dev";
+  if (stamp === "stable") return "stable";
+  if (stamp === "nightly") return "nightly";
+  return "dev";
 }
 
 export function desktopChannelIdentity(channel: DesktopBuildChannel): DesktopChannelIdentity {

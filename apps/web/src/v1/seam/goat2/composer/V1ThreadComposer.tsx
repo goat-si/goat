@@ -19,6 +19,7 @@ import { selectUsage, type UsageSelection } from "../../../../agents/usageSelect
 import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useProviderEntries, useProviderFeed } from "../../../../providers/context.tsx";
+import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
 import { ComposerAttachAction, ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
@@ -141,6 +142,8 @@ export function V1ThreadComposer(props: {
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  /** Attached GOAT 1 ComposerBanner.Column content (ComposerBannerStack, Tasks tab/drawer) docked above the composer seam. */
+  readonly bannerDock?: ReactNode;
   /** Optional status strip rendered above the composer surface (e.g. Computer Use live status pill or Esc stop notice). */
   readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
@@ -160,6 +163,8 @@ export function V1ThreadComposer(props: {
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  /** Hide the left attach/snapshot controls when the surface does not accept file attachments (e.g. subagent detail). */
+  readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
   /** The thread runs on another machine: a dropped folder's local path means nothing there (GOAT 1 refuses too). */
   readonly folderDropRemote?: boolean | undefined;
@@ -410,9 +415,6 @@ export function V1ThreadComposer(props: {
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
       >
-        {props.stashBadge ? (
-          <div className="mb-1 flex items-center justify-end">{props.stashBadge}</div>
-        ) : null}
         <ComposerSurface.Shell>
           <ComposerSurface.Host>
             <div className="relative z-10">
@@ -433,6 +435,10 @@ export function V1ThreadComposer(props: {
                 ) : null}
                 {props.banner}
                 {props.stashMenu}
+                <ComposerBanner.Dock>
+                  <ComposerBanner.Column>{props.bannerDock}</ComposerBanner.Column>
+                  {props.stashBadge}
+                </ComposerBanner.Dock>
                 <div className="relative">
                   <ComposerSurface.Main>
                     <div
@@ -477,31 +483,39 @@ export function V1ThreadComposer(props: {
                       </div>
                       <div
                         data-chat-composer-footer="true"
-                        className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"
+                        className={cn(
+                          "flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4",
+                          // Progressive narrow-width compacting matching GOAT 1's ComposerControlsBar (<=560px: mode & effort to icon-only; <=420px: model label to icon-only).
+                          "@max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:pointer-events-none @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:invisible @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:absolute @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:w-max @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:max-w-none",
+                          "@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only @max-[560px]/composer-surface:[&_[data-model-effort-icon]]:block! @max-[560px]/composer-surface:[&_[data-model-effort]]:px-1.5!",
+                          "@max-[420px]/composer-surface:ps-1 @max-[420px]/composer-surface:pe-2 @max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:gap-0! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:px-1.5! @max-[420px]/composer-surface:[&_[data-resting-controls-spacer]]:min-w-1 @max-[420px]/composer-surface:[&_[data-chat-composer-actions=right]]:gap-1",
+                        )}
                       >
-                        <span
-                          data-composer-attach="true"
-                          aria-disabled={!canAttach || undefined}
-                          className={cn("inline-flex items-center gap-0.5", !canAttach && "opacity-60")}
-                        >
-                          {canAttach ? (
-                            <ComposerAttachAction
-                              addComposerAttachments={addComposerAttachments}
-                              focusComposer={focusEditor}
-                            />
-                          ) : (
-                            <span inert className="inline-flex">
-                              <ComposerAttachButton onOpenPicker={noop} />
-                            </span>
-                          )}
-                          {uploads !== null ? (
-                            <ComposerSnapShotButton
-                              canAttach={canAttach}
-                              onCaptured={handleSnapShotCaptured}
-                              focusComposer={focusEditor}
-                            />
-                          ) : null}
-                        </span>
+                        {props.showAttach !== false ? (
+                          <span
+                            data-composer-attach="true"
+                            aria-disabled={!canAttach || undefined}
+                            className={cn("inline-flex items-center gap-0.5", !canAttach && "opacity-60")}
+                          >
+                            {canAttach ? (
+                              <ComposerAttachAction
+                                addComposerAttachments={addComposerAttachments}
+                                focusComposer={focusEditor}
+                              />
+                            ) : (
+                              <span inert className="inline-flex">
+                                <ComposerAttachButton onOpenPicker={noop} />
+                              </span>
+                            )}
+                            {uploads !== null ? (
+                              <ComposerSnapShotButton
+                                canAttach={canAttach}
+                                onCaptured={handleSnapShotCaptured}
+                                focusComposer={focusEditor}
+                              />
+                            ) : null}
+                          </span>
+                        ) : null}
                         <div
                           data-chat-composer-controls="left"
                           data-chat-composer-footer-controls="true"

@@ -263,7 +263,7 @@ packages/contracts/src/previewLogsFilters.ts
 packages/contracts/src/previewSession.ts
 packages/contracts/src/previewUrlResolution.ts
 packages/contracts/src/previewWaitState.ts
-packages/contracts/src/project.ts
+adapted:packages/contracts/src/project.ts 85e10ca449ddb69f2f5d3d296c5f771ce1bad710e0d8e891c836cd46f60a948e  # GOAT 2 DF3 2367d73141 (P0): ProjectWriteFileInput requires threadId and carries the optional machine so the host binds the write to the thread
 packages/contracts/src/projectClone.ts
 packages/contracts/src/provider.ts
 packages/contracts/src/providerCapabilityParts.ts

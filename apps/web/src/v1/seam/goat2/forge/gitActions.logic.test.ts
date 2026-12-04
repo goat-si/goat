@@ -123,6 +123,12 @@ describe("gitActions.logic (lifted from v1 GitActionsControl.logic.ts @ 916b5ccc
       hint: "Branch is behind upstream. Pull or rebase in a terminal first.",
     });
 
+    expect(resolveGitQuickAction(status({ behindCount: 3 }), false, false, true, true)).toEqual({
+      label: "Pull",
+      disabled: false,
+      kind: "run_pull",
+    });
+
     expect(resolveGitQuickAction(status({ aheadCount: 1, behindCount: 1 }), false, false, true)).toMatchObject({
       label: "Sync ref",
       disabled: true,

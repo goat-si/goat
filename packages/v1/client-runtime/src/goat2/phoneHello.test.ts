@@ -42,4 +42,33 @@ describe("decodePhoneHello follows the host's serde rules", () => {
     // 128 astral characters = 256 UTF-16 units: allowed
     expect(decodePhoneHello({ ...ok, label: "😀".repeat(128) })).toBeDefined();
   });
+
+  it("decodes optional trustLevel and scopes and rejects malformed values", () => {
+    const withGrants = {
+      ...ok,
+      trustLevel: "owner",
+      scopes: ["orchestration:read", "filesystem:read", "future:scope"],
+    };
+    expect(decodePhoneHello(withGrants)).toEqual({
+      type: "phone_hello",
+      environmentId: "dev-1.a_b",
+      label: "Mac Studio",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+      hello: { protocolVersion: 2, minProtocolVersion: 1, capabilities: ["x"], hostVersion: "2.0" },
+      trustLevel: "owner",
+      scopes: ["orchestration:read", "filesystem:read", "future:scope"],
+    });
+    expect(decodePhoneHello({ ...ok, scopes: [] })).toMatchObject({ scopes: [] });
+    for (const bad of [
+      { trustLevel: null },
+      { trustLevel: "admin" },
+      { scopes: null },
+      { scopes: "orchestration:read" },
+      { scopes: [123] },
+      { scopes: ["no-colon"] },
+      { scopes: ["orchestration:read", "orchestration:read"] },
+    ]) {
+      expect(decodePhoneHello({ ...ok, ...bad }), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
 });

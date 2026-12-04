@@ -198,7 +198,20 @@ fn append_rejects_future_values_with_field_name() {
             matches!(err, StoreError::InvalidEvent(ref message) if message.contains(field)),
             "{err:?}"
         );
+        // Refused before anything was written: the thread stays writable (the host refuses the
+        // command and never fences the thread on it).
+        assert!(err.is_refused_write(), "{err:?}");
     }
+    store.append(&t, vec![input("ok", "valid")]).unwrap();
+    assert_eq!(store.card(&t).unwrap().unwrap().applied_seq, 2);
+    assert!(!StoreError::Io(std::io::Error::other("disk")).is_refused_write());
+    assert!(
+        !StoreError::Poisoned {
+            thread: "t".into(),
+            detail: "sync".into()
+        }
+        .is_refused_write()
+    );
 }
 
 #[test]

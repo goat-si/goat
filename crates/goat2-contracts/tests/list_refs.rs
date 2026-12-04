@@ -29,6 +29,22 @@ fn list_refs_trims_like_v1_and_counts_as_a_command() {
     let minimal = json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w"});
     let parsed: ClientFrame = serde_json::from_value(minimal.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), minimal);
+    // Optional target machine round-trips cleanly.
+    let remote = json!({
+        "type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/remote/repo",
+        "machine": {"nodeId": "studio-1", "name": "Mac Studio"}
+    });
+    let parsed_remote: ClientFrame = serde_json::from_value(remote.clone()).unwrap();
+    let ClientFrame::ListRefs { machine, .. } = &parsed_remote else {
+        panic!("not list_refs: {parsed_remote:?}");
+    };
+    assert_eq!(
+        machine
+            .as_ref()
+            .map(|m| (m.node_id.as_str(), m.name.as_str())),
+        Some(("studio-1", "Mac Studio"))
+    );
+    assert_eq!(serde_json::to_value(parsed_remote).unwrap(), remote);
 }
 
 #[test]
@@ -46,11 +62,25 @@ fn list_refs_rejections_never_echo_the_input() {
     let at_limit = frame("a".repeat(256));
     assert!(serde_json::from_value::<ClientFrame>(at_limit.clone()).is_ok());
     assert!(validator.is_valid(&at_limit));
+    let remote = json!({
+        "type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/remote/repo",
+        "machine": {"nodeId": "studio-1", "name": "Mac Studio"}
+    });
+    assert!(validator.is_valid(&remote));
+    assert!(!validator.is_valid(&json!({
+        "type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "machine": null
+    })));
+    assert!(!validator.is_valid(&json!({
+        "type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w",
+        "machine": {"nodeId": "studio-1", "name": "Studio", "extra": "x"}
+    })));
 
     for bad in [
         json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "secretSentinel": "value_sentinel"}),
         json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "refKind": "value_sentinel"}),
         json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "limit": 201}),
+        json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "machine": null}),
+        json!({"type": "list_refs", "reqId": "r", "clientRequestId": "c", "cwd": "/w", "machine": {"nodeId": "studio-1", "name": "Studio", "extra": "value_sentinel"}}),
         json!({"type": "list_refs", "reqId": "r", "cwd": "/w"}),
     ] {
         let error = serde_json::from_value::<ClientFrame>(bad.clone())

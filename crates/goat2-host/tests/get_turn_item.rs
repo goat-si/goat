@@ -1,5 +1,8 @@
 //! Command-level coverage for reading completed turn items from the thread log.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 
 use goat2_contracts::{
@@ -139,6 +142,7 @@ impl Fixture {
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         self.host
             .command(ClientFrame::GetTurnItem {
+                machine: None,
                 req_id: format!("get-{key}"),
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),

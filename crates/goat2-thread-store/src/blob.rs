@@ -189,11 +189,15 @@ pub fn seal_dynamic_output(output: Value) -> Option<String> {
     seal_dynamic_value(output).map(|kept| kept.to_string())
 }
 
-/// The redacted value as it is when its compact JSON fits the cap, else cut to a string; the flag
-/// says whether it cut.
+/// The redacted value as it is when its compact JSON fits the cap, else cut to a string (or, when
+/// the value carries persisted image attachment references, an array keeping those compact image
+/// blocks plus a truncated text block); the flag says whether it cut.
 fn fit_value(redacted: Value) -> (Value, bool) {
     if json_fits(&redacted, TOOL_OUTPUT_BLOB_MAX_BYTES) {
         return (redacted, false);
+    }
+    if let Some(mixed) = fit_value_preserving_image_refs(&redacted) {
+        return (mixed, true);
     }
     // A string is cut as text (v1 boundDynamicValue cut a string directly); any other value as
     // its JSON text, of which only the start that can be kept is built.
@@ -202,6 +206,81 @@ fn fit_value(redacted: Value) -> (Value, bool) {
         other => cut_string(&json_start(other, TOOL_OUTPUT_BLOB_MAX_BYTES)),
     };
     (Value::String(start), true)
+}
+
+/// True when `block` is a compact persisted tool-output image reference (`{"type":"image",
+/// "mimeType":"image/...","attachmentId":"..."}` with no inline `"data"`).
+fn is_persisted_image_ref(block: &Value) -> bool {
+    let Some(map) = block.as_object() else {
+        return false;
+    };
+    map.get("type").and_then(Value::as_str) == Some("image")
+        && map.get("data").is_none()
+        && map.get("source").is_none()
+        && map
+            .get("attachmentId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && map
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.starts_with("image/"))
+}
+
+/// When an over-cap dynamic tool output contains persisted image references alongside huge text or
+/// structured content, keep the compact image references (at most 8) and truncate the remaining
+/// text/JSON into one trailing text block so the total compact JSON stays within
+/// [TOOL_OUTPUT_BLOB_MAX_BYTES].
+fn fit_value_preserving_image_refs(redacted: &Value) -> Option<Value> {
+    const MAX_KEPT_IMAGE_REFS: usize = 8;
+    let blocks: &[Value] = match redacted {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(map) => map.get("content").and_then(Value::as_array)?.as_slice(),
+        _ => return None,
+    };
+    let image_refs: Vec<Value> = blocks
+        .iter()
+        .filter(|b| is_persisted_image_ref(b))
+        .take(MAX_KEPT_IMAGE_REFS)
+        .cloned()
+        .collect();
+    if image_refs.is_empty() {
+        return None;
+    }
+    let refs_array = Value::Array(image_refs.clone());
+    let refs_bytes = serde_json::to_vec(&refs_array).ok()?.len();
+    // Reserve space for `,{"type":"text","text":"..."}` wrapping the truncated text block.
+    const TEXT_WRAPPER_OVERHEAD: usize = 32;
+    let marker = escaped_width(TOOL_OUTPUT_TRUNCATED_MARKER);
+    let text_budget =
+        TOOL_OUTPUT_BLOB_MAX_BYTES.checked_sub(refs_bytes + TEXT_WRAPPER_OVERHEAD + marker)?;
+    if text_budget == 0 {
+        return json_fits(&refs_array, TOOL_OUTPUT_BLOB_MAX_BYTES).then_some(refs_array);
+    }
+    let raw_prefix = json_start(redacted, text_budget.saturating_mul(2).max(256));
+    let mut used = 0;
+    let mut end = 0;
+    for (at, c) in raw_prefix.char_indices() {
+        let width = escaped_char_width(c);
+        if used + width > text_budget {
+            break;
+        }
+        used += width;
+        end = at + c.len_utf8();
+    }
+    let mut truncated_text = String::with_capacity(end + TOOL_OUTPUT_TRUNCATED_MARKER.len());
+    truncated_text.push_str(&raw_prefix[..end]);
+    truncated_text.push_str(TOOL_OUTPUT_TRUNCATED_MARKER);
+    let mut out = image_refs;
+    out.push(serde_json::json!({ "type": "text", "text": truncated_text }));
+    let result = Value::Array(out);
+    if json_fits(&result, TOOL_OUTPUT_BLOB_MAX_BYTES) {
+        Some(result)
+    } else if json_fits(&refs_array, TOOL_OUTPUT_BLOB_MAX_BYTES) {
+        Some(refs_array)
+    } else {
+        None
+    }
 }
 
 /// A writer that counts what it is given and, when it keeps bytes, keeps at most `limit`; it
@@ -1165,6 +1244,37 @@ mod seal_tests {
             tool_summary
                 .as_deref()
                 .is_some_and(|s| s.contains("example.com") && !s.contains("abcdefgh12345678"))
+        );
+    }
+
+    #[test]
+    fn fit_value_keeps_persisted_image_refs_when_mixed_output_exceeds_cap() {
+        let huge_text = format!(
+            "Authorization: Bearer super-secret-tok-123\n{}",
+            "x".repeat(TOOL_OUTPUT_BLOB_MAX_BYTES + 4096)
+        );
+        let value = serde_json::json!([
+            {"type": "image", "mimeType": "image/png", "attachmentId": "timg_keep1", "sizeBytes": 1234},
+            {"type": "text", "text": huge_text}
+        ]);
+        let sealed = seal_dynamic_output(value).expect("sealed");
+        assert!(
+            sealed.len() <= TOOL_OUTPUT_BLOB_MAX_BYTES,
+            "sealed len {} exceeded cap",
+            sealed.len()
+        );
+        assert!(!sealed.contains("super-secret-tok-123"));
+        let parsed: Value = serde_json::from_str(&sealed).expect("valid JSON");
+        let blocks = parsed.as_array().expect("array preserved");
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["mimeType"], "image/png");
+        assert_eq!(blocks[0]["attachmentId"], "timg_keep1");
+        assert_eq!(blocks[1]["type"], "text");
+        assert!(
+            blocks[1]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with(TOOL_OUTPUT_TRUNCATED_MARKER)
         );
     }
 }

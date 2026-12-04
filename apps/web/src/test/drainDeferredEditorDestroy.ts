@@ -1,0 +1,15 @@
+import { afterAll, vi } from "vitest";
+
+// @tiptap/react destroys an unmounted editor on a 1 ms timer (EditorInstanceManager.scheduleDestroy). When a jsdom
+// file's last step unmounts a composer, that timer can fire after vitest has torn the jsdom environment down, and
+// Editor.destroy() throws "document is not defined" as an unhandled error that fails the run (CI Web & Desktop on
+// goat2 22627f5b4d8, composerContextRecords.test.ts). Timers with the same delay fire in the order they were set, so
+// one 1 ms timer set after the file's own tests and hooks lets every pending deferred destroy run while the document
+// still exists. Setup-file hooks run after the test file's own after-hooks. Fake timers never fire after teardown, so
+// a file that leaves them installed has nothing to drain.
+afterAll(async () => {
+  if (typeof document === "undefined" || vi.isFakeTimers()) return;
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 1);
+  });
+});

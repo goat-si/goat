@@ -107,7 +107,8 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       epoch: "epoch-test-1",
       threads: {
         "t-main": {
-          card: { ...parentCard, epoch: "epoch-test-1", status: "running" as const, activeRunId: "run-1", appliedSeq: lines.length },
+          // Unread: a native subagent's failure follows its parent thread's read state (failed-marks.md).
+          card: { ...parentCard, epoch: "epoch-test-1", status: "running" as const, activeRunId: "run-1", appliedSeq: lines.length, unread: true },
           lines,
         },
       },
@@ -199,11 +200,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(expandedList).not.toBeNull();
     const prevRows = expandedList?.querySelectorAll("li") ?? [];
     expect(prevRows).toHaveLength(2);
-    // compareAgents orders failed before done.
-    expect(prevRows[0]?.textContent).toContain("Tycho");
-    expect(prevRows[0]?.textContent).toContain("Failed");
-    expect(prevRows[1]?.textContent).toContain("Kepler");
-    expect(prevRows[1]?.textContent).toContain("Done");
+    // Failed agents sink below done ones (owner 2026-12-04, failed-marks.md).
+    expect(prevRows[0]?.textContent).toContain("Kepler");
+    expect(prevRows[0]?.textContent).toContain("Done");
+    expect(prevRows[1]?.textContent).toContain("Tycho");
+    expect(prevRows[1]?.textContent).toContain("Failed");
 
     // Clicking an expanded previous agent focuses THAT exact agent in the right panel and closes the popover.
     const keplerBtn = expandedList?.querySelector<HTMLButtonElement>(
@@ -357,6 +358,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
           activeRunId: null,
           latestRunOutcome: spec.latestRunOutcome,
           needsYou: spec.needsYou ?? null,
+          unread: spec.status === "failed",
         } as ThreadCard,
         lines: [],
       };
@@ -391,6 +393,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
         activeRunId: "run-1",
         appliedSeq: parentLines.length,
         children: { total: 99, running: 0 },
+        unread: true,
       } as ThreadCard,
       lines: parentLines,
     };
@@ -579,6 +582,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
               status: i === 0 ? "running" : "idle",
               activeRunId: i === 0 ? "run-live" : undefined,
               latestRunOutcome: i === 1 ? "failed" : "completed",
+              unread: i === 1,
               updatedAt: ts,
             }
           : {
@@ -638,10 +642,25 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(onOpenThread).toHaveBeenCalledWith("t-parent");
     expect(onClose).toHaveBeenCalledTimes(2);
 
-    // Launched ▾ group shows initial 6 items + "Show 2 more".
+    // Launched group starts folded as one row with running + failed summary and total count 8.
     const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
     expect(launchedGroup).not.toBeNull();
+    expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
+    const launchedToggle = launchedGroup?.querySelector<HTMLButtonElement>('[data-lineage-launched-toggle=""]');
+    expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(launchedToggle?.textContent).toContain("Launched");
+    expect(launchedToggle?.textContent).toContain("1 running");
+    expect(launchedToggle?.textContent).toContain("1 failed");
+    expect(launchedToggle?.textContent).toContain("8");
+    expect(launchedToggle?.querySelector('[data-lineage-status-dot="running"]')).not.toBeNull();
+
+    // Expanding shows initial 6 items (with running + failed pinned above the fold) + "Show 2 more".
+    act(() => {
+      launchedToggle?.click();
+    });
+    expect(launchedToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(6);
+    expect(launchedGroup?.querySelectorAll("li")[0]?.textContent).toContain("Launched lane 0");
     const showMoreBtn = [...(launchedGroup?.querySelectorAll("button") ?? [])].find((btn) =>
       btn.textContent?.includes("Show 2 more"),
     );
@@ -673,14 +692,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(onOpenThread).toHaveBeenCalledWith("t-launched-7");
     expect(onClose).toHaveBeenCalledTimes(3);
 
-    // Toggling the Launched ▾ collapsible header collapses the list and shows the count.
-    const collapseHeader = launchedGroup?.querySelector<HTMLButtonElement>("button[aria-expanded]");
-    expect(collapseHeader?.getAttribute("aria-expanded")).toBe("true");
+    // Toggling the Launched row again collapses the list back to one row.
     act(() => {
-      collapseHeader?.click();
+      launchedToggle?.click();
     });
-    expect(collapseHeader?.getAttribute("aria-expanded")).toBe("false");
-    expect(collapseHeader?.textContent).toContain("Launched (8)");
+    expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
   });
 
@@ -730,6 +746,13 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
 
     const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
     expect(launchedGroup).not.toBeNull();
+    const launchedToggle = launchedGroup?.querySelector<HTMLButtonElement>('[data-lineage-launched-toggle=""]');
+    expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(launchedToggle?.textContent).toContain("1 running");
+    expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
+    act(() => {
+      launchedToggle?.click();
+    });
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
     expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Studio launched lane"]')).not.toBeNull();
     expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Subagent with launchedBy"]')).toBeNull();
@@ -784,6 +807,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       status: "failed" as const,
       activeRunId: undefined,
       latestRunOutcome: "failed" as const,
+      unread: true,
     } as ThreadCard;
     const regularLaunched = {
       ...blankCard("t-launch-lane", "user", "Feature thread launch", AT, {
@@ -893,8 +917,13 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(prevRow).not.toBeNull();
     expect(prevRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Linux Runner");
 
-    // Launched ▾ strictly contains only the thread_launch card, never remote task.create workers.
+    // Launched strictly contains only the thread_launch card, never remote task.create workers.
     const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
+    const launchedToggle = launchedGroup?.querySelector<HTMLButtonElement>('[data-lineage-launched-toggle=""]');
+    expect(launchedToggle?.textContent).toContain("1 done");
+    act(() => {
+      launchedToggle?.click();
+    });
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
     expect(launchedGroup?.textContent).toContain("Feature thread launch");
     expect(launchedGroup?.textContent).not.toContain("Studio build check");

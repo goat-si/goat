@@ -64,6 +64,16 @@ afterEach(() => {
 });
 
 describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
+  it("hides the attach control when showAttach is false", () => {
+    act(() => root.render(createElement(V1ThreadComposer, {
+      variant: "thread",
+      showAttach: false,
+      input: null,
+      picker: null,
+      send: createElement("button", { "data-test-send": "true" }, "Send"),
+    })));
+    expect(host.querySelector('[data-composer-attach="true"]')).toBeNull();
+  });
   it.each(["thread", "bot"] as const)("places voice immediately before send for %s", (variant) => {
     act(() => root.render(createElement(V1ThreadComposer, {
       variant, input: null, picker: null,
@@ -941,9 +951,11 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       handle!.setValue("Open [@Browser](capability:browser) docs", { focus: "end" });
       await Promise.resolve();
     });
-    expect(
-      host.querySelector('[data-composer-capability-chip="true"][data-capability-id="capability_browser"]'),
-    ).not.toBeNull();
+    const chip = host.querySelector('[data-composer-capability-chip="true"][data-capability-id="capability_browser"]');
+    expect(chip).not.toBeNull();
+    // The composer shows the capability as icon + label, without the '@' of a person or file mention.
+    expect(chip!.textContent).toBe("Browser");
+    expect(chip!.querySelector("svg")).not.toBeNull();
 
     await act(async () => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));

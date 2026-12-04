@@ -11,7 +11,7 @@ const RECENT_MS = 60_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const noopSubscribe = () => () => {};
 
-type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string };
+type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
 
 /** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: HostState, cursors: readonly Cursor[], now: number): PreviewCard[] {
@@ -69,7 +69,42 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
   return [...result.values()];
 }
 
-export function useComputerUseSessions() {
+/**
+ * True only while desktop Computer Use is actively controlling a surface on a live local thread:
+ * either a live desktop cursor is moving/acting/thinking (not needing user input) or a running
+ * `goat_screen_run` tool call targets an app. Completed desktop cards retained for preview
+ * display during `RECENT_MS` do not count as active control.
+ */
+export function hasActiveDesktopControl(state: HostState, cursors: readonly Cursor[]): boolean {
+  for (const cursor of cursors) {
+    const card = state.cards[cursor.threadId];
+    if (
+      card &&
+      card.activeRunId === cursor.runId &&
+      card.archivedAt === null &&
+      !card.fenced &&
+      !card.machine &&
+      !cursor.needsYou &&
+      !isBrowserTabCursorTargetId(cursor.targetId) &&
+      (cursor.phase === "moving" || cursor.phase === "acting" || cursor.phase === "thinking")
+    ) {
+      return true;
+    }
+  }
+  for (const card of Object.values(state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+    const view = state.threads[card.id];
+    if (!view) continue;
+    for (const item of Object.values(view.running)) {
+      if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
+      const targets = item.outputMeta?.screenRun?.targets ?? [];
+      if (targets.some((target) => target.kind === "app")) return true;
+    }
+  }
+  return false;
+}
+
+export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly trackPreviewExpiry?: boolean } = {}) {
   const client = useOptionalHostClient();
   const snapshot = useSyncExternalStore(client?.subscribe ?? noopSubscribe, client?.getSnapshot ?? (() => EMPTY_SNAPSHOT));
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
@@ -83,11 +118,14 @@ export function useComputerUseSessions() {
   useEffect(() => {
     if (!client) return;
     const off = client.subscribeAgentCursor(({ threadId, snapshot: cursor }) => {
-      setCursors((previous) => [...previous.filter((entry) => entry.threadId !== threadId || entry.targetId !== cursor.identity.targetId), { threadId, targetId: cursor.identity.targetId, phase: cursor.phase, runId: cursor.identity.runId, ...(cursor.label ? { label: cursor.label } : {}) }]);
+      setCursors((previous) => [...previous.filter((entry) => entry.threadId !== threadId || entry.targetId !== cursor.identity.targetId), { threadId, targetId: cursor.identity.targetId, phase: cursor.phase, runId: cursor.identity.runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }]);
     });
     const reset = client.subscribeAgentCursorReset((threadId) => setCursors((previous) => threadId === null ? [] : previous.filter((entry) => entry.threadId !== threadId)));
-    const timer = window.setInterval(tick, 1000);
-    return () => { off(); reset(); window.clearInterval(timer); };
-  }, [client]);
-  return { cards: collectComputerUseSessions(snapshot.state, cursors, Date.now()), stopped: snapshot.computerUseState?.emergencyStopped === true, client };
+    const timer = trackPreviewExpiry && activeIds ? window.setInterval(tick, 1000) : null;
+    return () => { off(); reset(); if (timer !== null) window.clearInterval(timer); };
+  }, [client, trackPreviewExpiry, activeIds]);
+  const stopped = snapshot.computerUseState?.emergencyStopped === true;
+  const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, Date.now()) : [];
+  const desktopActive = !stopped && hasActiveDesktopControl(snapshot.state, cursors);
+  return { cards, desktopActive, stopped, client };
 }

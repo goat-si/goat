@@ -276,7 +276,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     const initialMutation = mutationOf();
 
     // 1. Files tab save bumps revision
-    const writePromise = writeWorkspaceFile({ cwd, relativePath: "src/a.ts", contents: "export const a = 2;" });
+    const writePromise = writeWorkspaceFile({ threadId, cwd, relativePath: "src/a.ts", contents: "export const a = 2;" });
     const writeFrame = h.sent.find((f) => f.type === "workspace_write_file");
     expect(writeFrame).toBeDefined();
     if (writeFrame?.type === "workspace_write_file") {

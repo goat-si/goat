@@ -19,6 +19,7 @@ import {
 import { SETTINGS_GENERAL_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
 import type { SettingsPagePath } from "./settingsSearch.ts";
 import { GeneralBrowserSection } from "./general/GeneralBrowserSection.tsx";
+import { GeneralDevImportSection } from "./general/GeneralDevImportSection.tsx";
 import { GeneralDiffSection } from "./general/GeneralDiffSection.tsx";
 import { GeneralDisplayReadingSection } from "./general/GeneralDisplayReadingSection.tsx";
 import { GeneralRelatedLinksSection } from "./general/GeneralRelatedLinksSection.tsx";
@@ -107,6 +108,7 @@ export function GeneralSettingsMain({
         topSlot={<GeneralSettingsSearchBar onOpenSettings={onOpenSettings} />}
         afterGeneralSlot={
           <>
+            <GeneralDevImportSection />
             {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
             <GeneralDisplayReadingSection />
             <GeneralDiffSection />

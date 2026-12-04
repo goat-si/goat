@@ -4,79 +4,72 @@
 //! a mailbox and lane per thread, global caps, follow-up modes, child wake, restart settlement,
 //! the agent MCP surface and the WebSocket API the UI uses. See `README.md` in this crate,
 //! `docs/lanes/PART1.md` and `docs/structure/`.
+//!
+//! After PART_HOT Wave 2 this crate is the composition root: `server` (the HTTP listener, version
+//! stamps and the start functions), the Pen service and supervisor, logging, the bins and `tests/`.
+//! Every other module lives in a `goat2-host-*` crate (`docs/structure/41_host_crates.md`) and keeps its
+//! path here through one line below. A module that also has a part here (a router and a host half, or
+//! tests that need the facade) is a local `pub mod` holding both.
 
-pub mod api;
-pub mod appearance;
-
-/// The running test binary, for tests that re-run one test of it in a child process. On Linux it
-/// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's
-/// auto_clean_superseded_executables, or another build in the same target/, deletes superseded test
-/// executables; std::env::current_exe then names a missing path and the spawn fails NotFound).
-#[cfg(test)]
-pub(crate) fn test_self_exe() -> std::path::PathBuf {
-    if cfg!(target_os = "linux") {
-        std::path::PathBuf::from("/proc/self/exe")
-    } else {
-        std::env::current_exe().unwrap()
-    }
-}
-pub mod assets;
+pub use goat2_host_core::api;
+pub use goat2_host_core::appearance;
+pub use goat2_host_core::assets;
 pub mod auth;
-pub mod bot;
-pub mod channels;
-pub mod checkpoint;
+pub use goat2_host_core::bot;
+pub use goat2_host_core::channels;
+pub use goat2_host_core::checkpoint;
 pub mod cli;
-pub mod config;
+pub use goat2_host_core::config;
 pub mod connect;
-pub mod control;
-pub mod control_plane;
+pub use goat2_host_core::control;
+pub use goat2_host_core::control_plane;
 pub mod core;
 pub mod cua;
-pub mod cursor;
-pub mod diagnostics;
-pub mod engine;
-pub mod files;
-pub mod forge;
-pub mod gateway;
-pub mod grants;
-pub mod html_render;
+pub use goat2_host_core::cursor;
+pub use goat2_host_core::dev_import;
+pub use goat2_host_core::device;
+pub use goat2_host_core::diagnostics;
+pub use goat2_host_core::engine;
+pub use goat2_host_core::files;
+pub use goat2_host_core::forge;
+pub use goat2_host_core::gateway;
+pub use goat2_host_core::grants;
+pub use goat2_host_core::html_render;
 pub mod http_guard;
-pub mod keep_awake;
-pub mod lifecycle;
+pub use goat2_host_core::keep_awake;
+pub use goat2_host_core::lifecycle;
 pub mod logging;
 pub mod mcp;
-pub mod mcp_servers;
-pub mod memory;
+pub use goat2_host_core::mcp_servers;
+pub use goat2_host_core::memory;
 pub mod pen_links;
 pub mod pen_service;
 pub mod pen_supervisor;
 pub mod phone_pairing;
-pub mod phones;
-pub mod pressure;
-pub mod projects;
-pub mod providers;
-pub mod remote_links;
-pub mod remote_update;
-pub mod remote_update_dispatch;
-pub mod sandbox;
-pub mod scheduled_tasks;
-pub mod screen;
+pub use goat2_host_core::phones;
+pub use goat2_host_core::pressure;
+pub use goat2_host_core::projects;
+pub use goat2_host_core::providers;
+pub use goat2_host_core::remote_links;
+pub use goat2_host_core::remote_update;
+pub use goat2_host_core::remote_update_dispatch;
+pub use goat2_host_core::sandbox;
+pub use goat2_host_core::scheduled_tasks;
+pub use goat2_host_core::screen;
 pub mod search;
-pub mod secrets;
-mod send_trace;
+pub use goat2_host_core::secrets;
 pub mod server;
-pub mod settings;
-pub mod skills;
-pub mod speech;
-pub mod ssh;
-pub mod stall;
-pub mod store;
-pub mod terminal;
-pub mod thread_actions;
-pub mod update;
-pub mod util;
-pub mod vcs_refs;
-pub mod worktree;
+pub use goat2_host_core::service;
+pub use goat2_host_core::settings;
+pub use goat2_host_core::skills;
+pub use goat2_host_core::speech;
+pub use goat2_host_core::ssh;
+pub use goat2_host_core::stall;
+pub use goat2_host_core::store;
+pub use goat2_host_core::terminal;
+pub use goat2_host_core::thread_actions;
+pub use goat2_host_core::update;
+pub use goat2_host_core::util;
+pub use goat2_host_core::vcs_refs;
+pub use goat2_host_core::worktree;
 pub mod ws;
-
-pub mod service;

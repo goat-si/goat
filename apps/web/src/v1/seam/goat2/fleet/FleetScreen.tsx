@@ -5,6 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetSnapshot as Goat2FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
+import { useProviderEntries } from "../../../../providers/context.tsx";
 import {
   isControlPlaneDegraded,
   type HostControlPlaneMetadata,
@@ -91,6 +92,9 @@ export function machineLine(
   if (state === "offline") return tr("fleet.status.offline");
   if (state === "update_needed") return tr("fleet.status.updateAvailable");
   if (state === "blocked") return tr("fleet.status.needsAttention");
+  // A machine in a state this build does not know does not answer: its last counters are no run count (GOAT 1 shows a
+  // non-answering machine's connection, "Status unknown", usageFleetRows.tsx:196 / fleetConnection.ts:39 @ 916b5ccc1b2).
+  if (state !== "online") return tr("fleet.status.unknown");
   if (!view.runningKnownIds.has(machine.id)) return tr("fleet.status.syncing");
   return tr("fleet.status.runningCount", { count: machine.running });
 }
@@ -213,7 +217,9 @@ export function useGoat2FleetView(
   refused = false,
 ): Goat2FleetView | null {
   const [adapt] = useState(() => createGoat2FleetAdapter());
-  return snapshot === null ? null : adapt(snapshot, live, refused);
+  // The host's provider list names each agent row's instance (logo and display name), as v1's fleet provider lookup.
+  const providers = useProviderEntries();
+  return snapshot === null ? null : adapt(snapshot, live, refused, providers);
 }
 
 function Message({ children }: { readonly children: ReactNode }) {

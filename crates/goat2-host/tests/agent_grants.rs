@@ -2,6 +2,9 @@
 //! run asks on the needs-you card, only a person's answer counts, Approve holds for that run, and
 //! the run's end closes an unanswered request.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -458,6 +461,7 @@ async fn always_allow_persists_for_person_runs_and_respects_mode_downgrade() {
     codex.finish_turn(&id, "done 2");
     wait_for_idle(&host, &id).await;
     host.command(ClientFrame::ChangeThread {
+        machine: None,
         interaction_mode: None,
         req_id: "r".into(),
         client_request_id: "mode-auto".into(),
@@ -858,6 +862,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
     });
     let _req2 = wait_for_open_request(&host, &id2).await;
     host.command(ClientFrame::ChangeThread {
+        machine: None,
         interaction_mode: None,
         req_id: "r".into(),
         client_request_id: "downgrade-alone".into(),
@@ -898,6 +903,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
         client_request_id: "archive-alone".into(),
         thread_id: id3.clone(),
         archived: true,
+        machine: None,
     })
     .await
     .unwrap();

@@ -668,3 +668,28 @@ describe("defensive fleet update RPC parsers", () => {
     expect(parseSshHostPrepareResult(null)).toBeNull();
   });
 });
+
+describe("rows whose latest version is unknown", () => {
+  it("counts and selects only rows with a known newer version, in host and legacy row shapes", () => {
+    const parsed = parseFleetUpdateCheckResult({
+      checkedAt: "2026-12-03T12:00:00.000Z",
+      checkingMore: false,
+      appAndServers: [],
+      runtimes: [
+        { id: "dev-studio:claude", host: "pen-macstudio", machineLabel: "macstudio", runtime: "claude", kind: "provider_cli",
+          openCodexRole: null, currentVersion: "2.1.0", updateAvailable: false, selectable: false, reason: "latest_version_unknown" },
+        { id: "dev-studio:codex", host: "pen-macstudio", machineLabel: "macstudio", runtime: "codex", kind: "provider_cli",
+          openCodexRole: null, currentVersion: "0.42.0", availableVersion: "0.43.1", updateAvailable: true, selectable: true },
+        { id: "rt:cc-01:pi", hostId: "cc-01", hostName: "cc-01", runtime: "pi", currentVersion: "0.5.0" },
+      ],
+    });
+    if (!parsed) throw new Error("expected a parsed check");
+    const allIds = new Set(parsed.runtimes.map((item) => item.id));
+
+    expect(countFleetUpdateTabs(parsed, {})).toEqual({ appAndServers: 0, runtimes: 1, total: 1 });
+    expect(countFleetUpdateMachines(parsed, {})).toBe(1);
+    expect([...mergeFleetUpdateCheckSelection(null, parsed, new Set(), {})]).toEqual(["dev-studio:codex"]);
+    expect(countSelectedActionable(parsed, allIds, {})).toBe(1);
+    expect(orderSelectedTargetsForApply(parsed, allIds).runtimeIds).toEqual(["dev-studio:codex"]);
+  });
+});

@@ -317,13 +317,13 @@ describe("MacPasskeyExecutor & env helpers", () => {
   it("strips control characters, ANSI escape codes, and HTML markup and bounds helper error detail strings to 256 characters", async () => {
     const dir = makeTempDir();
     const helperPath = join(dir, "noisy-detail-helper.mjs");
-    const noisyDetail = `\u0000\u001b[31m<b>Error:</b>\r\n${"A".repeat(400)}`;
+    const noisyDetail = `\u0000\u001b[31m<b>Error:</b>\r\n${"Z".repeat(400)}`;
 
     writeFileSync(
       helperPath,
       [
         `#!${process.execPath}`,
-        `if (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true})); process.exit(0); }`,
+        `if (process.argv[2] === "--probe") { console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true,unavailableReason:""})); process.exit(0); }`,
         `process.stdin.resume();`,
         `process.stdin.on("end", () => {`,
         `  process.stdout.write(JSON.stringify({`,
@@ -353,10 +353,137 @@ describe("MacPasskeyExecutor & env helpers", () => {
         assert.equal(err.code, "bridge_unavailable");
         assert.equal(err.detail.length, 256);
         assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(err.detail), false);
-        assert.ok(err.detail.startsWith("Error:AAA"));
+        assert.ok(err.detail.startsWith("Error:ZZZ"));
         return true;
       },
     );
+    // Available probe with empty unavailableReason must stay null, not fallback to unavailable text.
+    assert.equal(executor.status().available, true);
+    assert.equal(executor.status().unavailableReason, null);
+  });
+
+  it("redacts secrets split across ANSI, C1 CSI/OSC, nested HTML, and zero-width format chars and fails closed on deep markup", async () => {
+    const dir = makeTempDir();
+    const helperPath = join(dir, "leaky-helper.mjs");
+    const probeLeak = "Probe failed for sk-\u009b31mABCD\u200bEFGH<scr<b>ipt></scr<b>ipt>IJKL\u009d0;title\u0007\ufeffMNOP1234";
+    const errLeak = "token=ghp_\u001b[31m12345678\u200b901234567890";
+    const deepMarkupLeak = `${"<".repeat(12)}b${">".repeat(12)}sk-ABCDEFGHIJKLMNOP1234`;
+
+    writeFileSync(
+      helperPath,
+      [
+        `#!${process.execPath}`,
+        `if (process.argv[2] === "--probe") {`,
+        `  const mode = process.env.GOAT2_TEST_LEAK_MODE;`,
+        `  if (mode === "probe") {`,
+        `    console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:false,supportsRegistration:false,requiresUserPresence:true,unavailableReason:${JSON.stringify(probeLeak)}}));`,
+        `  } else if (mode === "deep") {`,
+        `    console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:false,supportsRegistration:false,requiresUserPresence:true,unavailableReason:${JSON.stringify(deepMarkupLeak)}}));`,
+        `  } else {`,
+        `    console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true}));`,
+        `  }`,
+        `  process.exit(0);`,
+        `}`,
+        `process.stdin.resume();`,
+        `process.stdin.on("end", () => {`,
+        `  process.stdout.write(JSON.stringify({status:"error",version:1,error:{code:"bridge_unavailable",detail:${JSON.stringify(errLeak)}}}) + "\\n");`,
+        `});`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const probeExec = new MacPasskeyExecutor({
+      platform: "darwin",
+      env: { GOAT2_PASSKEY_HELPER: helperPath, GOAT2_TEST_LEAK_MODE: "probe" },
+    });
+    assert.equal(await probeExec.probe(), false);
+    const reason = probeExec.status().unavailableReason ?? "";
+    assert.equal(reason, "Probe failed for [REDACTED]");
+
+    const deepExec = new MacPasskeyExecutor({
+      platform: "darwin",
+      env: { GOAT2_PASSKEY_HELPER: helperPath, GOAT2_TEST_LEAK_MODE: "deep" },
+    });
+    assert.equal(await deepExec.probe(), false);
+    assert.equal(deepExec.status().unavailableReason, "macOS passkey helper is unavailable");
+
+    const exec = new MacPasskeyExecutor({
+      platform: "darwin",
+      env: { GOAT2_PASSKEY_HELPER: helperPath, GOAT2_TEST_LEAK_MODE: "exec" },
+    });
+    await assert.rejects(
+      () => exec.execute(SAMPLE_REQUEST, new AbortController().signal),
+      (err: unknown) => {
+        if (!(err instanceof PasskeyBridgeError)) return false;
+        assert.equal(err.code, "bridge_unavailable");
+        assert.ok(err.detail.includes("[REDACTED]"), err.detail);
+        assert.equal(err.detail.includes("12345678"), false, err.detail);
+        return true;
+      },
+    );
+  });
+
+  it("aborts a slow cold probe during execute without poisoning the probe cache", async () => {
+    const dir = makeTempDir();
+    const helperPath = join(dir, "slow-probe.mjs");
+    const pidFile = join(dir, "probe.pid");
+    writeFileSync(
+      helperPath,
+      [
+        `#!${process.execPath}`,
+        `import { writeFileSync } from "node:fs";`,
+        `if (process.argv[2] === "--probe") {`,
+        `  if (process.env.GOAT2_TEST_FAST_PROBE === "1") {`,
+        `    console.log(JSON.stringify({status:"ok",version:1,helper:"goat2-passkey-helper",platform:"mac_os",supportsAssertion:true,supportsRegistration:true,requiresUserPresence:true}));`,
+        `    process.exit(0);`,
+        `  }`,
+        `  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");`,
+        `  setInterval(() => {}, 10_000);`,
+        `}`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", GOAT2_PASSKEY_HELPER: helperPath };
+    const executor = new MacPasskeyExecutor({ platform: "darwin", probeTimeoutMs: 30_000, env });
+    const controller = new AbortController();
+    const pending = executor.execute(SAMPLE_REQUEST, controller.signal);
+    const assertion = assert.rejects(
+      () => pending,
+      (err: unknown) => err instanceof PasskeyBridgeError && err.code === "user_cancelled",
+    );
+
+    const deadline = Date.now() + 10_000;
+    let probePid = 0;
+    while (Date.now() < deadline) {
+      if (existsSync(pidFile)) {
+        const parsed = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+        if (Number.isInteger(parsed) && parsed > 0) {
+          probePid = parsed;
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(probePid > 0, "slow probe did not start within 10s");
+    spawnedPids.push(probePid);
+
+    controller.abort(new PasskeyBridgeError("user_cancelled", "Cancelled during cold probe"));
+    await assertion;
+    // Probe child must already have exited by the time execute() settles.
+    assert.throws(
+      () => process.kill(probePid, 0),
+      (err: unknown) =>
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { readonly code?: unknown }).code === "ESRCH",
+    );
+    // Aborted probe must not poison cache as permanently failed; next probe succeeds cleanly.
+    assert.match(executor.status().unavailableReason ?? "", /not been probed/);
+    env.GOAT2_TEST_FAST_PROBE = "1";
+    assert.equal(await executor.probe(), true);
+    assert.equal(executor.status().available, true);
   });
 });
 

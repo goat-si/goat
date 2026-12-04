@@ -3,15 +3,21 @@ import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { createTurnMemoryViewScheduler, turnMemoryKey, type TurnMemoryKey } from "./turnMemoryViewScheduler.ts";
 
 function fixture() {
-  let snapshot = { connection: "open", state: { cards: {}, threads: {} }, outbox: [] } as unknown as HostSnapshot;
+  let snapshot = { connection: "open", disconnectCount: 0, state: { cards: {}, threads: {} }, outbox: [] } as unknown as HostSnapshot;
   const listeners = new Set<() => void>();
-  const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } } as unknown as HostClient;
+  const connectionListeners = new Set<() => void>();
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    subscribeConnection: (fn: () => void) => { connectionListeners.add(fn); return () => connectionListeners.delete(fn); },
+  } as unknown as HostClient;
   function setSnapshot(patch: Partial<HostSnapshot>) { snapshot = { ...snapshot, ...patch }; }
   function update(patch: Partial<HostSnapshot>) { setSnapshot(patch); listeners.forEach((fn) => fn()); }
+  function notifyConnection(patch: Partial<HostSnapshot>) { setSnapshot(patch); connectionListeners.forEach((fn) => fn()); }
   function thread(id: string, lines: Array<{ seq: number; type: string; runId: string }>, caughtUp = true) {
     update({ state: { ...snapshot.state, threads: { ...snapshot.state.threads, [id]: { lines, caughtUp, resetCount: 0 } } } as HostSnapshot["state"] });
   }
-  return { client, setSnapshot, update, thread, listeners };
+  return { client, setSnapshot, update, notifyConnection, thread, listeners, connectionListeners };
 }
 const key = (turnId: string, threadId = "t"): TurnMemoryKey => ({ threadId, turnId });
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
@@ -136,7 +142,8 @@ describe("timeline receipt scheduler", () => {
     scheduler.endView();
   });
 
-  it("ignores old results on a thread switch and retries failed reads only in a new view", async () => {
+  it("ignores old results on a thread switch and avoids redundant retries while backed off", async () => {
+    vi.useFakeTimers();
     const { client, listeners } = fixture();
     let release!: (result: { ok: true; value: null }) => void;
     const read = vi.fn((_client: HostClient, k: TurnMemoryKey) => k.turnId === "old"
@@ -151,6 +158,7 @@ describe("timeline receipt scheduler", () => {
     release({ ok: true, value: null }); await flush();
     expect(changed).toHaveBeenCalledTimes(calls);
     expect(scheduler.getSnapshot().size).toBe(0);
+    // Repeated updateVisible with the same already-visible key does not storm while backed off.
     scheduler.updateVisible([key("new", "new")]); await flush();
     expect(read).toHaveBeenCalledTimes(2);
     scheduler.endView();
@@ -158,5 +166,248 @@ describe("timeline receipt scheduler", () => {
     scheduler.beginView("new"); scheduler.updateVisible([key("new", "new")]); await flush();
     expect(read).toHaveBeenCalledTimes(3);
     scheduler.endView();
+  });
+
+  it("retries failed ok:false responses with bounded backoff and populates results on recovery", async () => {
+    vi.useFakeTimers();
+    const { client } = fixture();
+    const receipt = {
+      threadId: "t",
+      turnId: "r1",
+      entries: [],
+      recalledIds: [],
+      writtenIds: [],
+      truncated: false,
+      incomplete: false,
+      updatedAt: "2026-12-03T00:00:00Z",
+    };
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "offline" })
+      .mockResolvedValueOnce({ ok: true as const, value: receipt });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    const changed = vi.fn();
+    scheduler.subscribe(changed);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(scheduler.getSnapshot().has(turnMemoryKey(key("r1")))).toBe(false);
+
+    // Must not spin in a tight microtask loop before backoff elapses.
+    await vi.advanceTimersByTimeAsync(999);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r1")))).toEqual(receipt);
+    expect(changed).toHaveBeenCalled();
+    scheduler.endView();
+  });
+
+  it("retries failed reads immediately upon host reconnect even after automatic backoff exhaustion", async () => {
+    vi.useFakeTimers();
+    const { client, update } = fixture();
+    const read = vi.fn()
+      .mockRejectedValueOnce(new Error("down-1"))
+      .mockResolvedValueOnce({ ok: false as const, kind: "failed" as const, message: "down-2" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "failed" as const, message: "down-3" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "failed" as const, message: "down-4" })
+      .mockResolvedValueOnce({ ok: true as const, value: null });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Exhaust bounded automatic retries (1s, 3s, 10s).
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    await vi.advanceTimersByTimeAsync(3_000); await flush();
+    await vi.advanceTimersByTimeAsync(10_000); await flush();
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Stays quiet after exhaustion until a recovery event.
+    await vi.advanceTimersByTimeAsync(60_000); await flush();
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Disconnect and reconnect must clear failure suppression and retry immediately.
+    update({ connection: "closed" as HostSnapshot["connection"] });
+    update({ connection: "open" as HostSnapshot["connection"] });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r1")))).toBeNull();
+    scheduler.endView();
+  });
+
+  it("retries a failed visible turn when it leaves and re-enters visibility without reopening the view", async () => {
+    vi.useFakeTimers();
+    const { client } = fixture();
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "busy" })
+      .mockResolvedValueOnce({ ok: true as const, value: null });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Scroll out and scroll back in.
+    scheduler.updateVisible([]);
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r1")))).toBeNull();
+    scheduler.endView();
+  });
+
+  it("retries a failed run.finished refresh on reconnect so fresh turn receipts are not dropped", async () => {
+    vi.useFakeTimers();
+    const { client, update, thread } = fixture();
+    const finish = (seq: number, runId: string) => ({ seq, type: "run.finished", runId });
+    thread("t", [finish(1, "old")]);
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "offline" })
+      .mockResolvedValueOnce({ ok: true as const, value: null });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    thread("t", [finish(1, "old"), finish(2, "fresh")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(scheduler.getSnapshot().has(turnMemoryKey(key("fresh")))).toBe(false);
+
+    update({ connection: "closed" as HostSnapshot["connection"] });
+    update({ connection: "open" as HostSnapshot["connection"] });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("fresh")))).toBeNull();
+    scheduler.endView();
+  });
+
+  it("does not starve sibling visible turns when one turn fails", async () => {
+    vi.useFakeTimers();
+    const { client } = fixture();
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "transient" })
+      .mockResolvedValueOnce({ ok: true as const, value: null })
+      .mockResolvedValueOnce({ ok: true as const, value: null });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1"), key("r2")]);
+    await flush();
+    await flush();
+    // r1 failed and entered backoff; r2 still read immediately without waiting for r1.
+    expect(read.mock.calls.map((call) => call[1])).toEqual([key("r1"), key("r2")]);
+    expect(scheduler.getSnapshot().has(turnMemoryKey(key("r1")))).toBe(false);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r2")))).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r1")))).toBeNull();
+    scheduler.endView();
+  });
+
+  it("fences same-thread reopen against stale in-flight reads and clears all timers on endView", async () => {
+    vi.useFakeTimers();
+    const { client } = fixture();
+    const releases: Array<(result: { ok: true; value: null }) => void> = [];
+    const read = vi.fn((_client: HostClient, _k: TurnMemoryKey) =>
+      new Promise<{ ok: true; value: null }>((resolve) => releases.push(resolve)),
+    );
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Reopen the SAME thread while the previous view's read is still pending.
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1"), key("r2")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Settling the stale first read must neither populate results nor break serialization for the new view.
+    releases[0]!({ ok: true, value: null });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(scheduler.getSnapshot().size).toBe(0);
+
+    // Settling the new view's r1 advances to r2 cleanly.
+    releases[1]!({ ok: true, value: null });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(scheduler.getSnapshot().has(turnMemoryKey(key("r1")))).toBe(true);
+    releases[2]!({ ok: true, value: null });
+    await flush();
+    expect(scheduler.getSnapshot().has(turnMemoryKey(key("r2")))).toBe(true);
+
+    scheduler.endView();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not arm a backoff timer when a failing non-refresh turn has already scrolled out of view", async () => {
+    vi.useFakeTimers();
+    const { client } = fixture();
+    let rejectRead!: (err: Error) => void;
+    const read = vi.fn(() => new Promise<{ ok: true; value: null }>((_res, rej) => { rejectRead = rej; }));
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Scroll out before the in-flight read rejects.
+    scheduler.updateVisible([]);
+    rejectRead(new Error("transient"));
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    scheduler.endView();
+  });
+
+  it("retries exhausted reads after an rAF-coalesced reconnect via subscribeConnection and disconnectCount", async () => {
+    vi.useFakeTimers();
+    const { client, update, notifyConnection, connectionListeners } = fixture();
+    const read = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-1" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-2" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-3" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-4" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-5" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-6" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-7" })
+      .mockResolvedValueOnce({ ok: false as const, kind: "unavailable" as const, message: "fail-8" })
+      .mockResolvedValueOnce({ ok: true as const, value: null });
+    const scheduler = createTurnMemoryViewScheduler(client, read);
+    scheduler.beginView("t");
+    scheduler.updateVisible([key("r1")]);
+    await flush();
+    for (const ms of [1_000, 3_000, 10_000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+    }
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Case A: rAF-coalesced reconnect where subscribe only sees connection:"open" with disconnectCount incremented.
+    update({ connection: "open" as HostSnapshot["connection"], disconnectCount: 1 });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(5);
+
+    // Exhaust retries again.
+    for (const ms of [1_000, 3_000, 10_000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+    }
+    expect(read).toHaveBeenCalledTimes(8);
+
+    // Case B: synchronous subscribeConnection edge closed -> open before any rAF subscribe wake.
+    notifyConnection({ connection: "closed" as HostSnapshot["connection"], disconnectCount: 2 });
+    notifyConnection({ connection: "open" as HostSnapshot["connection"], disconnectCount: 2 });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(9);
+    expect(scheduler.getSnapshot().get(turnMemoryKey(key("r1")))).toBeNull();
+
+    scheduler.endView();
+    expect(connectionListeners.size).toBe(0);
   });
 });

@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import { ThreadId } from "./baseSchemas.ts";
 
 import {
   ProjectListIgnoredFilesInput,
@@ -33,7 +34,7 @@ const encodeFileWriteError = Schema.encodeSync(ProjectWriteFileError);
 const decodeFileWriteError = Schema.decodeSync(ProjectWriteFileError);
 
 describe("guarded file contracts", () => {
-  it("accepts old reads and writes without guarded-save metadata", () => {
+  it("accepts reads and thread-scoped writes without guarded-save metadata", () => {
     expect(
       decodeFileRead({
         relativePath: "file",
@@ -44,11 +45,13 @@ describe("guarded file contracts", () => {
     ).toEqual({ relativePath: "file", contents: "text", byteLength: 4, truncated: false });
     expect(
       decodeFileWrite({
+        threadId: ThreadId.make("thread-1"),
         cwd: "/repo",
         relativePath: "file",
         contents: "text",
       }),
-    ).toEqual({ cwd: "/repo", relativePath: "file", contents: "text" });
+    ).toEqual({ threadId: "thread-1", cwd: "/repo", relativePath: "file", contents: "text" });
+    expect(() => decodeFileWrite({ cwd: "/repo", relativePath: "file", contents: "text" } as never)).toThrow();
   });
   it.each(["changed_on_disk", "deleted_on_disk"] as const)(
     "round-trips typed %s failures over the wire",
@@ -72,7 +75,7 @@ describe("project RPC errors", () => {
         relativePath,
       );
       expect(
-        roundTrip(ProjectWriteFileInput, { cwd, relativePath, contents: "" }).relativePath,
+        roundTrip(ProjectWriteFileInput, { threadId: ThreadId.make("thread-1"), cwd, relativePath, contents: "" }).relativePath,
       ).toBe(relativePath);
       expect(
         roundTrip(ProjectReadFileResult, {

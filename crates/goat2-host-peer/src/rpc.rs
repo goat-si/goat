@@ -1,0 +1,614 @@
+//! The `/mesh/rpc` peer RPC wire protocol (requests, operations, responses) and the transport
+//! abstraction for opening a peer stream, moved unchanged from goat2-host `mcp/remote_dispatch.rs`
+//! (PART_HOT Wave 0b; `goat2_host::mcp::remote_dispatch` re-exports them). The RPC client, the
+//! production Pen dialer and the server handlers stay in goat2-host.
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    InputMode, LaunchLineage, ModelSelection, ProjectId, RunId, RuntimeMode, ThreadId,
+    WorkspaceStrategy,
+};
+use goat2_host_api::{
+    ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
+    ThreadReadArgs,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::peer::PeerIo;
+
+// ------------------------------------------------------------------ Peer RPC wire protocol
+
+/// Whether a remote launch was initiated via `thread.launch` or `task.create`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteWorkKind {
+    Launch,
+    Task,
+}
+
+/// Whether an origin report came from an explicit `origin.report` call or from host run observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginReportSource {
+    Agent,
+    Runtime,
+}
+
+/// One authenticated Pen 2 peer RPC request sent on `/mesh/rpc`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerRpcRequest {
+    pub req_id: String,
+    pub body: PeerRpcBody,
+}
+
+/// Peer RPC operation variants.
+/// Wire enum: variants are built once per RPC and serialized, so their size difference is harmless.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PeerRpcBody {
+    UiNewThreadOptions {},
+    UiListRefs {
+        request: UiListRefsRequest,
+    },
+    UiStartThread {
+        request: UiStartRequest,
+    },
+    UiThreadControl {
+        #[serde(deserialize_with = "deserialize_ui_thread_control")]
+        frame: goat2_contracts::ClientFrame,
+    },
+    UiThreadPanel {
+        #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
+    /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
+    /// the receiver makes (or finds) its own upload for these bytes and answers
+    /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
+    UiAttachmentOffer {
+        thread_id: ThreadId,
+        /// The sender's id for these bytes (its draft upload). The receiver keys its upload by it
+        /// and the Pen-proved peer, so a resend of the same bytes finds the same upload.
+        source_id: String,
+        attachment: UiAttachmentMeta,
+        /// SHA-256 of the bytes (lower-case hex), checked by the receiver once they are stored.
+        sha256: String,
+    },
+    /// The next bytes of an offered attachment, in order, at most [REMOTE_ATTACHMENT_CHUNK_BYTES]
+    /// each. The sender waits for each answer before the next chunk. The answer to the `last`
+    /// chunk is [UiAttachmentStored].
+    UiAttachmentChunk {
+        thread_id: ThreadId,
+        attachment_id: String,
+        offset: u64,
+        /// Base64 (standard alphabet, padded).
+        data: String,
+        last: bool,
+    },
+    LaunchThread {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        correlation_id: String,
+        work_kind: RemoteWorkKind,
+        title: String,
+        #[serde(default)]
+        project_id: Option<ProjectId>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        scratch: Option<bool>,
+        #[serde(default)]
+        model_selection: Option<ModelSelection>,
+        #[serde(default)]
+        fallback_model_selection: Option<ModelSelection>,
+        #[serde(default)]
+        runtime_mode: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+        #[serde(default)]
+        workspace_strategy: Option<WorkspaceStrategy>,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default = "default_true")]
+        notify_on_completion: bool,
+        #[serde(default)]
+        report_delivery: ReportDeliveryMode,
+        #[serde(default)]
+        client_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_thread_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launched_by: Option<LaunchLineage>,
+    },
+    SendThread {
+        caller_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_runtime_mode: Option<RuntimeMode>,
+        thread_id: ThreadId,
+        text: String,
+        #[serde(default)]
+        mode: Option<InputMode>,
+        #[serde(default)]
+        client_request_id: Option<String>,
+    },
+    ReadThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        #[serde(default)]
+        before: Option<u64>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    ReadThreadOptions {
+        caller_thread_id: ThreadId,
+        args: ThreadReadArgs,
+    },
+    ListThreads {
+        caller_thread_id: ThreadId,
+        args: ThreadListArgs,
+    },
+    StatusThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+    },
+    /// Agent-origin `thread.stop` of a thread the caller launched on this peer
+    /// (`MESH_CAP_REMOTE_STOP`): stops its current run and sends it nothing.
+    StopThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+    },
+    /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
+    /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
+    InterruptThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// An outside MCP client's runtime-mode ceiling: the peer refuses (atomically, in the
+        /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ceiling: Option<RuntimeMode>,
+    },
+    DeliverOriginReport {
+        correlation_id: String,
+        remote_thread_id: ThreadId,
+        #[serde(default)]
+        run_id: Option<RunId>,
+        #[serde(default)]
+        sequence: Option<u64>,
+        status: OriginReportStatus,
+        summary: String,
+        source: OriginReportSource,
+        #[serde(default)]
+        idempotency_key: Option<String>,
+    },
+}
+
+/// Closed person-origin ref listing payload (remote new-worktree base picker).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiListRefsRequest {
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u32>,
+    #[serde(default)]
+    pub include_matching_remote_refs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_kind: Option<goat2_contracts::VcsRefKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Closed person-origin launch payload; it grants no agent-origin authority.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiStartRequest {
+    pub client_request_id: String,
+    pub title: Option<String>,
+    pub model_selection: ModelSelection,
+    pub runtime_mode: Option<RuntimeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+    pub cwd: Option<String>,
+    pub text: Option<String>,
+    pub project_id: Option<ProjectId>,
+    pub workspace_strategy: Option<WorkspaceStrategy>,
+}
+
+// The UI operation is closed independently of ClientFrame, whose other variants are not
+// authorized on the peer surface. The target is always local at the receiving host.
+fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<goat2_contracts::ClientFrame, D::Error> {
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected UI command"))?;
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("send_input") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "text",
+            "mode",
+            "attachments",
+            "workspaceStrategy",
+        ],
+        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
+        Some("resolve_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "outcome",
+            "text",
+            "answers",
+            "optionId",
+        ],
+        // ui_thread_control.commands/1 (crate::thread_commands): the sending host cleared `machine`.
+        Some("change_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "followUpMode",
+            "interactionMode",
+            "modelSelection",
+            "runtimeMode",
+        ],
+        Some("edit_queued") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "inputId",
+            "text",
+        ],
+        Some("cancel_queued") => &["type", "reqId", "clientRequestId", "threadId", "inputId"],
+        Some("reorder_queued") => &["type", "reqId", "clientRequestId", "threadId", "inputIds"],
+        Some("promote_to_steer") => &["type", "reqId", "clientRequestId", "threadId", "inputId"],
+        Some("resume_queue") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("retry_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+            "skipSetup",
+        ],
+        Some("stop_agents") => &["type", "reqId", "clientRequestId", "threadId", "targets"],
+        Some("rename_thread") => &["type", "reqId", "clientRequestId", "threadId", "title"],
+        Some("regenerate_thread_title") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("settle_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedLatestRunId",
+        ],
+        Some("unsettle_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("set_auto_settle") => &["type", "reqId", "clientRequestId", "threadId", "enabled"],
+        Some("snooze_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "snoozedUntil",
+        ],
+        Some("unsnooze_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
+        Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("get_turn_item") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "itemId",
+            "runId",
+        ],
+        Some("revert_checkpoint") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "restoreFiles",
+            "turn",
+            "undo",
+        ],
+        _ => return Err(D::Error::custom("unsupported UI command")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(D::Error::custom("unknown UI command field"));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, well under
+/// the 8 MiB frame cap).
+pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// What an offered attachment is, as the sender's upload recorded it. Checked by the receiver
+/// against its own limits (a size or type it does not take is refused before any bytes move).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentMeta {
+    /// `image` or `file`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// The answer to [PeerRpcBody::UiAttachmentOffer]: the receiver's attachment id, and the
+/// attachment itself when the receiver already has these bytes (nothing more to send).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentOffered {
+    pub attachment_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<goat2_contracts::ChatAttachment>,
+}
+
+/// The answer to a [PeerRpcBody::UiAttachmentChunk]: bytes received so far and, after the last
+/// chunk, the stored attachment as the receiver's `send_input` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiAttachmentStored {
+    pub received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<goat2_contracts::ChatAttachment>,
+}
+
+/// Structured error returned inside a `PeerRpcResponse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerRpcError {
+    pub code: ErrorCode,
+    pub reason: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+/// One Pen 2 peer RPC response sent back on `/mesh/rpc`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeerRpcResponse {
+    pub req_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<PeerRpcError>,
+}
+
+impl PeerRpcResponse {
+    pub fn ok(req_id: String, value: Value) -> Self {
+        Self {
+            req_id,
+            ok: true,
+            value: Some(value),
+            error: None,
+        }
+    }
+
+    pub fn err(
+        req_id: String,
+        code: ErrorCode,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            req_id,
+            ok: false,
+            value: None,
+            error: Some(PeerRpcError {
+                code,
+                reason: reason.into(),
+                message: message.into(),
+                retryable,
+            }),
+        }
+    }
+
+    pub fn from_surface(req_id: String, result: SurfaceResult) -> Self {
+        match result {
+            SurfaceResult::Ok { value, .. } => Self::ok(req_id, value),
+            SurfaceResult::Error { error } => Self::err(
+                req_id,
+                error.code,
+                error.reason,
+                error.message,
+                error.retryable,
+            ),
+            SurfaceResult::NeedsHuman { handoff, .. } => Self::err(
+                req_id,
+                ErrorCode::FailedPrecondition,
+                "needs_human",
+                format!("Remote operation requires human action: {}", handoff.title),
+                false,
+            ),
+        }
+    }
+
+    pub fn into_surface(self) -> SurfaceResult {
+        if self.ok {
+            SurfaceResult::ok(self.value.unwrap_or_else(|| json!({})))
+        } else if let Some(err) = self.error {
+            SurfaceResult::err(err.code, err.reason, err.message, err.retryable)
+        } else {
+            SurfaceResult::err(
+                ErrorCode::Internal,
+                "remote_error",
+                "Remote peer returned an empty error",
+                true,
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Peer dialer abstraction
+
+/// An opened raw transport stream to a peer's `ws::peer::peer_router`.
+pub struct OpenedPeerStream {
+    pub stream: PeerIo,
+    pub peer_node_id: String,
+    pub peer_name: String,
+    pub expect_device: Option<String>,
+}
+
+/// Why dialing a peer failed (always pre-send: nothing ran on the remote peer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteDialError {
+    UnknownPeer(String),
+    Unreachable(String),
+}
+
+impl RemoteDialError {
+    pub fn into_surface(self) -> SurfaceResult {
+        let message = match self {
+            Self::UnknownPeer(host) => format!("Peer host '{host}' is unknown or offline"),
+            Self::Unreachable(msg) => msg,
+        };
+        // Pre-send failure: classified as `before(Unavailable)` in `failure_classes.rs` so keyed
+        // retries cleanly release `clientRequestId` instead of poisoning it as `outcome_unknown`.
+        SurfaceResult::err(ErrorCode::Unavailable, "peer_unreachable", message, true)
+    }
+}
+
+/// Transport abstraction for opening a Pen 2 peer stream to another `goat2-host`.
+///
+/// Production uses [`PenPeerDialer`] over `goat2_mesh::pen::open_service`. Integration tests can
+/// inject an in-process/loopback dialer wired directly to another `Host`'s `ws::peer::peer_router`.
+#[async_trait]
+pub trait PeerDialer: Send + Sync + 'static {
+    /// Resolve a UI device ID without accepting names or unbound identities.
+    fn resolve_ui_device(&self, _device_id: &str) -> Option<String> {
+        None
+    }
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError>;
+    /// Whether this authenticated Pen node has a trusted device binding.
+    fn is_bound_peer(&self, _node_id: &str) -> bool {
+        false
+    }
+    fn bound_peers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The device id and display name bound to an authenticated Pen node.
+    fn bound_peer_identity(&self, _node_id: &str) -> Option<(String, String)> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"stop_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        }
+        let mut invalid = valid;
+        invalid["body"]["frame"]["type"] = json!("archive_thread");
+        assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        // A read mark is accepted for this host's own thread only: no machine, no other fields.
+        let read = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type":"mark_read", "reqId":"r", "clientRequestId":"c", "threadId":"t", "seq": 4}}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(read.clone()).is_ok());
+        for field in ["machine", "text"] {
+            let mut invalid = read.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+            assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn attachment_offer_and_chunk_wire_is_closed() {
+        let offer = json!({"reqId":"r", "body":{"op":"ui_attachment_offer", "threadId":"t", "sourceId":"att_1",
+            "attachment":{"type":"file", "name":"Report.pdf", "mimeType":"application/pdf", "sizeBytes": 3},
+            "sha256":"ab"}});
+        let parsed = serde_json::from_value::<PeerRpcRequest>(offer.clone()).unwrap();
+        assert!(matches!(
+            &parsed.body,
+            PeerRpcBody::UiAttachmentOffer { attachment, .. } if attachment.size_bytes == 3 && attachment.kind == "file"
+        ));
+        // What the sender writes is what the owner reads.
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), offer);
+        let mut extra = offer.clone();
+        extra["body"]["attachment"]["path"] = json!("/etc/passwd");
+        assert!(serde_json::from_value::<PeerRpcRequest>(extra).is_err());
+        let mut extra = offer;
+        extra["body"]["machine"] = json!({"nodeId":"x", "name":"x"});
+        assert!(serde_json::from_value::<PeerRpcRequest>(extra).is_err());
+        let chunk = json!({"reqId":"r", "body":{"op":"ui_attachment_chunk", "threadId":"t", "attachmentId":"att_2",
+            "offset": 0, "data":"YWJj", "last": true}});
+        let parsed = serde_json::from_value::<PeerRpcRequest>(chunk.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), chunk);
+        let mut missing = chunk;
+        missing["body"].as_object_mut().unwrap().remove("last");
+        assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
+    }
+
+    #[test]
+    fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
+        // ui_thread_control.commands/1: the sending host cleared `machine`; each type keeps its own fields.
+        for frame in [
+            json!({"type":"change_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "runtimeMode":"full-access", "modelSelection": {"instanceId":"codex", "model":"m"}}),
+            json!({"type":"edit_queued", "reqId":"r", "clientRequestId":"c", "threadId":"t", "inputId":"i", "text":"x"}),
+            json!({"type":"rename_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "title":"x"}),
+            json!({"type":"settle_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"snooze_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "snoozedUntil":"2026-12-05T00:00:00Z"}),
+            json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
+            json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "{valid}"
+            );
+            for field in ["machine", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
+            }
+        }
+        // Still closed: fork and a secret answer are not forwarded by this surface (delete and archive
+        // are, under ui_thread_control.delete_archive/1).
+        for kind in ["fork_thread", "answer_secret_request"] {
+            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
+                "{kind}"
+            );
+        }
+    }
+}

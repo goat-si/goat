@@ -14,8 +14,14 @@ export function PullRequestReadStatus(props: {
   readonly pending: boolean;
   readonly error: string | null;
   readonly terminology: ChangeRequestTerminology;
+  /** Set when the host has no such read at all, so there is nothing to wait for or retry. */
+  readonly unavailable?: string | null;
 }) {
-  return props.pending ? (
+  return props.unavailable ? (
+    <Text textRole="footnote" className="py-6 text-foreground-muted">
+      {props.unavailable}
+    </Text>
+  ) : props.pending ? (
     <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
   ) : props.error ? (
     <EmptyState

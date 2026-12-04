@@ -1,6 +1,7 @@
 import { workEntryDisplayIndicatesToolFailure } from "@goat/client-runtime/work-log/presentation";
 import type { RunId } from "@goat/contracts";
-import { resolveGoatMcpItemCall } from "@goat/shared/goatMcpToolPresentation";
+import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
+import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "@goat/shared/goatMcpToolPresentation";
 import { compactDynamicToolOutput } from "@goat/shared/toolOutput";
 
 import type {
@@ -11,6 +12,35 @@ import type {
 } from "./threadActivityTypes";
 
 const activityGroupsCache = new WeakMap<ThreadFeedActivity, ThreadFeedActivityGroup>();
+
+function extractDelegatedChildId(rawOutput: unknown, compactTaskId: string | undefined): string | undefined {
+  if (compactTaskId !== undefined) return compactTaskId;
+  const readObject = (value: unknown, depth: number): string | undefined => {
+    if (depth > 3 || value === null || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
+    }
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.childThreadId === "string" && rec.childThreadId.trim().length > 0) {
+      return rec.childThreadId.trim();
+    }
+    if (typeof rec.taskId === "string" && rec.taskId.trim().length > 0) {
+      return rec.taskId.trim();
+    }
+    for (const key of ["started", "value", "result", "structuredContent"] as const) {
+      const nested = readObject(rec[key], depth + 1);
+      if (nested !== undefined) return nested;
+    }
+    return undefined;
+  };
+  if (typeof rawOutput === "string") {
+    try {
+      return readObject(JSON.parse(rawOutput), 0);
+    } catch {
+      return undefined;
+    }
+  }
+  return readObject(rawOutput, 0);
+}
 
 function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
   return (
@@ -64,16 +94,30 @@ export function groupAdjacentActivities(
         item.type === "dynamic_tool" &&
         item.runId !== null &&
         (item.status === "running" || item.status === "completed") &&
-        resolveGoatMcpItemCall(item).definition?.summaryAction === "delegate" &&
         !workEntryDisplayIndicatesToolFailure(entry.activity.workEntry)
       ) {
-        const output = compactDynamicToolOutput(item.output);
-        if (
-          !output?.isError &&
-          output?.taskId !== undefined &&
-          childrenByRun.get(item.runId)?.has(output.taskId)
-        )
-          continue;
+        const call = resolveGoatMcpItemCall(item);
+        const callPath =
+          resolveGoatMcpShippedToolId(item.toolName) === "goat_call"
+            ? goatCallTarget(item.input).path
+            : undefined;
+        const isDelegateSpawn =
+          call.definition?.summaryAction === "delegate" ||
+          (call.definition?.summaryAction === "thread-create" &&
+            call.toolName === "t3_thread_start") ||
+          callPath === "thread.start" ||
+          callPath === "task.create";
+        if (isDelegateSpawn) {
+          const output = compactDynamicToolOutput(item.output);
+          const childId = extractDelegatedChildId(item.output, output?.taskId);
+          if (
+            !output?.isError &&
+            childId !== undefined &&
+            childrenByRun.get(item.runId)?.has(childId)
+          ) {
+            continue;
+          }
+        }
       }
     }
     if (isEmptyMessage(entry)) {

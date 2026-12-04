@@ -985,7 +985,9 @@ func runService() -> Never {
     // Agent connections already report a person's input (InputActivity), but "humanInput" is
     // not advertised until a signed helper has been checked live on a real Mac (#1235, D7):
     // advertising it lets unattended turns run.
-    "features": (frameCaptureAvailable ? ["watch", "frames", "captureCheck"] : ["watch"])
+    "features": (frameCaptureAvailable
+      ? ["watch", "frames", "framesPrivacy", "captureCheck"]
+      : ["watch"])
       + ["sessions"],
     "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "",

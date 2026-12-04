@@ -12,7 +12,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, REPLAY_MAX_BYTES, isKnownTurnItem, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, MachineNewThreadOptions, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -26,7 +26,7 @@ import { FakeFleetUpdateController, type FleetUpdateCheckResult } from "./fleetU
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
+  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, DevImportReport, DevImportStatus, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, ThreadDeleteReceipt, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
 } from "./wire.ts";
 
 type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
@@ -65,6 +65,10 @@ export interface FakeWorld {
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
   refs?: Record<string, FakeRepo>;
+  /** Remote list_refs by peer nodeId -> repository folder (absolute) -> its refs (lane N7). */
+  remoteRefs?: Record<string, Record<string, FakeRepo>>;
+  /** Remote get_machine_new_thread_options by peer nodeId (lane N7). */
+  machineOptions?: Record<string, MachineNewThreadOptions>;
   /** W4-3 global skills directory shown by rescan_global_skills in demo/tests. */
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
@@ -242,6 +246,8 @@ let nextFakeForgeScope = 0;
 export class FakeHost implements Transport {
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   private lineageTokens = new Map<string, string>();
+  private deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
+  private deleteReceiptCounter = 0;
   private inheritedHistory(threadId: string, cursor?: InheritedHistoryCursor, limit = 500, budget = 256 * 1024): InheritedHistory | undefined {
     const target = this.world.threads[threadId];
     if (!target?.card.forkedFrom) {
@@ -350,6 +356,7 @@ export class FakeHost implements Transport {
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
   private usageSubs = new Set<string>();
+  private previewFrameSubs = new Map<string, { readonly threadId: string; readonly bundleId?: string; readonly target?: string }>();
   private usageLedgerOverride: UsageLedgerSnapshot | null = null;
   private usageRefused: { code: string; message: string } | null = null;
   private computerUseState: { emergencyStopped: boolean; reason: string | null; stoppedAt: number | null } = {
@@ -480,7 +487,15 @@ export class FakeHost implements Transport {
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       remoteThreadContext: true } as HostFrame);
+  }
+  private devImportStatus: DevImportStatus | null = null;
+  private devImportReport: DevImportReport | null = null;
+  enableDevImportScene(status: DevImportStatus, report?: DevImportReport) {
+    this.devImportStatus = { ...status };
+    this.devImportReport = report ? { ...report } : null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private managedSecrets: ManagedSecretEntry[] | null = null;
   private managedSecretSeq = 0;
@@ -832,7 +847,7 @@ export class FakeHost implements Transport {
 
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.projectCloneSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.previewFrameSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -884,6 +899,17 @@ export class FakeHost implements Transport {
   }
 
   /** Tests/E2E: inspect the fake host's current computer-use emergency stop state. */
+  /** Tests/E2E: push a live preview_frame event to active subscribe_preview_frames watchers for a thread. */
+  emitPreviewFrame(threadId: string, event: import("@goat2/contracts-rs").PreviewFrameEvent) {
+    for (const [subId, sub] of this.previewFrameSubs) {
+      if (sub.threadId === threadId) {
+        this.emit({ type: "preview_frame", subId, threadId, event });
+      }
+    }
+  }
+  getPreviewFrameSubscriptions() {
+    return [...this.previewFrameSubs.entries()].map(([subId, sub]) => ({ subId, ...sub }));
+  }
   getComputerUseState(): { readonly emergencyStopped: boolean; readonly reason: string | null; readonly stoppedAt: number | null } {
     return this.computerUseState;
   }
@@ -916,6 +942,14 @@ export class FakeHost implements Transport {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (frame.type === "subscribe_preview_frames") {
+      this.previewFrameSubs.set(frame.subId, {
+        threadId: frame.threadId,
+        ...(frame.bundleId !== undefined ? { bundleId: frame.bundleId } : {}),
+        ...(frame.target !== undefined ? { target: frame.target } : {}),
+      });
+      return;
+    }
     if (frame.type === "subscribe_usage") {
       if (this.usageRefused) {
         this.emit({ type: "error", subId: frame.subId, code: this.usageRefused.code, message: this.usageRefused.message });
@@ -1001,6 +1035,7 @@ export class FakeHost implements Transport {
         this.fleetSubs.delete(frame.subId);
         this.phoneSubs.delete(frame.subId);
         this.usageSubs.delete(frame.subId);
+        this.previewFrameSubs.delete(frame.subId);
         this.memory?.unsubscribe(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
@@ -1809,9 +1844,10 @@ export class FakeHost implements Transport {
           : this.fail("invalid_request", `no terminal ${frame.terminalId}`);
       }
       case "list_refs": {
-        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
+        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, machine, ...input } = frame;
         if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
-        return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+        const repo = machine ? this.world.remoteRefs?.[machine.nodeId]?.[frame.cwd] : this.world.refs?.[frame.cwd];
+        return this.ok({ listRefs: listFakeRefs(repo, input) });
       }
       case "search_threads": {
         // As goat2-host (search/ws.rs): v1's query bounds (2..=200 once trimmed) and limit 1..=50.
@@ -1934,8 +1970,64 @@ export class FakeHost implements Transport {
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        const deletedMs = Date.parse(now);
+        const expiresAt = new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString();
+        const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
+        const receipt: ThreadDeleteReceipt = {
+          receiptId,
+          threadId: t.card.id,
+          ...(t.card.title ? { title: t.card.title } : {}),
+          ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
+          ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
+          deletedAt: now,
+          expiresAt,
+        };
+        this.deleteReceipts.set(receiptId, {
+          receipt,
+          snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
+        });
         this.removeThread(frame.threadId);
-        return this.ok({ threadId: frame.threadId });
+        return this.ok({ threadId: frame.threadId, deleteReceipt: receipt });
+      }
+      case "list_delete_receipts": {
+        const nowMs = Date.parse(now);
+        const active: ThreadDeleteReceipt[] = [];
+        for (const [id, entry] of this.deleteReceipts) {
+          const expMs = Date.parse(entry.receipt.expiresAt);
+          if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs) {
+            this.deleteReceipts.delete(id);
+            continue;
+          }
+          if (!entry.receipt.restoredAt) active.push(entry.receipt);
+        }
+        active.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt) || b.receiptId.localeCompare(a.receiptId));
+        return this.ok({ deleteReceipts: active });
+      }
+      case "restore_deleted_thread": {
+        const entry = this.deleteReceipts.get(frame.receiptId);
+        if (!entry) return this.fail("invalid_request", `Delete receipt "${frame.receiptId}" was not found.`);
+        if (entry.receipt.restoredAt) return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has already been restored.`);
+        const nowMs = Date.parse(now);
+        const expMs = Date.parse(entry.receipt.expiresAt);
+        if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs) {
+          this.deleteReceipts.delete(frame.receiptId);
+          return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has expired and can no longer be restored.`);
+        }
+        if (this.world.threads[entry.receipt.threadId]) {
+          return this.fail("not_allowed", `Thread ${entry.receipt.threadId} already exists and cannot be overwritten by restore.`);
+        }
+        const restoredCard: ThreadCard = { ...entry.snapshot.card, cardSeq: ++cardSeqCounter };
+        this.world.threads[restoredCard.id] = { card: restoredCard, lines: [...entry.snapshot.lines], ...(entry.snapshot.assets ? { assets: { ...entry.snapshot.assets } } : {}) };
+        entry.receipt = { ...entry.receipt, restoredAt: now };
+        for (const subId of this.cardSubs) this.emit({ type: "card_changed", subId, card: restoredCard });
+        return this.ok({ threadId: restoredCard.id });
+      }
+      case "purge_delete_receipt": {
+        const entry = this.deleteReceipts.get(frame.receiptId);
+        if (!entry) return this.fail("invalid_request", `Delete receipt "${frame.receiptId}" was not found.`);
+        if (entry.receipt.restoredAt) return this.fail("not_allowed", `Delete receipt "${frame.receiptId}" has already been restored.`);
+        this.deleteReceipts.delete(frame.receiptId);
+        return this.ok({ purgedDeleteReceiptId: frame.receiptId });
       }
       case "create_project":
       case "update_project":
@@ -2447,7 +2539,12 @@ export class FakeHost implements Transport {
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
-      case "get_machine_new_thread_options": case "retry_thread":
+      case "get_machine_new_thread_options": {
+        const options = this.world.machineOptions?.[frame.machine.nodeId];
+        if (options) return this.ok({ machineNewThreadOptions: options });
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      }
+      case "retry_thread":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "change_thread_workspace":
       case "handoff_worktree":
@@ -2609,6 +2706,32 @@ export class FakeHost implements Transport {
         if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
         this.managedSecrets.splice(idx, 1);
         return this.ok({ revokedSecretId: frame.id });
+      }
+      case "import_from_dev": {
+        if (this.devImportStatus === null || !this.devImportStatus.available) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        const report: DevImportReport = this.devImportReport ?? {
+          settings: "imported",
+          providerInstances: "imported",
+          providerInstancesImported: 2,
+          projects: "imported",
+          projectsImported: 1,
+          projectsSkipped: 0,
+          approvedSetupScripts: "not_found",
+          approvedSetupScriptsImported: 0,
+        };
+        return this.ok({ devImport: { ...report } });
+      }
+      case "dismiss_dev_import_offer": {
+        if (this.devImportStatus === null) {
+          return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");
+        }
+        this.devImportStatus = { ...this.devImportStatus, offerPrompt: false };
+        for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        return this.ok({ accepted: true });
       }
     }
   }

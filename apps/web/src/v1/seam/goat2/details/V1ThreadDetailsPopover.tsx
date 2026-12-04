@@ -1,4 +1,3 @@
-import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../../../../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -16,18 +15,22 @@ import GitActionsControl from "../../../components/GitActionsControl";
 import ProjectScriptsControl from "../../../components/ProjectScriptsControl";
 import type { ProjectScriptActionResult } from "../../../components/projectScriptEditor";
 import { ChatCanvas } from "../../../components/chat/ChatCanvas";
-import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
 import { ThreadDetailsCard } from "../../../components/chat/ThreadDetailsCard";
 import { ThreadDetailsLimits } from "../../../components/chat/ThreadDetailsLimits";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
-import { FolderIcon } from "../../../components/solar";
+import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
-import { PopoverCreateHandle } from "../../../components/ui/popover";
+import { PopoverCreateHandle, PopoverTrigger } from "../../../components/ui/popover";
+import { Toggle } from "../../../components/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { ThreadPanelPresentation } from "../../../rightPanelLayout";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../../rightPanelStore";
+import { useDiffPanelStore } from "../../../diffPanelStore";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { useChangesScopeStore } from "../../state/review";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -39,11 +42,11 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
+import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { toServerProvider } from "../providerPort";
-import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
+import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
-import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { useNavigate } from "../../npm/tanstack-react-router";
 
@@ -63,6 +66,15 @@ const ThreadDetailsCloseContext = createContext<() => void>(noop);
 
 function startedThreadRef(threadId: string): ScopedThreadRef {
   return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: ThreadId.make(threadId) };
+}
+
+/** v1 chat/useRightPanelActions.ts:135-144 @ 916b5ccc1b2: Changes from the details card shows the branch comparison the
+ * card's row counts. GOAT 2's Thread scope (useChangesScopeStore) overrides any selection, so it is cleared too. */
+function openChangesFromThreadPanel(threadId: string) {
+  const ref = rightPanelThreadRef(threadId);
+  useChangesScopeStore.getState().setThreadScope(scopedThreadKey(ref), false);
+  useDiffPanelStore.getState().selectGitScope(ref, "branch");
+  useRightPanelStore.getState().open(ref, "diff");
 }
 
 function closeStartedThreadPopover(threadId: string) {
@@ -132,11 +144,12 @@ function StartedThreadLimits({ card }: { readonly card: ThreadCard }) {
   />;
 }
 
-function Details({ card, threadId, agents, density }: {
+function Details({ card, threadId, agents, density, stamp }: {
   readonly card: ThreadCard;
   readonly threadId: string;
   readonly agents?: ReactNode;
   readonly density: "full" | "compact" | "essential";
+  readonly stamp?: ReactNode;
 }) {
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
@@ -147,15 +160,16 @@ function Details({ card, threadId, agents, density }: {
   const { hostProjects, projectsUnavailable } = useNewThreadDraft();
   const projects = projectsForFeed(hostProjects);
   const [gitSnapshot, setGitSnapshot] = useState<GitStatusSnapshot | null>(null);
-  const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
+  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
-  const project = projects.find((item) => item.id === projectId) ?? null;
+  const project = card.machine ? null : (projects.find((item) => item.id === projectId) ?? null);
   const writable = effectiveWritableThreadCwd(card);
-  const offersGit = card.machine != null || (projectId !== GOAT2_SCRATCH_PROJECT_ID && (!!effectiveThreadCwd(card) || !!writable.disabledReason));
+  const offersGit = card.machine != null || !!effectiveThreadCwd(card) || !!writable.disabledReason;
   const worktreePath = card.workspace?.mode === "worktree" ? card.workspace.worktreePath : null;
   const workspacePath = effectiveThreadCwd(card);
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
-  const showBranch = project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
+  const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
+  const branchName = gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
@@ -168,7 +182,7 @@ function Details({ card, threadId, agents, density }: {
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
       {density === "full" ? (project && !card.machine ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
-        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div><div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div></div>) : null}
+        <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || "Workspace folder unavailable"}</div>{card.machine ? <div className="mx-2 my-2 text-xs text-muted-foreground">Remote workspace on {card.machine.name.trim() || card.machine.nodeId}</div> : <div className="mx-2 my-2 text-xs text-muted-foreground">Project details unavailable{projectsUnavailable ? `: ${projectsUnavailable}` : ""}</div>}</div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (
@@ -184,15 +198,25 @@ function Details({ card, threadId, agents, density }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
+      {/* A thread on another machine gets the same controls: the host sends its git, diff and PR frames to the machine
+       * that owns the thread (remoteThreadOps.ts OWNER), as v1 asked the thread's own environment. */}
+      <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
+      {/* Linked PRs read on their own, also without a usable folder (v1 ThreadDetailsPanel.tsx:96-104,226-231). */}
+      <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
+      {writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
-      ) : <>{showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
-      <GitActionsControl displayMode="panel" compact={density !== "full"} gitCwd={writable.cwd} workspaceMutationId={null}
+      ) : <>
+      {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : branchName ? (
+        // GOAT 2: v1 offers Git only inside a project, where the branch selector names the branch; a thread without one
+        // keeps its branch visible in the selector's place, read-only.
+        <div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex items-center`} data-thread-details-branch=""><GitBranchIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden /><span className="truncate">{branchName}</span></div>
+      ) : null}
+      <GitActionsControl displayMode="panel" branchToolbarVisible={!!showBranch} gitCwd={writable.cwd} workspaceMutationId={`${card.activeRunId ?? card.latestRunCompletedAt ?? ""}`}
         onStatusChange={setGitSnapshot}
-        onOpenProjectSettings={project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
+        onOpenProjectSettings={!card.machine && project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
-        onOpenChanges={() => useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff")}
-        onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}
+        onOpenChanges={() => openChangesFromThreadPanel(threadId)}
+        onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
@@ -201,6 +225,7 @@ function Details({ card, threadId, agents, density }: {
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
     {density === "full" ? agents : null}
     {density === "full" ? <ThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
+    {stamp ? <div className="mx-2 my-2 select-text overflow-x-auto text-xs text-muted-foreground" data-thread-build-info="">{stamp}</div> : null}
   </>;
 }
 
@@ -212,15 +237,18 @@ interface StartedThreadDetailsProps {
 }
 
 /** The started thread's real v1 canvas and persistent floating details card. */
-export function V1StartedThreadCanvas({ threadId, card, agents, children }: StartedThreadDetailsProps & { readonly children: ReactNode }) {
-  const { anchor, handle, onPresentationChange } = useStartedThreadDetails();
+export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp }: StartedThreadDetailsProps & { readonly children: ReactNode; readonly stamp?: ReactNode }) {
+  const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
+  const ref = startedThreadRef(threadId);
+  const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+    {!open && effectiveWritableThreadCwd(card).cwd && <div hidden data-thread-pr-background=""><V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
     <ChatCanvas composerOverlayElement={null}>
       <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
-          <Details card={card} threadId={threadId} agents={agents} density={density} />
+          <Details card={card} threadId={threadId} agents={agents} density={density} stamp={stamp} />
         </ThreadDetailsCloseContext>}
       </ThreadDetailsCard>
     </ChatCanvas>
@@ -228,24 +256,21 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children }: Star
 }
 
 /** The header's ≡ control; the card itself lives inside V1StartedThreadCanvas, as in v1 ChatView. */
-export function V1ThreadDetailsPopover({ threadId, card }: StartedThreadDetailsProps) {
+export function V1ThreadDetailsPopover({ threadId }: StartedThreadDetailsProps) {
   const { anchor, handle, presentation } = useStartedThreadDetails();
   const threadRef = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, presentation));
-  const terminalDrawer = useThreadTerminalDrawer(threadId, effectiveWritableThreadCwd(card).cwd);
-  const rightPanel = useThreadRightPanel(threadId);
+  const toggle = <Toggle className="relative shrink-0 [-webkit-app-region:no-drag]" pressed={open}
+    onPressedChange={presentation === "popover" ? undefined : () => useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, !open)}
+    aria-label="Toggle thread details panel" aria-expanded={open} variant="ghost" size="sm"><SquareMenuIcon className="size-4" /></Toggle>;
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
     <AgentScreenCardsToggle threadId={threadId} />
     <span ref={(element) => { anchor.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>
-      <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
-        terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}
-        terminalShortcutLabel={terminalDrawer.shortcutLabel}
-        threadPanelOpen={open} threadPanelPresentation={presentation} threadPanelPopoverHandle={handle}
-        threadPanelShortcutLabel={null} rightPanelAvailable rightPanelOpen={rightPanel.open}
-        rightPanelShortcutLabel={null}
-        onToggleTerminal={terminalDrawer.toggle}
-        onToggleThreadPanel={() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, !open)}
-        onToggleRightPanel={rightPanel.toggle} />
+      <div className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-panel-layout-controls="">
+        <Tooltip><TooltipTrigger render={<span className="flex shrink-0" />}>
+          {presentation === "popover" ? <PopoverTrigger handle={handle} render={toggle} /> : toggle}
+        </TooltipTrigger><TooltipPopup side="bottom">Toggle thread details</TooltipPopup></Tooltip>
+      </div>
     </span>
   </V1Boundary>;
 }

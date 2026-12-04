@@ -18,20 +18,23 @@ const lines = [
 ]
 const hostContext = createHostFromLocation()
 
+// The details card opens inline beside a wide thread (37d850fe) and is a role=dialog popover only when narrow. With no
+// finished agents the Lineage section has no Previous agents row (30de067e, as GOAT 1 ThreadRelationshipsControl.tsx:221);
+// its header Agents action opens the panel.
 async function openAgentsFromDetails(host: HTMLElement) {
+  const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
   const toggle = await vi.waitFor(() => {
     const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
     expect(button).not.toBeNull()
     return button!
   })
-  toggle.click()
-  const previous = await vi.waitFor(() => {
-    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
-    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
-    expect(button).toBeDefined()
+  if (details() === null) toggle.click()
+  const openAgents = await vi.waitFor(() => {
+    const button = details()?.querySelector<HTMLButtonElement>('[data-lineage-previous-open], [data-lineage-open-agents]')
+    expect(button).toBeTruthy()
     return button!
   })
-  previous.click()
+  openAgents.click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
 }
 
@@ -49,7 +52,10 @@ it('renders a child transcript and sends its composer text to the child', async 
     flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 750, height: 650, display: 'flex' }}><AgentDetail agent={agent} visible loadDetail={load} sendMessage={send} onBack={() => {}} onOpenThread={() => {}} /></V1Boundary></HostProvider>))
     await expect.element(page.getByText('Review complete')).toBeVisible()
     await expect.element(page.getByText('Review the change')).toBeVisible()
-    await userEvent.fill(page.getByRole('textbox', { name: `Message ${agentName(agent)}` }), 'Check the tests')
+    const editor = el.querySelector<HTMLElement>(`[data-goat2-composer-editor="true"][aria-label="Message ${agentName(agent)}"]`)!
+    expect(editor).not.toBeNull()
+    await userEvent.click(editor)
+    await userEvent.type(editor, 'Check the tests')
     await userEvent.click(page.getByRole('button', { name: 'Send' }))
     expect(send).toHaveBeenCalledWith('child', 'Check the tests')
     flushSync(() => update({ kind: 'available', activity: null, finalResponse: null, thread: { lines: [...lines, line(5, at, { type: 'input.accepted', inputId: 'next', from: { kind: 'user' }, mode: 'followup', text: 'Check the tests', clientRequestId: 'next' }), line(6, at, { type: 'run.started', runId: 'run2', inputIds: ['next'], generation: 1, engineRef: null })], streaming: {}, running: {}, streamKinds: {} } }))
@@ -102,7 +108,7 @@ it('opens a GOAT child in the main thread view with the normal composer', async 
     row.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Review complete'))
     expect(el.querySelector('[data-chat-column]')?.textContent).not.toContain('Review complete')
-    ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.textContent === 'Full View')!.click()
+    ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.getAttribute('aria-label') === 'Full View' || button.textContent === 'Full View')!.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Review complete'))
     expect(el.querySelector('[data-goat2-composer]')).not.toBeNull()
   } finally { root.unmount(); client.close(); el.remove() }
@@ -150,7 +156,7 @@ it('opens a native agent in the main column and returns to its parent', async ()
     scroller.scrollTop = 150
     scroller.dispatchEvent(new Event('scroll'))
     await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
-    ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.textContent === 'Full View')!.click()
+    ;[...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent detail"] button')].find(button => button.getAttribute('aria-label') === 'Full View' || button.textContent === 'Full View')!.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))
     expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Runs on its own')
     expect(el.querySelector('[data-thread-header]')?.textContent).toContain(parent.card.title)

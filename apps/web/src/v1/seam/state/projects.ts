@@ -100,20 +100,20 @@ export async function updateProjectOnHost(
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
 
 const searchEntriesFamily = Atom.family((key: string) => {
-  const input = JSON.parse(key) as ProjectSearchEntriesInput;
+  const input = JSON.parse(key) as ProjectSearchEntriesInput & WorkspaceFileScope;
   return Atom.make(Effect.tryPromise({ try: () => searchWorkspaceEntries(input), catch: asError })).pipe(
     Atom.withLabel(`goat2:projects:search-entries:${key}`),
   );
 });
 
 const readFileFamily = Atom.family((key: string) => {
-  const input = JSON.parse(key) as ProjectReadFileInput;
+  const input = JSON.parse(key) as ProjectReadFileInput & WorkspaceFileScope;
   return Atom.make(Effect.tryPromise({ try: () => readWorkspaceFile(input), catch: asError })).pipe(
     Atom.withLabel(`goat2:projects:read-file:${key}`),
   );
 });
 const listEntriesFamily = Atom.family((key: string) => {
-  const input = JSON.parse(key) as ProjectListEntriesInput;
+  const input = JSON.parse(key) as ProjectListEntriesInput & WorkspaceFileScope;
   return Atom.make(Effect.tryPromise({ try: () => listWorkspaceEntries(input), catch: asError })).pipe(
     Atom.withLabel(`goat2:projects:list-entries:${key}`),
   );

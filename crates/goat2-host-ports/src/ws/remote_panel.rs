@@ -1,0 +1,67 @@
+//! Peer panel-frame helpers (moved from goat2-host `ws/remote_panel/mod.rs`, PART_HOT Wave 2 W2-ports):
+//! the MCP remote dispatch and the host's panel functions both use them.
+
+use goat2_contracts::ClientFrame;
+
+pub use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
+
+pub mod validate;
+
+pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
+    match frame {
+        ClientFrame::WorkspaceListEntries { machine, .. }
+        | ClientFrame::WorkspaceReadFile { machine, .. }
+        | ClientFrame::WorkspaceWriteFile { machine, .. }
+        | ClientFrame::WorkspaceAssetUrl { machine, .. }
+        | ClientFrame::WorkspaceGitStatus { machine, .. }
+        | ClientFrame::WorkspaceSearchEntries { machine, .. }
+        | ClientFrame::WorkspaceSearchContents { machine, .. }
+        | ClientFrame::SubscribeWorkspace { machine, .. }
+        | ClientFrame::TerminalOpen { machine, .. }
+        | ClientFrame::TerminalOpenTui { machine, .. }
+        | ClientFrame::TerminalList { machine, .. }
+        | ClientFrame::TerminalClose { machine, .. }
+        | ClientFrame::TerminalClear { machine, .. }
+        | ClientFrame::TerminalRestart { machine, .. }
+        | ClientFrame::SubscribeTerminal { machine, .. }
+        | ClientFrame::TerminalInput { machine, .. }
+        | ClientFrame::TerminalResize { machine, .. }
+        | ClientFrame::VcsDiff { machine, .. }
+        | ClientFrame::VcsPatch { machine, .. }
+        | ClientFrame::ListRefs { machine, .. }
+        | ClientFrame::GitStatus { machine, .. }
+        | ClientFrame::GitRunAction { machine, .. }
+        | ClientFrame::GitCreateBranch { machine, .. }
+        | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitDeleteBranch { machine, .. }
+        | ClientFrame::ForgeProviders { machine, .. }
+        | ClientFrame::PullRequestList { machine, .. }
+        | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::ThreadPullRequest { machine, .. }
+        | ClientFrame::LinkThreadPullRequest { machine, .. }
+        | ClientFrame::UnlinkThreadPullRequest { machine, .. }
+        | ClientFrame::SubscribePullRequest { machine, .. } => {
+            *machine = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::WorkspaceWriteFile { .. }
+            | ClientFrame::TerminalOpen { .. }
+            | ClientFrame::TerminalOpenTui { .. }
+            | ClientFrame::TerminalRestart { .. }
+            | ClientFrame::TerminalInput { .. }
+            | ClientFrame::TerminalResize { .. }
+            | ClientFrame::GitRunAction { .. }
+            | ClientFrame::GitCreateBranch { .. }
+            | ClientFrame::GitCheckoutBranch { .. }
+            | ClientFrame::GitDeleteBranch { .. }
+            | ClientFrame::LinkThreadPullRequest { .. }
+            | ClientFrame::UnlinkThreadPullRequest { .. }
+    )
+}

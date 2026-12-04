@@ -7,6 +7,7 @@ import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { resolveToolOutputImageSource } from "./hostItems.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
 export interface MintedAssetUrl {
@@ -228,7 +229,12 @@ function normalizeNativeAppIconRef(app: Extract<AssetResource, { _tag: "native-a
 export async function mintAssetResourceUrl(
   client: HostClient,
   resource: AssetResource,
-  ctx: { readonly threadId?: string | null; readonly cwd?: string | null },
+  ctx: {
+    readonly threadId?: string | null;
+    readonly cwd?: string | null;
+    readonly forceRefresh?: boolean;
+    readonly revision?: string | null;
+  },
 ): Promise<MintedAssetUrl | null> {
   if (resource._tag === "attachment") {
     const threadId = ctx.threadId ?? null;
@@ -250,6 +256,21 @@ export async function mintAssetResourceUrl(
     const cwd = resource.cwd || ctx.cwd || null;
     if (!cwd) return null;
     return mintWorkspaceAssetUrl(client, cwd, resource.path);
+  }
+  if (resource._tag === "tool-output-image") {
+    const threadId = resource.threadId || ctx.threadId || null;
+    if (!threadId) return null;
+    const source = await resolveToolOutputImageSource(client, threadId, resource.itemId, resource.index, {
+      ...(ctx.forceRefresh ? { forceRefresh: true } : {}),
+      ...(ctx.revision !== undefined ? { revision: ctx.revision } : {}),
+    });
+    if (!source) return null;
+    if (source.kind === "attachment") {
+      return mintThreadAssetUrl(client, source.threadId, source.attachmentId);
+    }
+    const url = resolveMintedUrl(source.url, false);
+    if (!url) return null;
+    return { url, expiresAt: Date.now() + 3_600_000 };
   }
   if (resource._tag === "native-app-icon") {
     const ref = normalizeNativeAppIconRef(resource.app);

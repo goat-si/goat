@@ -103,7 +103,7 @@ it('opens a local agent from the Agents panel into the main thread and loads its
     row.click()
     await vi.waitFor(() => expect(panel.textContent).toContain('Child transcript 0'))
     const fullView = await vi.waitFor(() => {
-      const button = [...panel.querySelectorAll('button')].find(node => node.textContent?.trim() === 'Full View')
+      const button = [...panel.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === 'Full View' || node.textContent?.trim() === 'Full View')
       expect(button).toBeDefined()
       return button!
     })
@@ -141,8 +141,9 @@ it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async
     await vi.waitFor(() => expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712'))
     expect(host.querySelector('[data-testid="agent-summary"]')).toBeNull()
     expect(host.querySelectorAll('[data-goat2-composer] [data-agent-row]')).toHaveLength(0)
-    if (count >= 4) {
-      await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-running-chip"]')).not.toBeNull())
+    expect(host.querySelector('[data-testid="agent-running-chip"]')).toBeNull()
+    if (count >= 1) {
+      await vi.waitFor(() => expect(host.querySelector('[data-composer-banner-drawer="true"]')).not.toBeNull())
       expect(host.textContent).not.toContain('View all')
     }
     if (count === 30) {
@@ -176,7 +177,7 @@ it('stops all thirty distinct children through the real Agents panel', async () 
   const command = vi.spyOn(client, 'command')
   try {
     const panel = await openAgentsFromDetails(host)
-    await vi.waitFor(() => expect(panel.textContent).toContain('Agents 30'))
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 30"]')).not.toBeNull())
     ;[...panel.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Stop all' || button.textContent === 'Stop all')!.click()
     await vi.waitFor(() => expect(panel.textContent).toContain('30 stopped'))
     const call = command.mock.calls.find(([frame]) => frame.type === 'stop_agents')!

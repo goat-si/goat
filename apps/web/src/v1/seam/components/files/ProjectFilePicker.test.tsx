@@ -132,15 +132,31 @@ describe("ProjectFilePicker", () => {
     return { setOpen };
   }
 
-  it("does not search the local host for a remote thread sharing its cwd", async () => {
+  it("routes workspace_search_entries with threadId and machine for a remote thread and surfaces offline errors", async () => {
     const machine = { nodeId: "remote-node", name: "mac-studio" };
     const card = { ...Object.values(demoWorld().threads)[0]!.card, id: "t-active", machine, engine: { ...Object.values(demoWorld().threads)[0]!.card.engine, cwd: "/repo/goat-app" } };
     installPalettePort(makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }) }));
-    const search = vi.fn(async () => ({ ok: true, value: { workspaceSearchEntries: { entries: [], truncated: false } } }));
+    const search = vi.fn(async (): Promise<SearchEntriesResponse> => ({
+      ok: true,
+      value: { workspaceSearchEntries: { entries: [{ path: "remote/file.ts", kind: "file" }], truncated: false } },
+    }));
     renderPicker(makeFakeHostClient(search));
-    await act(async () => { vi.advanceTimersByTime(500); });
-    expect(search).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("File search on mac-studio isn't available yet · Local threads only for now");
+    await flushMicrotasks();
+    expect(search).toHaveBeenCalledWith(
+      { cwd: "/repo/goat-app", query: "", limit: 80, kind: "file" },
+      { threadId: "t-active", machine },
+    );
+    expect(container.textContent).toContain("file.ts");
+
+    const offlineSearch = vi.fn(async (): Promise<SearchEntriesResponse> => ({
+      ok: false,
+      error: { message: "mac-studio is offline or unreachable" },
+    }));
+    installPalettePort(makePalettePort({ cwd: "/repo/other", cards: () => ({ [threadKey(card.id, machine)]: card }) }));
+    renderPicker(makeFakeHostClient(offlineSearch));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("mac-studio is offline or unreachable");
   });
 
   it("loads initial files immediately and sends debounced workspace_search_entries on typing", async () => {

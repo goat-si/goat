@@ -3,6 +3,8 @@ import {
   ChatAttachmentId,
   CheckpointId,
   CommandId,
+  ComposerContextId,
+  EnvironmentId,
   MessageId,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
@@ -18,6 +20,7 @@ import {
   type OrchestrationV2ThreadForkInput,
   type OrchestrationV2ThreadLaunchInput,
 } from "@goat/contracts";
+import { appCapabilityContextRecord } from "@goat/shared/turnCapabilities";
 import type { TurnItem } from "@goat2/contracts-rs";
 import { Effect, Fiber } from "effect";
 import { isTransportConnectionErrorMessage } from "../errors/transport.ts";
@@ -30,7 +33,7 @@ import {
   launchGoat2Thread,
 } from "./commandMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
+import { recordGoat2ThreadCardMeta, recordGoat2ThreadSeq } from "./threadRegistry.ts";
 import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -60,6 +63,7 @@ function makeDispatchMessage(
     threadId?: ThreadId;
     text?: string;
     attachments?: DispatchMessageCommand["attachments"];
+    context?: DispatchMessageCommand["context"];
     deliveryIntent?: NonNullable<DispatchMessageCommand["deliveryIntent"]>;
     dispatchMode?: DispatchMessageCommand["dispatchMode"];
   } = {},
@@ -72,6 +76,7 @@ function makeDispatchMessage(
     messageId: MessageId.make("msg-1"),
     text: overrides.text ?? "hello world",
     attachments: overrides.attachments ?? [],
+    ...(overrides.context !== undefined ? { context: overrides.context } : {}),
     dispatchMode: overrides.dispatchMode ?? { type: "start_immediately" },
     ...(overrides.deliveryIntent !== undefined ? { deliveryIntent: overrides.deliveryIntent } : {}),
   };
@@ -197,8 +202,10 @@ describe("GOAT 2 command methods", () => {
       yield* dispatchGoat2Command(wire, { type: "thread.stop", threadId: remoteId, commandId: cid("remote-stop") });
       yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-approve"), requestId: reqId(), decision: "acceptForSession" });
       yield* dispatchGoat2Command(wire, { type: "runtime-request.respond", threadId: remoteId, commandId: cid("remote-answer"), requestId: reqId(), answers: { q: "yes" } });
+      // No host_status.remoteDeleteArchive yet: archive and delete stay on the phone with an update message.
       const unsupported = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") }));
-      return { sent: host.sent, unsupported };
+      const unsupportedOther = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.rename", threadId: remoteId, commandId: cid("remote-rename"), title: "x" } as never));
+      return { sent: host.sent, unsupported, unsupportedOther };
     })));
     expect(result.sent).toMatchObject([
       { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" } },
@@ -206,7 +213,44 @@ describe("GOAT 2 command methods", () => {
       { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "acceptForSession" },
       { type: "resolve_request", threadId: "thread-1", machine: { nodeId: "peer-1" }, outcome: "answered" },
     ]);
-    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
+    expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "Update the GOAT 2 this phone is paired with to archive or delete threads on other machines." });
+    expect(result.unsupportedOther).toMatchObject({ detail: "unsupported" });
+  });
+
+  it("routes remote archive, unarchive and delete to the thread's machine once the host forwards them", async () => {
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteDeleteArchive: true } as never);
+      yield* dispatchGoat2Command(wire, { type: "thread.archive", threadId: remoteId, commandId: cid("remote-archive") });
+      yield* dispatchGoat2Command(wire, { type: "thread.unarchive", threadId: remoteId, commandId: cid("remote-unarchive") });
+      yield* dispatchGoat2Command(wire, { type: "thread.delete", threadId: remoteId, commandId: cid("remote-delete") });
+      // A host_status without the flag (an older host after a reconnect) refuses again, sending nothing.
+      host.push({ type: "host_status", subId: "sub-hs" } as never);
+      const refused = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.delete", threadId: remoteId, commandId: cid("remote-delete-2") }));
+      return { sent: host.sent, refused };
+    })));
+    expect(result.sent).toMatchObject([
+      { type: "archive_thread", threadId: "thread-1", archived: true, machine: { nodeId: "peer-1" } },
+      { type: "archive_thread", threadId: "thread-1", archived: false, machine: { nodeId: "peer-1" } },
+      { type: "delete_thread", threadId: "thread-1", machine: { nodeId: "peer-1" } },
+    ]);
+    expect(result.sent).toHaveLength(3);
+    expect(result.refused).toMatchObject({ detail: "unsupported" });
+  });
+
+  it("sends a remote message with its attachments to the paired host, naming the thread's machine", async () => {
+    // The attachments are draft uploads on the paired host, which carries their bytes to the thread's machine before the
+    // send (crates/goat2-host-core/src/mcp/remote_attachments.rs).
+    const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const attachments = [{ type: "image" as const, id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send-file"), attachments }));
+      return { sent: host.sent };
+    })));
+    expect(result.sent).toMatchObject([
+      { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" }, attachments: [{ type: "image", id: "att_img", name: "shot.png", mimeType: "image/png", sizeBytes: 128 }] },
+    ]);
   });
 
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {
@@ -944,7 +988,7 @@ describe("GOAT 2 command methods", () => {
     expect(unknown).toBeInstanceOf(Goat2ResultUnknownError);
   });
 
-  it("refuses reuseExistingThread and non-default interactionMode without sending frames", async () => {
+  it("refuses reuseExistingThread without sending frames", async () => {
     const result = await run(
       scoped((host, wire) =>
         Effect.gen(function* () {
@@ -960,33 +1004,7 @@ describe("GOAT 2 command methods", () => {
               workspaceStrategy: { type: "root" },
             }),
           );
-          const launchPlanErr = yield* Effect.flip(
-            launchGoat2Thread(wire, {
-              commandId: cid("c-launch-plan"),
-              projectId: ProjectId.make("proj-1"),
-              title: "Plan Launch",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-              runtimeMode: "full-access",
-              interactionMode: "plan",
-              workspaceStrategy: { type: "root" },
-            }),
-          );
-          const createPlanErr = yield* Effect.flip(
-            dispatchGoat2Command(wire, {
-              ...created,
-              type: "thread.create",
-              commandId: cid("c-create-plan"),
-              threadId: tid("t-plan"),
-              projectId: ProjectId.make("proj-1"),
-              title: "Plan Create",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-              runtimeMode: "full-access",
-              interactionMode: "plan",
-              branch: null,
-              worktreePath: null,
-            }),
-          );
-          return { reuseErr, launchPlanErr, createPlanErr, sent: host.sent };
+          return { reuseErr, sent: host.sent };
         }),
       ),
     );
@@ -995,13 +1013,421 @@ describe("GOAT 2 command methods", () => {
     expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
       "Reusing an existing thread during launch is not supported by this host",
     );
-    expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
-    expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+  });
+
+  it("forwards interactionMode on start_thread and thread.interaction-mode.set on change_thread", async () => {
+    const startHost = makeHostDouble({
+      command: (frame) => ({
+        type: "command_result",
+        ok: true,
+        ...(frame.type === "start_thread" ? { value: { threadId: "thr_plan_launched" } } : {}),
+      }),
+    });
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* launchGoat2Thread(wire, {
+            commandId: cid("c-launch-plan"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Plan Launch",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            workspaceStrategy: { type: "root" },
+          });
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.create",
+            commandId: cid("c-create-plan"),
+            threadId: tid("t-plan"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Plan Create",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.interaction-mode.set",
+            commandId: cid("c-set-plan"),
+            threadId: tid("t-1"),
+            interactionMode: "plan",
+          });
+          return { sent: host.sent };
+        }),
+        startHost,
+      ),
     );
-    expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
-    expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
-      'Interaction mode "plan" is not supported by this host',
+
+    expect(result.sent[0]).toMatchObject({
+      type: "start_thread",
+      title: "Plan Launch",
+      interactionMode: "plan",
+    });
+    expect(result.sent[1]).toMatchObject({
+      type: "start_thread",
+      title: "Plan Create",
+      interactionMode: "plan",
+    });
+    expect(result.sent[2]).toMatchObject({
+      type: "change_thread",
+      threadId: "t-1",
+      interactionMode: "plan",
+    });
+  });
+
+  it("maps structured contextRecords and legacy-serializes unmapped records on send_input and start_thread", async () => {
+    const envId = EnvironmentId.make("env-1");
+    const threadCtxId = ComposerContextId.make("ctx-thread-1");
+    const appRecord = appCapabilityContextRecord({ id: "com.apple.Safari", name: "Safari" });
+    const appCtxId = appRecord.contextId;
+    const tabCtxId = ComposerContextId.make("ctx-tab-1");
+    const prCtxId = ComposerContextId.make("ctx-pr-42");
+
+    const mixedContext = {
+      version: 1 as const,
+      records: [
+        {
+          version: 1 as const,
+          kind: "thread" as const,
+          contextId: threadCtxId,
+          label: "Fix auth",
+          environmentId: envId,
+          threadId: ThreadId.make("thr_ref_1"),
+          title: "Fix auth",
+        },
+        appRecord,
+        {
+          version: 1 as const,
+          kind: "preview-tab" as const,
+          contextId: tabCtxId,
+          label: "Docs",
+          environmentId: envId,
+          browserInstanceId: "browser-1",
+          tabId: "tab-9",
+          title: "Docs",
+          url: "https://example.com/docs",
+        },
+        {
+          version: 1 as const,
+          kind: "review-comment" as const,
+          contextId: prCtxId,
+          label: "#42",
+          sectionId: "pull-request:42",
+          sectionTitle: "PR #42",
+          filePath: "PR #42",
+          startIndex: 0,
+          endIndex: 0,
+          rangeLabel: "Fix mobile composer",
+          text: "PR #42 body",
+          diff: "",
+        },
+      ],
+    };
+
+    const inlineText =
+      `Check [Fix auth](goat-context://v1/thread/${threadCtxId}) ` +
+      `[Safari](goat-context://v1/capability/${appCtxId}) ` +
+      `[Docs](goat-context://v1/preview-tab/${tabCtxId}) ` +
+      `and [#42](goat-context://v1/review-comment/${prCtxId})`;
+
+    const ctxHost = makeHostDouble({
+      command: (frame) => ({
+        type: "command_result",
+        ok: true,
+        ...(frame.type === "start_thread" ? { value: { threadId: "thr_ctx_launched" } } : {}),
+      }),
+    });
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-ctx-send"),
+              text: inlineText,
+              context: mixedContext,
+            }),
+          );
+          yield* launchGoat2Thread(wire, {
+            commandId: cid("c-ctx-launch"),
+            projectId: ProjectId.make("proj-1"),
+            title: "With Context",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make("m-ctx"),
+              text: "Look at [Fix auth](goat-context://v1/thread/ctx-thread-1)",
+              attachments: [],
+              context: {
+                version: 1,
+                records: [mixedContext.records[0]!],
+              },
+            },
+          });
+          return { sent: host.sent };
+        }),
+        ctxHost,
+      ),
     );
+
+    const sendFrame = result.sent[0];
+    expect(sendFrame?.type).toBe("send_input");
+    if (sendFrame?.type === "send_input") {
+      expect(sendFrame.contextRecords).toEqual([
+        { kind: "thread", mentionId: "ctx-thread-1", threadId: "thr_ref_1", title: "Fix auth" },
+        { kind: "app", mentionId: appCtxId, appBundleId: "com.apple.Safari", name: "Safari" },
+        {
+          kind: "tab",
+          mentionId: "ctx-tab-1",
+          tabId: "tab-9",
+          title: "Docs",
+          url: "https://example.com/docs",
+          environmentId: "env-1",
+          browserInstanceId: "browser-1",
+        },
+      ]);
+      expect(sendFrame.text).not.toContain("goat-context://v1/");
+      expect(sendFrame.text).toContain("[Thread: Fix auth](thread:thr_ref_1)");
+      expect(sendFrame.text).toContain("[@Safari](app:com.apple.Safari)");
+      expect(sendFrame.text).toContain("PR #42 body");
+    }
+
+    const launchFrame = result.sent[1];
+    expect(launchFrame?.type).toBe("start_thread");
+    if (launchFrame?.type === "start_thread") {
+      expect(launchFrame.contextRecords).toEqual([
+        { kind: "thread", mentionId: "ctx-thread-1", threadId: "thr_ref_1", title: "Fix auth" },
+      ]);
+      expect(launchFrame.text).toContain("[Thread: Fix auth](thread:thr_ref_1)");
+      expect(launchFrame.text).not.toContain("goat-context://v1/");
+      expect("interactionMode" in launchFrame).toBe(false);
+    }
+  });
+
+  it("gates remote thread.visit on host_status.remoteMarkRead and routes mark_read with machine + observed seq", async () => {
+    const remoteId = ThreadId.make("goat2-remote:cc-02:thr-remote-1");
+
+    // 1. Before host_status arrives (unknown): fail closed, send nothing.
+    const unknownResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-unknown"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unknownResult.err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((unknownResult.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    expect(unknownResult.sent).toEqual([]);
+
+    // 2. Host sends host_status without remoteMarkRead: fail closed, send nothing.
+    const unsupportedResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* wire.hello;
+          host.push({ type: "host_status", subId: "sub-hs" });
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-unsupported"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unsupportedResult.err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((unsupportedResult.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    expect(unsupportedResult.sent).toEqual([]);
+
+    // 3. Host sends host_status with remoteMarkRead: true:
+    //    - without an observed positive seq -> fail closed, send nothing (never MAX_SAFE_INTEGER);
+    //    - with an observed seq -> decodes remote ID and sends machine + exact observed seq;
+    //    - subsequent host_status without remoteMarkRead reverts to fail-closed.
+    const supportedResult = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* wire.hello;
+          host.push({ type: "host_status", subId: "sub-hs", remoteMarkRead: true });
+          const missingSeqErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-no-seq"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:00:00.000Z",
+            }),
+          );
+          recordGoat2ThreadSeq(wire, remoteId, 17);
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.visit",
+            commandId: cid("visit-supported"),
+            threadId: remoteId,
+            visitedAt: "2026-12-03T12:00:00.000Z",
+          });
+          // Subsequent host_status without remoteMarkRead reverts to fail-closed.
+          host.push({ type: "host_status", subId: "sub-hs" });
+          const revokedErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.visit",
+              commandId: cid("visit-revoked"),
+              threadId: remoteId,
+              visitedAt: "2026-12-03T12:01:00.000Z",
+            }),
+          );
+          return { sent: host.sent, missingSeqErr, revokedErr };
+        }),
+      ),
+    );
+    expect((supportedResult.missingSeqErr as OrchestrationV2DispatchCommandError).detail).toBe(
+      "unsupported",
+    );
+    expect(supportedResult.sent).toEqual([
+      expect.objectContaining({
+        type: "mark_read",
+        threadId: "thr-remote-1",
+        machine: { nodeId: "cc-02", name: "cc-02" },
+        seq: 17,
+      }),
+    ]);
+    expect((supportedResult.revokedErr as OrchestrationV2DispatchCommandError).detail).toBe(
+      "unsupported",
+    );
+  });
+
+  it("falls back cleanly from whitespace-only mention titles/names and preserves remote host machine names", async () => {
+    const envId = EnvironmentId.make("env-1");
+    const remoteThreadCtxId = ComposerContextId.make("ctx-remote-thread");
+    const appRecord = {
+      ...appCapabilityContextRecord({ id: "com.apple.Safari", name: "   " }),
+      label: "Safari Browser",
+    };
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-ctx-fallback"),
+              text:
+                `See [Fallback Thread](goat-context://v1/thread/${remoteThreadCtxId}) ` +
+                `and [Safari Browser](goat-context://v1/capability/${appRecord.contextId})`,
+              context: {
+                version: 1,
+                records: [
+                  {
+                    version: 1,
+                    kind: "thread",
+                    contextId: remoteThreadCtxId,
+                    label: "Fallback Thread",
+                    environmentId: envId,
+                    threadId: ThreadId.make("goat2-remote:cc-02:thr_remote_9"),
+                    title: "   ",
+                    host: "Mac Studio",
+                  },
+                  appRecord,
+                ],
+              },
+            }),
+          );
+          return host.sent[0];
+        }),
+      ),
+    );
+
+    expect(result?.type).toBe("send_input");
+    if (result?.type === "send_input") {
+      expect(result.contextRecords).toEqual([
+        {
+          kind: "thread",
+          mentionId: "ctx-remote-thread",
+          threadId: "thr_remote_9",
+          title: "Fallback Thread",
+          machine: { nodeId: "cc-02", name: "Mac Studio" },
+        },
+        {
+          kind: "app",
+          mentionId: appRecord.contextId,
+          appBundleId: "com.apple.Safari",
+          name: "Safari Browser",
+        },
+      ]);
+      expect(result.text).toContain("[Thread: Fallback Thread](thread:Mac%20Studio:thr_remote_9)");
+      expect(result.text).toContain("[@Safari Browser](app:com.apple.Safari)");
+    }
+  });
+});
+
+describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("sends a forwarded frame with the thread's own id and machine, whatever method built it", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.command({ type: "terminal_list", threadId: remoteId } as Parameters<typeof wire.command>[0]);
+      return host.sent;
+    })));
+    expect(sent.find((f) => f.type === "terminal_list")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+
+  it("refuses a secret answer for a remote thread before it reaches the paired host", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const refused = yield* Effect.flip(wire.command({ type: "answer_secret_request", threadId: remoteId, requestId: "req-1" } as unknown as Parameters<typeof wire.command>[0]));
+      return { sent: host.sent, refused };
+    })));
+    expect(result.sent.some((f) => f.type === "answer_secret_request")).toBe(false);
+    expect(result.refused).toMatchObject({ reason: "remote_unsupported", message: "Answering a secret request of a thread on peer-1 isn't available from here yet." });
+  });
+});
+
+
+describe("remote thread commands forwarded by a host with remoteThreadCommands", () => {
+  it("settles a remote thread on its machine only when the paired host forwards thread commands", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const settle = { type: "thread.settle", commandId: cid("settle-remote"), threadId: remoteId } as Parameters<typeof dispatchGoat2Command>[1];
+    const older = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs" });
+      const err = yield* Effect.flip(dispatchGoat2Command(wire, settle));
+      return { err, sent: host.sent };
+    })));
+    expect(older.sent.some((f) => f.type === "settle_thread")).toBe(false);
+    expect((older.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+    const forwarding = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+      yield* dispatchGoat2Command(wire, settle);
+      return host.sent;
+    })));
+    expect(forwarding.find((f) => f.type === "settle_thread")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+});
+
+
+describe("remote rename through a host with remoteThreadCommands", () => {
+  it("renames a remote thread on its machine, and refuses a rename that also moves its worktree", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+      yield* dispatchGoat2Command(wire, { type: "thread.metadata.update", commandId: cid("rename-remote"), threadId: remoteId, title: "New name" } as Parameters<typeof dispatchGoat2Command>[1]);
+      const mixed = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.metadata.update", commandId: cid("rename-move"), threadId: remoteId, title: "x", branch: "main" } as Parameters<typeof dispatchGoat2Command>[1]));
+      return { sent: host.sent, mixed };
+    })));
+    expect(result.sent.filter((f) => f.type === "rename_thread")).toEqual([expect.objectContaining({ threadId: "thread-1", machine: expect.objectContaining({ nodeId: "peer-1" }), title: "New name" })]);
+    expect(result.sent.some((f) => f.type === "change_thread_workspace")).toBe(false);
+    expect((result.mixed as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
   });
 });

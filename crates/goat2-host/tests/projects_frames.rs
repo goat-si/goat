@@ -2,6 +2,9 @@
 //! projects of `<dataDir>/projects.json` in stored order (deleted ones left out), and a second
 //! subscription on another connection gets the same list.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

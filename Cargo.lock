@@ -1267,6 +1267,37 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-assets",
+ "goat2-host-channels",
+ "goat2-host-checkpoint",
+ "goat2-host-cli",
+ "goat2-host-core",
+ "goat2-host-cua",
+ "goat2-host-device",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-forge",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-mcp",
+ "goat2-host-mcp-catalog",
+ "goat2-host-memory",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-search",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-host-skills",
+ "goat2-host-speech",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
  "goat2-sandbox",
@@ -1301,6 +1332,830 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "goat2-host-api"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-host-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "goat2-host-assets"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-store",
+ "goat2-host-testkit",
+ "ignore",
+ "libc",
+ "notify",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "goat2-host-channels"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "goat2-secret-redaction",
+ "rand 0.9.5",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-checkpoint"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-cli"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-engines",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-mesh",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-core"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "cua-driver-contract",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-claude",
+ "goat2-engine-codex",
+ "goat2-engine-sdk",
+ "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-assets",
+ "goat2-host-channels",
+ "goat2-host-checkpoint",
+ "goat2-host-cua",
+ "goat2-host-device",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-forge",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-mcp-catalog",
+ "goat2-host-memory",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-search",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-host-skills",
+ "goat2-host-speech",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-memory",
+ "goat2-mesh",
+ "goat2-sandbox",
+ "goat2-secret-redaction",
+ "goat2-thread-store",
+ "hmac",
+ "ignore",
+ "jsonschema",
+ "libc",
+ "notify",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "ring",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-general-category",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "goat2-host-cua"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "cua-driver-contract",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-screen",
+ "goat2-host-testkit",
+ "libc",
+ "regex",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-device"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-host-kit",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-diagnostics"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-host-kit",
+ "goat2-host-testkit",
+ "goat2-secret-redaction",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-engines"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-claude",
+ "goat2-engine-codex",
+ "goat2-engine-sdk",
+ "goat2-host-kit",
+ "goat2-host-skills",
+ "goat2-host-store",
+ "goat2-secret-redaction",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-forge"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-secrets",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-gateway"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "goat2-secret-redaction",
+ "hmac",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-kit"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "goat2-contracts",
+ "goat2-fleet",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-host-mcp"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-claude",
+ "goat2-engine-sdk",
+ "goat2-host-assets",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-mcp-catalog",
+ "goat2-host-ports",
+ "goat2-host-screen",
+ "hmac",
+ "jsonschema",
+ "libc",
+ "rand 0.9.5",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-mcp-catalog"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "goat2-host-memory"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-peer",
+ "goat2-memory",
+ "goat2-mesh",
+ "notify",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-mesh"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-engine-api",
+ "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-diagnostics",
+ "goat2-host-kit",
+ "goat2-host-memory",
+ "goat2-host-peer",
+ "goat2-host-search",
+ "goat2-host-secrets",
+ "goat2-host-testkit",
+ "goat2-mesh",
+ "libc",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-general-category",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-peer"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-mesh",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
+name = "goat2-host-ports"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-fleet",
+ "goat2-host-api",
+ "goat2-host-assets",
+ "goat2-host-checkpoint",
+ "goat2-host-cua",
+ "goat2-host-device",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-forge",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-mcp-catalog",
+ "goat2-host-memory",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-search",
+ "goat2-host-secrets",
+ "goat2-host-skills",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-mesh",
+ "rand 0.9.5",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-projects"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-host-assets",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-screen"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-api",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "libc",
+ "rand 0.9.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-host-search"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-host-engines",
+ "goat2-host-store",
+ "goat2-thread-store",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "goat2-host-secrets"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-testkit",
+ "goat2-secret-redaction",
+ "hmac",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-service"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-fleet",
+ "goat2-host-kit",
+ "goat2-host-testkit",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-host-skills"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-engine-api",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "goat2-host-speech"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-host-kit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-store"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "goat2-thread-store",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "goat2-host-terminal"
+version = "0.0.0"
+dependencies = [
+ "goat2-engine-api",
+ "goat2-host-engines",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-testkit"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "goat2-host-worktree"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-testkit",
+ "goat2-secret-redaction",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-ws"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-fleet",
+ "goat2-host-assets",
+ "goat2-host-cua",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-memory",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-screen",
+ "goat2-host-search",
+ "goat2-host-speech",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-mesh",
+ "goat2-thread-store",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1339,6 +2194,7 @@ dependencies = [
  "socket2",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

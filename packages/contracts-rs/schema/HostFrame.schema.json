@@ -1444,7 +1444,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this\n  build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,\n  nothing written), `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -1546,9 +1546,24 @@
             "null"
           ]
         },
+        "deleteReceipt": {
+          "$ref": "#/$defs/ThreadDeleteReceipt",
+          "description": "Soft-delete recovery receipt returned by `delete_thread` when 7-day soft-delete is active."
+        },
+        "deleteReceipts": {
+          "description": "Result of `list_delete_receipts`: active, non-expired soft-delete recovery receipts.",
+          "items": {
+            "$ref": "#/$defs/ThreadDeleteReceipt"
+          },
+          "type": "array"
+        },
         "desktopApps": {
           "$ref": "#/$defs/DesktopAppsListing",
           "description": "Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only."
+        },
+        "devImport": {
+          "$ref": "#/$defs/DevImportReport",
+          "description": "Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only."
         },
         "directoryBrowse": {
           "$ref": "#/$defs/DirectoryBrowse",
@@ -1937,6 +1952,10 @@
         },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "purgedDeleteReceiptId": {
+          "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
+          "type": "string"
         },
         "registryPrepare": {
           "anyOf": [
@@ -3320,6 +3339,102 @@
         "helper_unavailable"
       ],
       "type": "string"
+    },
+    "DevImportReport": {
+      "additionalProperties": false,
+      "description": "Summary returned by `import_from_dev` (`command_result.value.devImport`).",
+      "properties": {
+        "approvedSetupScripts": {
+          "$ref": "#/$defs/DevImportSectionStatus"
+        },
+        "approvedSetupScriptsImported": {
+          "description": "Number of approved setup script / hook digests imported from Dev's `approved-setup-scripts.json`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projects": {
+          "$ref": "#/$defs/DevImportSectionStatus"
+        },
+        "projectsImported": {
+          "description": "Number of live projects re-registered from Dev's `projects.json`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectsSkipped": {
+          "description": "Number of Dev projects skipped (missing folder, duplicate workspace, or inside Dev's data dir).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "providerInstances": {
+          "$ref": "#/$defs/DevImportSectionStatus"
+        },
+        "providerInstancesImported": {
+          "description": "Number of provider instances imported from Dev's `provider-instances.json`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settings": {
+          "$ref": "#/$defs/DevImportSectionStatus"
+        }
+      },
+      "required": [
+        "settings",
+        "providerInstances",
+        "providerInstancesImported",
+        "projects",
+        "projectsImported",
+        "projectsSkipped",
+        "approvedSetupScripts",
+        "approvedSetupScriptsImported"
+      ],
+      "type": "object"
+    },
+    "DevImportSectionStatus": {
+      "description": "Outcome for one imported category during `import_from_dev`.",
+      "oneOf": [
+        {
+          "const": "imported",
+          "description": "Imported cleanly into a target file that did not yet exist.",
+          "type": "string"
+        },
+        {
+          "const": "skipped_existing",
+          "description": "Target already had its own file on disk, so it was left untouched.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "Source GOAT 2 (Dev) data dir had no data for this category.",
+          "type": "string"
+        }
+      ]
+    },
+    "DevImportStatus": {
+      "additionalProperties": false,
+      "description": "Availability and one-time prompt state advertised on `HostFrame::HostStatus` for a Nightly or\nRelease host when a distinct GOAT 2 (Dev) data directory exists on the same machine.",
+      "properties": {
+        "available": {
+          "description": "True when this Nightly/Release host found a local GOAT 2 (Dev) data dir with importable\nsettings, provider instances, projects, or approved setup scripts.",
+          "type": "boolean"
+        },
+        "offerPrompt": {
+          "description": "True at most once on a fresh Nightly/Release data dir until the person imports or\ndismisses the prompt.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "available",
+        "offerPrompt"
+      ],
+      "type": "object"
     },
     "DiffFileStat": {
       "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
@@ -9424,6 +9539,13 @@
       ],
       "type": "object"
     },
+    "PhoneTrustLevel": {
+      "description": "Trust level recorded by the host on a paired Pen device.\n\nToday GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or\nMac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.",
+      "enum": [
+        "owner"
+      ],
+      "type": "string"
+    },
     "PlanId": {
       "description": "A plan id carried by plan and todo TurnItems.",
       "type": "string"
@@ -9523,6 +9645,107 @@
           "type": "string"
         }
       ]
+    },
+    "PreviewFrameEvent": {
+      "description": "One live desktop preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
+      "oneOf": [
+        {
+          "properties": {
+            "ageMs": {
+              "description": "How old the pixels were in ms when the host emitted this frame.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "capturedAt": {
+              "description": "Host wall-clock epoch ms when capture began (before pixels were read).",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "data": {
+              "description": "Base64-encoded JPEG image bytes (decoded <= 256 KiB).",
+              "maxLength": 349528,
+              "minLength": 1,
+              "type": "string"
+            },
+            "height": {
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mime": {
+              "$ref": "#/$defs/PreviewFrameMime"
+            },
+            "seq": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "frame",
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "maximum": 480,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "seq",
+            "width",
+            "height",
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PreviewFrameNoPicture"
+            },
+            "type": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PreviewFrameMime": {
+      "description": "Wire MIME type for live desktop preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "enum": [
+        "image/jpeg"
+      ],
+      "type": "string"
+    },
+    "PreviewFrameNoPicture": {
+      "description": "Why a desktop computer-use card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
+      "enum": [
+        "screenRecordingNotGranted",
+        "windowUnknown",
+        "windowGone",
+        "appNotApproved",
+        "private",
+        "paused",
+        "stopped",
+        "unsupported",
+        "captureFailed"
+      ],
+      "type": "string"
     },
     "Project": {
       "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
@@ -11350,6 +11573,87 @@
         "usedPercent"
       ],
       "type": "object"
+    },
+    "ProviderWait": {
+      "description": "[ThreadCard::provider_wait]: the active run waits on its model (P0 2026-12-03 \"A turn waits\nforever when the model never answers\"; GOAT 1 `ProviderRetryStallWatch.ts`,\n`CodexAdapterV2.ts:4121` @ 916b5ccc1b2).",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The cause: the provider's failure the engine is retrying, or the failure the run ended\nwith. Absent for `silent`."
+        },
+        "givesUpAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the host gives up on this wait unless the model answers (absent for `exhausted`,\nand for `silent`, which only informs)."
+        },
+        "nextRetryAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the engine's next attempt is due, when it said so."
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderRetry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine's attempt (and its limit when it has one). Absent for `silent`."
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run that waits (or, for `exhausted`, the run that failed)."
+        },
+        "since": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When this wait began (the first retry signal, or the last engine event before silence)."
+        },
+        "state": {
+          "$ref": "#/$defs/ProviderWaitState"
+        }
+      },
+      "required": [
+        "state",
+        "runId",
+        "since"
+      ],
+      "type": "object"
+    },
+    "ProviderWaitState": {
+      "anyOf": [
+        {
+          "enum": [
+            "retrying",
+            "silent",
+            "exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderWireUsage": {
       "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
@@ -16220,6 +16524,10 @@
           ],
           "description": "Card index column for lookups by project."
         },
+        "providerWait": {
+          "$ref": "#/$defs/ProviderWait",
+          "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
+        },
         "settledAt": {
           "type": [
             "string",
@@ -16630,6 +16938,42 @@
       "required": [
         "epoch",
         "seq"
+      ],
+      "type": "object"
+    },
+    "ThreadDeleteReceipt": {
+      "description": "Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.\nHost-internal snapshot paths never cross the wire.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "deletedAt": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "restoredAt": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "receiptId",
+        "threadId",
+        "deletedAt",
+        "expiresAt"
       ],
       "type": "object"
     },
@@ -20584,6 +20928,10 @@
           "description": "True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
+        "devImport": {
+          "$ref": "#/$defs/DevImportStatus",
+          "description": "Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with\nimportable state. Absent on Dev hosts or when no Dev data dir exists."
+        },
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
         },
@@ -20602,6 +20950,22 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteDeleteArchive": {
+          "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteMarkRead": {
+          "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
+          "type": "boolean"
+        },
+        "remotePanels": {
+          "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
+          "type": "boolean"
+        },
+        "remoteThreadCommands": {
+          "description": "This host forwards the thread commands that name another machine (change_thread, queue edits,\nretry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)\nto that machine. A host before this field ignores `machine` on the open frames and would act\non a same-id local thread, so clients send `machine` only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteThreadContext": {
           "description": "True when this host resolves remote `@thread` composer context records\n(`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when\nfalse, as a host before this field sends.",
           "type": "boolean"
@@ -20616,6 +20980,10 @@
         },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
+          "type": "boolean"
+        },
+        "softDeleteReceipts": {
+          "description": "True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),\nfalse when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say\nwhich before they ask. Absent from a host before this field (it soft-deletes by default).",
           "type": "boolean"
         },
         "subId": {
@@ -21030,6 +21398,17 @@
         "phoneId": {
           "pattern": "^[a-z2-7]{26}$",
           "type": "string"
+        },
+        "scopes": {
+          "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trustLevel": {
+          "$ref": "#/$defs/PhoneTrustLevel",
+          "description": "Pairing trust level assigned by this host. Absent on older hosts (absent-only)."
         },
         "type": {
           "const": "phone_hello",
@@ -21886,6 +22265,31 @@
       "required": [
         "type",
         "appearance"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live desktop computer-use preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/PreviewFrameEvent"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "preview_frame",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "event"
       ],
       "type": "object"
     }

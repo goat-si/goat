@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VcsRef } from "@goat2/contracts-rs";
-import { client_frame__list_refs, host_frame__command_result_list_refs } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import { client_frame__list_refs, client_frame__list_refs_remote, host_frame__command_result_list_refs } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
@@ -66,6 +66,39 @@ describe("HostClient.listRefs (list_refs)", () => {
     // The fixture asks for "dev" from cursor 100: one match in this repository, the page past it is empty.
     expect(await client.listRefs(input)).toMatchObject({ ok: true, value: { refs: [], nextCursor: null, totalCount: 1 } });
     expect(host_frame__command_result_list_refs.value.listRefs.refs.map((r) => r.name)).toEqual(["feature", "main", "origin/dev"]);
+  });
+  it("forwards machine on remote list_refs and isolates peer refs from local refs at the same path", async () => {
+    const remoteRepo = "/remote/repo";
+    const remoteRefs: VcsRef[] = [
+      ref("feature/peer", { current: true }),
+      ref("main", { isDefault: true }),
+      ref("origin/release", { isRemote: true, remoteName: "origin" }),
+    ];
+    const fake = new FakeHost(
+      {
+        ...demoWorld(),
+        refs: { [remoteRepo]: { refs: [ref("local-only", { current: true, isDefault: true })], hasPrimaryRemote: false } },
+        remoteRefs: { "studio-1": { [remoteRepo]: { refs: remoteRefs, hasPrimaryRemote: true } } },
+      },
+      { connect: "open" },
+    );
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    await tick(5);
+    const remote = await client.listRefs({ cwd: remoteRepo, machine: { nodeId: "studio-1", name: "Mac Studio" } });
+    expect(names(remote)).toEqual(["feature/peer", "main", "origin/release"]);
+    const sent = fake.received.filter((f) => (f as { type?: string }).type === "list_refs");
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "list_refs",
+        cwd: remoteRepo,
+        machine: { nodeId: "studio-1", name: "Mac Studio" },
+      }),
+    ]);
+    // Local list_refs at the same cwd reads local refs without machine.
+    expect(names(await client.listRefs({ cwd: remoteRepo }))).toEqual(["local-only"]);
+    // Contract fixture for remote list_refs matches client.listRefs input.
+    const { reqId: _r, clientRequestId: _c, type: _t, ...fixtureInput } = client_frame__list_refs_remote;
+    expect(await client.listRefs(fixtureInput)).toMatchObject({ ok: true, value: { isRepo: false, refs: [] } });
   });
   it("reports a host without a connection like every command", async () => {
     const fake = new FakeHost(demoWorld(), { connect: "never" });

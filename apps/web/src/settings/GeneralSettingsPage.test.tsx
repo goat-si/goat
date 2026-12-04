@@ -261,7 +261,7 @@ async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {
 
 describe("GeneralSettingsPage integration", () => {
   it("renders data-settings-page='general' plus every section anchor and search targetId in the DOM", async () => {
-    const { container } = await mountGeneralPage();
+    const { container, fake } = await mountGeneralPage();
 
     const pageRoot = container.querySelector<HTMLElement>('[data-settings-page="general"]');
     expect(pageRoot).not.toBeNull();
@@ -269,6 +269,13 @@ describe("GeneralSettingsPage integration", () => {
     for (const anchor of GENERAL_SECTION_ANCHORS) {
       expect(document.getElementById(anchor.id), `missing section anchor #${anchor.id}`).not.toBeNull();
     }
+
+    // Import from GOAT 2 (Dev) stays hidden until host_status advertises devImport.available.
+    expect(document.getElementById("import-from-dev")).toBeNull();
+    await act(async () => {
+      fake.enableDevImportScene({ available: true, offerPrompt: false });
+    });
+    await flushMicrotasks();
 
     for (const entry of GENERAL_SETTINGS_SEARCH_ENTRIES) {
       expect(entry.targetId).toBeDefined();

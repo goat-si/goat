@@ -81,6 +81,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
       className="@container/changed-files mt-4 rounded-lg bg-secondary dark:bg-input/20"
       data-changed-files-card={runId}
       data-changed-files-state={expanded ? "tree" : "collapsed"}
+      data-changed-files-reverted={reverted ? "true" : undefined}
     >
       <div
         data-changed-files-header=""

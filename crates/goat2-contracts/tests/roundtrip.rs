@@ -50,6 +50,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "storage_cleanup_report_entry" => roundtrip::<StorageCleanupReportEntry>(value),
         "phone_row" => roundtrip::<PhoneRow>(value),
         "phone_invite" => roundtrip::<PhoneInvite>(value),
+        "phone_trust_level" => roundtrip::<PhoneTrustLevel>(value),
         "attachment_upload_request" => roundtrip::<AttachmentUploadRequest>(value),
         "attachment_upload_url" => roundtrip::<AttachmentUploadUrl>(value),
         "computer_use_permissions" => roundtrip::<ComputerUsePermissions>(value),
@@ -119,6 +120,29 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_ref" => roundtrip::<PullRequestRef>(value),
         "pull_request_detail" => roundtrip::<PullRequestDetail>(value),
         "pull_request_check" => roundtrip::<PullRequestCheck>(value),
+        "pull_request_reaction_content" => roundtrip::<PullRequestReactionContent>(value),
+        "pull_request_comment_kind" => roundtrip::<PullRequestCommentKind>(value),
+        "pull_request_diff_side" => roundtrip::<PullRequestDiffSide>(value),
+        "pull_request_change_type" => roundtrip::<PullRequestChangeType>(value),
+        "pull_request_reaction" => roundtrip::<PullRequestReaction>(value),
+        "pull_request_comment" => roundtrip::<PullRequestComment>(value),
+        "pull_request_thread_comment" => roundtrip::<PullRequestThreadComment>(value),
+        "pull_request_review_thread" => roundtrip::<PullRequestReviewThread>(value),
+        "pull_request_overview_thread" => roundtrip::<PullRequestOverviewThread>(value),
+        "pull_request_commit" => roundtrip::<PullRequestCommit>(value),
+        "pull_request_activity" => roundtrip::<PullRequestActivity>(value),
+        "pull_request_diff_revision" => roundtrip::<PullRequestDiffRevision>(value),
+        "pull_request_read_args" => roundtrip::<PullRequestReadArgs>(value),
+        "pull_request_diff_args" => roundtrip::<PullRequestDiffArgs>(value),
+        "pull_request_omitted_file_stat" => roundtrip::<PullRequestOmittedFileStat>(value),
+        "pull_request_diff_result" => roundtrip::<PullRequestDiffResult>(value),
+        "pull_request_diff_file_contents_args" => {
+            roundtrip::<PullRequestDiffFileContentsArgs>(value)
+        }
+        "pull_request_diff_file_contents_result" => {
+            roundtrip::<PullRequestDiffFileContentsResult>(value)
+        }
+        "pull_request_linked_threads" => roundtrip::<PullRequestLinkedThreads>(value),
         "merge_capabilities" => roundtrip::<MergeCapabilities>(value),
         "forge_provider_status" => roundtrip::<ForgeProviderStatus>(value),
         "provider_auth" => roundtrip::<ProviderAuth>(value),
@@ -220,6 +244,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "sidecar_event_envelope" => roundtrip::<SidecarEventEnvelope>(value),
         "sidecar_outbound_message" => roundtrip::<SidecarOutboundMessage>(value),
         "sidecar_health_payload" => roundtrip::<SidecarHealthPayload>(value),
+        "dev_import_status" => roundtrip::<DevImportStatus>(value),
+        "dev_import_section_status" => roundtrip::<DevImportSectionStatus>(value),
+        "dev_import_report" => roundtrip::<DevImportReport>(value),
+        "git_pull_request" => roundtrip::<GitPullRequest>(value),
+        "git_pull_result" => roundtrip::<GitPullResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -269,6 +298,7 @@ fn schema(root: &str) -> Value {
         "storage_cleanup_report_entry" => s!(StorageCleanupReportEntry),
         "phone_row" => s!(PhoneRow),
         "phone_invite" => s!(PhoneInvite),
+        "phone_trust_level" => s!(PhoneTrustLevel),
         "attachment_upload_request" => s!(AttachmentUploadRequest),
         "attachment_upload_url" => s!(AttachmentUploadUrl),
         "computer_use_permissions" => s!(ComputerUsePermissions),
@@ -338,6 +368,25 @@ fn schema(root: &str) -> Value {
         "pull_request_ref" => s!(PullRequestRef),
         "pull_request_detail" => s!(PullRequestDetail),
         "pull_request_check" => s!(PullRequestCheck),
+        "pull_request_reaction_content" => s!(PullRequestReactionContent),
+        "pull_request_comment_kind" => s!(PullRequestCommentKind),
+        "pull_request_diff_side" => s!(PullRequestDiffSide),
+        "pull_request_change_type" => s!(PullRequestChangeType),
+        "pull_request_reaction" => s!(PullRequestReaction),
+        "pull_request_comment" => s!(PullRequestComment),
+        "pull_request_thread_comment" => s!(PullRequestThreadComment),
+        "pull_request_review_thread" => s!(PullRequestReviewThread),
+        "pull_request_overview_thread" => s!(PullRequestOverviewThread),
+        "pull_request_commit" => s!(PullRequestCommit),
+        "pull_request_activity" => s!(PullRequestActivity),
+        "pull_request_diff_revision" => s!(PullRequestDiffRevision),
+        "pull_request_read_args" => s!(PullRequestReadArgs),
+        "pull_request_diff_args" => s!(PullRequestDiffArgs),
+        "pull_request_omitted_file_stat" => s!(PullRequestOmittedFileStat),
+        "pull_request_diff_result" => s!(PullRequestDiffResult),
+        "pull_request_diff_file_contents_args" => s!(PullRequestDiffFileContentsArgs),
+        "pull_request_diff_file_contents_result" => s!(PullRequestDiffFileContentsResult),
+        "pull_request_linked_threads" => s!(PullRequestLinkedThreads),
         "merge_capabilities" => s!(MergeCapabilities),
         "forge_provider_status" => s!(ForgeProviderStatus),
         "provider_auth" => s!(ProviderAuth),
@@ -433,6 +482,11 @@ fn schema(root: &str) -> Value {
         "sidecar_event_envelope" => s!(SidecarEventEnvelope),
         "sidecar_outbound_message" => s!(SidecarOutboundMessage),
         "sidecar_health_payload" => s!(SidecarHealthPayload),
+        "dev_import_status" => s!(DevImportStatus),
+        "dev_import_section_status" => s!(DevImportSectionStatus),
+        "dev_import_report" => s!(DevImportReport),
+        "git_pull_request" => s!(GitPullRequest),
+        "git_pull_result" => s!(GitPullResult),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -792,9 +846,9 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
     let refused = [
         serde_json::json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath": format!("{sentinel}\u{0}"), "extra": sentinel}),
-        serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath":"a.txt", "contents": sentinel, "expectedVersion": ""}),
-        serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath":"a.txt", "contents":"x",
             "expectedVersion": format!("{sentinel}{}", "v".repeat(200))}),
         serde_json::json!({"type":"workspace_asset_url", "reqId":"r", "clientRequestId":"c",
@@ -819,9 +873,11 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
         assert!(!error.contains(sentinel), "{error}");
     }
     let write = |contents: String| {
-        serde_json::from_value::<ClientFrame>(serde_json::json!({"type":"workspace_write_file",
+        serde_json::from_value::<ClientFrame>(
+            serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1",
             "reqId":"r", "clientRequestId":"c", "cwd":"/w", "relativePath":"a.txt",
-            "contents": contents}))
+            "contents": contents}),
+        )
     };
     let max = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES;
     assert!(write("x".repeat(max)).is_ok());
@@ -865,6 +921,31 @@ fn workspace_file_thread_scope_roundtrips_and_rejects_null_and_unknown_fields() 
     }
 }
 
+#[test]
+fn workspace_write_requires_thread_and_closes_machine() {
+    let frame = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
+        "cwd":"/project", "machine":{"nodeId":"node-1", "name":"Node"},
+        "relativePath":"a.txt", "contents":"text"});
+    let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    for (field, value) in [
+        ("threadId", serde_json::Value::Null),
+        ("machine", serde_json::Value::Null),
+        (
+            "machine",
+            serde_json::json!({"nodeId":"node-1", "name":"Node", "extra":true}),
+        ),
+    ] {
+        let mut invalid = frame.clone();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<ClientFrame>(invalid).is_err());
+    }
+    let mut no_thread = frame;
+    no_thread.as_object_mut().unwrap().remove("threadId");
+    assert!(!validator("client_frame").is_valid(&no_thread));
+    assert!(serde_json::from_value::<ClientFrame>(no_thread).is_err());
+}
+
 /// Lane C review on 2c8a37e (accepted residual, as C5-1/C5-2b/host_status): JSON Schema
 /// `maxLength` counts code points, serde counts what v1 counts (UTF-16 units for a path, UTF-8
 /// bytes for a version) and is authoritative. These non-ASCII values pass the schema and are
@@ -879,7 +960,7 @@ fn workspace_file_lengths_schema_counts_code_points_serde_counts_v1_units() {
         serde_json::from_value::<ClientFrame>(read).is_err(),
         "600 UTF-16 units > 512"
     );
-    let write = serde_json::json!({"type":"workspace_write_file", "reqId":"r", "clientRequestId":"c",
+    let write = serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1", "reqId":"r", "clientRequestId":"c",
         "cwd":"/w", "relativePath":"a.txt", "contents":"x", "expectedVersion": "é".repeat(65)});
     assert!(schema.is_valid(&write), "65 code points <= 128");
     assert!(
@@ -894,12 +975,13 @@ fn workspace_file_lengths_schema_counts_code_points_serde_counts_v1_units() {
 fn the_largest_workspace_file_frames_fit_a_websocket_message() {
     let worst = "\u{1}".repeat(limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES);
     let path = "é".repeat(limits::WORKSPACE_FILE_PATH_MAX_UTF16);
-    let write: ClientFrame =
-        serde_json::from_value(serde_json::json!({"type":"workspace_write_file",
+    let write: ClientFrame = serde_json::from_value(
+        serde_json::json!({"type":"workspace_write_file", "threadId":"thread-1",
         "reqId":"r".repeat(64), "clientRequestId":"c".repeat(64), "cwd":"/w", "relativePath": path,
         "contents": worst, "expectedVersion": "v".repeat(limits::WORKSPACE_FILE_VERSION_MAX_BYTES),
-        "textFormat":{"encoding":"utf-8","bom":true,"lineEnding":"crlf"}}))
-        .unwrap();
+        "textFormat":{"encoding":"utf-8","bom":true,"lineEnding":"crlf"}}),
+    )
+    .unwrap();
     let wire = serde_json::to_string(&write).unwrap();
     assert!(
         wire.len() <= limits::WS_MAX_CLIENT_MESSAGE_BYTES,

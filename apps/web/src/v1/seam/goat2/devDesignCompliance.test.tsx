@@ -243,15 +243,18 @@ describe("dev-design compliance", () => {
       expect(avatarHtml).not.toContain("bg-red-600");
     }
 
-    const detailFailedHtml = renderToStaticMarkup(
-      <AgentDetail
-        agent={makeAgent({ lifecycle: "failed" })}
-        visible
-        loadDetail={() => new Promise(() => {})}
-        onBack={() => {}}
-        onOpenThread={() => {}}
-      />,
-    );
+    act(() => {
+      root.render(
+        <AgentDetail
+          agent={makeAgent({ lifecycle: "failed" })}
+          visible
+          loadDetail={() => new Promise(() => {})}
+          onBack={() => {}}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+    const detailFailedHtml = container.innerHTML;
     expect(detailFailedHtml).toContain("text-destructive");
     expect(detailFailedHtml).not.toContain("text-red-600");
     expect(detailFailedHtml).toContain('role="status"');

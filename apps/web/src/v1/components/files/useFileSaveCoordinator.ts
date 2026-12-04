@@ -1,6 +1,6 @@
 import { useTimelineThreadId } from "~/state/queries";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { AuthFilesystemWriteScope, type EnvironmentId } from "@goat/contracts";
+import { AuthFilesystemWriteScope, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
 import { createRef, useEffect, useState, useSyncExternalStore } from "react";
 
 import { projectEnvironment } from "~/state/projects";
@@ -20,7 +20,7 @@ const FILE_SAVE_DEBOUNCE_MS = 500;
 
 interface FileSaveOptions {
   environmentId: EnvironmentId;
-  threadId?: string | null;
+  threadRef: ScopedThreadRef;
   cwd: string;
   relativePath: string;
   onPendingChange: (relativePath: string, pending: boolean) => void;
@@ -28,6 +28,7 @@ interface FileSaveOptions {
 
 export function useFileSaveCoordinator({
   environmentId,
+  threadRef,
   cwd,
   relativePath,
   onPendingChange,
@@ -37,7 +38,7 @@ export function useFileSaveCoordinator({
   const status = useSyncExternalStore(fileSession.subscribe, fileSession.getStatus);
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const writeFile = useProjectFileWriter();
-  const inputs = { environmentId, threadId, cwd, relativePath, onPendingChange, writeFile, fileSession };
+  const inputs = { environmentId, threadId, threadRef, cwd, relativePath, onPendingChange, writeFile, fileSession };
   const [current, setCurrent] = useState(() => ({
     inputs,
     session: createFileSaveSession(inputs),
@@ -45,6 +46,8 @@ export function useFileSaveCoordinator({
   if (
     current.inputs.environmentId !== environmentId ||
     current.inputs.threadId !== threadId ||
+    current.inputs.threadRef.threadId !== threadRef.threadId ||
+    current.inputs.threadRef.environmentId !== threadRef.environmentId ||
     current.inputs.cwd !== cwd ||
     current.inputs.relativePath !== relativePath ||
     current.inputs.onPendingChange !== onPendingChange ||
@@ -80,12 +83,14 @@ function useProjectFileWriter() {
 function createFileSaveSession({
   environmentId,
   threadId,
+  threadRef,
   cwd,
   relativePath,
   onPendingChange,
   writeFile,
   fileSession,
 }: FileSaveOptions & {
+  threadId: string | null | undefined;
   fileSession: ReturnType<typeof getProjectFileSaveSession>;
   writeFile: ReturnType<typeof useProjectFileWriter>;
 }) {
@@ -135,8 +140,8 @@ function createFileSaveSession({
               const result = await writeFile({
                 environmentId,
                 input: {
+                  threadId: threadRef.threadId,
                   cwd,
-                  ...(threadId ? { threadId } : {}),
                   relativePath,
                   contents: nextContents,
                   ...(expectedVersion !== undefined ? { expectedVersion } : {}),

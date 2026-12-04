@@ -3,3 +3,7 @@ apps/web/src/components/chat/ComposerAttachAction.tsx
 apps/web/src/components/chat/ComposerFooterControls.tsx
 apps/web/src/components/chat/runtimeModeConfig.ts
 apps/web/src/components/chat/ComposerSurface.tsx
+# composer status banners (goat2_composer_status_banners): GOAT 1 attached banner stack, activity banners & tasks drawer
+apps/web/src/components/chat/BackgroundWorkDetails.tsx
+apps/web/src/components/chat/ComposerTasksBadge.tsx
+apps/web/src/components/chat/ThreadActivityBanners.tsx

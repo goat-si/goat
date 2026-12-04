@@ -204,3 +204,135 @@ describe("scoreMobileSlashCommand and replaceTriggerRangeCleanly", () => {
     expect(isUnsupportedHostMethodError("Connection timed out")).toBe(false);
   });
 });
+
+describe("detectMobileComposerTrigger code span and fenced block suppression", () => {
+  it("suppresses @, $, /, and # inside inline code spans (single and multi-backtick)", () => {
+    expect(detectMobileComposerTrigger("check `@file", 12)).toBeNull();
+    expect(detectMobileComposerTrigger("run `$cxc", 9)).toBeNull();
+    expect(detectMobileComposerTrigger("type `/model", 12)).toBeNull();
+    expect(detectMobileComposerTrigger("see `#123", 9)).toBeNull();
+    expect(detectMobileComposerTrigger("``inline ` @file", 16)).toBeNull();
+    // Inside a closed inline code span with caret before closing backtick
+    expect(detectMobileComposerTrigger("use `$skill` here", 11)).toBeNull();
+  });
+
+  it("re-enables triggers after closing inline code spans, escaped backticks, and blank-line paragraph breaks", () => {
+    expect(detectMobileComposerTrigger("use `code` @file", 16)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 11,
+      rangeEnd: 16,
+    });
+    expect(detectMobileComposerTrigger("``code ` span`` $cxc", 20)).toEqual({
+      kind: "skill",
+      query: "cxc",
+      rangeStart: 16,
+      rangeEnd: 20,
+    });
+    // Backslash inside inline code is literal per CommonMark, so the second backtick closes it.
+    expect(detectMobileComposerTrigger("`a\\` @file", 10)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 5,
+      rangeEnd: 10,
+    });
+    // Escaped backtick outside code does not open a code span.
+    expect(detectMobileComposerTrigger("\\` @file", 8)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 3,
+      rangeEnd: 8,
+    });
+    // Stray unclosed backtick does not cross a blank-line paragraph break.
+    expect(detectMobileComposerTrigger("stray ` here\n\n@file", 19)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 14,
+      rangeEnd: 19,
+    });
+  });
+
+  it("suppresses triggers inside backtick and tilde fenced code blocks and re-enables after closing fence", () => {
+    const insideBacktickFence = "```ts\n@file";
+    expect(detectMobileComposerTrigger(insideBacktickFence, insideBacktickFence.length)).toBeNull();
+
+    const insideSkillFence = "```\n$cxc";
+    expect(detectMobileComposerTrigger(insideSkillFence, insideSkillFence.length)).toBeNull();
+
+    const insideSlashFence = "```\n/model";
+    expect(detectMobileComposerTrigger(insideSlashFence, insideSlashFence.length)).toBeNull();
+
+    const insideTildeFence = "~~~bash\n@file";
+    expect(detectMobileComposerTrigger(insideTildeFence, insideTildeFence.length)).toBeNull();
+
+    // Shorter fence or mismatched fence char does not close a 4-backtick fence.
+    const nestedFence = "````md\n```\n@file";
+    expect(detectMobileComposerTrigger(nestedFence, nestedFence.length)).toBeNull();
+
+    const afterBacktickFence = "```ts\nconst x = 1;\n```\n@file";
+    expect(detectMobileComposerTrigger(afterBacktickFence, afterBacktickFence.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 23,
+      rangeEnd: 28,
+    });
+
+    const afterTildeFence = "~~~\ncode\n~~~\n$cxc";
+    expect(detectMobileComposerTrigger(afterTildeFence, afterTildeFence.length)).toEqual({
+      kind: "skill",
+      query: "cxc",
+      rangeStart: 13,
+      rangeEnd: 17,
+    });
+
+    // Fenced blocks nested inside CommonMark block quotes or list containers
+    const quotedFence = "> ```ts\n> @file";
+    expect(detectMobileComposerTrigger(quotedFence, quotedFence.length)).toBeNull();
+    const listFence = "- ```\n  $cxc";
+    expect(detectMobileComposerTrigger(listFence, listFence.length)).toBeNull();
+    const afterQuotedFence = "> ```\n> code\n> ```\n> @file";
+    expect(detectMobileComposerTrigger(afterQuotedFence, afterQuotedFence.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 21,
+      rangeEnd: 26,
+    });
+    // Ending the enclosing blockquote closes its fenced code block even without an explicit closing fence.
+    const endedQuoteBlankLine = "> ```\n> code\n\n@file";
+    expect(detectMobileComposerTrigger(endedQuoteBlankLine, endedQuoteBlankLine.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 14,
+      rangeEnd: 19,
+    });
+    const endedQuoteImmediate = "> ```\n> code\n@file";
+    expect(detectMobileComposerTrigger(endedQuoteImmediate, endedQuoteImmediate.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 13,
+      rangeEnd: 18,
+    });
+    const endedNestedQuote = "> > ```\n> > code\n> @file";
+    expect(detectMobileComposerTrigger(endedNestedQuote, endedNestedQuote.length)).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 19,
+      rangeEnd: 24,
+    });
+    // 4-space indented blockquote fence inside an ordered list stays suppressed (Terra R2 P2).
+    const indentedListQuotedFence = "10. > ```\n    > @file";
+    expect(
+      detectMobileComposerTrigger(indentedListQuotedFence, indentedListQuotedFence.length),
+    ).toBeNull();
+    // Ending the list-indented blockquote closes its fence.
+    const endedListQuotedFence = "10. > ```\n    > code\n\n@file";
+    expect(
+      detectMobileComposerTrigger(endedListQuotedFence, endedListQuotedFence.length),
+    ).toEqual({
+      kind: "path",
+      query: "file",
+      rangeStart: 22,
+      rangeEnd: 27,
+    });
+  });
+});

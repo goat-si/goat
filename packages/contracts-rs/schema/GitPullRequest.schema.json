@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Pull target, using the same cwd and optional thread id as `GitRunAction`.",
+  "properties": {
+    "cwd": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "cwd"
+  ],
+  "title": "GitPullRequest",
+  "type": "object"
+}

@@ -89,72 +89,82 @@ describe("computeRetentionRemaining", () => {
 });
 
 describe("SoftDeletedThreadsShelf", () => {
-  it("renders retention countdowns, restores active receipts, and disables restore on expired receipts", () => {
+  it("renders retention countdowns, restores by receiptId, and disables restore on expired receipts", () => {
     const onRestore = vi.fn();
     const { container } = mountShelf({ onRestore });
 
     expect(container.querySelector("[data-soft-deleted-count]")?.textContent).toBe("3");
-    expect(container.querySelector('[data-soft-deleted-retention="thread-7d"]')?.textContent).toBe("goat-core · 7 days left");
-    expect(container.querySelector('[data-soft-deleted-retention="thread-today"]')?.textContent).toBe("goat-web · < 1 day left");
-    expect(container.querySelector('[data-soft-deleted-retention="thread-expired"]')?.textContent).toBe("Expired");
-    expect(container.querySelector('[data-soft-deleted-item="thread-expired"]')?.textContent).toContain("Untitled thread");
+    expect(container.querySelector('[data-soft-deleted-retention="rec-1"]')?.textContent).toBe("goat-core · 7 days left");
+    expect(container.querySelector('[data-soft-deleted-retention="rec-2"]')?.textContent).toBe("goat-web · < 1 day left");
+    expect(container.querySelector('[data-soft-deleted-retention="rec-3"]')?.textContent).toBe("Expired");
+    expect(container.querySelector('[data-soft-deleted-item="rec-3"]')?.textContent).toContain("Untitled thread");
 
-    const restoreBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="thread-7d"]');
+    const restoreBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="rec-1"]');
     expect(restoreBtn?.getAttribute("aria-label")).toBe("Restore Refactor fleet adapter");
     expect(restoreBtn?.disabled).toBe(false);
 
-    const expiredRestoreBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="thread-expired"]');
+    const expiredRestoreBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="rec-3"]');
     expect(expiredRestoreBtn?.disabled).toBe(true);
 
     act(() => {
       restoreBtn?.click();
     });
-    expect(onRestore).toHaveBeenCalledWith("thread-7d");
+    expect(onRestore).toHaveBeenCalledWith("rec-1");
   });
 
-  it("guards permanent deletion behind a keyboard-accessible two-step confirmation with Cancel and Escape", () => {
+  it("guards permanent deletion behind a keyboard-accessible two-step confirmation with focus management, Cancel, and Escape", async () => {
     const onDeletePermanently = vi.fn();
     const { container } = mountShelf({ onDeletePermanently });
 
-    // First click opens inline confirmation and does NOT immediately delete.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="thread-7d"]')?.click();
+    // First click opens inline confirmation, moves focus to Cancel button, and does NOT delete.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-1"]')?.click();
+      await Promise.resolve();
     });
     expect(onDeletePermanently).not.toHaveBeenCalled();
 
-    const confirmGroup = container.querySelector<HTMLElement>('[data-soft-deleted-confirm="thread-7d"]');
+    const confirmGroup = container.querySelector<HTMLElement>('[data-soft-deleted-confirm="rec-1"]');
     expect(confirmGroup).not.toBeNull();
     expect(confirmGroup?.textContent).toContain("Delete permanently?");
+    const cancelBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-cancel-delete="rec-1"]');
+    expect(document.activeElement).toBe(cancelBtn);
 
-    // Escape cancels confirmation cleanly.
-    act(() => {
-      confirmGroup?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    // Escape cancels confirmation cleanly and restores focus to Delete button.
+    await act(async () => {
+      cancelBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
     });
-    expect(container.querySelector('[data-soft-deleted-confirm="thread-7d"]')).toBeNull();
+    expect(container.querySelector('[data-soft-deleted-confirm="rec-1"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-1"]'),
+    );
     expect(onDeletePermanently).not.toHaveBeenCalled();
 
     // Open again and cancel via Cancel button.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="thread-7d"]')?.click();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-1"]')?.click();
+      await Promise.resolve();
     });
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-soft-deleted-cancel-delete="thread-7d"]')?.click();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-soft-deleted-cancel-delete="rec-1"]')?.click();
+      await Promise.resolve();
     });
-    expect(container.querySelector('[data-soft-deleted-confirm="thread-7d"]')).toBeNull();
+    expect(container.querySelector('[data-soft-deleted-confirm="rec-1"]')).toBeNull();
 
-    // Open again and confirm permanent delete.
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="thread-7d"]')?.click();
+    // Open again and confirm permanent delete with receiptId.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-1"]')?.click();
+      await Promise.resolve();
     });
-    const confirmBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-confirm-delete="thread-7d"]');
+    const confirmBtn = container.querySelector<HTMLButtonElement>('[data-soft-deleted-confirm-delete="rec-1"]');
     expect(confirmBtn?.getAttribute("aria-label")).toBe("Confirm permanent deletion of Refactor fleet adapter");
     act(() => {
       confirmBtn?.click();
     });
-    expect(onDeletePermanently).toHaveBeenCalledWith("thread-7d");
+    expect(onDeletePermanently).toHaveBeenCalledWith("rec-1");
   });
 
-  it("supports collapsible toggle, empty, loading, busy, and error states", () => {
+  it("supports collapsible toggle, empty, loading, restore/delete busy labels, and error Retry/Dismiss", () => {
     const { container: emptyContainer } = mountShelf({ receipts: [] });
     expect(emptyContainer.querySelector("[data-soft-deleted-empty]")?.textContent).toContain("No recently deleted threads");
     expect(emptyContainer.querySelector("[data-soft-deleted-empty]")?.textContent).toContain("7 days");
@@ -172,21 +182,41 @@ describe("SoftDeletedThreadsShelf", () => {
       "Loading deleted threads",
     );
 
+    const onRetry = vi.fn();
+    const onDismissError = vi.fn();
     const { container: busyErrContainer } = mountShelf({
-      pendingThreadId: "thread-7d",
+      pendingReceiptId: "rec-1",
+      pendingAction: "restore",
       error: "Failed to restore snapshot from disk",
+      onRetry,
+      onDismissError,
     });
     expect(busyErrContainer.querySelector('[role="alert"][data-soft-deleted-error]')?.textContent).toContain(
       "Failed to restore snapshot from disk",
     );
-    const busyRow = busyErrContainer.querySelector<HTMLElement>('[data-soft-deleted-item="thread-7d"]');
+    act(() => {
+      busyErrContainer.querySelector<HTMLButtonElement>("[data-soft-deleted-retry]")?.click();
+      busyErrContainer.querySelector<HTMLButtonElement>("[data-soft-deleted-dismiss-error]")?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onDismissError).toHaveBeenCalledTimes(1);
+
+    const busyRow = busyErrContainer.querySelector<HTMLElement>('[data-soft-deleted-item="rec-1"]');
     expect(busyRow?.getAttribute("aria-busy")).toBe("true");
-    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="thread-7d"]')?.disabled).toBe(true);
-    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="thread-7d"]')?.textContent).toBe("Restoring…");
-    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="thread-7d"]')?.disabled).toBe(true);
+    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="rec-1"]')?.disabled).toBe(true);
+    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="rec-1"]')?.textContent).toBe("Restoring…");
+    expect(busyRow?.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-1"]')?.disabled).toBe(true);
+
+    // Deleting busy action displays "Deleting…" on Delete button, not "Restoring…".
+    const { container: deletingContainer } = mountShelf({
+      pendingReceiptId: "rec-2",
+      pendingAction: "delete",
+    });
+    expect(deletingContainer.querySelector<HTMLButtonElement>('[data-soft-deleted-restore="rec-2"]')?.textContent).toBe("Restore");
+    expect(deletingContainer.querySelector<HTMLButtonElement>('[data-soft-deleted-delete="rec-2"]')?.textContent).toBe("Deleting…");
   });
 
-  it("renders Korean translations via webT() without one-sided accent bars", () => {
+  it("renders Korean translations via webT() without one-sided accent bars or sub-12px font sizes", () => {
     setWebLocaleForTest("ko");
     const { container } = mountShelf();
     expect(container.textContent).toContain("최근 삭제됨");
@@ -195,5 +225,7 @@ describe("SoftDeletedThreadsShelf", () => {
     expect(container.textContent).toContain("만료됨");
     expect(container.textContent).toContain("복원");
     expect(container.innerHTML).not.toContain("border-left:");
+    expect(container.innerHTML).not.toContain("font-size: 11px");
+    expect(container.innerHTML).not.toContain("#2F6FED");
   });
 });

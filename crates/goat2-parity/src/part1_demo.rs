@@ -280,6 +280,7 @@ impl Host {
             .open(env.fake.join("host.stderr"))
             .map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&host_bin);
+        crate::goat2_runner::drive::scrub_inherited_host_env(&mut cmd);
         // The host's default working folder is HOME (main bot, threads without a cwd); a demo home
         // keeps the user's real home out of the cards and the evidence.
         let home = env.data.parent().unwrap_or(env.data).join("home");

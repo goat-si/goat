@@ -13,10 +13,11 @@
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/emit-secret-redaction.ts",
     "test": "vitest run"
   },
   "dependencies": {
+    "@goat2/secret-redaction": "workspace:*",
     "playwright-core": "1.65.1"
   },
   "devDependencies": {

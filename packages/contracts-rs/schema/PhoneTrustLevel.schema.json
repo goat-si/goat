@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Trust level recorded by the host on a paired Pen device.\n\nToday GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or\nMac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.",
+  "enum": [
+    "owner"
+  ],
+  "title": "PhoneTrustLevel",
+  "type": "string"
+}

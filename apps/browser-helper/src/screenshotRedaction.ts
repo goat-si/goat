@@ -1,0 +1,472 @@
+// Capture-time DOM screenshot redaction for @goat2/browser-helper.
+// Adapted from apps/desktop/src/preview/CaptureRedaction.ts (lane P3-B) and consumes the shared
+// @goat2/secret-redaction ruleset plus observation.ts field hints so every password, OTP, payment,
+// credential, CSS-masked field, and secret text token is masked before pixels leave Chromium.
+import * as NodeCrypto from "node:crypto";
+import {
+  isSensitiveField as isSharedSensitiveField,
+  redactText as redactSharedText,
+} from "@goat2/secret-redaction";
+import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import { isSensitiveField as isObservationSensitiveField, redactText as redactObservedText } from "./observation.ts";
+import {
+  SCREENSHOT_REDACTION_PAGE_SCRIPT,
+  type CollectedFrame,
+  type FrameDecision,
+  type FrameVerification,
+} from "./screenshotRedactionPage.ts";
+
+export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
+const WORLD_NAME = "goat2-capture-redaction";
+const OBJECT_GROUP = "goat2-capture-redaction";
+
+export class ScreenshotRedactionError extends Error {
+  readonly reason: "mask-failed" | "verification-mismatch";
+
+  constructor(reason: "mask-failed" | "verification-mismatch", message: string, options?: { readonly cause?: unknown }) {
+    super(message, options);
+    this.name = "ScreenshotRedactionError";
+    this.reason = reason;
+  }
+}
+
+export interface ScreenshotRedactionHandle {
+  verify(options?: { readonly postCapture?: boolean }): Promise<void>;
+  cleanup(): Promise<void>;
+}
+
+/** Pure decision function combining @goat2/secret-redaction and observation.ts field classification. */
+export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision {
+  const show: number[] = [];
+  for (const field of collected.fields) {
+    const sharedSensitive = isSharedSensitiveField({
+      type: field.type,
+      autocomplete: field.autocomplete,
+      name: field.name,
+      id: field.id,
+    });
+    const observedSensitive = isObservationSensitiveField({
+      ...(field.type !== null ? { type: field.type } : {}),
+      ...(field.autocomplete !== null ? { autocomplete: field.autocomplete } : {}),
+      ...(field.name !== null ? { name: field.name } : {}),
+      ...(field.id !== null ? { id: field.id } : {}),
+      ...(field.ariaLabel !== null ? { ariaLabel: field.ariaLabel } : {}),
+      ...(field.placeholder !== null ? { placeholder: field.placeholder } : {}),
+      maskedByCss: field.maskedByCss,
+    });
+    const valueContainsSecret =
+      redactSharedText(field.value) !== field.value || redactObservedText(field.value) !== field.value;
+    if (!sharedSensitive && !observedSensitive && !valueContainsSecret) {
+      show.push(field.index);
+    }
+  }
+  const mask: number[] = [];
+  for (const text of collected.texts) {
+    if (redactSharedText(text.text) !== text.text || redactObservedText(text.text) !== text.text) {
+      mask.push(text.index);
+    }
+  }
+  return {
+    show,
+    mask,
+    maskAllText: collected.overflow,
+  };
+}
+
+interface FrameTreeNode {
+  readonly frame: { readonly id: string; readonly parentId?: string };
+  readonly childFrames?: ReadonlyArray<FrameTreeNode>;
+}
+
+interface DomNode {
+  readonly backendNodeId: number;
+  readonly frameId?: string;
+  readonly children?: ReadonlyArray<DomNode>;
+  readonly shadowRoots?: ReadonlyArray<DomNode>;
+  readonly contentDocument?: DomNode;
+}
+
+interface SessionSlot {
+  readonly id: string;
+  readonly session: CDPSession;
+  readonly owned: boolean;
+  scriptFrozen: boolean;
+}
+
+interface FrameRecord {
+  readonly frameId: string;
+  readonly parentId: string | undefined;
+  readonly sessionSlot: SessionSlot;
+  readonly isTop: boolean;
+  revealed: boolean;
+  contextId: number | undefined;
+  state: "pending" | "installed" | "verified" | "failed";
+}
+
+function randomToken(): string {
+  return NodeCrypto.randomBytes(12).toString("hex");
+}
+
+function sendCdp<A>(session: CDPSession, method: string, params?: Record<string, unknown>): Promise<A> {
+  // Playwright's typed CDPSession.send accepts string method names at runtime.
+  const send = session.send.bind(session) as (m: string, p?: Record<string, unknown>) => Promise<unknown>;
+  return send(method, params) as Promise<A>;
+}
+
+/**
+ * Prepares capture-time redaction across the page's main frame, same-process child frames,
+ * out-of-process iframes (each via its own CDP session), and open/closed shadow roots.
+ * Fails closed: any top-frame failure or verification mismatch throws ScreenshotRedactionError.
+ */
+export async function prepareScreenshotRedaction(input: {
+  readonly page: Page;
+  readonly context: BrowserContext;
+  readonly mainSession: CDPSession;
+  readonly token?: string;
+}): Promise<ScreenshotRedactionHandle> {
+  const { page, context, mainSession } = input;
+  const token = input.token ?? randomToken();
+  const showAttribute = `data-goat2-show-${token}`;
+  const maskAttribute = `data-goat2-mask-${token}`;
+  const key = `goat2CaptureRedaction${token}`;
+
+  const mainSlot: SessionSlot = { id: "main", session: mainSession, owned: false, scriptFrozen: false };
+  const sessions: SessionSlot[] = [mainSlot];
+  const frames = new Map<string, FrameRecord>();
+  let cleaned = false;
+
+  const callHelper = async <A>(frame: FrameRecord, method: string, ...args: ReadonlyArray<unknown>): Promise<A> => {
+    if (frame.contextId === undefined) {
+      throw new Error(`frame ${frame.frameId} has no isolated world`);
+    }
+    const response = await sendCdp<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+      frame.sessionSlot.session,
+      "Runtime.evaluate",
+      {
+        expression: `globalThis[${JSON.stringify(key)}].${method}(...${JSON.stringify(args)})`,
+        contextId: frame.contextId,
+        returnByValue: true,
+      },
+    );
+    if (response?.exceptionDetails) {
+      throw new Error(`${method} threw in frame ${frame.frameId}`);
+    }
+    return response?.result?.value as A;
+  };
+
+  const callOnNode = async (
+    frame: FrameRecord,
+    backendNodeId: number,
+    method: "addRoot" | "showOwner",
+  ): Promise<unknown> => {
+    const resolved = await sendCdp<{ object?: { objectId?: string } }>(
+      frame.sessionSlot.session,
+      "DOM.resolveNode",
+      {
+        backendNodeId,
+        executionContextId: frame.contextId,
+        objectGroup: OBJECT_GROUP,
+      },
+    );
+    const objectId = resolved?.object?.objectId;
+    if (typeof objectId !== "string") return false;
+    const response = await sendCdp<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+      frame.sessionSlot.session,
+      "Runtime.callFunctionOn",
+      {
+        objectId,
+        functionDeclaration: `function (k) { return globalThis[k].${method}(this); }`,
+        arguments: [{ value: key }],
+        returnByValue: true,
+      },
+    );
+    if (response?.exceptionDetails) return false;
+    return response?.result?.value;
+  };
+
+  const failFrame = (frame: FrameRecord, step: string, cause: unknown): void => {
+    frame.state = "failed";
+    if (frame.isTop || frame.revealed) {
+      throw new ScreenshotRedactionError(
+        frame.revealed && !frame.isTop ? "verification-mismatch" : "mask-failed",
+        `${frame.isTop ? "top-frame" : `revealed frame ${frame.frameId}`} redaction failed during ${step}`,
+        { cause },
+      );
+    }
+  };
+
+  const adoptShadowRoots = async (): Promise<number> => {
+    let newRoots = 0;
+    for (const slot of sessions) {
+      const sessionFrames = [...frames.values()].filter((f) => f.sessionSlot.id === slot.id);
+      const top = sessionFrames.find(
+        (f) => f.parentId === undefined || !frames.has(f.parentId) || frames.get(f.parentId)?.sessionSlot.id !== slot.id,
+      );
+      if (!top) continue;
+      const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+      try {
+        const doc = await sendCdp<{ root?: DomNode }>(slot.session, "DOM.getDocument", { depth: -1, pierce: true });
+        const walk = (node: DomNode, frameId: string): void => {
+          for (const sr of node.shadowRoots ?? []) {
+            roots.push({ frameId, backendNodeId: sr.backendNodeId });
+            walk(sr, frameId);
+          }
+          for (const child of node.children ?? []) {
+            walk(child, frameId);
+          }
+          if (node.contentDocument) {
+            walk(node.contentDocument, node.frameId ?? frameId);
+          }
+        };
+        if (doc?.root) walk(doc.root, top.frameId);
+      } catch (cause) {
+        for (const frame of sessionFrames) {
+          if (frame.state !== "failed") failFrame(frame, "DOM.getDocument", cause);
+        }
+        continue;
+      }
+      for (const root of roots) {
+        const frame = frames.get(root.frameId);
+        if (!frame || frame.state === "failed" || frame.state === "pending") continue;
+        try {
+          const adopted = await callOnNode(frame, root.backendNodeId, "addRoot");
+          if (adopted === "added") {
+            newRoots += 1;
+          } else if (adopted !== "kept") {
+            throw new Error("shadow root not adopted");
+          }
+        } catch (cause) {
+          failFrame(frame, "shadow-root", cause);
+        }
+      }
+    }
+    return newRoots;
+  };
+
+  const verifyFrames = async (postCapture: boolean): Promise<void> => {
+    const newRoots = await adoptShadowRoots();
+    if (postCapture && newRoots > 0) {
+      throw new ScreenshotRedactionError(
+        "verification-mismatch",
+        `${newRoots} new shadow root(s) appeared during screenshot capture`,
+      );
+    }
+    for (const frame of frames.values()) {
+      if (frame.state !== "installed" && frame.state !== "verified") {
+        if (frame.isTop || frame.revealed) {
+          throw new ScreenshotRedactionError(
+            "verification-mismatch",
+            `revealed frame ${frame.frameId} was not verified (state=${frame.state})`,
+          );
+        }
+        continue;
+      }
+      let result: FrameVerification;
+      try {
+        result = await callHelper<FrameVerification>(frame, "verify");
+      } catch (cause) {
+        if (frame.isTop || frame.revealed || frame.state === "verified") {
+          throw new ScreenshotRedactionError("verification-mismatch", `frame ${frame.frameId} lost redaction world`, {
+            cause,
+          });
+        }
+        failFrame(frame, "verify", cause);
+        continue;
+      }
+      if (!result?.ok) {
+        throw new ScreenshotRedactionError(
+          "verification-mismatch",
+          `${result?.failures ?? "?"} mask(s) did not hold in frame ${frame.frameId}`,
+        );
+      }
+      if (postCapture && (result.forced > 0 || result.unshown > 0 || result.mutations > 0)) {
+        throw new ScreenshotRedactionError(
+          "verification-mismatch",
+          `DOM mutated during screenshot capture in frame ${frame.frameId} (forced=${result.forced}, unshown=${result.unshown}, mutations=${result.mutations})`,
+        );
+      }
+      frame.state = "verified";
+    }
+  };
+
+  const cleanup = async (): Promise<void> => {
+    if (cleaned) return;
+    cleaned = true;
+    for (const frame of frames.values()) {
+      if (frame.contextId === undefined) continue;
+      await callHelper(frame, "cleanup").catch(() => undefined);
+    }
+    for (const slot of sessions) {
+      if (slot.scriptFrozen) {
+        await sendCdp(slot.session, "Emulation.setScriptExecutionDisabled", { value: false }).catch(() => undefined);
+        slot.scriptFrozen = false;
+      }
+      await sendCdp(slot.session, "Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }).catch(() => undefined);
+      await sendCdp(slot.session, "DOM.disable", {}).catch(() => undefined);
+      if (slot.owned) {
+        await slot.session.detach().catch(() => undefined);
+      }
+    }
+  };
+
+  try {
+    // Step 1: Collect main frame tree and attach sessions for any out-of-process iframes.
+    const mainTree = await sendCdp<{ frameTree?: FrameTreeNode }>(mainSession, "Page.getFrameTree", {});
+    if (!mainTree?.frameTree) {
+      throw new ScreenshotRedactionError("mask-failed", "no frame tree returned for main page");
+    }
+
+    const walkTree = (node: FrameTreeNode, parentId: string | undefined, slot: SessionSlot, isTop: boolean): void => {
+      frames.set(node.frame.id, {
+        frameId: node.frame.id,
+        parentId: node.frame.parentId ?? parentId,
+        sessionSlot: slot,
+        isTop,
+        revealed: isTop,
+        contextId: undefined,
+        state: "pending",
+      });
+      for (const child of node.childFrames ?? []) {
+        walkTree(child, node.frame.id, slot, false);
+      }
+    };
+    walkTree(mainTree.frameTree, undefined, mainSlot, true);
+
+    // Attach to any out-of-process frames discovered by Playwright. Track session root frameIds so
+    // an OOPIF (which also appears in mainTree.frameTree) gets reassigned to its own CDP session,
+    // while same-process frames sharing an already-attached session root are skipped.
+    const sessionRootIds = new Set<string>([mainTree.frameTree.frame.id]);
+    const allPlaywrightFrames = page.frames();
+    for (let i = 0; i < allPlaywrightFrames.length; i += 1) {
+      const pwFrame = allPlaywrightFrames[i];
+      if (!pwFrame || pwFrame === page.mainFrame()) continue;
+      const childSession = await context.newCDPSession(pwFrame).catch(() => null);
+      if (!childSession) continue;
+      const slot: SessionSlot = { id: `oop-${i}`, session: childSession, owned: true, scriptFrozen: false };
+      const tree = await sendCdp<{ frameTree?: FrameTreeNode }>(childSession, "Page.getFrameTree", {}).catch(() => null);
+      if (!tree?.frameTree) {
+        await childSession.detach().catch(() => undefined);
+        continue;
+      }
+      const rootId = tree.frameTree.frame.id;
+      if (sessionRootIds.has(rootId)) {
+        await childSession.detach().catch(() => undefined);
+        continue;
+      }
+      const existing = frames.get(rootId);
+      sessionRootIds.add(rootId);
+      sessions.push(slot);
+      walkTree(tree.frameTree, existing?.parentId, slot, false);
+    }
+
+    // Step 1b: Freeze main-world script execution across every session (main + OOPIFs) so no page
+    // JS, timer, rAF, or CSSOM mutation can tamper with masking stylesheets or DOM attributes
+    // during the capture window. Restored unconditionally in cleanup().
+    for (const slot of sessions) {
+      try {
+        await sendCdp(slot.session, "Emulation.setScriptExecutionDisabled", { value: true });
+        slot.scriptFrozen = true;
+      } catch (cause) {
+        for (const frame of frames.values()) {
+          if (frame.sessionSlot.id === slot.id && frame.state !== "failed") {
+            failFrame(frame, "freeze-script", cause);
+          }
+        }
+      }
+    }
+
+    // Step 2: Install isolated-world redaction helper in every frame whose script freeze succeeded.
+    const installExpr = `${SCREENSHOT_REDACTION_PAGE_SCRIPT}(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)})`;
+    for (const frame of frames.values()) {
+      if (frame.state === "failed") continue;
+      try {
+        const world = await sendCdp<{ executionContextId?: unknown }>(
+          frame.sessionSlot.session,
+          "Page.createIsolatedWorld",
+          {
+            frameId: frame.frameId,
+            worldName: WORLD_NAME,
+            grantUniveralAccess: false,
+          },
+        );
+        if (typeof world?.executionContextId !== "number") {
+          throw new Error("no isolated world created");
+        }
+        frame.contextId = world.executionContextId;
+        const installed = await sendCdp<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+          frame.sessionSlot.session,
+          "Runtime.evaluate",
+          {
+            expression: installExpr,
+            contextId: frame.contextId,
+            returnByValue: true,
+          },
+        );
+        if (installed?.exceptionDetails || installed?.result?.value !== true) {
+          throw new Error("redaction helper failed to install");
+        }
+        frame.state = "installed";
+      } catch (cause) {
+        failFrame(frame, "install", cause);
+      }
+    }
+    await adoptShadowRoots();
+
+    // Steps 3 & 4: Collect fields and text, classify with shared ruleset, apply show/mask attributes.
+    let budget = CAPTURE_TEXT_BUDGET_BYTES;
+    for (const frame of frames.values()) {
+      if (frame.state !== "installed") continue;
+      try {
+        const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
+        budget = Math.max(0, budget - collected.used);
+        const decision = decideScreenshotFrame(collected);
+        await callHelper(frame, "apply", decision);
+      } catch (cause) {
+        failFrame(frame, "collect", cause);
+      }
+    }
+
+    // Step 5: Verify masks hold, then reveal owners of verified child frames (unverified stay hidden).
+    await verifyFrames(false);
+    for (const frame of frames.values()) {
+      if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
+      const parent = frames.get(frame.parentId);
+      if (!parent || parent.state !== "verified") continue;
+      try {
+        const owner = await sendCdp<{ backendNodeId?: unknown }>(
+          parent.sessionSlot.session,
+          "DOM.getFrameOwner",
+          { frameId: frame.frameId },
+        );
+        if (typeof owner?.backendNodeId === "number") {
+          const shown = await callOnNode(parent, owner.backendNodeId, "showOwner");
+          if (shown === true) {
+            frame.revealed = true;
+          }
+        }
+      } catch {
+        // Leave frame owner hidden on error (fail closed).
+      }
+    }
+  } catch (error) {
+    await cleanup();
+    throw error instanceof ScreenshotRedactionError
+      ? error
+      : new ScreenshotRedactionError("mask-failed", "capture redaction failed", { cause: error });
+  }
+
+  return {
+    async verify(options): Promise<void> {
+      try {
+        await verifyFrames(options?.postCapture === true);
+      } catch (error) {
+        throw error instanceof ScreenshotRedactionError
+          ? error
+          : new ScreenshotRedactionError("verification-mismatch", "capture redaction verification failed", {
+              cause: error,
+            });
+      }
+    },
+    cleanup,
+  };
+}

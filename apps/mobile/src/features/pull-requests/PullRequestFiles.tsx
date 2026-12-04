@@ -24,6 +24,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { Toolbar } from "../../components/ui/Toolbar";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { ReviewParsedDiff, ReviewRenderableFile } from "../review/reviewModel";
 import { PR_ROW_ENTER, PR_ROW_EXIT, PR_ROW_LAYOUT } from "./pullRequestAnimations";
 import { PullRequestDiffStats, PullRequestReadStatus } from "./PullRequestPresentation";
@@ -47,7 +48,13 @@ const BREAKDOWN_LABELS = {
 } satisfies Record<keyof NonNullable<PullRequestChangeBreakdown>, string>;
 
 function useChangedFiles(params: PullRequestDiffParams) {
+  const gt = useSafeGT();
   const detail = useEnvironmentQuery(composerPullRequests.detail(pullRequestTarget(params)));
+  // Every GOAT 1 provider serves diffs; a host that says it cannot (GOAT 2) has nothing to load.
+  const unavailable =
+    detail.data?.capabilities.diff === false
+      ? gt("Changed files aren't available on this host.")
+      : null;
   // A commit's diff is part of the pull request, so the PR's file counts and viewed state don't apply.
   const pr = params.commit ? null : detail.data;
   const terminology = sourceControlClients.get(
@@ -64,7 +71,8 @@ function useChangedFiles(params: PullRequestDiffParams) {
     pr,
     terminology,
     parsed,
-    loading: diff.isPending && parsed.kind === "empty" && !diff.error,
+    unavailable,
+    loading: !unavailable && diff.isPending && parsed.kind === "empty" && !diff.error,
   };
 }
 
@@ -184,6 +192,7 @@ function FileFilterMenu({ filter }: { readonly filter: ChangedFiles["filter"] })
 
 function NoVisibleFiles({ files }: { readonly files: ChangedFiles }) {
   const { diff, filter, parsed } = files;
+  if (files.unavailable) return null;
   if (parsed.kind === "files") {
     return parsed.files.length === 0 && filter.hiddenCount > 0 ? (
       <EmptyState
@@ -261,6 +270,20 @@ export function usePullRequestFilesSection(params: PullRequestParams) {
   ).data;
   const expected = pr ?? params.initialSummary;
   const openFile = (path: string) => navigation.navigate("PullRequestFile", { ...params, path });
+  if (files.unavailable)
+    return {
+      refresh: diff.refresh,
+      header: (
+        <PullRequestReadStatus
+          pending={false}
+          error={null}
+          unavailable={files.unavailable}
+          terminology={files.terminology}
+        />
+      ),
+      rows: [],
+      footer: null,
+    };
   return {
     refresh: diff.refresh,
     header: (
@@ -449,9 +472,10 @@ export function PullRequestFilesSheet({ route }: StaticScreenProps<PullRequestDi
               <PullRequestReadStatus
                 pending={false}
                 error={diff.error}
+                unavailable={files.unavailable}
                 terminology={files.terminology}
               />
-              {parsed.kind === "files" ? (
+              {!files.unavailable && parsed.kind === "files" ? (
                 <View className="flex-row items-center gap-2 py-2">
                   <Text textRole="caption" className="min-w-0 flex-1 text-foreground-muted">
                     {describeFiles(parsed, files)}

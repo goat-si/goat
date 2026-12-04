@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
@@ -18,6 +18,7 @@ import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } 
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { InCommandPalette } from "../goat2/palette/inCommandPalette.ts";
+import { useForgePort } from "../goat2/forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -178,19 +179,23 @@ export async function waitForProject(
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
   {
-    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly commandOutputStreaming?: boolean } };
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly threadPullRequestLinking?: boolean; readonly commandOutputStreaming?: boolean } };
     // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
     // card offers no git rows and no usage limits.
     readonly scratchWorkspaceRoot?: string;
     readonly usageLimitSources?: ServerConfig["usageLimitSources"];
   }
 > {
-  return GOAT2_SERVER_CONFIGS;
+  // The host links and unlinks a thread's pull requests (link_thread_pull_request) when it has a forge, so the lifted
+  // CommandPalette offers "Link pull request to thread" (v1 CommandPalette.tsx:1367-1381 reads threadPullRequestLinking).
+  const { enabled: forgeEnabled } = useForgePort(useOptionalHostClient());
+  return forgeEnabled ? GOAT2_SERVER_CONFIGS_WITH_PR_LINKING : GOAT2_SERVER_CONFIGS;
 }
 // Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
 // them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
 // P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
 const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
+const GOAT2_SERVER_CONFIGS_WITH_PR_LINKING = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true, threadPullRequestLinking: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
 function launcherIdOf(card: ThreadCard): string | null {
   if (card.parent !== null) return null;
@@ -275,6 +280,9 @@ interface QuietCardKey {
   readonly engineRuntimeMode: string;
   readonly engineCwd: string;
   readonly effectiveCwd: string | undefined;
+  /** Whether the host counts running children: an idle thread with any is held (cardShell pendingBackgroundTasks). Only
+   * the hold is quiet; the count itself stays noisy. */
+  readonly childrenHold: boolean;
 }
 
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
@@ -326,6 +334,7 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     engineRuntimeMode: card.engine.runtimeMode,
     engineCwd: card.engine.cwd,
     effectiveCwd: card.effectiveCwd,
+    childrenHold: (card.children?.running ?? 0) > 0,
   };
 }
 
@@ -374,7 +383,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.engineModel === b.engineModel &&
     a.engineRuntimeMode === b.engineRuntimeMode &&
     a.engineCwd === b.engineCwd &&
-    a.effectiveCwd === b.effectiveCwd
+    a.effectiveCwd === b.effectiveCwd &&
+    a.childrenHold === b.childrenHold
   );
 }
 
@@ -476,12 +486,19 @@ export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | 
   return cardShell(card, cards);
 }
 
-/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (the host's projects and the
- * no-project folder, seam goat2/newThreadDraft.ts), so the toolbar and the details card see the draft's project. */
+/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (and remote draft projects when
+ * targeting another machine, lane N7), so the toolbar and branch picker see the draft's project. */
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   const projects = useListedProjects();
-  if (ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-  return projects.find((p) => p.id === ref.projectId) ?? null;
+  const draft = useNewThreadDraft();
+  if (ref === null) return null;
+  if (ref.environmentId === GOAT2_ENVIRONMENT_ID) {
+    return projects.find((p) => p.id === ref.projectId) ?? null;
+  }
+  if (draft.machine && draft.machine.nodeId === ref.environmentId) {
+    return draftProjects(draft).find((p) => p.id === ref.projectId) ?? null;
+  }
+  return null;
 }
 /** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
 export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {

@@ -173,6 +173,36 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThreadCreation.outcome.resolvedThreadId !== selectedThreadRef.threadId
       ? selectedThreadCreation.outcome.resolvedThreadId
       : null;
+  const [resolvedThreadHandoff, setResolvedThreadHandoff] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly fromThreadId: ThreadId;
+    readonly toThreadId: ThreadId;
+  } | null>(null);
+  let activeResolvedHandoff = resolvedThreadHandoff;
+  if (resolvedCreationThreadId !== null && selectedThreadRef !== null) {
+    if (
+      activeResolvedHandoff === null ||
+      activeResolvedHandoff.environmentId !== selectedThreadRef.environmentId ||
+      activeResolvedHandoff.toThreadId !== resolvedCreationThreadId
+    ) {
+      activeResolvedHandoff = {
+        environmentId: selectedThreadRef.environmentId,
+        fromThreadId: selectedThreadRef.threadId,
+        toThreadId: resolvedCreationThreadId,
+      };
+      setResolvedThreadHandoff(activeResolvedHandoff);
+    }
+  } else if (
+    activeResolvedHandoff !== null &&
+    environmentId !== null &&
+    threadIdRaw !== null &&
+    (activeResolvedHandoff.environmentId !== environmentId ||
+      (activeResolvedHandoff.fromThreadId !== threadIdRaw &&
+        activeResolvedHandoff.toThreadId !== threadIdRaw))
+  ) {
+    activeResolvedHandoff = null;
+    setResolvedThreadHandoff(null);
+  }
   const redirectedCreationRef = useRef<string | null>(null);
   const syncResolvedThreadParams = useEffectEvent(
     (targetEnvironmentId: EnvironmentId, targetThreadId: ThreadId) => {
@@ -261,7 +291,19 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         selectedThreadKey ===
           scopedThreadKey(selectedThreadRef.environmentId, resolvedCreationThreadId)))
   ) {
-    return <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />;
+    const resolvedFromThreadId =
+      activeResolvedHandoff !== null &&
+      activeResolvedHandoff.environmentId === selectedThread.environmentId &&
+      activeResolvedHandoff.toThreadId === selectedThread.id
+        ? activeResolvedHandoff.fromThreadId
+        : null;
+    return (
+      <ThreadRouteContent
+        {...props}
+        selectedThreadDetailState={selectedThreadDetailState}
+        resolvedFromThreadId={resolvedFromThreadId}
+      />
+    );
   }
 
   const stillHydrating = threadRouteIsHydrating({
@@ -321,6 +363,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
     readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
+    readonly resolvedFromThreadId: ThreadId | null;
   },
 ) {
   const gt = useSafeGT();
@@ -364,8 +407,10 @@ function ThreadRouteContent(
       })
     : null;
   const composer = useThreadComposerState();
-  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled });
-  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled });
+  // Git reads and actions take only the thread's folder: on the paired host that is ITS repo at the same path, so a
+  // remote thread gets none of them (status would show the wrong repo; pull/actions would change it).
+  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled && !remoteThread });
+  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled && !remoteThread });
   const requests = useSelectedThreadRequests();
   useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
@@ -521,7 +566,7 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    auxiliaryQueriesEnabled && selectedThread !== null && selectedThreadCwd !== null
+    auxiliaryQueriesEnabled && !remoteThread && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadCwd },
@@ -848,8 +893,8 @@ function ThreadRouteContent(
           }
         : undefined,
     onOpenFilesInspector:
-      fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
-    onOpenGitInspector: fileInspector.supported ? handleOpenGitInspector : undefined,
+      !remoteThread && fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
+    onOpenGitInspector: !remoteThread && fileInspector.supported ? handleOpenGitInspector : undefined,
     onMergeBack:
       !remoteThread && mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()
@@ -1119,6 +1164,7 @@ function ThreadRouteContent(
         }
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+        resolvedFromThreadId={props.resolvedFromThreadId}
         selectedThreadDetailRef={selectedThreadDetailRef}
         contentPresentation={contentPresentation}
         screenTone={connectionTone(routeConnectionState)}

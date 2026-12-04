@@ -2,7 +2,7 @@
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerCommandMenu.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
   BlocksIcon,
@@ -94,7 +94,10 @@ const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
   builtIn: SparklesIcon,
 };
 
-function menuAriaLabel(kind: ComposerTriggerKind | null): string {
+function menuAriaLabel(
+  kind: ComposerTriggerKind | null,
+  t: ReturnType<typeof useWebT>,
+): string {
   switch (kind) {
     case "path":
       return "Mention capabilities, skills, apps, files, tabs, threads, or models";
@@ -103,10 +106,17 @@ function menuAriaLabel(kind: ComposerTriggerKind | null): string {
     case "slash-command":
       return "Slash commands";
     case "pull-request":
-      return "Mention pull request";
+      return t("composer.pr.ariaLabel");
     default:
       return "Composer suggestions";
   }
+}
+
+function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
+  if (category === "Pull requests") {
+    return t("composer.pr.groupHeader");
+  }
+  return category;
 }
 
 function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
@@ -303,6 +313,19 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
     anchorElement,
   } = props;
   const t = useWebT();
+  const menuId = useId();
+  const listboxId = `${menuId}-listbox`;
+  const retryOptionId = `${menuId}-retry`;
+  const hasRetryAction = Boolean(errorText && onRetrySearch);
+  const isRetryHighlighted = hasRetryAction && highlightedIndex === items.length;
+  const activeOptionId =
+    !open
+      ? null
+      : isRetryHighlighted
+        ? retryOptionId
+        : highlightedIndex >= 0 && highlightedIndex < items.length
+          ? `${menuId}-opt-${highlightedIndex}`
+          : null;
 
   const sentinelRef = useRef<HTMLSpanElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -331,16 +354,48 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
     };
   }, [open, anchorElement, items.length]);
 
-  // Scroll active highlighted option cleanly into view.
+  // Scroll active highlighted option into view and mirror aria-activedescendant/aria-controls on the composer editor.
   useLayoutEffect(() => {
-    if (!open || highlightedIndex < 0 || !popupRef.current) return;
-    const el = popupRef.current.querySelector<HTMLElement>(
-      `[data-trigger-option-index="${highlightedIndex}"]`,
-    );
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest" });
+    const anchor =
+      anchorElement ??
+      sentinelRef.current?.closest<HTMLElement>('[data-chat-composer-form="true"]') ??
+      sentinelRef.current?.parentElement ??
+      null;
+    const editorEl =
+      anchor?.querySelector<HTMLElement>('[data-goat2-composer-editor="true"]') ?? null;
+
+    if (open && editorEl) {
+      editorEl.setAttribute("aria-controls", listboxId);
+      if (activeOptionId) {
+        editorEl.setAttribute("aria-activedescendant", activeOptionId);
+      } else {
+        editorEl.removeAttribute("aria-activedescendant");
+      }
+    } else if (editorEl) {
+      editorEl.removeAttribute("aria-activedescendant");
+      if (editorEl.getAttribute("aria-controls") === listboxId) {
+        editorEl.removeAttribute("aria-controls");
+      }
     }
-  }, [open, highlightedIndex, items]);
+
+    if (open && highlightedIndex >= 0 && popupRef.current) {
+      const selector = isRetryHighlighted
+        ? '[data-testid="composer-search-retry-button"]'
+        : `[data-trigger-option-index="${highlightedIndex}"]`;
+      const el = popupRef.current.querySelector<HTMLElement>(selector);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }
+
+    return () => {
+      if (!editorEl) return;
+      editorEl.removeAttribute("aria-activedescendant");
+      if (editorEl.getAttribute("aria-controls") === listboxId) {
+        editorEl.removeAttribute("aria-controls");
+      }
+    };
+  }, [open, highlightedIndex, items, anchorElement, activeOptionId, isRetryHighlighted, listboxId]);
 
   // Dismiss cleanly when clicking outside the trigger popup & composer form.
   useEffect(() => {
@@ -388,6 +443,9 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         zIndex: 60,
       };
 
+  const searchingLabel = triggerKind === "pull-request" ? t("composer.pr.searching") : "Searching…";
+  const showListbox = items.length > 0 || !errorText;
+
   const menuBody = (
     <div
       ref={popupRef}
@@ -396,34 +454,47 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       data-composer-trigger-kind={triggerKind ?? ""}
       className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
     >
-      {items.length > 0 || !errorText || isLoading ? (
+      {showListbox ? (
         <div
+          id={listboxId}
           role="listbox"
-          aria-label={menuAriaLabel(triggerKind)}
+          aria-label={menuAriaLabel(triggerKind, t)}
           className="max-h-64 overflow-y-auto p-1.5"
         >
           {items.length === 0 ? (
-            <div
-              role="status"
-              data-composer-trigger-empty="true"
-              className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
-            >
-              {isLoading ? (
-                <>
-                  <LoaderCircleIcon className="size-3.5 animate-spin shrink-0" aria-hidden="true" />
-                  <span>Searching…</span>
-                </>
-              ) : (
+            isLoading ? (
+              <div
+                role="status"
+                data-composer-trigger-empty="true"
+                className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
+              >
+                <LoaderCircleIcon className="size-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <span>{searchingLabel}</span>
+              </div>
+            ) : emptyMessage === "" ? (
+              <div
+                aria-busy="true"
+                data-composer-trigger-pending="true"
+                className="min-h-8 px-3 py-2"
+              />
+            ) : (
+              <div
+                role="status"
+                data-composer-trigger-empty="true"
+                className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"
+              >
                 <span>{emptyMessage}</span>
-              )}
-            </div>
+              </div>
+            )
           ) : (
             <>
-            {groups.map((group, groupIndex) => (
+            {groups.map((group, groupIndex) => {
+              const groupLabel = localizedGroupLabel(group.category, t);
+              return (
               <div
                 key={group.category}
                 role="group"
-                aria-label={group.category}
+                aria-label={groupLabel}
                 className={cn(
                   "mb-1 last:mb-0",
                   group.category === "Other harnesses" && groupIndex > 0 && "mt-1 border-t border-border/60 pt-1",
@@ -431,17 +502,19 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
               >
                 <div
                   data-composer-trigger-group={group.category}
-                  className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                  className="px-2.5 pt-1.5 pb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase"
                 >
-                  {group.category}
+                  {groupLabel}
                 </div>
                 {group.entries.map(({ item, flatIndex }) => {
                   const isHighlighted = flatIndex === highlightedIndex;
+                  const optionId = `${menuId}-opt-${flatIndex}`;
                   if (item.kind === "skill-harness-group") {
                     const ChevronIcon = item.expanded ? ChevronDownIcon : ChevronRightIcon;
                     return (
                       <button
                         key={item.id}
+                        id={optionId}
                         type="button"
                         role="option"
                         aria-selected={isHighlighted}
@@ -472,7 +545,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       >
                         <ItemIcon item={item} />
                         <span className="truncate font-medium">{item.label}</span>
-                        <span className="shrink-0 text-[11px] text-muted-foreground">({item.count})</span>
+                        <span className="shrink-0 text-xs text-muted-foreground">({item.count})</span>
                         <ChevronIcon
                           className="ms-auto size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
@@ -497,6 +570,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                   return (
                     <button
                       key={item.id}
+                      id={optionId}
                       type="button"
                       role="option"
                       aria-selected={isHighlighted}
@@ -551,7 +625,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       {showDescription ? (
                         <span
                           className={cn(
-                            "min-w-0 truncate text-[11px] text-muted-foreground",
+                            "min-w-0 truncate text-xs text-muted-foreground",
                             item.kind === "skill" ? "flex-1" : "max-w-[55%]",
                           )}
                         >
@@ -576,7 +650,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                         </Badge>
                       ) : null}
                       {item.kind === "category" ? (
-                        <span className="ms-auto shrink-0 font-mono text-[11px] text-muted-foreground">
+                        <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">
                           {item.prefix}
                         </span>
                       ) : null}
@@ -595,14 +669,15 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                   );
                 })}
               </div>
-            ))}
-            {isLoading ? (
+              );
+            })}
+            {isLoading && !errorText ? (
               <div
                 role="status"
-                className="flex items-center gap-1.5 border-t border-border/60 px-2.5 pt-1.5 pb-1 text-[11px] text-muted-foreground"
+                className="flex items-center gap-1.5 border-t border-border/60 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground"
               >
                 <LoaderCircleIcon className="size-3 animate-spin shrink-0" aria-hidden="true" />
-                <span>Loading more…</span>
+                <span>{triggerKind === "pull-request" ? t("composer.pr.searching") : "Loading more…"}</span>
               </div>
             ) : null}
           </>
@@ -611,26 +686,35 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       ) : null}
       {errorText ? (
         <div
-          role="status"
+          id={showListbox ? undefined : listboxId}
           data-composer-search-error="true"
           data-composer-thread-search-error="true"
           className={cn(
-            "flex items-center justify-between gap-2 px-3 py-2 text-[12px] leading-4 text-muted-foreground",
+            "flex items-center justify-between gap-2 px-3 py-2 text-xs leading-4 text-muted-foreground",
             items.length > 0 && "border-t border-border/60",
           )}
         >
-          <span className="truncate">{errorText}</span>
+          <span role="status" className="min-w-0 truncate">{errorText}</span>
           {onRetrySearch ? (
             <button
+              id={retryOptionId}
               type="button"
               data-testid="composer-search-retry-button"
+              data-highlighted={isRetryHighlighted ? "true" : undefined}
               aria-disabled={isLoading ? "true" : undefined}
-              className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
+              className={cn(
+                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-md border border-border/80 bg-secondary/60 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
+                isRetryHighlighted && "bg-accent text-accent-foreground ring-1 ring-ring",
+              )}
+              onPointerDown={(event) => {
+                event.preventDefault();
+              }}
               onMouseDown={(event) => {
                 event.preventDefault();
               }}
               onClick={() => {
                 if (isLoading) return;
+                onHighlightIndex(-1);
                 onRetrySearch();
               }}
             >

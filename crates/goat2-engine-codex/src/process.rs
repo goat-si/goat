@@ -79,6 +79,37 @@ impl Launch {
         self
     }
 
+    /// What a failed spawn says after the program's name: a bare name that the PATH search
+    /// finds nowhere names the PATH that was searched (the provider's own PATH, this GOAT
+    /// server's PATH, or none). Any other error, including ENOENT from a program that was found
+    /// but could not run (a missing interpreter or loader, a folder gone after the check), is
+    /// said as is.
+    pub fn spawn_error_detail(&self, error: &io::Error) -> String {
+        let bare = self.program.components().count() == 1 && !self.program.is_absolute();
+        let not_found_on_path = bare
+            && error.kind() == io::ErrorKind::NotFound
+            && error.raw_os_error().is_some()
+            && resolve_program(
+                &self.program,
+                self.child_path().as_deref(),
+                self.cwd.as_deref(),
+            )
+            .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound);
+        if !not_found_on_path {
+            return error.to_string();
+        }
+        let searched = if self.env_set.iter().any(|(name, _)| name == "PATH") {
+            "the provider's PATH setting"
+        } else if self.child_path().is_none() {
+            "the default PATH /usr/bin:/bin"
+        } else {
+            "this GOAT server's PATH"
+        };
+        format!(
+            "not found on {searched}; set the provider's binary path to the program's full path ({error})"
+        )
+    }
+
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     fn child_path(&self) -> Option<OsString> {
@@ -97,7 +128,7 @@ impl Launch {
         }
     }
 
-    /// The host's own agent identity must not leak into a Codex child.
+    /// The host's own agent identity and runtime wiring must not leak into a Codex child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
             .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
@@ -107,13 +138,14 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
-                // must never see them.
-                "GOAT2_HOST_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_SOCKET",
-                "GOAT2_PASSKEY_HELPER",
+                "ELECTRON_RUN_AS_NODE",
             ]
+            .into_iter()
+            .chain(
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS
+                    .iter()
+                    .copied(),
+            )
             .map(OsString::from),
         );
         self
@@ -264,6 +296,7 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),
@@ -289,11 +322,18 @@ impl ChildProcess {
         }
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if launch
+            let prefix_match = launch
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| text.starts_with(prefix.as_str()))
-            {
+                .any(|prefix| text.starts_with(prefix.as_str()));
+            let host_runtime_ci_match = (goat2_engine_api::process::is_host_runtime_env_key(&text)
+                || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                && launch.env_remove.iter().any(|removed| {
+                    removed
+                        .to_str()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(&text))
+                });
+            if prefix_match || host_runtime_ci_match {
                 command.env_remove(&name);
             }
         }
@@ -905,3 +945,7 @@ mod spawn_safety_tests {
         assert_eq!(got, expected);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "process_spawn_error_tests.rs"]
+mod spawn_error_detail_tests;

@@ -22,12 +22,21 @@
 // - The card carries no run start or creation time: both are the card's updatedAt.
 // - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
 //   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
+// - a run whose engine could not start (host start_failed_hold, cardSelectors.ts isFailedStartHold): a failed run with no
+//   pending request, as GOAT 1 shows it (docs/parity/failed-marks.md); an unconfirmed send's resend stays an input request.
+// - background children: a card whose own run is not running/queued lists its running children as v1
+//   pendingBackgroundTasks (kind subagent): its direct children (task.create / thread.start subagents on its machine) and
+//   its delegate_task launches (remote task.create), found in the cards map, plus the host's children.running count for
+//   children the map does not hold. v1's presentThreadShell then parks it at runtime idle and its row says "Waiting"
+//   (GOAT 1 models.ts:253, threadListPriority.ts:56, SidebarThreadRow.tsx:610 @ origin/dev aff016ec4).
 import * as Schema from "effect/Schema";
 import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
+import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
 export interface Goat2SidebarCard {
@@ -44,6 +53,7 @@ export interface Goat2SidebarCard {
     readonly mode?: string | null | undefined;
     readonly root?: string | null | undefined;
     readonly worktreePath?: string | null | undefined;
+    readonly managed?: boolean | undefined;
   } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
@@ -69,7 +79,17 @@ export interface Goat2SidebarCard {
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
   readonly latestAnswerExcerpt: string;
+  /** The run the host says is active (host ThreadCard.activeRunId). */
+  readonly activeRunId?: string | null | undefined;
+  /** The host's counts of this thread's local children (host ThreadCard.children, derived from its child cards). */
+  readonly children?: { readonly running: number } | null | undefined;
   readonly archivedAt: string | null;
+  /** When the thread was created (host ThreadCard.createdAt, C5-34). */
+  readonly createdAt?: string | null | undefined;
+  /** When the person/input side last changed (host ThreadCard.latestUserMessageAt, C5-34). */
+  readonly latestUserMessageAt?: string | null | undefined;
+  /** Maximum time of user input or run start/finish (host ThreadCard.lastActivityAt). */
+  readonly lastActivityAt?: string | null | undefined;
   readonly updatedAt: string;
   /** When the active run started (lane C goat2 cfd4cba): v1's "Working 3m" counts from it; absent means unknown. */
   readonly activeRunStartedAt?: string | null | undefined;
@@ -85,7 +105,10 @@ export interface Goat2SidebarCard {
   /** What can wake a snooze early (host ThreadCard; the snooze rule in host/cardSnooze.ts reads them). */
   readonly needsYouAt?: string | null | undefined;
   readonly openAsks?: number | null | undefined;
+  /** Open resend holds (host ThreadCard.openResends); with activeRunId they tell a failed start from a question. */
+  readonly openResends?: number | null | undefined;
   readonly latestRunCompletedAt?: string | null | undefined;
+  readonly latestRunOutcome?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
@@ -109,6 +132,96 @@ export function cardEnvironmentId(card: Pick<Goat2SidebarCard, "machine">): Envi
 
 export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
   return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
+}
+
+interface BackgroundChild {
+  readonly id: string;
+  readonly title: string;
+  /** On the parent's machine, as a direct child (card.parent); else a delegate_task launch. */
+  readonly direct: boolean;
+  readonly sameEnvironment: boolean;
+}
+
+/** A child holds its parent while it has a live run (GOAT 2 threadComposerBanners isActiveBackgroundChildCard). */
+function isActiveBackgroundChild(child: Goat2SidebarCard): boolean {
+  if (child.archivedAt !== null || (child.fenced !== undefined && child.fenced !== null)) return false;
+  return (
+    (child.activeRunId !== undefined && child.activeRunId !== null) ||
+    child.status === "running" ||
+    child.status === "queued" ||
+    child.status === "needs_you"
+  );
+}
+
+const parentKeyOf = (environmentId: string, threadId: string) => `${environmentId}\u0000${threadId}`;
+
+/** Per cards map: the active children of each parent (by its environment and thread id), built in one pass. */
+const activeChildrenIndex = new WeakMap<object, Map<string, BackgroundChild[]>>();
+
+function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Map<string, BackgroundChild[]> {
+  const hit = activeChildrenIndex.get(cards);
+  if (hit !== undefined) return hit;
+  const index = new Map<string, BackgroundChild[]>();
+  for (const child of Object.values(cards)) {
+    if (!isActiveBackgroundChild(child)) continue;
+    const childEnvId = cardEnvironmentId(child);
+    let parentEnvId: string;
+    let parentId: string;
+    let direct: boolean;
+    if (child.parent !== null) {
+      parentEnvId = childEnvId;
+      parentId = child.parent.threadId;
+      direct = true;
+    } else if (child.launchedBy?.via === "delegate_task") {
+      const launcher = resolveLauncher(child, cards);
+      if (launcher === null) continue;
+      parentEnvId = launcher.environmentId ?? childEnvId;
+      parentId = child.launchedBy.threadId;
+      direct = false;
+    } else {
+      continue;
+    }
+    if (parentId === child.id && parentEnvId === childEnvId) continue;
+    const key = parentKeyOf(parentEnvId, parentId);
+    let list = index.get(key);
+    if (list === undefined) {
+      list = [];
+      index.set(key, list);
+    }
+    list.push({ id: child.id, title: child.title, direct, sameEnvironment: parentEnvId === childEnvId });
+  }
+  for (const list of index.values()) list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  activeChildrenIndex.set(cards, index);
+  return index;
+}
+
+/** v1 pendingBackgroundTasks for a card: none while its own run is running/queued (v1 hides them while the parent's run
+ * executes, threadExecution derivePendingBackgroundWork) or the host fenced the card. */
+function backgroundTasksOf(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+): ReadonlyArray<Record<string, unknown>> {
+  if (card.fenced !== undefined && card.fenced !== null) return [];
+  if (card.status === "running" || card.status === "queued") return [];
+  const children = activeChildrenOf(cards).get(parentKeyOf(cardEnvironmentId(card), card.id)) ?? [];
+  const tasks: Array<Record<string, unknown>> = children.map((child) => ({
+    taskId: `goat2-child:${child.id}`,
+    kind: "subagent",
+    description: child.title.trim() || "Subagent",
+    ...(child.sameEnvironment ? { childThreadId: child.id } : {}),
+  }));
+  // The host counts its own running children even when this map does not hold their cards (a narrow lookup, a peer's
+  // children not relayed): the missing ones still hold the thread.
+  const direct = children.filter((child) => child.direct).length;
+  const running = card.children?.running ?? 0;
+  for (let i = direct; i < running; i++) {
+    tasks.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  return tasks;
+}
+
+function backgroundTasksSignature(tasks: ReadonlyArray<Record<string, unknown>>): string {
+  return tasks.length === 0 ? "" : JSON.stringify(tasks);
 }
 
 function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): string {
@@ -181,15 +294,24 @@ function wireLaunchedBy(
 
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
+  return wireShellWith(card, cards, backgroundTasksOf(card, cards));
+}
+
+function wireShellWith(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+  pendingBackgroundTasks: ReadonlyArray<Record<string, unknown>>,
+): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
+  const failedStart = !fenced && isFailedStartHold(card);
   // A failed workspace preparation (P5-W) is a failed run, never a live one, whatever the waiting input folds the card to.
-  const status = fenced || card.workspace?.preparation === "failed" ? "failed" : card.status;
+  const status = fenced || failedStart || card.workspace?.preparation === "failed" ? "failed" : card.status;
   const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
   const live = status === "queued" || status === "running" || status === "needs_you";
-  const kind = fenced ? undefined : card.needsYou?.kind;
+  const kind = fenced || failedStart ? undefined : card.needsYou?.kind;
   const request =
     kind === undefined
       ? null
@@ -206,6 +328,27 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
           runId: nonEmptyTrimmed(card.forkedFrom.runId) ?? `fork-seq:${card.forkedFrom.seq}`,
         }
       : null;
+  // Any non-local workspace with a worktreePath (managed or unmanaged, local or remote) is a worktree checkout.
+  // Explicitly local checkouts (`mode: "local"`) ignore stale worktreePath values.
+  const worktreePath =
+    card.workspace?.mode !== "local"
+      ? nonEmptyTrimmed(card.workspace?.worktreePath)
+      : null;
+  // Preserve real createdAt / latestUserMessageAt from ThreadCard so GOAT 1's threadLastPromptAt sort
+  // holds stable positions while runs stream updatedAt (threadSort.ts:32-64). Older cards without either
+  // field fall back to lastActivityAt / updatedAt.
+  const explicitCreatedAt = nonEmptyTrimmed(card.createdAt);
+  const createdAt = explicitCreatedAt ?? nonEmptyTrimmed(card.lastActivityAt) ?? card.updatedAt;
+  const explicitPromptAt = nonEmptyTrimmed(card.latestUserMessageAt);
+  const latestUserMessageAt = explicitPromptAt ?? (explicitCreatedAt !== null ? null : card.updatedAt);
+  const completedAt = nonEmptyTrimmed(card.latestRunCompletedAt) ?? card.updatedAt;
+  const completedMs = Date.parse(completedAt);
+  const updatedMs = Date.parse(card.updatedAt);
+  const readVisitedAt =
+    Number.isFinite(completedMs) && Number.isFinite(updatedMs) && completedMs > updatedMs
+      ? completedAt
+      : card.updatedAt;
+  const unreadVisitedMs = (Number.isFinite(completedMs) ? completedMs : updatedMs) - 1;
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -216,12 +359,10 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    // The thread's branch (v1 shows it in the row's details tooltip); the worktree path stays unset, so v1 runs no git
-    // lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
-    // for worktree cards, or v1 compares a worktree's branch with the project checkout and warns of a mismatch
-    // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
+    // The thread's branch and worktree path: worktree cards expose worktreePath so SidebarThreadRow renders
+    // ThreadWorktreeIndicator and resolveLocalCheckoutBranchMismatch knows the row is a worktree checkout.
     branch: card.workspace?.branch ?? null,
-    worktreePath: null,
+    worktreePath,
     // Matches GOAT 1 1:1 (Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
     // local parent children are task.create subagents (never rows/launch-fold items);
     // launched threads (parent === null, launchedBy != null) fold under their launcher via SidebarLaunchGroup.
@@ -242,22 +383,23 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     forkedFrom,
     activeProviderThreadId: null,
     latestRunId,
-    latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? card.updatedAt,
+    latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? createdAt,
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
-    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
+    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: completedAt }),
     activeRunId: live ? latestRunId : null,
     // v1's working duration counts from here (resolveThreadWorkingStartedAt): the run's own start, or none (plain
     // "Working") while the host has not said; never the card's last update, which restarted the count on every change.
     activityRunStartedAt: live ? (card.activeRunStartedAt ?? null) : null,
     activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
+    ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,
-    latestUserMessageAt: card.updatedAt,
+    latestUserMessageAt,
     hasActionableProposedPlan: false,
     itemCount: 0,
     visibleItemCount: 0,
-    createdAt: card.updatedAt,
+    createdAt,
     updatedAt: card.updatedAt,
     archivedAt: card.archivedAt,
     settledOverride: card.settledOverride === "settled" || card.settledOverride === "active" ? card.settledOverride : null,
@@ -269,14 +411,15 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
-    lastVisitedAt: card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt,
+    lastVisitedAt: card.unread ? new Date(unreadVisitedMs).toISOString() : readVisitedAt,
     ...(opens ? { opens } : {}),
     deletedAt: null,
   };
 }
 
-// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, and persisted
-// open stats (a grandparent or launcher card that arrives/leaves/renames, or a machine change, invalidates the cache).
+// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, persisted open
+// stats and its background child tasks (a grandparent or launcher card that arrives/leaves/renames, a machine change, or
+// a child that starts or stops invalidates the cache).
 const shellCache = new WeakMap<
   object,
   {
@@ -285,6 +428,7 @@ const shellCache = new WeakMap<
     readonly launcherTitle: string | undefined;
     readonly root: string;
     readonly opens: OrchestrationV2ThreadOpens | null;
+    readonly background: string;
     readonly shell: EnvironmentThreadShell | null;
   }
 >();
@@ -306,6 +450,8 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   const launcherTitle = resolved?.threadTitle;
   const root = rootOf(card, cards);
   const opens = readLocalThreadOpens(card.id);
+  const backgroundTasks = backgroundTasksOf(card, cards);
+  const background = backgroundTasksSignature(backgroundTasks);
   const hit = shellCache.get(card);
   if (
     hit &&
@@ -313,15 +459,16 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     hit.launcherEnvId === launcherEnvId &&
     hit.launcherTitle === launcherTitle &&
     hit.root === root &&
-    hit.opens === opens
+    hit.opens === opens &&
+    hit.background === background
   ) {
     return hit.shell;
   }
-  const wireShell = cardWireShell(card, cards);
+  const wireShell = wireShellWith(card, cards, backgroundTasks);
   const wire = JSON.stringify(wireShell);
   const same = byId.get(card.id);
   if (same !== undefined && same.envId === envId && same.wire === wire) {
-    shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell: same.shell });
+    shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
@@ -331,7 +478,7 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell });
+  shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell });
   byId.delete(card.id);
   byId.set(card.id, { envId, wire, shell });
   if (byId.size > BY_ID_LIMIT) {
@@ -345,6 +492,29 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
 }
 
 export const goat2ThreadId = (id: string) => ThreadId.make(id);
+
+/** Assigns collision-free Tailwind globe hue classes for all remote machines present in the card list. */
+export function remoteEnvironmentHuesOf(cards: ReadonlyArray<Pick<Goat2SidebarCard, "machine">>): {
+  readonly hueFor: (environmentId: EnvironmentId) => string;
+  readonly key: string;
+} {
+  const remoteIds: string[] = [];
+  const seen = new Set<string>();
+  for (const card of cards) {
+    const envId = cardEnvironmentId(card);
+    if (envId !== GOAT2_ENVIRONMENT_ID && !seen.has(envId)) {
+      seen.add(envId);
+      remoteIds.push(envId);
+    }
+  }
+  const byId = assignSidebarHostHues(remoteIds);
+  const key = [...byId.entries()].map(([id, hue]) => `${id}=${hue}`).join("|");
+  return {
+    hueFor: (environmentId) =>
+      environmentId === GOAT2_ENVIRONMENT_ID ? "" : (byId.get(environmentId) ?? sidebarHostHueClassName(environmentId)),
+    key,
+  };
+}
 
 /** Turns these cards into v1 shells ahead of the list's next draw (a hidden window, mesh-30); cached as cardShell. all:
  * every card, for launchers' titles and roots (the cards themselves by default). */

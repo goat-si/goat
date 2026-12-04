@@ -210,11 +210,15 @@ describe("useAtomQueryRunner seam", () => {
   });
 
   it("cancels cleanly on AbortSignal and runs atom finalizers without logging a failure", async () => {
-    const customRegistry = AtomRegistry.make({ defaultIdleTTL: 0 });
+    const customRegistry = AtomRegistry.make();
     const controller = new AbortController();
     let resolveStarted: (() => void) | null = null;
     const started = new Promise<void>((resolve) => {
       resolveStarted = resolve;
+    });
+    let resolveFinalized: (() => void) | null = null;
+    const finalizedPromise = new Promise<void>((resolve) => {
+      resolveFinalized = resolve;
     });
     let finalized = false;
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -224,6 +228,7 @@ describe("useAtomQueryRunner seam", () => {
       Atom.make((get): AsyncResult.AsyncResult<string, Error> => {
         get.addFinalizer(() => {
           finalized = true;
+          resolveFinalized?.();
         });
         resolveStarted?.();
         return AsyncResult.initial(true);
@@ -255,7 +260,7 @@ describe("useAtomQueryRunner seam", () => {
       if (result?._tag === "Failure") {
         expect(Cause.hasInterruptsOnly(result.cause)).toBe(true);
       }
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await finalizedPromise;
       expect(finalized).toBe(true);
       expect(warnSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();

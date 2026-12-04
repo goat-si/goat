@@ -25,18 +25,12 @@ pub(super) async fn probe(
     let checked_at = super::events::now();
     let mut command = tokio::process::Command::new(binary);
     command.arg("--version").kill_on_drop(true);
+    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     for (key, _) in std::env::vars_os() {
         let key_text = key.to_string_lossy();
         if key_text.starts_with("GOAT_")
             || key_text.starts_with("T3CODE_")
             || key_text.starts_with("CODEX_")
-            || matches!(
-                key_text.as_ref(),
-                "GOAT2_HOST_TOKEN"
-                    | "GOAT2_PASSKEY_BRIDGE_TOKEN"
-                    | "GOAT2_PASSKEY_BRIDGE_SOCKET"
-                    | "GOAT2_PASSKEY_HELPER"
-            )
         {
             command.env_remove(key);
         }
@@ -139,20 +133,16 @@ fn discovery_launch(
     env: &std::collections::BTreeMap<String, String>,
 ) -> crate::process::Launch {
     let mut launch = base_launch(binary.to_path_buf(), profile);
-    // As the session start (session.rs): a caller-provided GOAT_* or T3CODE_* name never reaches
-    // Pi, so no instance setting can stand in for GOAT's MCP credentials or gates.
+    // As the session start (session.rs): a caller-provided GOAT_*, T3CODE_*, or host-runtime
+    // name never reaches Pi, so no instance setting can stand in for GOAT's MCP credentials,
+    // host wiring, or gates.
     launch.env_set.extend(
         env.iter()
             .filter(|(k, _)| {
                 !k.starts_with("GOAT_")
                     && !k.starts_with("T3CODE_")
-                    && !matches!(
-                        k.as_str(),
-                        "GOAT2_HOST_TOKEN"
-                            | "GOAT2_PASSKEY_BRIDGE_TOKEN"
-                            | "GOAT2_PASSKEY_BRIDGE_SOCKET"
-                            | "GOAT2_PASSKEY_HELPER"
-                    )
+                    && !goat2_engine_api::process::is_host_runtime_env_key(k)
+                    && !k.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
             })
             .map(|(k, v)| (k.into(), v.into())),
     );

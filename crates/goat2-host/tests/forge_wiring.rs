@@ -6,7 +6,6 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -271,7 +270,7 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args(args)
         .current_dir(cwd)
         .env("GIT_AUTHOR_NAME", "GOAT Test")
@@ -2597,6 +2596,7 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
                     number: NonZeroU32::new(42).unwrap(),
                 },
                 url: Some((*bad_url).to_owned()),
+                machine: None,
             })
             .await
             .expect_err("in-process LinkThreadPullRequest must reject invalid URL");

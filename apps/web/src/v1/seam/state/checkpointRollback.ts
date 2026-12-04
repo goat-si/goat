@@ -14,8 +14,26 @@ import type {
 import { webT } from "../../../i18n/index.ts";
 import { toastManager } from "../../components/ui/toast.tsx";
 import { backgroundDiff } from "../goat2/timeline/backgroundDiff.ts";
+import {
+  applyRevertedCheckpoint,
+  computeCheckpointRevertTransition,
+  isTurnSummaryReverted,
+  loadPersistedRevertedState,
+  persistRevertedState,
+  type CheckpointBaseEpochsRange,
+  type RevertedTurnEpoch,
+  type ThreadCheckpointHistory,
+  type ThreadRevertedState,
+} from "./checkpointRevertedState.ts";
 
-export type { CheckpointRestoreSafety };
+export { applyRevertedCheckpoint, computeCheckpointRevertTransition, isTurnSummaryReverted };
+export type {
+  CheckpointBaseEpochsRange,
+  CheckpointRestoreSafety,
+  RevertedTurnEpoch,
+  ThreadCheckpointHistory,
+  ThreadRevertedState,
+};
 
 /** Extracts optional external-edit restore safety metadata from a host `DiffList` response. */
 export function readDiffListRestoreSafety(
@@ -102,13 +120,27 @@ interface CheckpointRollbackStoreState {
   readonly dismissedUndoByThread: Readonly<Record<string, boolean>>;
   /** Latest host vcs_diff turn checkpoints per thread (for accurate turn-number mapping). */
   readonly checkpointsByThread: Readonly<Record<string, ThreadCheckpointsCache>>;
+  /** Checkpoint-reverted turn epochs per thread (independent of Undo banner dismissal). */
+  readonly revertedByThread: Readonly<Record<string, ThreadRevertedState>>;
+  /** Alternate reverted state matching host `undo_ref` so Undo and Undo-of-Undo swap cleanly across reloads. */
+  readonly undoneRevertedByThread: Readonly<Record<string, ThreadRevertedState>>;
+  /** Immutable per-thread history of which reverted epochs were already absent when later checkpoints were captured. */
+  readonly revertedHistoryByThread: Readonly<Record<string, ThreadCheckpointHistory>>;
   bumpDiffEpoch: (threadId: string) => void;
   setReverting: (threadId: string, reverting: boolean) => void;
   setUndoAvailable: (threadId: string, undo: ThreadUndoState) => void;
   clearUndoAvailable: (threadId: string, options?: { readonly dismissed?: boolean }) => void;
   setThreadCheckpoints: (threadId: string, cache: ThreadCheckpointsCache) => void;
+  setRevertedState: (
+    threadId: string,
+    reverted: ThreadRevertedState | null,
+    history?: ThreadCheckpointHistory | null,
+  ) => void;
+  undoRevertedState: (threadId: string) => void;
   resetForTests: () => void;
 }
+
+const initialPersistedReverted = loadPersistedRevertedState();
 
 export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((set) => ({
   diffEpochByThread: {},
@@ -116,6 +148,9 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   undoByThread: {},
   dismissedUndoByThread: {},
   checkpointsByThread: {},
+  revertedByThread: initialPersistedReverted.activeByThread,
+  undoneRevertedByThread: initialPersistedReverted.undoSlotByThread,
+  revertedHistoryByThread: initialPersistedReverted.historyByThread,
   bumpDiffEpoch: (threadId) =>
     set((state) => ({
       diffEpochByThread: {
@@ -165,14 +200,91 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
         [threadId]: cache,
       },
     })),
-  resetForTests: () =>
+  setRevertedState: (threadId, reverted, history) =>
+    set((state) => {
+      const prevActive = state.revertedByThread[threadId];
+      let nextActive: Record<string, ThreadRevertedState>;
+      if (reverted && reverted.epochs.length > 0) {
+        nextActive = {
+          ...state.revertedByThread,
+          [threadId]: reverted,
+        };
+      } else {
+        const { [threadId]: _gone, ...rest } = state.revertedByThread;
+        nextActive = rest;
+      }
+      let nextUndoSlot: Record<string, ThreadRevertedState>;
+      if (prevActive) {
+        nextUndoSlot = {
+          ...state.undoneRevertedByThread,
+          [threadId]: prevActive,
+        };
+      } else {
+        const { [threadId]: _goneSlot, ...restSlot } = state.undoneRevertedByThread;
+        nextUndoSlot = restSlot;
+      }
+      const nextHistory: Record<string, ThreadCheckpointHistory> = { ...state.revertedHistoryByThread };
+      if (history && (history.watermarkTurn > 0 || history.baseEpochsByRange.length > 0)) {
+        nextHistory[threadId] = history;
+      } else if (reverted && (reverted.watermarkTurn !== undefined || (reverted.checkpointBaseEpochs?.length ?? 0) > 0)) {
+        nextHistory[threadId] = {
+          watermarkTurn: reverted.watermarkTurn ?? 0,
+          baseEpochsByRange: reverted.checkpointBaseEpochs ?? [],
+        };
+      } else if (history === null) {
+        delete nextHistory[threadId];
+      }
+      persistRevertedState(nextActive, nextUndoSlot, nextHistory);
+      return {
+        revertedByThread: nextActive,
+        undoneRevertedByThread: nextUndoSlot,
+        revertedHistoryByThread: nextHistory,
+      };
+    }),
+  undoRevertedState: (threadId) =>
+    set((state) => {
+      const currentActive = state.revertedByThread[threadId];
+      const currentUndoSlot = state.undoneRevertedByThread[threadId];
+      if (!currentActive && !currentUndoSlot) return state;
+      let nextActive: Record<string, ThreadRevertedState>;
+      if (currentUndoSlot) {
+        nextActive = {
+          ...state.revertedByThread,
+          [threadId]: currentUndoSlot,
+        };
+      } else {
+        const { [threadId]: _gone, ...rest } = state.revertedByThread;
+        nextActive = rest;
+      }
+      let nextUndoSlot: Record<string, ThreadRevertedState>;
+      if (currentActive) {
+        nextUndoSlot = {
+          ...state.undoneRevertedByThread,
+          [threadId]: currentActive,
+        };
+      } else {
+        const { [threadId]: _goneSlot, ...restSlot } = state.undoneRevertedByThread;
+        nextUndoSlot = restSlot;
+      }
+      persistRevertedState(nextActive, nextUndoSlot, state.revertedHistoryByThread);
+      return {
+        revertedByThread: nextActive,
+        undoneRevertedByThread: nextUndoSlot,
+      };
+    }),
+  resetForTests: () => {
+    persistRevertedState({}, {}, {});
     set({
       diffEpochByThread: {},
       revertingByThread: {},
       undoByThread: {},
       dismissedUndoByThread: {},
       checkpointsByThread: {},
-    }),
+      revertedByThread: {},
+      undoneRevertedByThread: {},
+      revertedHistoryByThread: {},
+    });
+  },
 }));
 
 export function formatCheckpointTargetLabel(turn: number): string {
@@ -367,12 +479,52 @@ export async function executeCheckpointRollback(
 
     if (undo) {
       store.clearUndoAvailable(threadId);
+      if (restoredFiles) {
+        store.undoRevertedState(threadId);
+      }
       toastManager.add({
         type: "success",
         title: webT("rollback.undoSuccess.title"),
         description: webT("rollback.undoSuccess.description"),
       });
     } else if (restoredFiles) {
+      if (effectiveTurn !== undefined) {
+        const latestState = useCheckpointRollbackStore.getState();
+        const hostTurns = latestState.checkpointsByThread[threadId]?.turns ?? [];
+        const threadLines = client.getSnapshot?.()?.state?.threads?.[threadId]?.lines ?? [];
+        const finishedRunIds: string[] = [];
+        for (const line of threadLines) {
+          if (line.type === "run.finished" && typeof line.runId === "string" && line.runId.length > 0) {
+            finishedRunIds.push(line.runId);
+          }
+        }
+        const hostRevertedRunIds = hostTurns
+          .filter((entry) => entry.turn > effectiveTurn && entry.runId)
+          .map((entry) => String(entry.runId));
+        const fallbackRevertedRunIds =
+          hostTurns.length === 0 && finishedRunIds.length > effectiveTurn
+            ? finishedRunIds.slice(effectiveTurn)
+            : [];
+        const maxHostTurn = hostTurns.reduce((max, entry) => Math.max(max, entry.turn), 0);
+        const upToTurn =
+          maxHostTurn > 0
+            ? maxHostTurn
+            : completedRunCount !== undefined && completedRunCount > 0
+              ? completedRunCount
+              : finishedRunIds.length > 0
+                ? finishedRunIds.length
+                : null;
+        const prev = latestState.revertedByThread[threadId] ?? null;
+        const prevHistory = latestState.revertedHistoryByThread[threadId] ?? null;
+        const { nextState, nextHistory } = computeCheckpointRevertTransition({
+          previous: prev,
+          history: prevHistory,
+          effectiveTurn,
+          upToTurn,
+          revertedRunIds: [...hostRevertedRunIds, ...fallbackRevertedRunIds],
+        });
+        latestState.setRevertedState(threadId, nextState, nextHistory);
+      }
       const targetLabel =
         effectiveTurn !== undefined ? formatCheckpointTargetLabel(effectiveTurn) : "checkpoint";
       const capturedMarker = readClientThreadRunMarker(client, threadId);

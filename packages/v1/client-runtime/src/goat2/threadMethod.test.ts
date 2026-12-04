@@ -1880,6 +1880,130 @@ describe("subscribeGoat2Thread", () => {
     expect(outcome.snap1.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2"]);
     expect(outcome.snap2.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2", "m-3"]);
   });
+
+  it("retains attachment-to-thread registration across reconnect resume with zero missed events", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const { createGoat2AssetUrl } = await import("./mediaMethods.ts");
+    const attId = "att-resume-1";
+    const linesWithAttachment: LogLine[] = [
+      line(1, {
+        type: "item.completed",
+        runId: "r-att-1",
+        engineLocator: null,
+        v: 1,
+        seq: 1,
+        at: AT,
+        item: {
+          ...baseItem("um-att-1", 0, "r-att-1"),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: "um-att-1",
+          inputIntent: "turn_start",
+          text: "Look at this photo",
+          attachments: [
+            {
+              type: "image",
+              id: attId,
+              name: "photo.png",
+              mimeType: "image/png",
+              sizeBytes: 1024,
+            },
+          ],
+        },
+      }),
+    ];
+
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          ...linesWithAttachment.map((l) => ({ type: "thread_event" as const, threadId: "t-1", line: l })),
+          { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-att", seq: 1 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/tok-${frame.attachmentId}/photo.png`,
+                expiresAt: Date.now() + 60_000,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const seqAfterCold = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire1 = yield* makeGoat2Wire(host1.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(subscribeGoat2Thread(wire1, { threadId: TID }, { cursorStore }), 2),
+            ),
+          );
+          const snap = items[0];
+          if (!snap || snap.kind !== "snapshot") throw new Error("expected cold snapshot");
+          const url1 = yield* createGoat2AssetUrl(wire1, {
+            resource: { _tag: "attachment", attachmentId: attId, fileName: "photo.png", mimeType: "image/png" },
+          });
+          expect(url1.relativeUrl).toContain(attId);
+          return snap.snapshotSequence;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    // Reconnect on a fresh wire (simulating app background -> foreground) with zero missed events.
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-att", seq: 1 } },
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "create_asset_url") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              assetUrl: {
+                relativeUrl: `/api/assets/tok-reconnected-${frame.attachmentId}/photo.png`,
+                expiresAt: Date.now() + 60_000,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const reconnectedUrl = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire2 = yield* makeGoat2Wire(host2.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(wire2, { threadId: TID, afterSequence: seqAfterCold }, { cursorStore }),
+                1,
+              ),
+            ),
+          );
+          expect(items[0]?.kind).toBe("synchronized");
+          return yield* createGoat2AssetUrl(wire2, {
+            resource: { _tag: "attachment", attachmentId: attId, fileName: "photo.png", mimeType: "image/png" },
+          });
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(reconnectedUrl.relativeUrl).toBe(`/api/assets/tok-reconnected-${attId}/photo.png`);
+  });
 });
 
 describe("subscribeGoat2Thread provider switch lock", () => {

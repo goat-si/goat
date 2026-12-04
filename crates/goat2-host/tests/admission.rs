@@ -4,6 +4,9 @@
 //! once the engine accepts that run's turn, or its start ends without one); they show why and
 //! start when the slot frees or pressure clears; running work is never stopped.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -373,12 +376,17 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        remote_thread_commands: false,
         sub_id: "s".into(),
         pressure: value.pressure,
         disk: value.disk,
         admission: value.admission,
         phones: None,
         workspace_files_thread_scope: false,
+        remote_panels: false,
+        remote_mark_read: false,
+        remote_delete_archive: false,
+        soft_delete_receipts: None,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -389,6 +397,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         forge: false,
         secrets: false,
         remote_thread_context: false,
+        dev_import: None,
     })
     .expect("passes the contract's checks");
     assert_eq!(frame["type"], "host_status");

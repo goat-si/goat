@@ -91,7 +91,7 @@ impl Launch {
         }
     }
 
-    /// The host's own agent identity must not leak into an agent child.
+    /// The host's own agent identity and runtime wiring must not leak into an agent child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes
             .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
@@ -101,16 +101,61 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
-                // must never see them (lane B, goat2-engine-codex/src/process.rs:65; v1 has no such token).
-                "GOAT2_HOST_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_TOKEN",
-                "GOAT2_PASSKEY_BRIDGE_SOCKET",
-                "GOAT2_PASSKEY_HELPER",
+                "ELECTRON_RUN_AS_NODE",
             ]
+            .into_iter()
+            .chain(
+                goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS
+                    .iter()
+                    .copied(),
+            )
             .map(OsString::from),
         );
         self
+    }
+
+    /// What a failed spawn says after the program's name: a bare name that the PATH search
+    /// finds nowhere names the PATH that was searched (the provider's own PATH, this GOAT
+    /// server's PATH, or none). Any other error, including ENOENT from a program that was found
+    /// but could not run (a missing interpreter or loader, a folder gone after the check), is
+    /// said as is.
+    pub fn spawn_error_detail(&self, error: &io::Error) -> String {
+        let bare = self.program.components().count() == 1 && !self.program.is_absolute();
+        let not_found_on_path = bare
+            && error.kind() == io::ErrorKind::NotFound
+            && error.raw_os_error().is_some()
+            && resolve_program(
+                &self.program,
+                self.child_path().as_deref(),
+                self.cwd.as_deref(),
+            )
+            .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound);
+        if !not_found_on_path {
+            return error.to_string();
+        }
+        let searched = if self.env_set.iter().any(|(name, _)| name == "PATH") {
+            "the provider's PATH setting"
+        } else if self.child_path().is_none() {
+            "the default PATH /usr/bin:/bin"
+        } else {
+            "this GOAT server's PATH"
+        };
+        format!(
+            "not found on {searched}; set the provider's binary path to the program's full path ({error})"
+        )
+    }
+
+    /// The engine's spawn error, `<program>: <detail>`, with a leading home folder of the program
+    /// and of the working folder written as `~` (final review 7-1 finding 2; the D2 rule for probe
+    /// errors).
+    pub fn spawn_error_message(&self, error: &io::Error, homes: &[String]) -> String {
+        use crate::probe::support::redact_home;
+        let mut detail = self.spawn_error_detail(error);
+        if let Some(cwd) = self.cwd.as_ref().map(|cwd| cwd.display().to_string()) {
+            detail = detail.replace(&cwd, &redact_home(&cwd, homes));
+        }
+        let program = redact_home(&self.program.display().to_string(), homes);
+        format!("{program}: {detail}")
     }
 
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
@@ -145,10 +190,13 @@ impl Launch {
                     .env_remove_prefixes
                     .iter()
                     .any(|prefix| name.starts_with(prefix.as_str()))
-                    || self
-                        .env_remove
-                        .iter()
-                        .any(|r| r.as_os_str() == name.as_str());
+                    || self.env_remove.iter().any(|r| {
+                        r.as_os_str() == name.as_str()
+                            || ((goat2_engine_api::process::is_host_runtime_env_key(&name)
+                                || name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                                && r.to_str()
+                                    .is_some_and(|key| key.eq_ignore_ascii_case(&name)))
+                    });
                 if !removed {
                     vars.push((name, value));
                 }
@@ -410,6 +458,7 @@ impl ChildProcess {
     ) -> io::Result<Self> {
         let caller_reads_stderr = tail.is_none();
         let (on_stderr_line, extra_secrets) = tail.unwrap_or_default();
+        goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),
@@ -440,11 +489,19 @@ impl ChildProcess {
         } else {
             for (name, _) in std::env::vars_os() {
                 let text = name.to_string_lossy();
-                if launch
+                let prefix_match = launch
                     .env_remove_prefixes
                     .iter()
-                    .any(|prefix| text.starts_with(prefix.as_str()))
-                {
+                    .any(|prefix| text.starts_with(prefix.as_str()));
+                let host_runtime_ci_match =
+                    (goat2_engine_api::process::is_host_runtime_env_key(&text)
+                        || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
+                        && launch.env_remove.iter().any(|removed| {
+                            removed
+                                .to_str()
+                                .is_some_and(|key| key.eq_ignore_ascii_case(&text))
+                        });
+                if prefix_match || host_runtime_ci_match {
                     command.env_remove(&name);
                 }
             }
@@ -1076,17 +1133,32 @@ mod tests {
     /// UI bearer token is GOAT2_, which the GOAT_ prefix rule does not catch (round 7 part 2.1).
     #[tokio::test]
     async fn the_host_ui_token_is_not_inherited_but_other_host_settings_are() {
-        // SAFETY: test-only environment mutation before spawning; no other test reads these.
-        unsafe {
-            std::env::set_var("GOAT2_HOST_TOKEN", "ui-secret");
-            std::env::set_var("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret");
-            std::env::set_var("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock");
-            std::env::set_var("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper");
-            std::env::set_var("GOAT2_ACP_PROCESS_TEST_SETTING", "/tmp/parity");
+        if std::env::var_os("GOAT2_ACP_SCRUB_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process::tests::the_host_ui_token_is_not_inherited_but_other_host_settings_are",
+                    "--test-threads=1",
+                ])
+                .env("GOAT2_ACP_SCRUB_TEST_CHILD", "1")
+                .env("GOAT2_HOST_TOKEN", "ui-secret")
+                .env("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret")
+                .env("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock")
+                .env("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper")
+                .env("GOAT2_DATA_DIR", "/tmp/live-goat2-data")
+                .env("GOAT2_HOST_PORT", "3874")
+                .env("GOAT2_APP_OWNER_ID", "live-owner-id")
+                .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js")
+                .env("ELECTRON_RUN_AS_NODE", "1")
+                .env("GOAT2_ACP_PROCESS_TEST_SETTING", "/tmp/parity")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
         }
         let launch = Launch::new("/bin/sh")
             .arg("-c")
-            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
+            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_APP_OWNER_ID][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
             .without_host_identity();
         let mut child = ChildProcess::spawn(&launch).unwrap();
         let stdout = child.take_stdout().unwrap();
@@ -1095,7 +1167,7 @@ mod tests {
             .read_line(&mut line)
             .await
             .unwrap();
-        assert_eq!(line.trim_end(), "[][][][][/tmp/parity]");
+        assert_eq!(line.trim_end(), "[][][][][][][][][][/tmp/parity]");
         child.shutdown().await;
     }
 
@@ -1349,5 +1421,91 @@ mod tests {
         child.terminate_group().await;
         assert_eq!(got, expected);
         assert!(expected > 0 || launch.nice == 0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod spawn_error_detail_tests {
+    use super::*;
+
+    // goat2_engine_spawn_path: a bare program found on no PATH entry says which PATH was
+    // searched; a program named by path keeps the OS error as is.
+    #[tokio::test]
+    async fn a_missing_bare_program_names_the_path_it_searched() {
+        let empty =
+            std::env::temp_dir().join(format!("goat2-spawn-detail-acp-{}", std::process::id()));
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        std::fs::create_dir_all(&empty).unwrap();
+        let _cleanup = RemoveOnDrop(empty.clone());
+        let mut own_path = Launch::new("goat2-missing-agent");
+        own_path
+            .env_set
+            .push(("PATH".into(), empty.clone().into_os_string()));
+        let error = ChildProcess::spawn(&own_path)
+            .err()
+            .expect("nothing to spawn");
+        let detail = own_path.spawn_error_detail(&error);
+        assert!(
+            detail.starts_with(
+                "not found on the provider's PATH setting; set the provider's binary path"
+            ),
+            "{detail}"
+        );
+        let inherited = Launch::new("goat2-missing-agent");
+        let detail = inherited.spawn_error_detail(&error);
+        assert!(
+            detail.starts_with("not found on this GOAT server's PATH;"),
+            "{detail}"
+        );
+        let named = Launch::new(empty.join("goat2-missing-agent"));
+        let error = ChildProcess::spawn(&named).err().expect("nothing to spawn");
+        assert_eq!(named.spawn_error_detail(&error), error.to_string());
+
+        // Found on PATH but its interpreter is missing: ENOENT from the exec, not from the
+        // search, so the PATH is not blamed.
+        use std::os::unix::fs::PermissionsExt;
+        let script = empty.join("goat2-bad-interpreter");
+        std::fs::write(
+            &script,
+            b"#!/goat2/missing/interpreter
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut found = Launch::new("goat2-bad-interpreter");
+        found
+            .env_set
+            .push(("PATH".into(), empty.clone().into_os_string()));
+        let error = ChildProcess::spawn(&found)
+            .err()
+            .expect("the interpreter is missing");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        assert_eq!(found.spawn_error_detail(&error), error.to_string());
+
+        // A working folder that is gone is named before anything spawns, never blamed on PATH.
+        let mut gone = Launch::new("goat2-bad-interpreter");
+        gone.env_set
+            .push(("PATH".into(), empty.clone().into_os_string()));
+        gone.cwd = Some(empty.join("gone"));
+        let error = ChildProcess::spawn(&gone)
+            .err()
+            .expect("the folder is gone");
+        let detail = gone.spawn_error_detail(&error);
+        let expected = format!(
+            "the working folder {} cannot be used on this machine:",
+            empty.join("gone").display()
+        );
+        assert!(detail.starts_with(&expected), "{detail}");
+        // The engine's message writes a home folder as ~, in the working folder too.
+        let homes = vec![empty.display().to_string()];
+        let message = gone.spawn_error_message(&error, &homes);
+        let expected = "goat2-bad-interpreter: the working folder ~/gone cannot be used";
+        assert!(message.starts_with(expected), "{message}");
+        assert!(!message.contains(&homes[0]), "{message}");
     }
 }

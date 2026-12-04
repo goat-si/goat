@@ -11,7 +11,12 @@ const mock = vi.hoisted(() => ({
   cancelOpen: vi.fn().mockResolvedValue(undefined),
   fetchToSink: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/octet-stream" }, contentType: "application/octet-stream", bytesWritten: 42 }),
   upload: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/json" }, contentType: "application/json", body: "{\"ok\":true}" }),
+  registerMediaProxyRoute: vi.fn().mockResolvedValue("http://127.0.0.1:43210/m/tok/rid/clip.mp4") as unknown as ((opts: unknown) => Promise<string>) | undefined,
+  unregisterMediaProxyRoute: vi.fn().mockResolvedValue(undefined) as unknown as ((url: string) => Promise<void>) | undefined,
+  evictPenTunnelSessions: vi.fn().mockResolvedValue(1) as unknown as (() => Promise<number>) | undefined,
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
+  forgetDirectAddrs: vi.fn().mockResolvedValue(undefined),
+  clearDirectAddrs: vi.fn().mockResolvedValue(undefined),
   subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
   publishAccountRoomPresence: vi.fn().mockResolvedValue(undefined),
   updateAccountRoomNetworkState: vi.fn().mockResolvedValue(undefined),
@@ -50,10 +55,17 @@ const mock = vi.hoisted(() => ({
   stopSleepIngress: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: unknown) => void>(),
 }));
-vi.mock("expo", () => ({ requireNativeModule: () => ({
-  ...mock,
-  addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
-}) }));
+vi.mock("expo", () => ({ requireNativeModule: () => {
+  const proxy = {
+    addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
+  };
+  return new Proxy(proxy, {
+    get(target, prop) {
+      if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+      return (mock as Record<PropertyKey, unknown>)[prop];
+    },
+  });
+} }));
 import {
   BACKPRESSURE_CHUNK_BYTES,
   ERR_PEN_OVER_CAP,
@@ -71,6 +83,7 @@ import {
   addSleepIngressTrustedSender,
   allowedRelays,
   cancelOpen,
+  clearDirectAddrs,
   closeSocket,
   closedSocketHistorySize,
   createSleepIngress,
@@ -78,11 +91,14 @@ import {
   drainSleepIngress,
   encodeSilentBadgeSync,
   enqueueSleepIngressEnvelope,
+  evictPenTunnelSessions,
   exportSleepIngressState,
   fetchToSink,
+  forgetDirectAddrs,
   getPenErrorCloseCode,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
+  isMediaProxyAvailable,
   isPenOverCapError,
   isPenRefusedError,
   newIdentity,
@@ -98,6 +114,7 @@ import {
   postSealedSleepEnvelope,
   publishAccountRoomPresence,
   pullSleepIngressFromRelay,
+  registerMediaProxyRoute,
   registerPushDevice,
   releaseSleepIngressLease,
   restoreSleepIngress,
@@ -113,6 +130,7 @@ import {
   stopSleepIngress,
   sleepIngressAckVersion,
   subscribeAccountRoom,
+  unregisterMediaProxyRoute,
   unregisterPushDevice,
   updateAccountRoomNetworkState,
   upload,
@@ -125,6 +143,13 @@ describe("Pen native wrapper", () => {
   it("returns the compiled native relay allowlist", async () => {
     await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
     expect(mock.allowedRelays).toHaveBeenCalled();
+  });
+  it("forgets a node's direct addresses on unpair and clears them all", async () => {
+    await expect(forgetDirectAddrs("node-1")).resolves.toBeUndefined();
+    expect(mock.forgetDirectAddrs).toHaveBeenCalledWith("node-1");
+    expect(() => forgetDirectAddrs("")).toThrow(TypeError);
+    await expect(clearDirectAddrs()).resolves.toBeUndefined();
+    expect(mock.clearDirectAddrs).toHaveBeenCalled();
   });
   it("returns the native Noise identity and derives public keys", async () => {
     mock.noisePubFromKey.mockResolvedValueOnce("pub");
@@ -194,6 +219,36 @@ describe("Pen native wrapper", () => {
       expect(activeSocketCount()).toBe(2);
       await closeSocket(s1, 1000, "");
       await closeSocket(s3, 1000, "");
+      expect(activeSocketCount()).toBe(0);
+    } finally {
+      setEnforceMachineSocketCap(false);
+    }
+  });
+  it("lets one racer socket stand beside a full machine pool (cap + 1) and refuses a fourth", async () => {
+    setEnforceMachineSocketCap(true);
+    try {
+      mock.openSocket
+        .mockResolvedValueOnce("home-1")
+        .mockResolvedValueOnce("direct-1")
+        .mockResolvedValueOnce("racer-1")
+        .mockResolvedValueOnce("racer-2");
+      const home = await openSocket({ ...options, requestId: "race-1" });
+      const direct = await openSocket({ ...options, requestId: "race-2" });
+      expect(() => openSocket({ ...options, requestId: "race-plain" })).toThrow(RangeError);
+      const racer = await openSocket({ ...options, requestId: "race-3", racer: true });
+      expect(racer).toBe("racer-1");
+      expect(activeSocketCount()).toBe(MAX_ACTIVE_SOCKETS + 1);
+      expect(mock.openSocket).toHaveBeenLastCalledWith(expect.not.objectContaining({ racer: true }));
+      // A fourth socket, racer or not, is refused: cap + 1 is the hard bound.
+      expect(() => openSocket({ ...options, requestId: "race-4", racer: true })).toThrow(RangeError);
+      expect(() => openSocket({ ...options, requestId: "race-5" })).toThrow(RangeError);
+      // The old socket closes: the racer keeps its place and the extra slot is free for the next race.
+      await closeSocket(home, 1000, "");
+      expect(activeSocketCount()).toBe(MAX_ACTIVE_SOCKETS);
+      expect(() => openSocket({ ...options, requestId: "race-6" })).toThrow(RangeError);
+      const next = await openSocket({ ...options, requestId: "race-7", racer: true });
+      expect(next).toBe("racer-2");
+      for (const id of [direct, racer, next]) await closeSocket(id, 1000, "");
       expect(activeSocketCount()).toBe(0);
     } finally {
       setEnforceMachineSocketCap(false);
@@ -716,5 +771,72 @@ describe("Pen native wrapper", () => {
 
     await stopSleepIngress(created.handleId);
     expect(mock.stopSleepIngress).toHaveBeenCalledWith(created.handleId);
+  });
+
+  it("evicts pooled tunnel sessions, and resolves 0 on a native binary without the pool", async () => {
+    await expect(evictPenTunnelSessions()).resolves.toBe(1);
+    expect(mock.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+    const saved = mock.evictPenTunnelSessions;
+    mock.evictPenTunnelSessions = undefined;
+    try {
+      await expect(evictPenTunnelSessions()).resolves.toBe(0);
+    } finally {
+      mock.evictPenTunnelSessions = saved;
+    }
+  });
+
+  it("validates media proxy route registration and degrades cleanly on older native binaries", async () => {
+    expect(isMediaProxyAvailable()).toBe(true);
+    const url = await registerMediaProxyRoute({
+      noiseKey: KEY32,
+      noisePub: KEY32,
+      requestId: "req-proxy-1",
+      nodeId: "n1",
+      relays: ["wss://relay.example"],
+      service: "goat2",
+      timeoutMs: 15000,
+      path: "/api/assets/tok/clip.mp4",
+    });
+    expect(url).toBe("http://127.0.0.1:43210/m/tok/rid/clip.mp4");
+    await unregisterMediaProxyRoute(url);
+    expect(mock.unregisterMediaProxyRoute).toHaveBeenCalledWith(url);
+
+    expect(() =>
+      registerMediaProxyRoute({
+        noiseKey: KEY32,
+        noisePub: KEY32,
+        requestId: "req-proxy-bad",
+        nodeId: "n1",
+        relays: ["wss://relay.example"],
+        service: "goat2",
+        timeoutMs: 15000,
+        path: "//evil.example/clip.mp4",
+      }),
+    ).toThrow(TypeError);
+
+    // Simulate older native binary lacking registerMediaProxyRoute / unregisterMediaProxyRoute.
+    const savedReg = mock.registerMediaProxyRoute;
+    const savedUnreg = mock.unregisterMediaProxyRoute;
+    mock.registerMediaProxyRoute = undefined;
+    mock.unregisterMediaProxyRoute = undefined;
+    try {
+      expect(isMediaProxyAvailable()).toBe(false);
+      await expect(
+        registerMediaProxyRoute({
+          noiseKey: KEY32,
+          noisePub: KEY32,
+          requestId: "req-proxy-old",
+          nodeId: "n1",
+          relays: ["wss://relay.example"],
+          service: "goat2",
+          timeoutMs: 15000,
+          path: "/api/assets/tok/clip.mp4",
+        }),
+      ).rejects.toThrow("unavailable");
+      await expect(unregisterMediaProxyRoute(url)).resolves.toBeUndefined();
+    } finally {
+      mock.registerMediaProxyRoute = savedReg;
+      mock.unregisterMediaProxyRoute = savedUnreg;
+    }
   });
 });

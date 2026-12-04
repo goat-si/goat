@@ -379,6 +379,7 @@ export interface TriggerKeyEventLike {
 export type TriggerKeyAction =
   | { readonly type: "highlight"; readonly nextIndex: number }
   | { readonly type: "accept"; readonly index: number }
+  | { readonly type: "retry" }
   | { readonly type: "dismiss" };
 
 /**
@@ -392,8 +393,20 @@ export function routeTriggerMenuKeyDown(input: {
   readonly highlightedIndex: number;
   /** Optional indices where each visual section starts, enabling Option+Up / Option+Down section jumps. */
   readonly sectionStarts?: ReadonlyArray<number> | undefined;
+  /** True when the footer renders a keyboard-reachable Retry action at virtual index `itemCount`. */
+  readonly hasRetryAction?: boolean | undefined;
+  /** True when displayed items are stale for a pending refined query, requiring explicit highlight before Enter/Tab accepts. */
+  readonly requireExplicitSelection?: boolean | undefined;
 }): TriggerKeyAction | null {
-  const { open, event, itemCount, highlightedIndex, sectionStarts } = input;
+  const {
+    open,
+    event,
+    itemCount,
+    highlightedIndex,
+    sectionStarts,
+    hasRetryAction = false,
+    requireExplicitSelection = false,
+  } = input;
   if (!open) return null;
   if (event.isComposing || event.keyCode === 229) return null;
   if (event.metaKey || event.ctrlKey) return null;
@@ -427,19 +440,42 @@ export function routeTriggerMenuKeyDown(input: {
 
   if (event.shiftKey) return null;
 
-  if (event.key === "ArrowDown" && itemCount > 0) {
-    const base = highlightedIndex >= 0 && highlightedIndex < itemCount ? highlightedIndex : -1;
-    return { type: "highlight", nextIndex: (base + 1) % itemCount };
+  if (itemCount === 0 && hasRetryAction) {
+    if (event.key === "ArrowDown") {
+      return { type: "highlight", nextIndex: 0 };
+    }
+    if (event.key === "ArrowUp") {
+      return { type: "highlight", nextIndex: highlightedIndex === 0 ? -1 : 0 };
+    }
+    if ((event.key === "Enter" || event.key === "Tab") && highlightedIndex === 0) {
+      return { type: "retry" };
+    }
+    return null;
   }
 
-  if (event.key === "ArrowUp" && itemCount > 0) {
-    const base = highlightedIndex >= 0 && highlightedIndex < itemCount ? highlightedIndex : 0;
-    return { type: "highlight", nextIndex: (base - 1 + itemCount) % itemCount };
+  const slotCount = hasRetryAction ? itemCount + 1 : itemCount;
+
+  if (event.key === "ArrowDown" && slotCount > 0) {
+    const base = highlightedIndex >= 0 && highlightedIndex < slotCount ? highlightedIndex : -1;
+    return { type: "highlight", nextIndex: (base + 1) % slotCount };
   }
 
-  if ((event.key === "Enter" || event.key === "Tab") && itemCount > 0) {
-    const index = highlightedIndex >= 0 && highlightedIndex < itemCount ? highlightedIndex : 0;
-    return { type: "accept", index };
+  if (event.key === "ArrowUp" && slotCount > 0) {
+    const base = highlightedIndex >= 0 && highlightedIndex < slotCount ? highlightedIndex : 0;
+    return { type: "highlight", nextIndex: (base - 1 + slotCount) % slotCount };
+  }
+
+  if ((event.key === "Enter" || event.key === "Tab") && slotCount > 0) {
+    if (hasRetryAction && highlightedIndex === itemCount) {
+      return { type: "retry" };
+    }
+    if (itemCount > 0) {
+      if (requireExplicitSelection && (highlightedIndex < 0 || highlightedIndex >= itemCount)) {
+        return null;
+      }
+      const index = highlightedIndex >= 0 && highlightedIndex < itemCount ? highlightedIndex : 0;
+      return { type: "accept", index };
+    }
   }
 
   return null;

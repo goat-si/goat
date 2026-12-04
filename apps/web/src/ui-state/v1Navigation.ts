@@ -44,6 +44,9 @@ export function resolveV1Navigation(
   if (pathname === "/usage" || pathname === "/usage/") {
     return { mode: "usage" };
   }
+  if (pathname === "/pull-requests" || pathname === "/pull-requests/") {
+    return { mode: "pulls" };
+  }
   if (pathname === "/settings" || pathname === "/settings/") {
     return {
       mode: "settings",

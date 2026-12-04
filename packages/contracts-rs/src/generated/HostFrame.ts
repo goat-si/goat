@@ -10,6 +10,7 @@ import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
 import type { DecisionItem } from "./DecisionItem.ts";
+import type { DevImportStatus } from "./DevImportStatus.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
@@ -34,6 +35,8 @@ import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
+import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
+import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
@@ -69,6 +72,34 @@ phones?: PhoneCapacity,
  * This host accepts thread and machine scope on workspace file frames.
  */
 workspaceFilesThreadScope?: boolean,
+/**
+ * This host routes remote-thread Files, terminal and Git/Version Control frames to the
+ * thread's owning machine over authenticated peer links.
+ */
+remotePanels?: boolean,
+/**
+ * This host forwards `mark_read` naming another machine to that machine (a host before this
+ * field ignores `machine` and would mark a same-id local thread). Omitted when false.
+ */
+remoteMarkRead?: boolean,
+/**
+ * This host forwards the thread commands that name another machine (change_thread, queue edits,
+ * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
+ * to that machine. A host before this field ignores `machine` on the open frames and would act
+ * on a same-id local thread, so clients send `machine` only when this is true. Omitted when false.
+ */
+remoteThreadCommands?: boolean,
+/**
+ * This host forwards `delete_thread` and `archive_thread` naming another machine to that
+ * machine (a host before this field refuses the `machine` field). Omitted when false.
+ */
+remoteDeleteArchive?: boolean,
+/**
+ * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
+ * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
+ * which before they ask. Absent from a host before this field (it soft-deletes by default).
+ */
+softDeleteReceipts?: boolean,
 /**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
@@ -124,7 +155,12 @@ secrets?: boolean,
  * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
  * false, as a host before this field sends.
  */
-remoteThreadContext?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+remoteThreadContext?: boolean,
+/**
+ * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
+ * importable state. Absent on Dev hosts or when no Dev data dir exists.
+ */
+devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both
@@ -159,7 +195,17 @@ cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCur
  * Remote machines whose cards the client gets only in part (R-D; the host caps each machine's
  * projection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).
  */
-remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string, } | { "type": "thread_reset",
+remotesTruncated?: Array<RemoteCardsTruncated>, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, environmentId: string, label: string, phoneId: string,
+/**
+ * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
+ */
+trustLevel?: PhoneTrustLevel,
+/**
+ * Host-authoritative GOAT 1 scopes granted to this paired device session.
+ * Absent on older hosts (client falls back to legacy scopes); an explicit empty list
+ * grants zero scopes (fail-closed).
+ */
+scopes?: Array<string>, } | { "type": "thread_reset",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -238,4 +284,4 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, diff: DiffList, } | { "
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

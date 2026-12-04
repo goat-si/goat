@@ -9,12 +9,53 @@ export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
 /** Caps concurrent Pen HTTP tunnel streams to match `@goat/mobile-pen-native` `MAX_ACTIVE_SOCKETS`. */
 export const MAX_PEN_HTTP_CONCURRENCY = 2;
+/** Caps concurrent video/bulk Pen HTTP tunnel streams so at least one fast slot stays free for images and previews. */
+export const MAX_PEN_HTTP_VIDEO_CONCURRENCY = 1;
 const DEFAULT_PEN_HTTP_TIMEOUT_MS = 60_000;
+/** Progress-based idle timeout for streaming media transfers (resets on every incoming chunk). */
+export const DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS = 30_000;
+const MAX_PEN_RESUME_ATTEMPTS = 2;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
-const DEFAULT_MEDIA_CACHE_MAX_ENTRIES = 100;
-const DEFAULT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const PEN_VIDEO_CACHE_SUBDIRECTORY = "videos";
+const DEFAULT_IMAGE_CACHE_MAX_ENTRIES = 100;
+const DEFAULT_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_VIDEO_CACHE_MAX_ENTRIES = 12;
+const DEFAULT_VIDEO_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 const PEN_HTTP_TUNNEL_DISABLED_ERROR =
   "Direct file and voice transfers aren't available on this computer yet.";
+
+export type PenMediaKind = "video" | "image" | "other";
+export type PenHttpPriority = "high" | "normal" | "low";
+type PenHttpLane = "default" | "video";
+
+const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv", ".avi"]);
+const IMAGE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".jfif",
+  ".gif",
+  ".webp",
+  ".avif",
+  ".bmp",
+  ".ico",
+  ".svg",
+  ".heic",
+  ".heif",
+  ".tif",
+  ".tiff",
+  ".apng",
+]);
+
+export function classifyPenMediaKind(pathOrUrl: string, mimeType?: string): PenMediaKind {
+  const normalizedMime = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (normalizedMime.startsWith("video/")) return "video";
+  if (normalizedMime.startsWith("image/")) return "image";
+  const ext = safeExtensionFromPath(pathOrUrl);
+  if (VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  return "other";
+}
 
 let penHttpTunnelEnabledOverride: boolean | null = null;
 
@@ -51,39 +92,94 @@ const FORBIDDEN_TUNNEL_HEADERS = new Set([
 ]);
 
 interface PenHttpSlotWaiter {
+  priority: PenHttpPriority;
+  readonly lane: PenHttpLane;
+  readonly seq: number;
   readonly grant: () => void;
 }
 
+const PEN_HTTP_PRIORITY_RANK: Record<PenHttpPriority, number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+};
+
 let activePenHttpStreams = 0;
+let activePenHttpVideoStreams = 0;
+let penHttpSlotSequence = 0;
 const penHttpSlotQueue: Array<PenHttpSlotWaiter> = [];
 
-function releasePenHttpSlot(): void {
-  const next = penHttpSlotQueue.shift();
-  if (next !== undefined) {
-    next.grant();
-    return;
-  }
-  activePenHttpStreams = Math.max(0, activePenHttpStreams - 1);
+function canStartPenHttpLane(lane: PenHttpLane): boolean {
+  if (activePenHttpStreams >= MAX_PEN_HTTP_CONCURRENCY) return false;
+  if (lane === "video" && activePenHttpVideoStreams >= MAX_PEN_HTTP_VIDEO_CONCURRENCY) return false;
+  return true;
 }
 
-async function acquirePenHttpSlot(signal?: AbortSignal): Promise<void> {
-  throwIfAborted(signal);
-  if (activePenHttpStreams < MAX_PEN_HTTP_CONCURRENCY) {
+function comparePenHttpWaiters(a: PenHttpSlotWaiter, b: PenHttpSlotWaiter): number {
+  const priorityDiff = PEN_HTTP_PRIORITY_RANK[b.priority] - PEN_HTTP_PRIORITY_RANK[a.priority];
+  if (priorityDiff !== 0) return priorityDiff;
+  if (a.lane !== b.lane) return a.lane === "default" ? -1 : 1;
+  return a.seq - b.seq;
+}
+
+function dispatchNextPenHttpWaiters(): void {
+  while (activePenHttpStreams < MAX_PEN_HTTP_CONCURRENCY && penHttpSlotQueue.length > 0) {
+    let bestIndex = -1;
+    let best: PenHttpSlotWaiter | undefined;
+    for (let i = 0; i < penHttpSlotQueue.length; i++) {
+      const candidate = penHttpSlotQueue[i]!;
+      if (!canStartPenHttpLane(candidate.lane)) continue;
+      if (best === undefined || comparePenHttpWaiters(candidate, best) < 0) {
+        best = candidate;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex < 0 || best === undefined) break;
+    penHttpSlotQueue.splice(bestIndex, 1);
     activePenHttpStreams += 1;
+    if (best.lane === "video") activePenHttpVideoStreams += 1;
+    best.grant();
+  }
+}
+
+function releasePenHttpSlot(lane: PenHttpLane): void {
+  activePenHttpStreams = Math.max(0, activePenHttpStreams - 1);
+  if (lane === "video") {
+    activePenHttpVideoStreams = Math.max(0, activePenHttpVideoStreams - 1);
+  }
+  dispatchNextPenHttpWaiters();
+}
+
+async function acquirePenHttpSlot(options?: {
+  readonly signal?: AbortSignal;
+  readonly priority?: PenHttpPriority;
+  readonly lane?: PenHttpLane;
+  readonly onWaiter?: (promote: (priority: PenHttpPriority) => void) => void;
+}): Promise<void> {
+  const signal = options?.signal;
+  const lane: PenHttpLane = options?.lane ?? "default";
+  const priority: PenHttpPriority = options?.priority ?? "normal";
+  throwIfAborted(signal);
+  if (canStartPenHttpLane(lane)) {
+    activePenHttpStreams += 1;
+    if (lane === "video") activePenHttpVideoStreams += 1;
     return;
   }
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const waiter: PenHttpSlotWaiter = {
+      priority,
+      lane,
+      seq: ++penHttpSlotSequence,
       grant: () => {
         if (settled) {
-          releasePenHttpSlot();
+          releasePenHttpSlot(lane);
           return;
         }
         settled = true;
         signal?.removeEventListener("abort", onAbort);
         if (signal?.aborted) {
-          releasePenHttpSlot();
+          releasePenHttpSlot(lane);
           reject(createAbortError());
           return;
         }
@@ -98,19 +194,30 @@ async function acquirePenHttpSlot(signal?: AbortSignal): Promise<void> {
       reject(createAbortError());
     };
     penHttpSlotQueue.push(waiter);
+    options?.onWaiter?.((nextPriority) => {
+      if (PEN_HTTP_PRIORITY_RANK[nextPriority] > PEN_HTTP_PRIORITY_RANK[waiter.priority]) {
+        waiter.priority = nextPriority;
+      }
+    });
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
 async function withPenHttpConcurrencySlot<T>(
-  signal: AbortSignal | undefined,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly priority?: PenHttpPriority;
+    readonly lane?: PenHttpLane;
+    readonly onWaiter?: (promote: (priority: PenHttpPriority) => void) => void;
+  },
   run: () => Promise<T>,
 ): Promise<T> {
-  await acquirePenHttpSlot(signal);
+  const lane: PenHttpLane = options.lane ?? "default";
+  await acquirePenHttpSlot(options);
   try {
     return await run();
   } finally {
-    releasePenHttpSlot();
+    releasePenHttpSlot(lane);
   }
 }
 
@@ -119,6 +226,58 @@ const requestPrefix = `pen-http-${Date.now().toString(36)}-${Math.random().toStr
 
 function nextRequestId(): string {
   return `${requestPrefix}-${++requestSequence}`;
+}
+
+/**
+ * A Pen HTTP tunnel GET that the resume path cancelled because its stream was open across an app
+ * suspension or a network path change, where the OS has usually killed it. Always retryable.
+ */
+export class PenHttpStreamEvictedError extends Error {
+  constructor() {
+    super("The transfer was interrupted while the app was in the background.");
+    this.name = "PenHttpStreamEvictedError";
+  }
+}
+
+interface InFlightPenHttpFetch {
+  readonly startedAtMs: number;
+  evicted: boolean;
+  readonly cancel: () => void;
+}
+
+const inFlightPenHttpFetches = new Set<InFlightPenHttpFetch>();
+
+/**
+ * The one place the resume path resets Pen HTTP state, called after a background of 10 s or more
+ * and on a network path change. It cancels every tunnel GET whose stream started before
+ * `startedBeforeMs` (such a stream holds one of the {@link MAX_PEN_HTTP_CONCURRENCY} slots until
+ * its 30-60 s timeout); each cancelled GET fails with {@link PenHttpStreamEvictedError} and is
+ * retried once by its own caller. It also forgets the loopback media-proxy URLs, so the next play
+ * registers a fresh route. Uploads are left alone: resending a body is not known to be safe.
+ * It also asks the native bridge to drop its pooled tunnel sessions and retire its relay tunnels
+ * (`evictPenTunnelSessions`), so the next request dials fresh instead of reusing a socket the OS
+ * may have killed. Returns the number of cancelled streams.
+ */
+export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: number }): number {
+  let cancelled = 0;
+  for (const fetch of inFlightPenHttpFetches) {
+    if (fetch.evicted || fetch.startedAtMs >= input.startedBeforeMs) continue;
+    fetch.evicted = true;
+    cancelled += 1;
+    fetch.cancel();
+  }
+  registeredMediaProxyUrls.clear();
+  evictNativePenTunnelSessions();
+  return cancelled;
+}
+
+function evictNativePenTunnelSessions(): void {
+  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
+  void loadPenNativeModules()
+    .then(({ Pen }) =>
+      typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
+    )
+    .catch(() => undefined);
 }
 
 export function isPenTarget(
@@ -314,7 +473,7 @@ async function runWithPenCancellation<T>(
   }
 }
 
-export async function fetchPenToSink(input: {
+type FetchPenToSinkInput = {
   readonly target: Goat2PenConnectionTarget;
   readonly path: string;
   readonly sinkPath: string;
@@ -323,27 +482,73 @@ export async function fetchPenToSink(input: {
   readonly maxBytes?: number;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
-}): Promise<PenModule.FetchToSinkResult> {
+  readonly priority?: PenHttpPriority;
+  readonly lane?: PenHttpLane;
+  readonly keepPartial?: boolean;
+  readonly appendOn206?: boolean;
+  readonly onSlotWaiter?: (promote: (priority: PenHttpPriority) => void) => void;
+};
+
+/**
+ * Streams one GET over the Pen tunnel into `sinkPath`. A stream cancelled by
+ * {@link resetPenHttpAfterResume} is retried once here; with `keepPartial` the caller owns the
+ * partial file, so the error goes back to it and it resumes from the file it has.
+ */
+export async function fetchPenToSink(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+  try {
+    return await fetchPenToSinkOnce(input);
+  } catch (error) {
+    if (!(error instanceof PenHttpStreamEvictedError) || input.keepPartial === true) throw error;
+    return fetchPenToSinkOnce(input);
+  }
+}
+
+async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
   assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
-  return withPenHttpConcurrencySlot(input.signal, async () => {
-    const { Pen, node } = await loadPenNodeOptions(
-      input.target,
-      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-      input.signal,
-    );
-    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-      Pen.fetchToSink({
-        ...node,
-        method: input.method ?? "GET",
-        path,
-        sinkPath: input.sinkPath,
-        ...(headers !== undefined ? { headers } : {}),
-        ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-      }),
-    );
-  });
+  return withPenHttpConcurrencySlot(
+    {
+      signal: input.signal,
+      priority: input.priority,
+      lane: input.lane,
+      onWaiter: input.onSlotWaiter,
+    },
+    async () => {
+      const { Pen, node } = await loadPenNodeOptions(
+        input.target,
+        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+        input.signal,
+      );
+      const tracked: InFlightPenHttpFetch = {
+        startedAtMs: Date.now(),
+        evicted: false,
+        cancel: () => {
+          void Pen.cancelOpen(node.requestId).catch(() => undefined);
+        },
+      };
+      inFlightPenHttpFetches.add(tracked);
+      try {
+        return await runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+          Pen.fetchToSink({
+            ...node,
+            method: input.method ?? "GET",
+            path,
+            sinkPath: input.sinkPath,
+            ...(headers !== undefined ? { headers } : {}),
+            ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+            ...(input.keepPartial !== undefined ? { keepPartial: input.keepPartial } : {}),
+            ...(input.appendOn206 !== undefined ? { appendOn206: input.appendOn206 } : {}),
+          }),
+        );
+      } catch (error) {
+        if (tracked.evicted && input.signal?.aborted !== true) throw new PenHttpStreamEvictedError();
+        throw error;
+      } finally {
+        inFlightPenHttpFetches.delete(tracked);
+      }
+    },
+  );
 }
 
 export async function uploadPenFile(input: {
@@ -354,26 +559,30 @@ export async function uploadPenFile(input: {
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly priority?: PenHttpPriority;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
-  return withPenHttpConcurrencySlot(input.signal, async () => {
-    const { Pen, node } = await loadPenNodeOptions(
-      input.target,
-      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-      input.signal,
-    );
-    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-      Pen.upload({
-        ...node,
-        method: input.method ?? "POST",
-        path,
-        sourcePath: input.sourcePath,
-        ...(headers !== undefined ? { headers } : {}),
-      }),
-    );
-  });
+  return withPenHttpConcurrencySlot(
+    { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
+    async () => {
+      const { Pen, node } = await loadPenNodeOptions(
+        input.target,
+        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+        input.signal,
+      );
+      return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+        Pen.upload({
+          ...node,
+          method: input.method ?? "POST",
+          path,
+          sourcePath: input.sourcePath,
+          ...(headers !== undefined ? { headers } : {}),
+        }),
+      );
+    },
+  );
 }
 
 export async function uploadPenBody(input: {
@@ -385,27 +594,31 @@ export async function uploadPenBody(input: {
   readonly headers?: Record<string, string>;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly priority?: PenHttpPriority;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
-  return withPenHttpConcurrencySlot(input.signal, async () => {
-    const { Pen, node } = await loadPenNodeOptions(
-      input.target,
-      input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-      input.signal,
-    );
-    return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
-      Pen.upload({
-        ...node,
-        method: input.method ?? "POST",
-        path,
-        ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
-        ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
-        ...(headers !== undefined ? { headers } : {}),
-      }),
-    );
-  });
+  return withPenHttpConcurrencySlot(
+    { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
+    async () => {
+      const { Pen, node } = await loadPenNodeOptions(
+        input.target,
+        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+        input.signal,
+      );
+      return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+        Pen.upload({
+          ...node,
+          method: input.method ?? "POST",
+          path,
+          ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
+          ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
+          ...(headers !== undefined ? { headers } : {}),
+        }),
+      );
+    },
+  );
 }
 
 function stableHashHex(value: string): string {
@@ -455,60 +668,205 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
   });
 }
 
-const inFlightAssetFetches = new Map<string, Promise<string>>();
+interface InFlightAssetFetch {
+  readonly promise: Promise<string>;
+  priority: PenHttpPriority;
+  promoteSlot?: (priority: PenHttpPriority) => void;
+}
+
+const inFlightAssetFetches = new Map<string, InFlightAssetFetch>();
+
+export function promotePenAssetFetch(
+  target: Goat2PenConnectionTarget,
+  relativeUrl: string,
+  priority: PenHttpPriority,
+): void {
+  try {
+    const path = extractPenRequestPath(relativeUrl);
+    const cacheKey = `${target.nodeId}:${canonicalAssetCachePath(path)}`;
+    const existing = inFlightAssetFetches.get(cacheKey);
+    if (existing === undefined) return;
+    if (PEN_HTTP_PRIORITY_RANK[priority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
+      existing.priority = priority;
+      existing.promoteSlot?.(priority);
+    }
+  } catch {
+    // Ignore malformed paths during opportunistic visibility promotion.
+  }
+}
+
+export class PenAssetHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Couldn't load media (${status}).`);
+    this.name = "PenAssetHttpError";
+    this.status = status;
+  }
+}
 
 interface MediaCacheEntry {
   readonly uri: string;
   readonly bytes: number;
 }
 
-const mediaCacheEntries = new Map<string, MediaCacheEntry>();
-let mediaCacheTotalBytes = 0;
-let mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
-let mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+interface MediaCachePool {
+  readonly entries: Map<string, MediaCacheEntry>;
+  totalBytes: number;
+  maxEntries: number;
+  maxBytes: number;
+  sweptStalePartFiles: boolean;
+}
+
+function createMediaCachePool(maxEntries: number, maxBytes: number): MediaCachePool {
+  return {
+    entries: new Map<string, MediaCacheEntry>(),
+    totalBytes: 0,
+    maxEntries,
+    maxBytes,
+    sweptStalePartFiles: false,
+  };
+}
+
+const imageMediaCachePool = createMediaCachePool(
+  DEFAULT_IMAGE_CACHE_MAX_ENTRIES,
+  DEFAULT_IMAGE_CACHE_MAX_BYTES,
+);
+const videoMediaCachePool = createMediaCachePool(
+  DEFAULT_VIDEO_CACHE_MAX_ENTRIES,
+  DEFAULT_VIDEO_CACHE_MAX_BYTES,
+);
+const activeResumeFileNames = new Set<string>();
+const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
+const registeredMediaProxyUrls = new Map<string, string>();
+let cachedFileCtor: typeof import("expo-file-system").File | null = null;
+
+function mediaCachePoolForKind(kind: PenMediaKind): MediaCachePool {
+  return kind === "video" ? videoMediaCachePool : imageMediaCachePool;
+}
 
 /** Configures mobile media cache bounds for deterministic unit tests. */
 export function setPenMediaCacheLimitsForTests(limits?: {
   readonly maxEntries?: number;
   readonly maxBytes?: number;
+  readonly image?: { readonly maxEntries?: number; readonly maxBytes?: number };
+  readonly video?: { readonly maxEntries?: number; readonly maxBytes?: number };
 }): void {
-  mediaCacheMaxEntries = limits?.maxEntries ?? DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
-  mediaCacheMaxBytes = limits?.maxBytes ?? DEFAULT_MEDIA_CACHE_MAX_BYTES;
+  imageMediaCachePool.maxEntries =
+    limits?.image?.maxEntries ?? limits?.maxEntries ?? DEFAULT_IMAGE_CACHE_MAX_ENTRIES;
+  imageMediaCachePool.maxBytes =
+    limits?.image?.maxBytes ?? limits?.maxBytes ?? DEFAULT_IMAGE_CACHE_MAX_BYTES;
+  videoMediaCachePool.maxEntries = limits?.video?.maxEntries ?? DEFAULT_VIDEO_CACHE_MAX_ENTRIES;
+  videoMediaCachePool.maxBytes = limits?.video?.maxBytes ?? DEFAULT_VIDEO_CACHE_MAX_BYTES;
+}
+
+let expoFileSystemPromise: Promise<typeof import("expo-file-system")> | null = null;
+
+function loadExpoFileSystem() {
+  expoFileSystemPromise ??= import("expo-file-system").then(
+    (mod) => {
+      cachedFileCtor = mod.File;
+      return mod;
+    },
+    (error) => {
+      expoFileSystemPromise = null;
+      throw error;
+    },
+  );
+  return expoFileSystemPromise;
+}
+
+function resetMediaCachePool(pool: MediaCachePool, maxEntries: number, maxBytes: number): void {
+  pool.entries.clear();
+  pool.totalBytes = 0;
+  pool.maxEntries = maxEntries;
+  pool.maxBytes = maxBytes;
+  pool.sweptStalePartFiles = false;
 }
 
 /** Clears in-memory media cache LRU tracking between unit tests. */
 export function resetPenMediaCacheForTests(): void {
-  mediaCacheEntries.clear();
-  mediaCacheTotalBytes = 0;
-  mediaCacheMaxEntries = DEFAULT_MEDIA_CACHE_MAX_ENTRIES;
-  mediaCacheMaxBytes = DEFAULT_MEDIA_CACHE_MAX_BYTES;
+  inFlightAssetFetches.clear();
+  activeResumeFileNames.clear();
+  registeredMediaProxyUrls.clear();
+  resetMediaCachePool(
+    imageMediaCachePool,
+    DEFAULT_IMAGE_CACHE_MAX_ENTRIES,
+    DEFAULT_IMAGE_CACHE_MAX_BYTES,
+  );
+  resetMediaCachePool(
+    videoMediaCachePool,
+    DEFAULT_VIDEO_CACHE_MAX_ENTRIES,
+    DEFAULT_VIDEO_CACHE_MAX_BYTES,
+  );
+  cachedFileCtor = null;
+  expoFileSystemPromise = null;
 }
 
-function touchMediaCacheEntry(cacheKey: string, uri: string, bytes: number): void {
-  const previous = mediaCacheEntries.get(cacheKey);
+function peekPoolCacheEntry(pool: MediaCachePool, cacheKey: string): string | null {
+  const entry = pool.entries.get(cacheKey);
+  if (entry === undefined) return null;
+  if (cachedFileCtor !== null) {
+    const file = new cachedFileCtor(entry.uri);
+    if (!file.exists || (typeof file.size === "number" && file.size <= 0)) {
+      pool.entries.delete(cacheKey);
+      pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
+      return null;
+    }
+  }
+  return entry.uri;
+}
+
+/**
+ * Synchronously checks whether a Pen asset is already present in the local disk cache so
+ * remounted media views can render on frame 0 without flashing a loading state, while evicting
+ * any entry whose backing cache file was purged by the OS.
+ */
+export function peekPenAssetCache(
+  target: Goat2PenConnectionTarget,
+  relativeUrl: string,
+  mimeType?: string,
+): string | null {
+  try {
+    const path = extractPenRequestPath(relativeUrl);
+    const cacheKey = `${target.nodeId}:${canonicalAssetCachePath(path)}`;
+    const primary = mediaCachePoolForKind(classifyPenMediaKind(path, mimeType));
+    const hit = peekPoolCacheEntry(primary, cacheKey);
+    if (hit !== null) return hit;
+    const secondary = primary === videoMediaCachePool ? imageMediaCachePool : videoMediaCachePool;
+    return peekPoolCacheEntry(secondary, cacheKey);
+  } catch {
+    return null;
+  }
+}
+
+function touchMediaCacheEntry(
+  pool: MediaCachePool,
+  cacheKey: string,
+  uri: string,
+  bytes: number,
+): void {
+  const previous = pool.entries.get(cacheKey);
   if (previous !== undefined) {
-    mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - previous.bytes);
-    mediaCacheEntries.delete(cacheKey);
+    pool.totalBytes = Math.max(0, pool.totalBytes - previous.bytes);
+    pool.entries.delete(cacheKey);
   }
   const normalizedBytes = Math.max(0, Number.isFinite(bytes) ? Math.trunc(bytes) : 0);
-  mediaCacheEntries.set(cacheKey, { uri, bytes: normalizedBytes });
-  mediaCacheTotalBytes += normalizedBytes;
+  pool.entries.set(cacheKey, { uri, bytes: normalizedBytes });
+  pool.totalBytes += normalizedBytes;
 }
 
 function evictMediaCacheIfNeeded(
+  pool: MediaCachePool,
   protectedKey: string,
   FileCtor: typeof import("expo-file-system").File,
 ): void {
-  for (const [key, entry] of mediaCacheEntries) {
-    if (
-      mediaCacheEntries.size <= mediaCacheMaxEntries &&
-      mediaCacheTotalBytes <= mediaCacheMaxBytes
-    ) {
+  for (const [key, entry] of pool.entries) {
+    if (pool.entries.size <= pool.maxEntries && pool.totalBytes <= pool.maxBytes) {
       break;
     }
     if (key === protectedKey) continue;
-    mediaCacheEntries.delete(key);
-    mediaCacheTotalBytes = Math.max(0, mediaCacheTotalBytes - entry.bytes);
+    pool.entries.delete(key);
+    pool.totalBytes = Math.max(0, pool.totalBytes - entry.bytes);
     try {
       const staleFile = new FileCtor(entry.uri);
       if (staleFile.exists) staleFile.delete();
@@ -526,71 +884,445 @@ function deleteFileBestEffort(file: { readonly exists: boolean; delete(): void }
   }
 }
 
+function isStrongETag(value: string | undefined): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"') && !/[\r\n\0]/.test(trimmed);
+}
+
+async function readStrongETagSidecar(file: InstanceType<typeof import("expo-file-system").File>): Promise<string | null> {
+  try {
+    if (!file.exists) return null;
+    const raw =
+      typeof file.text === "function"
+        ? await file.text()
+        : new TextDecoder().decode(await file.bytes());
+    const trimmed = raw.trim();
+    return isStrongETag(trimmed) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function sweepStalePartFilesOnce(
+  pool: MediaCachePool,
+  cacheDir: InstanceType<typeof import("expo-file-system").Directory>,
+  FileCtor: typeof import("expo-file-system").File,
+): void {
+  if (pool.sweptStalePartFiles) return;
+  pool.sweptStalePartFiles = true;
+  if (typeof cacheDir.list !== "function") return;
+  const activePartMarker = `.part-${requestPrefix}-`;
+  try {
+    for (const entry of cacheDir.list()) {
+      if (!(entry instanceof FileCtor)) continue;
+      const name = typeof entry.name === "string" ? entry.name : (entry.uri.split("/").at(-1) ?? "");
+      if (activeResumeFileNames.has(name)) continue;
+      if (
+        (name.includes(".part-") && !name.includes(activePartMarker)) ||
+        name.includes(".resume-")
+      ) {
+        deleteFileBestEffort(entry);
+      }
+    }
+  } catch {
+    // Best-effort cleanup of orphaned staging files left behind by an earlier killed process.
+  }
+}
+
+function parseContentRangeHeader(
+  header: string | undefined,
+): { readonly start: number; readonly end: number; readonly total: number } | null {
+  if (!header) return null;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(header.trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = Number(match[3]);
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    !Number.isSafeInteger(total) ||
+    start < 0 ||
+    end < start ||
+    end >= total
+  ) {
+    return null;
+  }
+  return { start, end, total };
+}
+
+function headerValueCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return value;
+  }
+  return undefined;
+}
+
 /**
  * Fetches a Pen-served asset (such as a markdown image or workspace media file) into the local
  * cache via `Pen.fetchToSink` and returns its local `file://` URI so native media views never
  * attempt to load `http://pen.invalid`.
+ *
+ * Uses separate image and video caches, reserves a fast non-video concurrency slot so large
+ * videos never block images/previews, prioritizes visible items, and supports progress-based
+ * idle timeouts with HTTP Range 206 resume after transient drops.
  */
 export async function fetchPenAssetToCache(input: {
   readonly target: Goat2PenConnectionTarget;
   readonly relativeUrl: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly priority?: PenHttpPriority;
+  readonly mediaKind?: PenMediaKind;
+  readonly mimeType?: string;
 }): Promise<string> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(input.signal);
   const path = extractPenRequestPath(input.relativeUrl);
+  const kind = input.mediaKind ?? classifyPenMediaKind(path, input.mimeType);
+  const pool = mediaCachePoolForKind(kind);
+  const lane: PenHttpLane = kind === "video" ? "video" : "default";
+  const initialPriority: PenHttpPriority = input.priority ?? "normal";
   const cacheKey = `${input.target.nodeId}:${canonicalAssetCachePath(path)}`;
   const existing = inFlightAssetFetches.get(cacheKey);
-  if (existing !== undefined) return awaitWithSignal(existing, input.signal);
+  if (existing !== undefined) {
+    if (PEN_HTTP_PRIORITY_RANK[initialPriority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
+      existing.priority = initialPriority;
+      existing.promoteSlot?.(initialPriority);
+    }
+    return awaitWithSignal(existing.promise, input.signal);
+  }
+
+  const record: InFlightAssetFetch = {
+    priority: initialPriority,
+    promise: Promise.resolve(""),
+  };
 
   const task = (async () => {
-    const { Directory, File, Paths } = await import("expo-file-system");
-    const cacheDir = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
-    cacheDir.create({ idempotent: true, intermediates: true });
+    const { Directory, File, Paths } = await loadExpoFileSystem();
+    const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
+    cacheRoot.create({ idempotent: true, intermediates: true });
+    const cacheDir =
+      kind === "video" ? new Directory(cacheRoot, PEN_VIDEO_CACHE_SUBDIRECTORY) : cacheRoot;
+    if (kind === "video") {
+      cacheDir.create({ idempotent: true, intermediates: true });
+    }
+    sweepStalePartFilesOnce(pool, cacheDir, File);
     const fileName = `${stableHashHex(cacheKey)}${safeExtensionFromPath(path)}`;
     const sinkFile = new File(cacheDir, fileName);
     if (sinkFile.exists) {
-      const tracked = mediaCacheEntries.get(cacheKey);
-      const sizeBytes = tracked?.bytes ?? (typeof sinkFile.size === "number" ? sinkFile.size : 0);
-      touchMediaCacheEntry(cacheKey, sinkFile.uri, sizeBytes);
-      return sinkFile.uri;
+      const existingSize = typeof sinkFile.size === "number" ? sinkFile.size : 0;
+      if (existingSize > 0) {
+        const tracked = pool.entries.get(cacheKey);
+        const sizeBytes = tracked?.bytes ?? existingSize;
+        touchMediaCacheEntry(pool, cacheKey, sinkFile.uri, sizeBytes);
+        evictMediaCacheIfNeeded(pool, cacheKey, File);
+        return sinkFile.uri;
+      }
+      deleteFileBestEffort(sinkFile);
     }
+    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}.part`;
+    const etagFileName = `${resumeFileName}.etag`;
+    const stagingFile = new File(cacheDir, resumeFileName);
+    const etagFile = new File(cacheDir, etagFileName);
+    const useStaging = typeof stagingFile.move === "function";
+    const downloadTarget = useStaging ? stagingFile : sinkFile;
+    if (useStaging) {
+      activeResumeFileNames.add(resumeFileName);
+      activeResumeFileNames.add(etagFileName);
+    }
+
+    const idleTimeoutMs =
+      input.timeoutMs ?? (kind === "video" ? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS : DEFAULT_PEN_HTTP_TIMEOUT_MS);
+    let resumeAttempts = 0;
+    let evictionRetries = 0;
+    let restartedFromZero = false;
+    let totalBytesWritten = 0;
+
     try {
-      // Never bind the shared cache task to a single caller's AbortSignal.
-      const result = await fetchPenToSink({
-        target: input.target,
-        path,
-        sinkPath: sinkFile.uri,
-        timeoutMs: input.timeoutMs,
-      });
-      if (result.status < 200 || result.status >= 300) {
+      while (true) {
+        let resumeOffset =
+          useStaging && stagingFile.exists && typeof stagingFile.size === "number" && stagingFile.size > 0
+            ? stagingFile.size
+            : 0;
+        let resumeETag: string | null = null;
+        if (resumeOffset > 0) {
+          resumeETag = await readStrongETagSidecar(etagFile);
+          // Never splice Range bytes onto a partial file without a strong ETag validator (RFC 9110 / GOAT 1 http.ts:279).
+          if (resumeETag === null) {
+            deleteFileBestEffort(stagingFile);
+            deleteFileBestEffort(etagFile);
+            resumeOffset = 0;
+          }
+        }
+        const headers =
+          resumeOffset > 0 && resumeETag !== null
+            ? { Range: `bytes=${resumeOffset}-`, "If-Range": resumeETag }
+            : undefined;
+        let result: PenModule.FetchToSinkResult;
+        try {
+          // Never bind the shared cache task to a single caller's AbortSignal.
+          result = await fetchPenToSink({
+            target: input.target,
+            path,
+            sinkPath: downloadTarget.uri,
+            ...(headers !== undefined ? { headers } : {}),
+            timeoutMs: idleTimeoutMs,
+            priority: record.priority,
+            lane,
+            ...(useStaging
+              ? { keepPartial: true, appendOn206: resumeOffset > 0 }
+              : {}),
+            onSlotWaiter: (promote) => {
+              record.promoteSlot = promote;
+              if (record.priority !== initialPriority) {
+                promote(record.priority);
+              }
+            },
+          });
+        } catch (error) {
+          record.promoteSlot = undefined;
+          // Cancelled by the resume path: retry once from whatever the staging file holds.
+          if (useStaging && error instanceof PenHttpStreamEvictedError && evictionRetries < 1) {
+            evictionRetries += 1;
+            continue;
+          }
+          const partialSize =
+            useStaging && stagingFile.exists && typeof stagingFile.size === "number"
+              ? stagingFile.size
+              : 0;
+          const partialETag = partialSize > 0 ? await readStrongETagSidecar(etagFile) : null;
+          if (
+            useStaging &&
+            partialSize > resumeOffset &&
+            partialETag !== null &&
+            resumeAttempts < MAX_PEN_RESUME_ATTEMPTS &&
+            !(error instanceof PenAssetHttpError) &&
+            !(error instanceof Error && error.name === "AbortError")
+          ) {
+            resumeAttempts += 1;
+            continue;
+          }
+          if (!useStaging || partialSize <= 0 || partialETag === null) {
+            deleteFileBestEffort(downloadTarget);
+            if (useStaging) {
+              deleteFileBestEffort(etagFile);
+              activeResumeFileNames.delete(resumeFileName);
+              activeResumeFileNames.delete(etagFileName);
+            }
+          }
+          throw error;
+        }
+        record.promoteSlot = undefined;
+
+        if (result.status === 416 && useStaging && resumeOffset > 0 && !restartedFromZero) {
+          deleteFileBestEffort(stagingFile);
+          deleteFileBestEffort(etagFile);
+          restartedFromZero = true;
+          continue;
+        }
+        if (result.status < 200 || result.status >= 300) {
+          deleteFileBestEffort(downloadTarget);
+          if (useStaging) {
+            deleteFileBestEffort(etagFile);
+            activeResumeFileNames.delete(resumeFileName);
+            activeResumeFileNames.delete(etagFileName);
+          }
+          throw new PenAssetHttpError(result.status);
+        }
+
+        if (useStaging && result.status === 206) {
+          const parsedRange = parseContentRangeHeader(
+            headerValueCaseInsensitive(result.headers, "content-range"),
+          );
+          const responseETag = headerValueCaseInsensitive(result.headers, "etag")?.trim();
+          const actualSize = typeof stagingFile.size === "number" ? stagingFile.size : 0;
+          const expectedEndSize = parsedRange !== null ? parsedRange.end + 1 : -1;
+          const validatorOk =
+            resumeOffset === 0
+              ? isStrongETag(responseETag)
+              : resumeETag !== null && isStrongETag(responseETag) && responseETag === resumeETag;
+          // Guard against mutated files (ETag mismatch) or old native binaries that ignore appendOn206.
+          if (
+            !validatorOk ||
+            parsedRange === null ||
+            parsedRange.start !== resumeOffset ||
+            (resumeOffset > 0 && actualSize !== expectedEndSize)
+          ) {
+            deleteFileBestEffort(stagingFile);
+            deleteFileBestEffort(etagFile);
+            if (!restartedFromZero) {
+              restartedFromZero = true;
+              continue;
+            }
+            activeResumeFileNames.delete(resumeFileName);
+            activeResumeFileNames.delete(etagFileName);
+            throw new PenAssetHttpError(result.status);
+          }
+          const nextOffset = parsedRange.end + 1;
+          totalBytesWritten = nextOffset;
+          if (nextOffset < parsedRange.total) {
+            continue;
+          }
+          break;
+        }
+
+        totalBytesWritten =
+          result.bytesWritten > 0
+            ? result.bytesWritten
+            : typeof downloadTarget.size === "number"
+              ? downloadTarget.size
+              : 0;
+        break;
+      }
+
+      if (useStaging) {
         deleteFileBestEffort(sinkFile);
-        throw new Error(`Couldn't load media (${result.status}).`);
+        await stagingFile.move(sinkFile);
+        deleteFileBestEffort(etagFile);
+        activeResumeFileNames.delete(resumeFileName);
+        activeResumeFileNames.delete(etagFileName);
       }
       const writtenBytes =
-        result.bytesWritten > 0
-          ? result.bytesWritten
+        totalBytesWritten > 0
+          ? totalBytesWritten
           : typeof sinkFile.size === "number"
             ? sinkFile.size
             : 0;
-      touchMediaCacheEntry(cacheKey, sinkFile.uri, writtenBytes);
-      evictMediaCacheIfNeeded(cacheKey, File);
+      touchMediaCacheEntry(pool, cacheKey, sinkFile.uri, writtenBytes);
+      evictMediaCacheIfNeeded(pool, cacheKey, File);
       return sinkFile.uri;
     } catch (error) {
-      deleteFileBestEffort(sinkFile);
+      if (!useStaging) {
+        deleteFileBestEffort(downloadTarget);
+      } else {
+        deleteFileBestEffort(sinkFile);
+        const partialSize =
+          stagingFile.exists && typeof stagingFile.size === "number" ? stagingFile.size : 0;
+        const partialETag = partialSize > 0 ? await readStrongETagSidecar(etagFile) : null;
+        if (partialSize <= 0 || partialETag === null || error instanceof PenAssetHttpError) {
+          deleteFileBestEffort(stagingFile);
+          deleteFileBestEffort(etagFile);
+          activeResumeFileNames.delete(resumeFileName);
+          activeResumeFileNames.delete(etagFileName);
+        }
+      }
       throw error;
     }
-  })();
-
-  inFlightAssetFetches.set(cacheKey, task);
-  try {
-    return await awaitWithSignal(task, input.signal);
-  } finally {
-    if (inFlightAssetFetches.get(cacheKey) === task) {
+  })().finally(() => {
+    // Keep the shared download deduplicated until it actually finishes, even if an earlier
+    // caller unmounts and aborts its wait signal.
+    if (inFlightAssetFetches.get(cacheKey)?.promise === task) {
       inFlightAssetFetches.delete(cacheKey);
     }
+  });
+  // Prevent unhandled rejections if every awaiting caller aborted before the shared task failed.
+  void task.catch(() => undefined);
+
+  (record as { promise: Promise<string> }).promise = task;
+  inFlightAssetFetches.set(cacheKey, record);
+  return awaitWithSignal(task, input.signal);
+}
+
+function trackRegisteredMediaProxyUrl(routeKey: string, proxyUrl: string): void {
+  registeredMediaProxyUrls.delete(routeKey);
+  registeredMediaProxyUrls.set(routeKey, proxyUrl);
+  while (registeredMediaProxyUrls.size > MAX_REGISTERED_MEDIA_PROXY_URLS) {
+    const oldest = registeredMediaProxyUrls.keys().next().value;
+    if (oldest === undefined) break;
+    registeredMediaProxyUrls.delete(oldest);
   }
+}
+
+/**
+ * Synchronously checks whether a Pen video/streamable asset is already available locally
+ * (either fully cached on disk or registered on the loopback HTTP Range proxy).
+ */
+export function peekPenMediaStreamUrl(
+  target: Goat2PenConnectionTarget,
+  relativeUrl: string,
+  mimeType?: string,
+): string | null {
+  const cached = peekPenAssetCache(target, relativeUrl, mimeType);
+  if (cached !== null) return cached;
+  try {
+    const path = extractPenRequestPath(relativeUrl);
+    return registeredMediaProxyUrls.get(`${target.nodeId}:${path}`) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a streamable URL for a Pen video asset so `expo-video` (`AVPlayer`/`ExoPlayer`) can
+ * start playback on the first bytes via HTTP Range requests over the loopback Pen media proxy
+ * without waiting for a full-file download.
+ *
+ * When the native binary does not yet expose `registerMediaProxyRoute` (e.g. older dev-client
+ * builds before native rebuild), falls back cleanly to `fetchPenAssetToCache` without crashing.
+ */
+export async function resolvePenMediaStreamUrl(input: {
+  readonly target: Goat2PenConnectionTarget;
+  readonly relativeUrl: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly priority?: PenHttpPriority;
+  readonly mimeType?: string;
+}): Promise<string> {
+  assertPenHttpTunnelEnabled();
+  throwIfAborted(input.signal);
+  const path = extractPenRequestPath(input.relativeUrl);
+  const cached = peekPenAssetCache(input.target, path, input.mimeType);
+  if (cached !== null) return cached;
+
+  const routeKey = `${input.target.nodeId}:${path}`;
+  const existingProxyUrl = registeredMediaProxyUrls.get(routeKey);
+  if (existingProxyUrl !== undefined) {
+    trackRegisteredMediaProxyUrl(routeKey, existingProxyUrl);
+    return existingProxyUrl;
+  }
+
+  const { Pen, node } = await loadPenNodeOptions(
+    input.target,
+    input.timeoutMs ?? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS,
+    input.signal,
+  );
+  const hasNativeProxy =
+    typeof Pen.registerMediaProxyRoute === "function" &&
+    (typeof Pen.isMediaProxyAvailable !== "function" || Pen.isMediaProxyAvailable());
+
+  if (hasNativeProxy) {
+    try {
+      const proxyUrl = await Pen.registerMediaProxyRoute({
+        ...node,
+        path,
+      });
+      throwIfAborted(input.signal);
+      if (/^http:\/\/127\.0\.0\.1:\d+\/m\//.test(proxyUrl)) {
+        trackRegisteredMediaProxyUrl(routeKey, proxyUrl);
+        return proxyUrl;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      // Fall back to cached tunnel download if native proxy startup/registration fails.
+    }
+  }
+
+  return fetchPenAssetToCache({
+    target: input.target,
+    relativeUrl: path,
+    timeoutMs: input.timeoutMs,
+    signal: input.signal,
+    priority: input.priority,
+    mediaKind: "video",
+    mimeType: input.mimeType,
+  });
 }
 
 export async function penAwareFetch(
@@ -661,7 +1393,7 @@ export async function penAwareFetch(
     throw new Error(`Unsupported HTTP method: ${method}`);
   }
 
-  const { File, Paths } = await import("expo-file-system");
+  const { File, Paths } = await loadExpoFileSystem();
   const tempFile = new File(Paths.cache, `pen-http-resp-${nextRequestId()}`);
   try {
     const result = await fetchPenToSink({

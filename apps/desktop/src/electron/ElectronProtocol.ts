@@ -103,6 +103,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
   ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
   ".map": "application/json",
   ".txt": "text/plain; charset=utf-8",
 };

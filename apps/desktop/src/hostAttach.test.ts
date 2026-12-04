@@ -12,6 +12,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHostRecord, probeHost, readHostRecord, readHostRecordState } from "./hostAttach.ts";
 import { HostSupervisor, killGroup, type HostState } from "./hostSupervisor.ts";
+import { cleanHostTestEnv } from "./test-fixtures/cleanTestEnv.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -53,7 +54,7 @@ const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-attach-test-"));
 async function outsideHost(dataDir: string, env: Record<string, string> = {}): Promise<ChildProcess> {
   const port = await freePort();
   const child = spawn(process.execPath, [FAKE_HOST], {
-    env: { ...process.env, GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), GOAT2_HOST_OWNER: "service", ...env },
+    env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), GOAT2_HOST_OWNER: "service", ...env }),
     stdio: "ignore",
     detached: true,
   });
@@ -71,7 +72,7 @@ async function supervised(dataDir: string, extra: Partial<ConstructorParameters<
   const supervisor = new HostSupervisor({
     command: process.execPath,
     args: [FAKE_HOST],
-    env: { ...process.env, GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, ...fakeEnv },
+    env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, ...fakeEnv }),
     dataDir,
     healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? port}/health`,
     healthIntervalMs: 20,

@@ -3,7 +3,6 @@
 //! `thread.diff`, and `queue.promote_to_steer`.
 
 use std::path::Path;
-use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -90,7 +89,7 @@ impl TestEnv {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
+    let out = goat2_host_testkit::git()
         .current_dir(dir)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -328,9 +327,14 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
     .await;
     let token = live_token(&env.host, &env.fake, &tid).await;
 
-    let catalog: Vec<Value> =
-        serde_json::from_str(include_str!("../src/mcp/catalog/part5_ops.json"))
-            .expect("valid part5_ops.json");
+    let catalog: Vec<Value> = serde_json::from_str(
+        goat2_host_mcp_catalog::SOURCES
+            .iter()
+            .find(|s| s.name == "catalog/part5_ops.json")
+            .expect("part5_ops.json source")
+            .json,
+    )
+    .expect("valid part5_ops.json");
     assert_eq!(catalog.len(), 6);
 
     let delete_entry = catalog

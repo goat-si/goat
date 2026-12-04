@@ -2,7 +2,10 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { MISSING_FILE_ACCESS_MESSAGE } from "@goat/client-runtime/state/assets";
+import {
+  MISSING_FILE_ACCESS_MESSAGE,
+  TOOL_IMAGE_UNAVAILABLE_MESSAGE,
+} from "@goat/client-runtime/state/assets";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { Image } from "expo-image";
 import {
@@ -28,6 +31,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
+import { ThreadMediaVisibleContext } from "./threadMediaVisibleContext";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { routedActionsSource, useEnvironmentMediaUri } from "../../lib/environmentMediaUri";
@@ -128,10 +132,13 @@ export function ThreadMarkdownImageView(props: {
   const retryInFlight = useRef(false);
   const [retry, setRetry] = useState<{
     source: string | null;
+    sourceKey: string;
     uri: string;
     revision: number;
   } | null>(null);
-  const uri = retry?.source === props.uri ? retry.uri : props.uri;
+  const hasRetriedUri =
+    retry !== null && retry.source === props.uri && retry.sourceKey === props.sourceKey;
+  const uri = hasRetriedUri ? retry.uri : props.uri;
   const retryImage = async () => {
     if (retryInFlight.current) return;
     retryInFlight.current = true;
@@ -146,7 +153,7 @@ export function ThreadMarkdownImageView(props: {
         const retryUri = /^https?:/i.test(base)
           ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${revision}${fragment}`
           : renewed;
-        setRetry({ source: props.uri, uri: retryUri, revision });
+        setRetry({ source: props.uri, sourceKey: props.sourceKey, uri: retryUri, revision });
         setFailure({ uri: props.uri, failed: false });
       }
     } catch {
@@ -166,7 +173,9 @@ export function ThreadMarkdownImageView(props: {
           sourceHeight: sourceSize.height,
           availableWidth,
         });
-  const failed = props.unavailable || (uri !== null && failure.uri === props.uri && failure.failed);
+  const failed =
+    (!hasRetriedUri && props.unavailable) ||
+    (uri !== null && failure.uri === props.uri && failure.failed);
   const canRetry = props.onRetry !== undefined || props.uri !== null;
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";
@@ -333,10 +342,12 @@ export function ThreadMarkdownImage(props: {
 }) {
   const withGallery = useFilePreviewGallery();
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
+  const visible = useContext(ThreadMediaVisibleContext);
   const assetUrl = useAssetUrlState(
     props.environmentId,
     props.resource,
     props.resource._tag === "media-file" ? workspaceMutationId : undefined,
+    { priority: visible ? "high" : "low", mediaKind: "image" },
   );
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, props.resource);
   const resourceKey =
@@ -365,14 +376,20 @@ export function ThreadMarkdownImage(props: {
         resource: props.resource,
       })}
       unavailable={assetUrl._tag === "Failure"}
-      onRetry={async () => {
-        const url = await refreshAssetUrl();
-        return url === null ? null : url + (props.srcFragment ?? "");
-      }}
+      onRetry={
+        assetUrl._tag === "Failure" && assetUrl.reason === "tool-image-unavailable"
+          ? undefined
+          : async () => {
+              const url = await refreshAssetUrl();
+              return url === null ? null : url + (props.srcFragment ?? "");
+            }
+      }
       unavailableDetail={
         assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
           ? MISSING_FILE_ACCESS_MESSAGE
-          : undefined
+          : assetUrl._tag === "Failure" && assetUrl.reason === "tool-image-unavailable"
+            ? TOOL_IMAGE_UNAVAILABLE_MESSAGE
+            : undefined
       }
       knownSize={assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined}
       format={
@@ -433,7 +450,7 @@ export function ThreadMarkdownDirectImage(props: {
           ? "svg"
           : undefined
       }
-      unavailable={routed.uri === null}
+      unavailable={routed.uri === null && routed.loading !== true}
       unavailableDetail={routed.reason}
       alt={props.alt}
       actionsSource={actionsSource}

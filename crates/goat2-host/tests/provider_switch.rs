@@ -5,6 +5,9 @@
 //! publishes a live `pending` handoff item, and commits a `ready` (or `failed`) `handoff` item
 //! clearing `pendingHandoff`.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,6 +68,7 @@ fn selection(instance: &str) -> ModelSelection {
 
 fn change(id: &ThreadId, key: &str, instance: &str) -> ClientFrame {
     ClientFrame::ChangeThread {
+        machine: None,
         interaction_mode: None,
         req_id: "r".into(),
         client_request_id: key.into(),
@@ -384,6 +388,7 @@ fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
 
 fn change_model(id: &ThreadId, key: &str, instance: &str, model: &str) -> ClientFrame {
     ClientFrame::ChangeThread {
+        machine: None,
         interaction_mode: None,
         req_id: "r".into(),
         client_request_id: key.into(),

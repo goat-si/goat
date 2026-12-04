@@ -1,11 +1,19 @@
 import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  AuthStandardClientScopes,
   CommandId,
   EnvironmentId,
+  GLOBAL_SKILLS_WS_METHODS,
   ProjectId,
   SecretProviderId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
+  sessionGrantsScope,
 } from "@goat/contracts";
 import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
 import * as Deferred from "effect/Deferred";
@@ -15,7 +23,11 @@ import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { answerGoat2SecretRequest, openGoat2Handoff, respondGoat2Handoff } from "./handoffMethods.ts";
-import { createGoat2AssetUrl, createGoat2AttachmentUploadUrl } from "./mediaMethods.ts";
+import {
+  createGoat2AssetUrl,
+  createGoat2AttachmentUploadUrl,
+  resolveGoat2InlineToolOutputImage,
+} from "./mediaMethods.ts";
 import {
   discoverGoat2SourceControl,
   getGoat2PullRequestChecks,
@@ -45,6 +57,7 @@ import {
   recordGoat2ThreadCardMeta,
 } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
@@ -202,10 +215,235 @@ describe("GOAT 2 mobile RPC methods", () => {
       expect.arrayContaining([
         expect.objectContaining({ type: "create_attachment_upload_url" }),
         expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "att-1" }),
-        expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/photo.png" }),
+        expect.objectContaining({
+          type: "workspace_asset_url",
+          cwd: "/repo",
+          relativePath: "img/photo.png",
+          threadId: "t-1",
+        }),
         expect.objectContaining({ type: "workspace_asset_url", cwd: "/repo", relativePath: "img/draft.png" }),
       ]),
     );
+  });
+
+  it("mints tool-output-image asset URLs via get_turn_item + create_asset_url (Pen asset path)", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    turnItem: {
+                      id: "img-item-1",
+                      threadId: "t-1",
+                      runId: "r-1",
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 1,
+                      status: "completed",
+                      title: null,
+                      startedAt: "2026-12-03T08:48:16.000Z",
+                      completedAt: "2026-12-03T08:48:16.000Z",
+                      updatedAt: "2026-12-03T08:48:16.000Z",
+                      type: "dynamic_tool",
+                      toolName: "view_image",
+                      input: null,
+                      output: [
+                        { type: "image", mimeType: "image/png", attachmentId: "timg_mob_1" },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "create_asset_url") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    assetUrl: {
+                      relativeUrl: "/api/assets/tok-mob/timg_mob_1.png",
+                      expiresAt: 1_900_000_000_000,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const asset = yield* createGoat2AssetUrl(wire, {
+            resource: {
+              _tag: "tool-output-image",
+              threadId: ThreadId.make("t-1"),
+              itemId: TurnItemId.make("img-item-1"),
+              index: 0,
+            },
+          });
+          return { asset, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.asset.relativeUrl).toBe("/api/assets/tok-mob/timg_mob_1.png");
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "get_turn_item", threadId: "t-1", itemId: "img-item-1" }),
+        expect.objectContaining({ type: "create_asset_url", threadId: "t-1", attachmentId: "timg_mob_1" }),
+      ]),
+    );
+  });
+
+  it("resolves older inline-only tool-output images as data URLs without re-fetching after createGoat2AssetUrl and reports omitted images unavailable", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let getTurnItemCalls = 0;
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                getTurnItemCalls += 1;
+                if (frame.itemId === "inline-item-1") {
+                  return {
+                    type: "command_result",
+                    ok: true,
+                    value: {
+                      turnItem: {
+                        id: "inline-item-1",
+                        threadId: "t-1",
+                        runId: "r-1",
+                        providerThreadId: null,
+                        providerTurnId: null,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: 1,
+                        status: "completed",
+                        title: null,
+                        startedAt: "2026-12-03T08:48:16.000Z",
+                        completedAt: "2026-12-03T08:48:16.000Z",
+                        updatedAt: "2026-12-03T08:48:16.000Z",
+                        type: "dynamic_tool",
+                        toolName: "view_image",
+                        input: null,
+                        output: [
+                          { type: "image", mimeType: "image/png", data: "AAAA" },
+                          { type: "image", mimeType: "image/png" },
+                        ],
+                      },
+                    },
+                  };
+                }
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    turnItem: {
+                      id: "omitted-item-1",
+                      threadId: "t-1",
+                      runId: "r-1",
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 2,
+                      status: "completed",
+                      title: null,
+                      startedAt: "2026-12-03T08:48:16.000Z",
+                      completedAt: "2026-12-03T08:48:16.000Z",
+                      updatedAt: "2026-12-03T08:48:16.000Z",
+                      type: "dynamic_tool",
+                      toolName: "view_image",
+                      input: null,
+                      output: null,
+                      outputOmitted: true,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const assetError = yield* Effect.flip(
+            createGoat2AssetUrl(wire, {
+              resource: {
+                _tag: "tool-output-image",
+                threadId: ThreadId.make("t-1"),
+                itemId: TurnItemId.make("inline-item-1"),
+                index: 0,
+              },
+            }),
+          );
+          const inline = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "inline-item-1",
+            index: 0,
+          });
+          const stripped = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "inline-item-1",
+            index: 1,
+          });
+          const omitted = yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "omitted-item-1",
+            index: 0,
+          });
+          return { assetError, inline, stripped, omitted, getTurnItemCalls };
+        }),
+      ),
+    );
+
+    expect(result.assetError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+    expect(result.inline).toEqual({
+      status: "inline",
+      dataUrl: "data:image/png;base64,AAAA",
+      mimeType: "image/png",
+    });
+    expect(result.stripped).toEqual({ status: "unavailable" });
+    expect(result.omitted).toEqual({ status: "unavailable" });
+    // 1 call for inline-item-1 (cached for both index 0 & 1) + 1 call for omitted-item-1
+    expect(result.getTurnItemCalls).toBe(2);
+
+    // Transient transport errors return "error" (preserving retry) instead of "unavailable".
+    const transient = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "get_turn_item") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "internal",
+                    reason: "transient_timeout",
+                    message: "Temporary timeout",
+                    retryable: true,
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          return yield* resolveGoat2InlineToolOutputImage(wire, {
+            threadId: "t-1",
+            itemId: "transient-item-1",
+            index: 0,
+          });
+        }),
+      ),
+    );
+    expect(transient).toEqual({ status: "error" });
   });
 
   it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {
@@ -474,9 +712,16 @@ describe("GOAT 2 mobile RPC methods", () => {
           const createdNew = yield* createNewGoat2Project(wire, { name: "Demo" });
           const fromThread = yield* createGoat2ProjectFromThread(wire, { threadId: ThreadId.make("t-1") });
           const written = yield* writeGoat2WorkspaceFile(wire, {
+            threadId: ThreadId.make("t-1"),
             cwd: "/repo",
             relativePath: "README.md",
             contents: "# Hello\n",
+          });
+          yield* writeGoat2WorkspaceFile(wire, {
+            threadId: ThreadId.make(encodeRemoteMachineThreadId("remote-1", "t-2")),
+            cwd: "/repo",
+            relativePath: "remote.md",
+            contents: "remote",
           });
 
           const ready = yield* Deferred.make<void>();
@@ -491,7 +736,7 @@ describe("GOAT 2 mobile RPC methods", () => {
           yield* openGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1", cwd: "/repo", cols: 80, rows: 24 });
           yield* closeGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1" });
           const metaEvents = yield* Fiber.join(metaFiber);
-          return { created, createdNew, fromThread, written, metaEvents };
+          return { created, createdNew, fromThread, written, metaEvents, sent: host.sent };
         }),
       ),
     );
@@ -500,6 +745,10 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.createdNew.projectId).toBe("proj-1");
     expect(result.fromThread.projectId).toBe("proj-1");
     expect(result.written).toEqual({ relativePath: "README.md", version: "v2" });
+    expect(result.sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-1", relativePath: "README.md" }),
+      expect.objectContaining({ type: "workspace_write_file", threadId: "t-2", machine: { nodeId: "remote-1", name: "remote-1" }, relativePath: "remote.md" }),
+    ]));
     expect(result.metaEvents.map((e) => e.type)).toEqual(["snapshot", "upsert", "remove"]);
   });
 
@@ -585,5 +834,531 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(withAttachments.environment.capabilities.attachmentUploads).toBe(true);
     expect(withAttachments.environment.capabilities.fileAttachments).toBeDefined();
     expect(withAttachments.environment.capabilities.goatBotAttachments).toBe(true);
+  });
+
+  it("exposes composer capabilities, live settings updates, CUA/skills reads, and clamped PR list/filter RPCs", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "create_project") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    projectCreated: {
+                      ...SAMPLE_PROJECT,
+                      id: "proj-1",
+                      title: "App",
+                      workspaceRoot: "/repo/app",
+                    },
+                  },
+                };
+              }
+              if (frame.type === "computer_use_permissions") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    computerUsePermissions: {
+                      platform: "macos",
+                      state: "ready",
+                      accessibility: "granted",
+                      screenRecording: "granted",
+                      nextStep: null,
+                      panes: {
+                        accessibility: {
+                          url: "x-apple.systempreferences:accessibility",
+                          name: "Accessibility",
+                        },
+                        screenRecording: {
+                          url: "x-apple.systempreferences:screen",
+                          name: "Screen Recording",
+                        },
+                      },
+                      checkedAt: 1_700_000_000_000,
+                      enabled: true,
+                    },
+                  },
+                };
+              }
+              if (frame.type === "list_desktop_apps") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "macos",
+                      computerUseEnabled: true,
+                      windowTitlesAvailable: true,
+                      apps: [
+                        {
+                          id: "com.apple.Safari",
+                          name: "Safari",
+                          running: true,
+                          frontmost: true,
+                          installed: true,
+                          alwaysAllowed: false,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "rescan_global_skills") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    globalSkills: {
+                      globalSkillsDir: "/Users/jun/.goat/skills",
+                      skills: [
+                        {
+                          name: "goat:deploy",
+                          displayName: "Deploy",
+                          description: "Deploy workflow",
+                          path: "/Users/jun/.goat/skills/deploy/SKILL.md",
+                          scope: "goat",
+                          enabled: true,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (frame.type === "pull_request_list") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    pullRequestList: {
+                      scopeId: "scope-1",
+                      host: "github.com",
+                      repository: "acme/app",
+                      items: [
+                        {
+                          host: "github.com",
+                          repository: "acme/app",
+                          number: 42,
+                          url: "https://github.com/acme/app/pull/42",
+                          state: "open",
+                          title: "Fix mobile composer",
+                          headBranch: "feat/composer",
+                          baseBranch: "main",
+                          isDraft: false,
+                          updatedAt: "2026-12-03T12:00:00Z",
+                          syncedAt: "2026-12-03T12:00:00Z",
+                          author: { login: "alice", name: "Alice", avatarUrl: null },
+                        },
+                      ],
+                      truncated: false,
+                      continues: false,
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: true,
+          });
+          yield* session.ready;
+
+          // Populate project root in threadRegistry via public project mutation RPC.
+          yield* session.client[WS_METHODS.projectsMutate]({
+            type: "project.create",
+            commandId: CommandId.make("cid-open-proj"),
+            projectId: ProjectId.make("proj-1"),
+            title: "App",
+            workspaceRoot: "/repo/app",
+          });
+
+          // Subscribe server config and push a live HostFrame::Settings turning computerUseEnabled off.
+          const configEventsFiber = yield* session.subscribeServerConfig().pipe(
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          for (let i = 0; i < 50 && !host.sent.some((f) => f.type === "subscribe_settings"); i++) {
+            yield* Effect.yieldNow;
+          }
+          const settingsSub = host.sent.find((f) => f.type === "subscribe_settings");
+          if (!settingsSub || settingsSub.type !== "subscribe_settings") {
+            return yield* Effect.fail(new Error("Expected subscribe_settings frame on session connect"));
+          }
+          const initialConfig = yield* session.client[WS_METHODS.serverGetConfig]({});
+          host.push({
+            type: "settings",
+            subId: settingsSub.subId,
+            settings: {
+              goatBotAlerts: "needs_you",
+              newWorktreesStartFromOrigin: true,
+              textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna" },
+              threadTitleInstructions: "",
+              disabledGlobalSkills: ["goat:old"],
+              agentToolListing: "core",
+              enableAgentThemeWrites: false,
+              disabledBuiltInSkills: ["goat-docs"],
+              mcpServers: {},
+              storageCleanup: {
+                keepSnapshotsDays: 14,
+                keepWorktreesDays: 14,
+                keepCompletedRunsDays: 30,
+              },
+              snoozePresets: [],
+              snoozeLimitedThreads: false,
+              autoResumeLimitedThreads: false,
+              keepAwakeWhileAgentsWork: true,
+              computerUseEnabled: false,
+            },
+          });
+          const configEvents = Array.from(yield* Fiber.join(configEventsFiber));
+          const updatedConfig = yield* session.client[WS_METHODS.serverGetConfig]({});
+
+          const cuaStatus = yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+          const cuaApps = yield* session.client[WS_METHODS.computerUseApps]({});
+          const globalSkills = yield* session.client[GLOBAL_SKILLS_WS_METHODS.globalRescan]({});
+          const prList = yield* session.client[WS_METHODS.pullRequestsList]({
+            state: "all",
+            limit: 200,
+          });
+          const prFilters = yield* session.client[WS_METHODS.pullRequestsFilterOptions]({
+            kind: "references",
+            projectId: ProjectId.make("proj-1"),
+          });
+
+          return {
+            initialConfig,
+            updatedConfig,
+            configEvents,
+            cuaStatus,
+            cuaApps,
+            globalSkills,
+            prList,
+            prFilters,
+            sent: host.sent,
+          };
+        }),
+      ),
+    );
+
+    expect(result.initialConfig.environment.capabilities.builtInSkills).toEqual([
+      "goat-discipline",
+      "goat-docs",
+    ]);
+    expect(result.initialConfig.environment.capabilities.devDisciplineSkill).toBe(true);
+    expect(result.initialConfig.environment.capabilities.inlineMessageContext).toBe(true);
+    expect(result.initialConfig.settings.enableCua).toBe(true);
+
+    expect(result.configEvents.map((e) => e.type)).toEqual(["snapshot", "settingsUpdated"]);
+    expect(result.updatedConfig.settings.enableCua).toBe(false);
+    expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
+    expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
+
+    expect(result.cuaStatus).toMatchObject({
+      platform: "darwin",
+      running: true,
+      tools: "available",
+    });
+    expect(result.cuaApps.apps).toEqual([{ id: "com.apple.Safari", name: "Safari" }]);
+    expect(result.globalSkills).toEqual({
+      globalSkillsDir: "/Users/jun/.goat/skills",
+      skills: [
+        expect.objectContaining({
+          name: "goat:deploy",
+          displayName: "Deploy",
+          scope: "goat",
+          enabled: true,
+        }),
+      ],
+    });
+
+    const prListFrame = result.sent.find((f) => f.type === "pull_request_list");
+    expect(prListFrame).toMatchObject({
+      type: "pull_request_list",
+      cwd: "/repo/app",
+      limit: 50,
+    });
+    expect(result.prList.entries).toHaveLength(1);
+    expect(result.prList.entries[0]).toMatchObject({
+      projectId: "proj-1",
+      repository: "acme/app",
+      number: 42,
+      title: "Fix mobile composer",
+    });
+    expect(result.prFilters.references).toEqual([
+      {
+        reference: "#42",
+        kind: "change-request",
+        number: 42,
+        title: "Fix mobile composer",
+        state: "open",
+      },
+    ]);
+    expect(result.prFilters.authors).toEqual([{ login: "alice", name: "Alice", avatarUrl: null }]);
+  });
+
+  it("derives sessionState from host-announced phone_hello scopes and falls back only for legacy hosts", async () => {
+    const check = (hello: unknown) =>
+      run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const host = makeHostDouble({ hello });
+            const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+              recordIdentity: false,
+              subscribeProvidersOnConnect: false,
+            });
+            yield* session.ready;
+            if (!session.sessionState) {
+              return yield* Effect.fail(new Error("Expected session.sessionState on GOAT 2 Pen session"));
+            }
+            return yield* session.sessionState;
+          }),
+        ),
+      );
+
+    const baseHello = {
+      type: "phone_hello",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+      environmentId: "machine",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    };
+
+    const ownerState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [...AuthStandardClientScopes, "future:unknown-scope"],
+    });
+    expect(ownerState.authenticated).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthSettingsWriteScope)).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthFilesystemWriteScope)).toBe(true);
+    expect(sessionGrantsScope(ownerState, AuthFilesystemReadScope)).toBe(true);
+    // Scopes whose host frames are LocalUiOnly on paired phones are reconciled to false.
+    expect(sessionGrantsScope(ownerState, "providers:manage")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "access:read")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "access:write")).toBe(false);
+    expect(sessionGrantsScope(ownerState, "environment:maintain")).toBe(false);
+
+    const narrowState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [AuthOrchestrationReadScope],
+    });
+    expect(sessionGrantsScope(narrowState, AuthOrchestrationReadScope)).toBe(true);
+    expect(sessionGrantsScope(narrowState, AuthOrchestrationOperateScope)).toBe(false);
+    expect(sessionGrantsScope(narrowState, AuthFilesystemReadScope)).toBe(false);
+
+    const emptyState = await check({
+      ...baseHello,
+      trustLevel: "owner",
+      scopes: [],
+    });
+    expect(sessionGrantsScope(emptyState, AuthOrchestrationReadScope)).toBe(false);
+
+    const legacyState = await check(baseHello);
+    expect(sessionGrantsScope(legacyState, AuthOrchestrationReadScope)).toBe(true);
+    expect(sessionGrantsScope(legacyState, AuthFilesystemReadScope)).toBe(true);
+    expect(sessionGrantsScope(legacyState, AuthSettingsWriteScope)).toBe(false);
+  });
+
+  it("preserves the owning host's reason for unavailable CUA reads on non-macOS instead of returning empty states", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "computer_use_permissions") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "unavailable",
+                    reason: "not_available",
+                    message: "computer use permissions are not available on this host",
+                    retryable: false,
+                  },
+                };
+              }
+              if (frame.type === "list_desktop_apps") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "linux",
+                      computerUseEnabled: false,
+                      windowTitlesAvailable: false,
+                      unavailableReason: "unsupported_platform",
+                      apps: [],
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const cuaStatus = yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+          const cuaAppsErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          return { cuaStatus, cuaAppsErr };
+        }),
+      ),
+    );
+
+    expect(result.cuaStatus).toMatchObject({
+      platform: "other",
+      running: false,
+      tools: "unavailable",
+      failure: "computer use permissions are not available on this host",
+      display: {
+        capability: "unavailable",
+        reason: "computer use permissions are not available on this host",
+      },
+    });
+    expect(String((result.cuaAppsErr as Error).message)).toBe(
+      "Computer use isn't available on this host.",
+    );
+
+    const degradedWithApps = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let call = 0;
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "list_desktop_apps") {
+                call += 1;
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "macos",
+                      computerUseEnabled: true,
+                      windowTitlesAvailable: false,
+                      unavailableReason: call === 1 ? "permissions_needed" : "helper_unavailable",
+                      apps: [
+                        {
+                          id: "com.apple.Safari",
+                          name: "Safari",
+                          running: true,
+                          frontmost: true,
+                          installed: true,
+                          alwaysAllowed: false,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const permsErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          const helperErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          return { permsErr, helperErr };
+        }),
+      ),
+    );
+    expect(String((degradedWithApps.permsErr as Error).message)).toBe(
+      "Computer use needs Accessibility and Screen Recording permission.",
+    );
+    expect(String((degradedWithApps.helperErr as Error).message)).toBe(
+      "The computer use helper is not running.",
+    );
+  });
+
+  it("surfaces computer_use_permissions diagnosticReason and does not swallow transport/auth CUA check failures", async () => {
+    const diagResult = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "computer_use_permissions"
+                ? {
+                    type: "command_result",
+                    ok: true,
+                    value: {
+                      computerUsePermissions: {
+                        platform: "macos",
+                        state: "driver_unavailable",
+                        accessibility: "unknown",
+                        screenRecording: "unknown",
+                        nextStep: null,
+                        diagnosticReason: "Helper binary is missing.",
+                        panes: {
+                          accessibility: {
+                            url: "x-apple.systempreferences:accessibility",
+                            name: "Accessibility",
+                          },
+                          screenRecording: {
+                            url: "x-apple.systempreferences:screen",
+                            name: "Screen Recording",
+                          },
+                        },
+                        checkedAt: 1_700_000_000_000,
+                        enabled: true,
+                      },
+                    },
+                  }
+                : { type: "command_result", ok: true },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          return yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+        }),
+      ),
+    );
+    expect(diagResult).toMatchObject({
+      platform: "darwin",
+      running: false,
+      tools: "unavailable",
+      failure: "Helper binary is missing.",
+      display: { capability: "unavailable", reason: "Helper binary is missing." },
+    });
+
+    const authErr = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "computer_use_permissions"
+                ? {
+                    type: "command_result",
+                    ok: false,
+                    error: {
+                      code: "permission_denied",
+                      reason: "not_authorized",
+                      message: "Not authorized",
+                      retryable: false,
+                    },
+                  }
+                : { type: "command_result", ok: true },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          return yield* Effect.flip(session.client[WS_METHODS.serverCheckComputerUse]({}));
+        }),
+      ),
+    );
+    expect(String((authErr as Error).message)).toContain("Not authorized");
   });
 });
