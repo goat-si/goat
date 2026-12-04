@@ -17,3 +17,6 @@ vi.mock("../state/session", () => ({
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
   environmentSession: { preparedConnectionValueAtom: () => null },
 }));
+// The queued-message row names the machine through the workspace connection layer, whose native
+// crypto modules do not load under the test environment.
+vi.mock("../state/workspace", () => ({ useWorkspaceEnvironments: () => [] }));
