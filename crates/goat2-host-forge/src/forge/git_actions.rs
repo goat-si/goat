@@ -28,13 +28,12 @@ use goat2_contracts::{
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
-mod upstream;
-#[cfg(test)]
 mod push;
 #[cfg(test)]
-mod upstream_tests;
-#[cfg(test)]
 mod push_tests;
+mod upstream;
+#[cfg(test)]
+mod upstream_tests;
 
 /// v1 `COMMIT_TIMEOUT_MS` / push network bound: generous timeout for hooks and network pushes.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -923,11 +922,26 @@ pub async fn run_stacked_action(
         input.action,
         GitStackedAction::Commit | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
     );
+    // GitManager.ts:2793-2813 @ 064e2b2814d: a separate push remote may lack HEAD.
+    let create_pr_push_remote = if input.action == GitStackedAction::CreatePr
+        && initial.has_upstream
+        && initial.ahead_count == 0
+    {
+        if let Some(branch) = initial.ref_name.as_deref() {
+            push::destination(git, &repo_root, branch, true)
+                .await
+                .is_some_and(|d| d.push_remote.is_some())
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let wants_push = matches!(
         input.action,
         GitStackedAction::Push | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
     ) || (input.action == GitStackedAction::CreatePr
-        && (!initial.has_upstream || initial.ahead_count > 0));
+        && (!initial.has_upstream || initial.ahead_count > 0 || create_pr_push_remote));
     let wants_pr = matches!(
         input.action,
         GitStackedAction::CreatePr | GitStackedAction::CommitPushPr
@@ -1445,7 +1459,11 @@ pub async fn run_stacked_action(
                 ));
             }
         };
-        let branch = match details.ref_name.or_else(|| branch_step.name.clone()) {
+        let branch = match details
+            .ref_name
+            .clone()
+            .or_else(|| branch_step.name.clone())
+        {
             Some(b) => b,
             None => {
                 return Err(fail(
@@ -1469,161 +1487,27 @@ pub async fn run_stacked_action(
             ));
         }
 
-        if details.has_upstream && details.ahead_count == 0 && details.behind_count == 0 {
-            push_step = GitPushStep {
-                status: GitPushStepStatus::SkippedUpToDate,
-                branch: Some(branch),
-                upstream_branch: details.upstream_ref,
-                set_upstream: None,
-            };
-        } else if !details.has_upstream {
-            let remote = match resolve_primary_remote(git, &repo_root).await {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    return Err(fail(
-                        GitActionError::Precondition(
-                            "Cannot push because no git remote is configured for this repository."
-                                .to_owned(),
-                        ),
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
+        // v1 GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d.
+        // Conservatively mark an attempted push as mutated: it may have reached the remote
+        // or preserved base configuration before an error was returned.
+        match push::execute(git, &repo_root, &branch, &details).await {
+            Ok(step) => {
+                if step.status == GitPushStepStatus::Pushed {
+                    mutated = true;
                 }
-                Err(err) => {
-                    return Err(fail(
-                        err,
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
-                }
-            };
-            if let Err(err) = validate_ref_name(&remote, "remote") {
-                return Err(fail(
-                    err,
-                    mutated,
-                    &branch_step,
-                    &commit_step,
-                    &push_step,
-                    &pr_step,
-                ));
+                push_step = step;
             }
-            mutated = true;
-            let refspec = format!("HEAD:refs/heads/{branch}");
-            if let Err(err) = git
-                .run(
-                    "git_actions.push_set_upstream",
-                    &repo_root,
-                    &["push", "--", remote.as_str(), refspec.as_str()],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            {
+            Err(err) => {
                 push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
                 return Err(fail(
                     err,
-                    mutated,
+                    true,
                     &branch_step,
                     &commit_step,
                     &push_step,
                     &pr_step,
                 ));
             }
-            let set_upstream =
-                match record_pushed_upstream(git, &repo_root, &branch, &remote, &branch).await {
-                    Ok(v) => v,
-                    Err(err) => {
-                        return Err(fail(
-                            err,
-                            mutated,
-                            &branch_step,
-                            &commit_step,
-                            &push_step,
-                            &pr_step,
-                        ));
-                    }
-                };
-            push_step = GitPushStep {
-                status: GitPushStepStatus::Pushed,
-                branch: Some(branch.clone()),
-                upstream_branch: Some(format!("{remote}/{branch}")),
-                set_upstream: Some(set_upstream),
-            };
-        } else {
-            mutated = true;
-            let remote =
-                read_config_value(git, &repo_root, &format!("branch.{branch}.remote")).await;
-            let merge = read_config_value(git, &repo_root, &format!("branch.{branch}.merge")).await;
-            let push_res = if let (Some(remote), Some(merge)) = (remote, merge) {
-                if let Err(err) = validate_ref_name(&remote, "remote") {
-                    return Err(fail(
-                        err,
-                        mutated,
-                        &branch_step,
-                        &commit_step,
-                        &push_step,
-                        &pr_step,
-                    ));
-                }
-                let target_ref = if merge.starts_with("refs/") {
-                    merge
-                } else {
-                    format!("refs/heads/{merge}")
-                };
-                let refspec = format!("HEAD:{target_ref}");
-                git.run(
-                    "git_actions.push_upstream",
-                    &repo_root,
-                    &["push", "--", remote.as_str(), refspec.as_str()],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            } else {
-                git.run(
-                    "git_actions.push_default",
-                    &repo_root,
-                    &["push"],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        timeout: Some(PUSH_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            };
-            if let Err(err) = push_res {
-                push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
-                return Err(fail(
-                    err,
-                    mutated,
-                    &branch_step,
-                    &commit_step,
-                    &push_step,
-                    &pr_step,
-                ));
-            }
-            push_step = GitPushStep {
-                status: GitPushStepStatus::Pushed,
-                branch: Some(branch),
-                upstream_branch: details.upstream_ref,
-                set_upstream: Some(false),
-            };
         }
     }
 

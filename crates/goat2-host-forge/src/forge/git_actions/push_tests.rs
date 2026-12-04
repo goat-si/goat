@@ -54,3 +54,175 @@ async fn local_tracking_publishes_own_branch() {
     assert_eq!(d.branch, "feat/x");
     assert_eq!(d.upstream.unwrap().remote, ".");
 }
+
+struct NoPr;
+#[async_trait]
+impl ForgePrDriver for NoPr {
+    async fn check_ready(&self, _: &Path) -> Result<(), GitActionError> {
+        Ok(())
+    }
+    async fn find_open_pr(
+        &self,
+        _: &Path,
+        _: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        Ok(None)
+    }
+    async fn create_pr(
+        &self,
+        _: &Path,
+        _: CreatePrInput,
+    ) -> Result<PullRequestSummary, GitActionError> {
+        panic!("PR not requested")
+    }
+}
+
+async fn perform_push(work: &Path) -> Result<GitActionResult, GitActionFailure> {
+    run_stacked_action(
+        &Git::default(),
+        &NoPr,
+        StackedActionInput {
+            cwd: work.to_owned(),
+            action: GitStackedAction::Push,
+            commit_message: None,
+            feature_branch: false,
+            branch_name: None,
+            file_paths: None,
+            pr_title: None,
+            pr_body: None,
+            pr_base_branch: None,
+            pr_draft: false,
+        },
+    )
+    .await
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> String {
+    let out = goat2_host_testkit::git()
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn push_shared_base_preserves_main_and_records_base() {
+    let (_dir, bare, work) = repo();
+    let main = git_output(&bare, &["rev-parse", "refs/heads/main"]);
+    run(
+        &work,
+        &["checkout", "-b", "feat/x", "--track", "origin/main"],
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(git_output(&bare, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git_output(&work, &["config", "--get", "branch.feat/x.t3-merge-base"]),
+        "main"
+    );
+    assert_eq!(
+        git_output(
+            &work,
+            &["config", "--get", "branch.feat/x.t3-merge-base-ref"]
+        ),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        read_git_status(&Git::default(), &work)
+            .await
+            .unwrap()
+            .ahead_of_default_count,
+        1
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "second"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(git_output(&bare, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn push_uses_branch_push_remote() {
+    let (dir, _, work) = repo();
+    let fork = dir.path().join("fork");
+    std::fs::create_dir(&fork).unwrap();
+    run(&fork, &["init", "--bare", "--initial-branch=main"]);
+    run(&work, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    run(
+        &work,
+        &["checkout", "-b", "feat/x", "--track", "origin/main"],
+    );
+    run(&work, &["config", "branch.feat/x.pushRemote", "fork"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(
+        git_output(&fork, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn push_uses_remote_push_default() {
+    let (dir, _, work) = repo();
+    let fork = dir.path().join("fork");
+    std::fs::create_dir(&fork).unwrap();
+    run(&fork, &["init", "--bare", "--initial-branch=main"]);
+    run(&work, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["config", "remote.pushDefault", "fork"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(
+        git_output(&fork, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn push_local_tracking_publishes() {
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x", "--track", "main"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn push_recreates_gone_own_upstream() {
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    run(&bare, &["update-ref", "-d", "refs/heads/feat/x"]);
+    run(&work, &["fetch", "--prune", "origin"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn push_skips_when_tracked_up_to_date() {
+    let (_dir, _, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    let result = perform_push(&work).await.unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::SkippedUpToDate);
+}
