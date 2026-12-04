@@ -469,7 +469,11 @@ impl Reader<'_> {
             filter,
             since.as_deref(),
         );
-        let reply = self.driver.read(bound, args, self.call.deadline_ms).await?;
+        let reply = self
+            .driver
+            .read(bound, args.clone(), self.call.deadline_ms)
+            .await?;
+        super::browser_surface::record(bound, &args, driver_value(&reply.envelope));
         self.driver_ms += self.driver.now_ms() - sent_at;
         for warning in driver_warnings(&reply.envelope, WarningSource::Read) {
             if !self.warnings.contains(&warning) && self.warnings.len() < 4 {

@@ -1,0 +1,366 @@
+//! Browser desktop surface guard, ported from BrowserAppSurfaceGuard.ts @ 905c3e48af9.
+use super::bound::BoundWindow;
+use super::observe_depth::{strip_partial_note, structure_problem};
+use super::observe_read::listed_of;
+use super::tree_text::parse_tree;
+use crate::screen::app_port::{AppError, Effect};
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+const NEXT: &str =
+    "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP.";
+#[derive(Debug, Clone)]
+struct Node {
+    role: String,
+    subrole: String,
+}
+#[derive(Debug, Clone)]
+struct Target {
+    node: Node,
+    label: String,
+    identifier: String,
+    ancestors: Vec<Node>,
+    complete: bool,
+}
+#[derive(Debug, Clone)]
+pub struct Read {
+    targets: HashMap<String, Target>,
+    focused: Option<String>,
+}
+pub type Reads = VecDeque<(String, Read)>;
+fn text<'a>(m: &'a Map<String, Value>, key: &str) -> &'a str {
+    m.get(key).and_then(Value::as_str).unwrap_or("")
+}
+fn index(m: &Map<String, Value>, key: &str) -> Option<usize> {
+    let n = m.get(key)?.as_u64()?;
+    (n <= 9_007_199_254_740_991).then_some(n as usize)
+}
+fn node(m: &Map<String, Value>) -> Node {
+    Node {
+        role: text(m, "role").into(),
+        subrole: text(m, "subrole").into(),
+    }
+}
+fn bare(s: &str) -> String {
+    let s = s.trim().to_lowercase();
+    s.strip_prefix("ax").unwrap_or(&s).into()
+}
+fn web(s: &str) -> bool {
+    matches!(
+        bare(s).as_str(),
+        "webarea" | "documentweb" | "document_web" | "document web"
+    )
+}
+fn native(n: &Node) -> bool {
+    bare(&n.role) == "sheet"
+        || (bare(&n.role) == "window"
+            && matches!(bare(&n.subrole).as_str(), "dialog" | "systemdialog"))
+}
+pub fn is_browser(b: &BoundWindow) -> bool {
+    let id = b
+        .bundle_id
+        .as_deref()
+        .unwrap_or(&b.app_id)
+        .trim()
+        .to_lowercase();
+    let name = b.app_id.trim().to_lowercase();
+    [
+        "com.google.chrome",
+        "com.google.chrome.canary",
+        "com.brave.browser",
+        "com.microsoft.edgemac",
+        "company.thebrowser.browser",
+        "com.apple.safari",
+        "com.apple.safaritechnologypreview",
+        "org.mozilla.firefox",
+        "org.chromium.chromium",
+    ]
+    .contains(&id.as_str())
+        || [
+            "google chrome",
+            "google chrome canary",
+            "brave browser",
+            "microsoft edge",
+            "arc",
+            "safari",
+            "safari technology preview",
+            "firefox",
+            "chromium",
+        ]
+        .contains(&name.as_str())
+}
+pub fn guarded(method: &str) -> bool {
+    matches!(
+        method,
+        "click"
+            | "right_click"
+            | "drag"
+            | "scroll"
+            | "hover"
+            | "move_cursor"
+            | "type_text"
+            | "set_value"
+            | "press_key"
+            | "select_text"
+    )
+}
+fn read(state: &Map<String, Value>, whole: bool) -> Read {
+    let entries: Vec<Map<String, Value>> = state
+        .get("elements")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .cloned()
+        .collect();
+    let by_index: HashMap<usize, &Map<String, Value>> = entries
+        .iter()
+        .filter_map(|e| Some((index(e, "element_index")?, e)))
+        .collect();
+    let raw = strip_partial_note(text(state, "tree_markdown")).tree;
+    let usable = whole
+        && state.get("degraded") != Some(&Value::Bool(true))
+        && !raw.trim().is_empty()
+        && structure_problem(&raw, &listed_of(&entries)).is_none();
+    let mut chains = HashMap::new();
+    let mut stack: Vec<super::tree_text::TreeLine> = Vec::new();
+    for line in parse_tree(&raw) {
+        while stack.last().is_some_and(|x| x.depth >= line.depth) {
+            stack.pop();
+        }
+        if let Some(i) = line.index {
+            let root = stack.first().unwrap_or(&line);
+            let mut nearest = None;
+            let consistent = stack.iter().chain(std::iter::once(&line)).all(|n| {
+                let Some(i) = n.index else { return true };
+                let entry = by_index.get(&i);
+                let valid = entry.is_some_and(|e| {
+                    text(e, "role") == n.role
+                        && index(e, "parent_index").is_none_or(|p| Some(p) == nearest)
+                });
+                nearest = Some(i);
+                valid
+            });
+            let valid = usable
+                && stack.iter().enumerate().all(|(i, n)| n.depth == 2 * i)
+                && line.depth == 2 * stack.len()
+                && root.depth == 0
+                && matches!(bare(&root.role).as_str(), "window" | "sheet")
+                && consistent;
+            chains.insert(i, (stack.clone(), valid));
+        }
+        stack.push(line);
+    }
+    let mut targets = HashMap::new();
+    for entry in &entries {
+        let Some(token) = entry.get("element_token").and_then(Value::as_str) else {
+            continue;
+        };
+        let idx = index(entry, "element_index");
+        let chain = idx.and_then(|i| chains.get(&i));
+        let mut seen = HashSet::new();
+        if let Some(i) = idx {
+            seen.insert(i);
+        }
+        let mut parent = index(entry, "parent_index");
+        let mut structured = Vec::new();
+        for _ in 0..64 {
+            let Some(p) = parent else { break };
+            if !seen.insert(p) {
+                break;
+            };
+            let Some(e) = by_index.get(&p) else { break };
+            structured.push(node(e));
+            parent = index(e, "parent_index");
+        }
+        let complete = chain.is_some_and(|c| c.1);
+        let mut ancestors = if complete {
+            chain
+                .unwrap()
+                .0
+                .iter()
+                .rev()
+                .map(|l| Node {
+                    role: l.role.clone(),
+                    subrole: l
+                        .index
+                        .and_then(|i| by_index.get(&i))
+                        .map_or("", |e| text(e, "subrole"))
+                        .into(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ancestors.extend(structured);
+        if !complete && chain.is_some_and(|c| c.0.iter().any(|l| web(&l.role))) {
+            ancestors.push(Node {
+                role: "AXWebArea".into(),
+                subrole: String::new(),
+            });
+        }
+        targets.insert(
+            token.into(),
+            Target {
+                node: node(entry),
+                label: text(entry, "label").into(),
+                identifier: text(entry, "identifier").into(),
+                ancestors,
+                complete,
+            },
+        );
+    }
+    let focused: Vec<_> = entries
+        .iter()
+        .filter(|e| e.get("focused") == Some(&Value::Bool(true)))
+        .collect();
+    Read {
+        targets,
+        focused: if focused.len() == 1 {
+            focused[0]
+                .get("element_token")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            None
+        },
+    }
+}
+pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
+    if !is_browser(bound) || args.get("include_accessibility_tree") == Some(&Value::Bool(false)) {
+        return;
+    }
+    let Some(state) = value.and_then(Value::as_object) else {
+        return;
+    };
+    let Some(id) = state.get("snapshot_id").and_then(Value::as_str) else {
+        return;
+    };
+    if !state.get("elements").is_some_and(Value::is_array)
+        && !state.get("tree_markdown").is_some_and(Value::is_string)
+    {
+        return;
+    }
+    bound.browser_surface.retain(|(old, _)| old != id);
+    bound.browser_surface.push_back((
+        id.into(),
+        read(
+            state,
+            args.get("query").is_none() && args.get("since").is_none(),
+        ),
+    ));
+    if bound.browser_surface.len() > 4 {
+        bound.browser_surface.pop_front();
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    Unverified,
+    Address,
+    Web,
+}
+fn reason(target: Option<&Target>) -> Option<Reason> {
+    let Some(t) = target else {
+        return Some(Reason::Unverified);
+    };
+    let role = bare(&t.node.role);
+    if role.is_empty() || role == "unknown" {
+        return Some(Reason::Unverified);
+    }
+    if web(&role) || t.ancestors.iter().any(|n| web(&n.role)) {
+        return Some(Reason::Web);
+    }
+    let boundary = t.ancestors.iter().any(native);
+    let address = matches!(role.as_str(), "textfield" | "combobox" | "searchfield")
+        && ([
+            "web_browser_address_and_search_field",
+            "urlbar-input",
+            "omnibox",
+        ]
+        .contains(&t.identifier.trim().to_lowercase().as_str())
+            || [
+                "address and search bar",
+                "search or enter address",
+                "search or enter website",
+                "smart search field",
+                "주소 및 검색창",
+            ]
+            .iter()
+            .any(|s| t.label.trim().to_lowercase().contains(s)));
+    if !boundary && address {
+        return Some(Reason::Address);
+    }
+    if boundary || t.complete {
+        None
+    } else {
+        Some(Reason::Unverified)
+    }
+}
+fn refusal(r: Reason) -> AppError {
+    let message = match r {
+        Reason::Web => {
+            "That element is web content in a browser; screen.app() does not drive pages."
+        }
+        Reason::Address => {
+            "That is the browser's address bar; screen.app() does not navigate pages."
+        }
+        Reason::Unverified => {
+            "GOAT could not tell whether this browser element is part of a web page. Observe a browser dialog again before acting on it."
+        }
+    };
+    AppError::new("browser_surface_required", message, Effect::NotSent).with_next_step(NEXT)
+}
+/// Group admission in the cell does not supply the other members to the host. Refuse browser
+/// groups until the host can inspect all members before any of them is sent.
+pub fn group_refusal(bound: &BoundWindow) -> Option<AppError> {
+    is_browser(bound).then(|| refusal(Reason::Unverified))
+}
+pub fn guard(
+    bound: &BoundWindow,
+    method: &str,
+    args: &Map<String, Value>,
+    resolve: &impl Fn(&Map<String, Value>, &BoundWindow) -> Option<String>,
+) -> Result<(), AppError> {
+    if !is_browser(bound) || !guarded(method) {
+        return Ok(());
+    }
+    let read = bound.snapshot_id.as_ref().and_then(|id| {
+        bound
+            .browser_surface
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, r)| r)
+    });
+    let mut candidates = Vec::new();
+    let mut stale = false;
+    let mut add = |raw: Option<&Value>| {
+        if let Some(el) = raw.and_then(Value::as_object) {
+            if let Some(token) = resolve(el, bound) {
+                candidates.push(read.and_then(|r| r.targets.get(&token)));
+            } else {
+                stale = true;
+            }
+        } else {
+            candidates.push(None);
+        }
+    };
+    if method == "drag" && (args.contains_key("fromEnd") || args.contains_key("toEnd")) {
+        for key in ["fromEnd", "toEnd"] {
+            add(args.get(key).and_then(|v| v.get("elementRef")));
+        }
+    } else if let Some(el) = args.get("elementRef").filter(|v| v.is_object()) {
+        add(Some(el));
+    } else if matches!(method, "type_text" | "press_key") {
+        candidates.push(read.and_then(|r| r.focused.as_ref().and_then(|t| r.targets.get(t))));
+    } else {
+        candidates.push(None);
+    }
+    if stale && candidates.is_empty() {
+        return Ok(());
+    }
+    if let Some(r) = candidates.into_iter().filter_map(reason).max() {
+        Err(refusal(r))
+    } else {
+        Ok(())
+    }
+}

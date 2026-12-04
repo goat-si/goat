@@ -5,6 +5,7 @@
 //! comes in later slices.
 
 pub mod bound;
+pub mod browser_surface;
 pub mod driver_replies;
 pub mod evidence;
 pub mod frames;
