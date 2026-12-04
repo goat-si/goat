@@ -193,7 +193,7 @@ Lifted files: 1350. Bridges: 220. Externals: 49.
 | apps/web/src/state/projectClones.ts | BranchToolbarBranchSelector.tsx, ProjectCloneToastCoordinator.tsx |
 | apps/web/src/state/projects.ts | ChatMarkdown.tsx, CommandPalette.tsx, FilePreviewPanel.tsx, ProposedPlanCard.tsx, projectFilesQueryState.ts, useFileSaveCoordinator.ts |
 | apps/web/src/state/pullRequests.ts | ThreadStatusIndicators.tsx |
-| apps/web/src/state/queries.ts | BranchToolbarBranchSelector.tsx, CommandPaletteThreadItems.tsx, DiffPanelTurn.tsx, FileBrowserPanel.tsx, V2ItemInspector.tsx, projectFilesQueryState.ts, timelineRowContext.ts |
+| apps/web/src/state/queries.ts | BranchToolbarBranchSelector.tsx, CommandPaletteThreadItems.tsx, DiffPanelTurn.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, V2ItemInspector.tsx, projectFilesQueryState.ts, timelineRowContext.ts, useFileSaveCoordinator.ts, useFileTreeActions.ts |
 | apps/web/src/state/responseSubagents.ts | TimelineAssistantRows.tsx |
 | apps/web/src/state/review.ts | DiffPanel.tsx, useReviewFilePatches.ts |
 | apps/web/src/state/server.ts | AcpRegistrySearchStep.tsx, AddProviderInstanceDialog.tsx, BranchToolbarEnvModeSelector.tsx, BranchToolbarEnvironmentSelector.tsx, BrowserDocumentFrame.tsx, CommandPalette.tsx, CommandPaletteThreadItems.tsx, DiffPanel.tsx, DiskPressureNotificationCoordinator.tsx, DiskUsageSettings.tsx, DraftHeroHeadline.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FileShortcutsHelp.tsx, FileViewMenu.tsx, HistoryNavigationButtons.tsx, KeybindingsSettings.tsx, ModelPickerContent.tsx, MultipleAccountsNote.tsx, ProjectScriptsControl.tsx, ProviderAuthenticationSection.tsx, ProviderInstallRow.tsx, ProviderModelPicker.tsx, ProviderSettingsPanel.tsx, ProviderSetupSection.tsx, ProviderStatusBanner.tsx, ProviderWizardAuthenticationStep.tsx, ThreadDetailsPanel.tsx, ThreadTerminalDrawer.tsx, ThreadWorkspaceBanner.tsx, TimelineUserMessageRow.tsx, UsageLimits.tsx, WorktreeCleanupNotice.tsx, WorktreeCleanupPreviewPanel.tsx, useProviderWorkspaceSnapshotRefresh.ts, useThreadWorkspaceStatus.ts |
@@ -2561,6 +2561,7 @@ Lifted files: 1350. Bridges: 220. Externals: 49.
 | apps/web/src/components/files/FileBreadcrumbs.tsx | @goat/shared/path | LIFT | packages/shared/src/path.ts |
 | apps/web/src/components/files/FileBreadcrumbs.tsx | ./filePath | LIFT | apps/web/src/components/files/filePath.ts |
 | apps/web/src/components/files/FileBreadcrumbs.tsx | ./projectFilesQueryState | LIFT | apps/web/src/components/files/projectFilesQueryState.ts |
+| apps/web/src/components/files/FileBrowserPanel.tsx | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/FileBrowserPanel.tsx | gt-react | EXTERNAL | gt-react |
 | apps/web/src/components/files/FileBrowserPanel.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/files/FileBrowserPanel.tsx | ~/components/ui/refresh-icon | LIFT | apps/web/src/components/ui/refresh-icon.tsx |
@@ -2619,6 +2620,7 @@ Lifted files: 1350. Bridges: 220. Externals: 49.
 | apps/web/src/components/files/FileMarkdownSelectionToolbar.tsx | ~/lib/selectionActions | LIFT | apps/web/src/lib/selectionActions.ts |
 | apps/web/src/components/files/FileMarkdownSelectionToolbar.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/files/FileMarkdownSelectionToolbar.tsx | ~/components/ui/button | LIFT | apps/web/src/components/ui/button.tsx |
+| apps/web/src/components/files/FilePreviewPanel.tsx | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/FilePreviewPanel.tsx | ~/components/ui/button | LIFT | apps/web/src/components/ui/button.tsx |
 | apps/web/src/components/files/FilePreviewPanel.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/files/FilePreviewPanel.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
@@ -2876,10 +2878,12 @@ Lifted files: 1350. Bridges: 220. Externals: 49.
 | apps/web/src/components/files/projectFilesQueryState.ts | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/projectFilesQueryState.ts | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/files/projectFilesQueryState.ts | ~/state/revisionedQuery | LIFT | apps/web/src/state/revisionedQuery.ts |
+| apps/web/src/components/files/projectFilesQueryState.ts | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/projectFilesQueryState.ts | ./fileSaveCoordinator | LIFT | apps/web/src/components/files/fileSaveCoordinator.ts |
 | apps/web/src/components/files/selectRenderedContent.ts | react | EXTERNAL | react |
 | apps/web/src/components/files/selectRenderedContent.ts | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
 | apps/web/src/components/files/sourceEditorContent.ts | @pierre/diffs | EXTERNAL | @pierre/diffs |
+| apps/web/src/components/files/useFileSaveCoordinator.ts | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/useFileSaveCoordinator.ts | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/files/useFileSaveCoordinator.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/files/useFileSaveCoordinator.ts | react | EXTERNAL | react |
@@ -2888,6 +2892,7 @@ Lifted files: 1350. Bridges: 220. Externals: 49.
 | apps/web/src/components/files/useFileSaveCoordinator.ts | ~/state/use-atom-command | LIFT | apps/web/src/state/use-atom-command.ts |
 | apps/web/src/components/files/useFileSaveCoordinator.ts | ./fileSaveCoordinator | LIFT | apps/web/src/components/files/fileSaveCoordinator.ts |
 | apps/web/src/components/files/useFileSaveCoordinator.ts | ./projectFilesQueryState | LIFT | apps/web/src/components/files/projectFilesQueryState.ts |
+| apps/web/src/components/files/useFileTreeActions.ts | ~/state/queries | BRIDGE | apps/web/src/state/queries.ts |
 | apps/web/src/components/files/useFileTreeActions.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/files/useFileTreeActions.ts | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/components/files/useFileTreeActions.ts | ~/components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
