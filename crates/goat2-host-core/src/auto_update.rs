@@ -132,13 +132,24 @@ pub fn runner(host: &Host, service: bool) -> Arc<AutoUpdateRunner> {
     }))
 }
 
-/// Starts the automatic-update loop; it ends when `stop` turns true.
-pub fn spawn(
-    host: &Host,
-    service: bool,
-    stop: tokio::sync::watch::Receiver<bool>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(runner(host, service).run(stop))
+/// Starts this host's automatic-update loop (production hosts only, from
+/// [Host::start_background]); [Host::shutdown] aborts it.
+pub fn start(host: &Host, service: bool) {
+    let runner = runner(host, service);
+    let (keep_running, stop) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        let _keep_running = keep_running;
+        runner.run(stop).await;
+    });
+    if let Some(old) = host
+        .inner
+        .auto_update_task
+        .lock()
+        .expect("auto_update")
+        .replace(task)
+    {
+        old.abort();
+    }
 }
 
 /// Each checked machine's automatic-update state: this machine's from its runner, the others'

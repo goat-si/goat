@@ -884,7 +884,7 @@ pub fn server_update_argv(
 
 /// Starts [server_update_argv] so it outlives the service restart it triggers: on Linux in its
 /// own transient systemd user unit when `systemd-run` is there (the host's unit uses
-/// `KillMode=mixed`, which would end a child left in its cgroup), else in a new session; on
+/// `KillMode=mixed`, which would end a child left in its cgroup), else in its own process group; on
 /// Windows as a detached process outside the scheduled task's job. Output goes to `log`.
 pub fn start_detached_server_update(
     exe: &std::path::Path,
@@ -919,13 +919,8 @@ pub fn start_detached_server_update(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        // Its own process group: a service manager stopping this host's group (launchd) leaves it.
+        cmd.process_group(0);
     }
     #[cfg(windows)]
     {
