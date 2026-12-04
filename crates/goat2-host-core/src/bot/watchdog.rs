@@ -1,0 +1,668 @@
+//! Watchdog over a bot's delegated work (Wave 3 S3b), on top of [super::work_ledger].
+//!
+//! [scan] is pure: given the ledger and the time it reports, once each,
+//! - **Stalled**: a running worker with no progress for `stall_ms` (default 15 min) and no open
+//!   ask (waiting on a person is not a stall). Progress resets it.
+//! - **SilentDeath**: a worker whose run ended without its result reaching the bot, after
+//!   `silent_grace_ms` (default 2 min; the report is written right after the run ends).
+//! - **OrphanedAsk**: a worker's question or approval open for `ask_orphan_ms` (default 30 min).
+//! - **RunawayFanout**: the bot's fan-out pause tripped ([super::work_ledger]).
+//!
+//! Each alert sets a flag stored with the ledger, so neither a later scan nor a restart repeats
+//! it. On the host ([start], switched on with `GOAT2_BOT_WATCHDOG=1` until the bot's
+//! delegation path calls [super::work_ledger::admit]) a supervisor follows the cards stream: a
+//! worker a bot started (direct child or `thread.launch` lineage) is tracked from its first run,
+//! every card change of a running worker is progress, its open asks come from its fold, the end
+//! of its run frees its lane, and a run the person stopped blocks the work for 24 hours. Alerts
+//! and promotions go through a persisted outbox: Stalled, SilentDeath, RunawayFanout and promoted
+//! work wake the bot's own thread with a system message; an OrphanedAsk the bot was asked first
+//! is escalated to the person (inbox, [super::routing::escalate]).
+//!
+//! GOAT 1 has no such watchdog for channel work; the nearest is its provider stall watch
+//! (`ProviderRetryStallWatch.ts` @ 916b5ccc1b2, GOAT 2 `ThreadCard::provider_wait`), which
+//! watches one model call, not a bot's workers.
+
+use std::time::Duration;
+
+use goat2_contracts::{BotId, LatestRunOutcome, ThreadCard, ThreadId, ThreadKind};
+use serde::{Deserialize, Serialize};
+
+use super::work_ledger::{self, Observed, Promotion, WorkLedger, WorkState};
+use crate::core::Host;
+use crate::core::actor::{Msg, NewInput};
+
+/// The switch: the supervisor runs only when this is "1".
+pub const SWITCH_ENV: &str = "GOAT2_BOT_WATCHDOG";
+/// How often the supervisor scans.
+pub const TICK: Duration = Duration::from_secs(30);
+/// Delivered notice ids remembered for dedupe.
+pub const SENT_MAX: usize = 500;
+/// A notice that failed this many deliveries is dropped (with a warning).
+pub const ATTEMPTS_MAX: u32 = 5;
+
+/// One watchdog finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WatchdogAlert {
+    Stalled {
+        bot_id: BotId,
+        work_key: String,
+        seq: u64,
+        thread_id: Option<ThreadId>,
+        last_progress_at_ms: i64,
+    },
+    SilentDeath {
+        bot_id: BotId,
+        work_key: String,
+        thread_id: ThreadId,
+        ended_at_ms: i64,
+    },
+    OrphanedAsk {
+        bot_id: BotId,
+        work_key: String,
+        thread_id: ThreadId,
+        /// The inbox item ([super::decisions::item_id]).
+        item_id: String,
+        opened_at_ms: i64,
+    },
+    RunawayFanout {
+        bot_id: BotId,
+        admitted: u32,
+        window_ms: i64,
+        paused_until_ms: i64,
+    },
+}
+
+impl WatchdogAlert {
+    pub fn bot_id(&self) -> &BotId {
+        match self {
+            Self::Stalled { bot_id, .. }
+            | Self::SilentDeath { bot_id, .. }
+            | Self::OrphanedAsk { bot_id, .. }
+            | Self::RunawayFanout { bot_id, .. } => bot_id,
+        }
+    }
+
+    /// Stable id of this alert (the wake's clientRequestId).
+    pub fn id(&self) -> String {
+        match self {
+            Self::Stalled {
+                seq,
+                last_progress_at_ms,
+                ..
+            } => format!("bot-watchdog:stalled:{seq}:{last_progress_at_ms}"),
+            Self::SilentDeath { thread_id, .. } => format!("bot-watchdog:silent:{thread_id}"),
+            Self::OrphanedAsk { item_id, .. } => format!("bot-watchdog:orphaned:{item_id}"),
+            Self::RunawayFanout {
+                bot_id,
+                paused_until_ms,
+                ..
+            } => format!("bot-watchdog:fanout:{bot_id}:{paused_until_ms}"),
+        }
+    }
+}
+
+/// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported.
+pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
+    let cfg = l.config;
+    let mut out = Vec::new();
+    for e in &mut l.entries {
+        match e.state {
+            WorkState::Running => {
+                for (item_id, ask) in &mut e.asks {
+                    if !ask.alerted && now_ms - ask.opened_at_ms >= cfg.ask_orphan_ms {
+                        ask.alerted = true;
+                        if let Some(thread_id) = &e.thread_id {
+                            out.push(WatchdogAlert::OrphanedAsk {
+                                bot_id: e.bot_id.clone(),
+                                work_key: e.work_key.clone(),
+                                thread_id: thread_id.clone(),
+                                item_id: item_id.clone(),
+                                opened_at_ms: ask.opened_at_ms,
+                            });
+                        }
+                    }
+                }
+                if e.asks.is_empty()
+                    && !e.stall_alerted
+                    && now_ms - e.last_progress_at_ms >= cfg.stall_ms
+                {
+                    e.stall_alerted = true;
+                    out.push(WatchdogAlert::Stalled {
+                        bot_id: e.bot_id.clone(),
+                        work_key: e.work_key.clone(),
+                        seq: e.seq,
+                        thread_id: e.thread_id.clone(),
+                        last_progress_at_ms: e.last_progress_at_ms,
+                    });
+                }
+            }
+            WorkState::Ended => {
+                let due = e
+                    .ended_at_ms
+                    .is_some_and(|at| now_ms - at >= cfg.silent_grace_ms);
+                if due && !e.silent_alerted {
+                    e.silent_alerted = true;
+                    if let Some(thread_id) = &e.thread_id {
+                        out.push(WatchdogAlert::SilentDeath {
+                            bot_id: e.bot_id.clone(),
+                            work_key: e.work_key.clone(),
+                            thread_id: thread_id.clone(),
+                            ended_at_ms: e.ended_at_ms.unwrap_or(now_ms),
+                        });
+                    }
+                }
+            }
+            WorkState::Queued => {}
+        }
+    }
+    l.entries
+        .retain(|e| !(e.state == WorkState::Ended && e.silent_alerted));
+    for (bot_id, f) in &mut l.fanout {
+        match f.paused_until_ms {
+            Some(until) if until <= now_ms => *f = Default::default(),
+            Some(until) if !f.alerted => {
+                f.alerted = true;
+                out.push(WatchdogAlert::RunawayFanout {
+                    bot_id: bot_id.clone(),
+                    admitted: f.tripped_at_count,
+                    window_ms: cfg.fanout_window_ms,
+                    paused_until_ms: until,
+                });
+            }
+            _ => {}
+        }
+        f.recent.retain(|at| now_ms - at < cfg.fanout_window_ms);
+    }
+    l.fanout
+        .retain(|_, f| f.paused_until_ms.is_some() || !f.recent.is_empty());
+    out
+}
+
+/// Something the host tells a bot (or the person) about its work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Notice {
+    Alert {
+        alert: WatchdogAlert,
+    },
+    Promoted {
+        promotion: Promotion,
+    },
+    /// A new worker repeats work the person stopped (advisory: the bot decides).
+    StoppedAgain {
+        bot_id: BotId,
+        work_key: String,
+        thread_id: ThreadId,
+        until_ms: i64,
+    },
+    /// A new worker repeats work another worker is running (advisory).
+    JoinedNote {
+        bot_id: BotId,
+        work_key: String,
+        thread_id: ThreadId,
+        existing_thread_id: ThreadId,
+    },
+}
+
+/// A notice waiting for delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outgoing {
+    pub id: String,
+    pub notice: Notice,
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+/// Queue a notice unless one with the same id is queued or was delivered.
+pub fn enqueue(l: &mut WorkLedger, id: String, notice: Notice) -> bool {
+    if l.outbox.iter().any(|o| o.id == id) || l.sent.iter().any(|s| s == &id) {
+        return false;
+    }
+    l.outbox.push(Outgoing {
+        id,
+        notice,
+        attempts: 0,
+    });
+    true
+}
+
+pub fn enqueue_promotion(l: &mut WorkLedger, promotion: Promotion, now_ms: i64) {
+    let id = format!("bot-work:promoted:{}:{now_ms}", promotion.seq);
+    enqueue(l, id, Notice::Promoted { promotion });
+}
+
+fn mark_sent(l: &mut WorkLedger, id: String) {
+    l.outbox.retain(|o| o.id != id);
+    l.sent.push(id);
+    let over = l.sent.len().saturating_sub(SENT_MAX);
+    l.sent.drain(..over);
+}
+
+fn clock_text(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_else(|| ms.to_string())
+}
+
+fn json(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_default()
+}
+
+/// The system message a notice wakes the bot with (None: the notice is not for the bot).
+pub fn bot_text(notice: &Notice) -> Option<String> {
+    let text = match notice {
+        Notice::Alert { alert } => match alert {
+            WatchdogAlert::Stalled {
+                work_key,
+                thread_id,
+                last_progress_at_ms,
+                ..
+            } => format!(
+                "[GOAT watchdog: STALLED] Your worker for {} ({}) has made no progress since {}. Check it with thread.status or thread.read; stop it and retry, or tell the person if it is stuck.",
+                json(work_key),
+                thread_id.as_ref().map_or("not started", |t| t.as_str()),
+                clock_text(*last_progress_at_ms)
+            ),
+            WatchdogAlert::SilentDeath {
+                work_key,
+                thread_id,
+                ended_at_ms,
+                ..
+            } => format!(
+                "[GOAT watchdog: SILENT_DEATH] Your worker for {} ({thread_id}) stopped at {} without reporting a result. Treat that work as failed: read its log, then retry it or tell the person.",
+                json(work_key),
+                clock_text(*ended_at_ms)
+            ),
+            WatchdogAlert::RunawayFanout {
+                admitted,
+                window_ms,
+                paused_until_ms,
+                ..
+            } => format!(
+                "[GOAT watchdog: RUNAWAY_FANOUT] You started {admitted} pieces of work within {} minutes. Automatic delegation is paused until {}. Finish or stop running work first, or ask the person.",
+                window_ms / 60_000,
+                clock_text(*paused_until_ms)
+            ),
+            WatchdogAlert::OrphanedAsk { .. } => return None,
+        },
+        Notice::Promoted { promotion } => {
+            let mut text = format!(
+                "[GOAT work queue] A lane is free: start the queued work {} now.\nTask: {}",
+                json(&promotion.work_key),
+                promotion.task
+            );
+            for note in &promotion.notes {
+                text.push_str("\nJoined note: ");
+                text.push_str(note);
+            }
+            text
+        }
+        Notice::StoppedAgain {
+            work_key,
+            thread_id,
+            until_ms,
+            ..
+        } => format!(
+            "[GOAT work ledger: STOPPED_AGAIN] The person stopped the work {} less than a day ago; it stays stopped until {} unless the person resumes it. Your new worker {thread_id} repeats it: stop it unless the person asked for it again.",
+            json(work_key),
+            clock_text(*until_ms)
+        ),
+        Notice::JoinedNote {
+            work_key,
+            thread_id,
+            existing_thread_id,
+            ..
+        } => format!(
+            "[GOAT work ledger: JOINED_NOTE] Worker {existing_thread_id} already runs the work {}. Your new worker {thread_id} duplicates it: send what it adds to {existing_thread_id} with thread.send and stop the duplicate.",
+            json(work_key)
+        ),
+    };
+    Some(text)
+}
+
+fn notice_bot(notice: &Notice) -> &BotId {
+    match notice {
+        Notice::Alert { alert } => alert.bot_id(),
+        Notice::Promoted { promotion } => &promotion.bot_id,
+        Notice::StoppedAgain { bot_id, .. } | Notice::JoinedNote { bot_id, .. } => bot_id,
+    }
+}
+
+// --- On the host -----------------------------------------------------------------------------
+
+/// Whether `GOAT2_BOT_WATCHDOG=1`.
+pub fn enabled() -> bool {
+    std::env::var(SWITCH_ENV).ok().as_deref() == Some("1")
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The bot that started this worker and the thread it reports to.
+fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
+    if card.kind == ThreadKind::Bot || super::registry::is_bot_thread(host, &card.id) {
+        return None;
+    }
+    let parent = super::routing::parent_thread_id(host, card)?;
+    let bot = super::registry::bot_of_thread(host, &parent)?;
+    bot.archived_at.is_none().then_some((bot.bot_id, parent))
+}
+
+/// Whether the bot has the worker's result: a registered child is off the parent's unreported
+/// list; a launched thread (no child registration) finished its run normally.
+fn report_seen(host: &Host, parent: &ThreadId, card: &ThreadCard) -> bool {
+    if card.parent.is_some() {
+        return host
+            .store()
+            .fold(parent)
+            .is_some_and(|f| !f.running_child_ids.contains(&card.id));
+    }
+    card.latest_run_outcome == Some(LatestRunOutcome::Completed)
+}
+
+/// Open asks of the worker, as inbox item ids.
+fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
+    if card.open_asks == 0 {
+        return Vec::new();
+    }
+    host.store()
+        .fold(&card.id)
+        .map(|f| {
+            f.open_requests
+                .iter()
+                .map(|r| super::decisions::item_id(&card.id, r))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Apply one card of a bot's worker to the ledger. Returns whether a notice was queued.
+pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
+    let Some((bot, parent)) = worker_bot(host, card) else {
+        return false;
+    };
+    let thread = &card.id;
+    let tracked = work_ledger::with(host, |l| l.entry_for_thread(thread).map(|e| e.state));
+    let mut structural = false;
+    let mut queued = false;
+    if card.active_run_id.is_some() {
+        let machine = card.machine.as_ref().map(|m| m.node_id.clone());
+        let asks = open_asks(host, card);
+        work_ledger::with(host, |l| {
+            match l.observe_worker(&bot, &card.title, thread, machine, now_ms) {
+                Observed::Known => {
+                    l.progress(thread, now_ms);
+                }
+                Observed::Bound => structural = true,
+                Observed::New { duplicate_of, .. } => {
+                    structural = true;
+                    if let Some(existing_thread_id) = duplicate_of {
+                        let notice = Notice::JoinedNote {
+                            bot_id: bot.clone(),
+                            work_key: work_ledger::normalize_work_key(&card.title),
+                            thread_id: thread.clone(),
+                            existing_thread_id,
+                        };
+                        queued |= enqueue(l, format!("bot-work:joined:{thread}"), notice);
+                    }
+                }
+                Observed::StoppedAgain { until_ms } => {
+                    let notice = Notice::StoppedAgain {
+                        bot_id: bot.clone(),
+                        work_key: work_ledger::normalize_work_key(&card.title),
+                        thread_id: thread.clone(),
+                        until_ms,
+                    };
+                    queued |= enqueue(l, format!("bot-work:stopped-again:{thread}"), notice);
+                }
+            }
+            structural |= l.sync_asks(thread, &asks, now_ms);
+        });
+    } else if tracked == Some(WorkState::Running) {
+        structural = true;
+        if card.latest_run_outcome == Some(LatestRunOutcome::StoppedByPerson) {
+            work_ledger::with(host, |l| {
+                let key = l.entry_for_thread(thread).map(|e| e.work_key.clone());
+                if let Some(p) = key.and_then(|k| l.stop_by_person(&bot, &k, now_ms)) {
+                    enqueue_promotion(l, p, now_ms);
+                    queued = true;
+                }
+            });
+        } else {
+            let reported = report_seen(host, &parent, card);
+            work_ledger::with(host, |l| {
+                if let Some(p) = l.ended(thread, reported, now_ms) {
+                    enqueue_promotion(l, p, now_ms);
+                    queued = true;
+                }
+            });
+        }
+    }
+    persist(host, structural || queued);
+    queued
+}
+
+/// A thread was deleted.
+pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
+    let changed = work_ledger::with(host, |l| {
+        if l.entry_for_thread(thread).is_none() {
+            return false;
+        }
+        if let Some(p) = l.removed(thread, now_ms) {
+            enqueue_promotion(l, p, now_ms);
+        }
+        true
+    });
+    persist(host, changed);
+}
+
+/// Write the ledger after a decision; a progress-only change waits for the next tick.
+fn persist(host: &Host, now: bool) {
+    if now {
+        if let Err(err) = work_ledger::save(host) {
+            tracing::warn!(%err, "bot work ledger not written");
+            host.inner.bot.work.lock().expect("work ledger").dirty = true;
+        }
+    } else {
+        host.inner.bot.work.lock().expect("work ledger").dirty = true;
+    }
+}
+
+/// Bring the ledger in line with every card (host start, or after the stream lagged).
+pub fn reconcile(host: &Host, now_ms: i64) {
+    let cards = host.store().cards();
+    let tracked: Vec<ThreadId> = work_ledger::with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| e.state == WorkState::Running)
+            .filter_map(|e| e.thread_id.clone())
+            .collect()
+    });
+    for thread in tracked {
+        if !cards.iter().any(|c| c.id == thread) {
+            removed(host, &thread, now_ms);
+        }
+    }
+    for card in cards
+        .iter()
+        .filter(|c| c.active_run_id.is_some() || tracked_thread(host, &c.id))
+    {
+        observe(host, card, now_ms);
+    }
+}
+
+fn tracked_thread(host: &Host, thread: &ThreadId) -> bool {
+    work_ledger::with(host, |l| l.entry_for_thread(thread).is_some())
+}
+
+/// One watchdog round at `now_ms`: settle reports that arrived, scan, queue the alerts and
+/// write the ledger. Delivery is [flush].
+pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
+    let ended: Vec<ThreadId> = work_ledger::with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| e.state == WorkState::Ended)
+            .filter_map(|e| e.thread_id.clone())
+            .collect()
+    });
+    for thread in ended {
+        let Some(card) = host.store().card(&thread) else {
+            continue;
+        };
+        if worker_bot(host, &card).is_some_and(|(_, parent)| report_seen(host, &parent, &card)) {
+            work_ledger::with(host, |l| l.reported(&thread));
+        }
+    }
+    let alerts = work_ledger::with(host, |l| {
+        let alerts = scan(l, now_ms);
+        for alert in &alerts {
+            enqueue(
+                l,
+                alert.id(),
+                Notice::Alert {
+                    alert: alert.clone(),
+                },
+            );
+        }
+        l.prune(now_ms);
+        alerts
+    });
+    let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
+    persist(host, dirty || !alerts.is_empty());
+    alerts
+}
+
+/// Deliver queued notices. A notice whose bot is gone or archived is dropped; one that fails
+/// stays for the next round, at most [ATTEMPTS_MAX] times.
+pub async fn flush(host: &Host) {
+    let pending: Vec<Outgoing> = work_ledger::with(host, |l| l.outbox.clone());
+    if pending.is_empty() {
+        return;
+    }
+    for o in pending {
+        let result = deliver(host, &o).await;
+        work_ledger::with(host, |l| match result {
+            Ok(()) => mark_sent(l, o.id.clone()),
+            Err(err) => {
+                let Some(q) = l.outbox.iter_mut().find(|q| q.id == o.id) else {
+                    return;
+                };
+                q.attempts += 1;
+                tracing::warn!(id = %o.id, attempts = q.attempts, %err, "bot work notice not delivered");
+                if q.attempts >= ATTEMPTS_MAX {
+                    l.outbox.retain(|q| q.id != o.id);
+                }
+            }
+        });
+    }
+    persist(host, true);
+}
+
+async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
+    if let Notice::Alert {
+        alert:
+            WatchdogAlert::OrphanedAsk {
+                item_id, thread_id, ..
+            },
+    } = &o.notice
+    {
+        // Asked of the bot first and still unanswered: it goes to the person now. An item
+        // without a route (or already escalated) is the person's already.
+        if let Some(route) = super::routing::route(host, item_id)
+            && route.escalation.is_none()
+        {
+            let reason = format!(
+                "No answer from the bot within the watchdog's limit; worker {thread_id} still waits."
+            );
+            if let Err(err) =
+                super::routing::escalate(host, item_id, &route.parent, "GOAT watchdog", &reason)
+            {
+                tracing::info!(item = %item_id, err, "orphaned ask not escalated");
+            }
+        }
+        return Ok(());
+    }
+    let Some(text) = bot_text(&o.notice) else {
+        return Ok(());
+    };
+    let Some(bot) = host.bot(notice_bot(&o.notice)) else {
+        return Ok(());
+    };
+    if bot.archived_at.is_some() {
+        return Ok(());
+    }
+    let input = NewInput {
+        caller_run: None,
+        from: goat2_contracts::InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text,
+        attachments: Vec::new(),
+        context_records: Vec::new(),
+        mode: None,
+        client_request_id: o.id.clone(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+    };
+    crate::core::commands::ask(host, &bot.session_thread_id, |tx| Msg::Input(input, tx))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// Hook (host start): the supervisor, when the switch is on.
+pub(crate) fn start(host: &Host) {
+    if enabled() {
+        start_supervisor(host);
+    }
+}
+
+/// Follow the cards stream and scan every [TICK].
+pub(crate) fn start_supervisor(host: &Host) {
+    use tokio::sync::broadcast::error::RecvError;
+
+    use crate::api::CardUpdate;
+
+    let h = host.clone();
+    let mut rx = host.inner.cards_tx.subscribe();
+    let task = tokio::spawn(async move {
+        reconcile(&h, now_ms());
+        flush(&h).await;
+        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+        loop {
+            tokio::select! {
+                update = rx.recv() => match update {
+                    Ok(CardUpdate::Changed(card)) => {
+                        if observe(&h, &card, now_ms()) {
+                            flush(&h).await;
+                        }
+                    }
+                    Ok(CardUpdate::Removed { thread_id, .. }) => removed(&h, &thread_id, now_ms()),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => reconcile(&h, now_ms()),
+                    Err(RecvError::Closed) => break,
+                },
+                _ = every.tick() => {
+                    tick(&h, now_ms());
+                    flush(&h).await;
+                }
+            }
+        }
+    });
+    host.track(&task);
+}
+
+/// Hook (host shutdown): progress clocks reach the disk.
+pub(crate) fn shutdown(host: &Host) {
+    let dirty = host.inner.bot.work.lock().expect("work ledger").dirty;
+    if dirty && let Err(err) = work_ledger::save(host) {
+        tracing::warn!(%err, "bot work ledger not written at shutdown");
+    }
+}
+

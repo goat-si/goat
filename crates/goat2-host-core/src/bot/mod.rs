@@ -16,6 +16,10 @@ pub mod models;
 pub mod notes;
 pub mod registry;
 pub mod routing;
+pub mod watchdog;
+pub mod work_ledger;
+#[cfg(test)]
+mod work_ledger_tests;
 
 use std::sync::Mutex;
 
@@ -43,6 +47,8 @@ pub struct BotState {
     pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
     /// Batches sent on `seen` ([guards::seen_batches]).
     pub(crate) seen_batches: std::sync::atomic::AtomicU64,
+    /// What bots delegated ([work_ledger], [watchdog]).
+    pub(crate) work: Mutex<work_ledger::Book>,
 }
 
 impl Default for BotState {
@@ -58,6 +64,7 @@ impl Default for BotState {
             inbox_gen: tokio::sync::watch::channel(0).0,
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
+            work: Mutex::default(),
         }
     }
 }
@@ -69,6 +76,7 @@ pub(crate) fn shutdown(host: &Host) {
     if let Err(err) = attention::flush(host) {
         tracing::warn!(%err, "ui-state.json not written at shutdown");
     }
+    watchdog::shutdown(host);
 }
 
 /// Hook (host start): background work of the bot module.
@@ -79,6 +87,7 @@ pub(crate) fn start(host: &Host) {
     models::start(host);
     routing::reconcile(host);
     guards::start(host);
+    watchdog::start(host);
 }
 
 /// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag
