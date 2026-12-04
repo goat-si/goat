@@ -1,0 +1,265 @@
+// GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
+// PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),
+// PullRequestCopyableCode.tsx (copyable head branch), pullRequestPresentation.tsx:383-470 (actor avatar/label),
+// PullRequestSummarySection.tsx:83-101 + PullRequestSummaryTab.tsx:716-765 (Reviewers row) and
+// PullRequestActionsMenu.tsx:401-420 + PullRequestDetailPanel.tsx:395-404 (Open on host / Copy link / Copy number).
+// Only data pull_request_get already returns is shown. Review verdict rings, reviewer requests, merge and state
+// actions need host methods GOAT 2 does not have yet (docs/backlog.md "PR detail parity").
+import { useState, type ReactNode } from "react";
+import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  CopyIcon,
+  EllipsisIcon,
+  FileDiffIcon,
+  LinkIcon,
+  UsersIcon,
+} from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../../components/ui/menu";
+import { toastManager } from "../../../components/ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
+import { useRelativeTimeState } from "../../../hooks/useRelativeTimeState";
+import { cn } from "../../../lib/utils";
+import { openExternalUrl } from "../surfaces";
+import { PullRequestDiffStat } from "./pullRequestPresentation.tsx";
+
+// v1 RelativeTime.tsx.
+function RelativeTime({ timestamp }: { readonly timestamp: string }) {
+  const relative = useRelativeTimeState(timestamp);
+  if (relative.status !== "relative") return null;
+  return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
+}
+
+// v1 pullRequestPresentation.tsx PullRequestActorAvatar.
+function PullRequestActorAvatar({
+  actor,
+  className,
+}: {
+  readonly actor: PullRequestActor | null;
+  readonly className?: string;
+}) {
+  const login = actor?.login ?? "ghost";
+  const avatarUrl = actor?.avatarUrl ?? null;
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  return avatarUrl === null || failedAvatarUrl === avatarUrl ? (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground",
+        className,
+      )}
+    >
+      {[...login][0]?.toUpperCase()}
+    </span>
+  ) : (
+    <img
+      aria-hidden
+      alt=""
+      src={avatarUrl}
+      loading="lazy"
+      className={cn("size-4 shrink-0 rounded-full bg-muted object-cover", className)}
+      onError={() => setFailedAvatarUrl(avatarUrl)}
+    />
+  );
+}
+
+function actorTooltip(actor: PullRequestActor | null): string {
+  const login = actor?.login ?? "ghost";
+  return actor?.name && actor.name !== login ? `${actor.name} (@${login})` : login;
+}
+
+// v1 pullRequestPresentation.tsx PullRequestActorLabel, without the profile link (no host profile URL in GOAT 2).
+function PullRequestActorLabel({
+  actor,
+  variant = "label",
+}: {
+  readonly actor: PullRequestActor | null;
+  readonly variant?: "label" | "avatar";
+}) {
+  const login = actor?.login ?? "ghost";
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="flex min-w-0 shrink" />}>
+        <span className={cn("flex min-w-0 items-baseline", variant === "label" && "gap-1.5")}>
+          <PullRequestActorAvatar actor={actor} className="self-center" />
+          <span className={variant === "label" ? "truncate font-medium text-foreground" : "sr-only"}>
+            {login}
+          </span>
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup side="bottom">{actorTooltip(actor)}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+// v1 PullRequestCopyableCode.tsx.
+function PullRequestCopyableCode({
+  value,
+  target,
+  copyLabel,
+  copiedLabel,
+}: {
+  readonly value: string;
+  readonly target: string;
+  readonly copyLabel: string;
+  readonly copiedLabel: string;
+}) {
+  const { copyToClipboard, isCopied } = useCopyToClipboard({ target, timeout: 1600 });
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            className="relative grid w-fit min-w-0 max-w-full shrink cursor-pointer rounded px-1 py-0.5 text-left outline-none transition-colors pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/45 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+            aria-label={isCopied ? copiedLabel : copyLabel}
+            onClick={() => copyToClipboard(value)}
+          />
+        }
+      >
+        <code
+          className={cn(
+            "col-start-1 row-start-1 min-w-0 truncate transition-opacity duration-150 motion-reduce:transition-none",
+            isCopied ? "opacity-0" : "opacity-100",
+          )}
+        >
+          {value}
+        </code>
+        <span
+          aria-hidden="true"
+          className={cn(
+            "col-start-1 row-start-1 truncate text-center transition-opacity duration-150 motion-reduce:transition-none",
+            isCopied ? "opacity-100" : "opacity-0",
+          )}
+        >
+          Copied
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup variant="code" side="top">
+        {`${isCopied ? "Copied" : copyLabel}: ${value}`}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** v1 PullRequestDetailLayout.tsx PullRequestDetailHeaderBody, fed from the GOAT 2 summary. */
+export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullRequestSummary }) {
+  const files = summary.changedFiles;
+  return (
+    <div data-pr-detail-meta="" className="min-w-0">
+      <div
+        data-pr-detail-author-line=""
+        className="flex min-h-5 min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
+      >
+        <PullRequestActorLabel actor={summary.author ?? null} />
+        {summary.updatedAt ? (
+          <span>
+            updated <RelativeTime timestamp={summary.updatedAt} />
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-2 flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        <span
+          data-pr-detail-branches=""
+          className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs text-muted-foreground/70"
+        >
+          <code className="min-w-0 truncate">{summary.baseBranch}</code>
+          <ArrowLeftIcon aria-label="receives changes from" className="size-3.5 shrink-0 opacity-60" />
+          <PullRequestCopyableCode
+            key={summary.headBranch}
+            value={summary.headBranch}
+            target="branch name"
+            copyLabel="Copy pull request branch"
+            copiedLabel="Branch name copied"
+          />
+        </span>
+        <span className="ml-auto inline-flex shrink-0 items-baseline justify-end gap-2">
+          {files !== undefined ? (
+            <span className="inline-flex min-w-16 items-baseline justify-end gap-1.5 tabular-nums">
+              <FileDiffIcon aria-hidden className="size-3.5 self-center" />
+              {`${files.toLocaleString()} ${files === 1 ? "file" : "files"}`}
+            </span>
+          ) : null}
+          {summary.additions !== undefined && summary.deletions !== undefined ? (
+            <PullRequestDiffStat additions={summary.additions} deletions={summary.deletions} />
+          ) : null}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// v1 PullRequestSummarySection.tsx MetaRow.
+function MetaRow({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
+  return (
+    <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6">
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        {icon}
+        {label}
+      </span>
+      <span className="min-w-0 text-foreground">{children}</span>
+    </div>
+  );
+}
+
+/** v1 PullRequestSummaryTab.tsx Reviewers row: requested reviewers as avatars, "None" when empty. */
+export function V1PullRequestReviewersRow({
+  reviewers,
+}: {
+  readonly reviewers: ReadonlyArray<PullRequestActor>;
+}) {
+  return (
+    <div data-pr-detail-reviewers="">
+      <MetaRow icon={<UsersIcon className="size-3.5" />} label="Reviewers">
+        {reviewers.length === 0 ? (
+          <span className="text-muted-foreground">None</span>
+        ) : (
+          <span className="flex items-center -space-x-1">
+            {reviewers.map((reviewer) => (
+              <span key={reviewer.login.toLowerCase()} className="relative rounded-full hover:z-10">
+                <PullRequestActorLabel actor={reviewer} variant="avatar" />
+              </span>
+            ))}
+          </span>
+        )}
+      </MetaRow>
+    </div>
+  );
+}
+
+/** v1 PullRequestActionsMenu.tsx:401-420: Open on host, Copy link, Copy number, with v1's copy toasts. */
+export function V1PullRequestDetailMenu({ summary }: { readonly summary: PullRequestSummary }) {
+  const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
+    target: "pull request reference",
+    onCopy: (label) => toastManager.add({ type: "success", title: `${label} copied` }),
+    onError: (error, label) =>
+      toastManager.add({ type: "error", title: `Failed to copy ${label}`, description: error.message }),
+  });
+  return (
+    <Menu>
+      <MenuTrigger
+        render={<Button size="icon-xs" variant="ghost" aria-label="More pull request actions" />}
+      >
+        <EllipsisIcon aria-hidden className="size-3.5" />
+      </MenuTrigger>
+      <MenuPopup align="end" side="bottom">
+        <MenuItem onClick={() => void openExternalUrl(summary.url).catch(console.error)}>
+          <ArrowUpRightIcon className="size-3.5" />
+          {`Open on ${summary.host}`}
+        </MenuItem>
+        <MenuItem onClick={() => copyReference(summary.url, "PR link")}>
+          <LinkIcon className="size-3.5" />
+          Copy link
+        </MenuItem>
+        <MenuItem onClick={() => copyReference(`#${summary.number}`, "PR number")}>
+          <CopyIcon className="size-3.5" />
+          Copy PR number
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+

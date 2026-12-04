@@ -336,7 +336,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     expect(container.textContent).toContain("Lifts GitActionsControl, PR chip, and Pull Requests tab.");
     expect(container.textContent).toContain("unit-tests");
-    expect(container.textContent).toContain("@reviewer");
+    expect(container.querySelector("[data-pr-detail-reviewers]")?.textContent).toContain("reviewer");
     expect(container.querySelector("[data-pr-detail-merge-planned]")).toBeNull();
     expect(container.textContent).not.toContain("Slice 2");
     expect(container.querySelector("[data-pr-detail-open-external]")?.textContent).toContain("Open on github.com");
