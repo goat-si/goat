@@ -35,7 +35,7 @@ use goat2_host::forge::{
 };
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -561,6 +561,30 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
     );
     assert_eq!(host.store().read_after(&id, before).unwrap().len(), 3);
     server.abort();
+    drop(ws);
+    host.shutdown().await;
+    drop(host);
+    let _ = server.await;
+    std::fs::remove_file(data.path().join("cards.sqlite")).unwrap();
+    std::fs::remove_file(
+        data.path()
+            .join("threads")
+            .join(id.as_str())
+            .join("card.json"),
+    )
+    .unwrap();
+    let (rebuilt, report) = LaneAStore::open(data.path()).unwrap();
+    assert!(report.refolded.iter().any(|entry| entry == id.as_str()));
+    assert_eq!(
+        rebuilt
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("commit-feature")
+    );
 }
 
 #[tokio::test]
