@@ -32,13 +32,19 @@ pub const TEST_GIT_USER_NAME: &str = "GOAT Test";
 /// The email every test git run commits as, from [`test_git_config`].
 pub const TEST_GIT_USER_EMAIL: &str = "test@goat.invalid";
 
-/// The whole global git config of a test process: an identity and no signing. Nothing else of the
-/// user's global or system config (signing, hooks, templates, aliases, credential helpers) reaches a test.
-const TEST_GIT_CONFIG: &str = "[user]\n\tname = GOAT Test\n\temail = test@goat.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
+/// The whole global git config of a test process: an identity, no signing, and no ignore or attributes
+/// file of the user's (unset, git reads `$XDG_CONFIG_HOME/git/ignore` / `attributes`, or
+/// `~/.config/git/...`, even with `GIT_CONFIG_GLOBAL` set: a Mac whose ignore lists `*.png` failed a
+/// checkpoint test, 2026-12-04). Nothing else of the user's global or system config (signing, hooks,
+/// templates, aliases, credential helpers) reaches a test.
+const TEST_GIT_CONFIG: &str = "[user]\n\tname = GOAT Test\n\temail = test@goat.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n[core]\n\texcludesFile = /dev/null\n\tattributesFile = /dev/null\n";
 
 /// The file a test process uses as git's global config (`GIT_CONFIG_GLOBAL`):
-/// `~/.cache/goat2/scratch/testkit/gitconfig` (AGENTS.md scratch root, one per user, overwritten in place),
-/// or `/dev/null` when it cannot be written, which still keeps the user's config out.
+/// `~/.cache/goat2/scratch/testkit/gitconfig-<hash of its content>` (AGENTS.md scratch root), or
+/// `/dev/null` when it cannot be written, which still keeps the user's config out. One file per content:
+/// test processes of other builds on the machine (other lanes' worktrees) write their own content to their
+/// own file, never over this one (a shared `gitconfig` rewritten by an older build mid-run turned a
+/// checkpoint test red 1 run in 3 on macmini, 2026-12-04).
 ///
 /// Why: tests used to inherit the user's global git config. A machine that signs every commit with an SSH
 /// key literal (`user.signingkey = key::...`) makes git write `.git_signing_key_tmp*` into TMPDIR for each
@@ -64,7 +70,10 @@ fn write_test_git_config() -> std::io::Result<std::path::PathBuf> {
         _ => std::env::temp_dir(),
     };
     let dir = root.join("testkit");
-    let path = dir.join("gitconfig");
+    let path = dir.join(format!(
+        "gitconfig-{:016x}",
+        fnv1a(TEST_GIT_CONFIG.as_bytes())
+    ));
     if std::fs::read_to_string(&path).ok().as_deref() == Some(TEST_GIT_CONFIG) {
         return Ok(path);
     }
@@ -74,6 +83,13 @@ fn write_test_git_config() -> std::io::Result<std::path::PathBuf> {
     std::fs::write(&tmp, TEST_GIT_CONFIG)?;
     std::fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// FNV-1a, 64 bit: a name for the config's content that every build computes the same way.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Points every git this process starts at [`test_git_config`] (`GIT_CONFIG_GLOBAL`) and turns off the
