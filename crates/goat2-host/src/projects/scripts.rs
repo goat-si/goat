@@ -341,6 +341,8 @@ pub struct ProjectScripts {
     running_scripts: Mutex<Vec<TrackedScriptProcess>>,
     checks_path: PathBuf,
     checks: Mutex<ChecksState>,
+    /// The sandbox for scripts; None reads it from the environment at each start.
+    sandbox: Option<crate::sandbox::HostSandboxConfig>,
 }
 
 impl ProjectScripts {
@@ -394,12 +396,19 @@ impl ProjectScripts {
                 file,
                 in_flight: HashSet::new(),
             }),
+            sandbox: None,
         };
         if dirty {
             let guard = this.checks.lock().unwrap_or_else(|p| p.into_inner());
             this.persist_locked(&guard.file);
         }
         this
+    }
+
+    /// Run scripts under `sandbox` instead of the configuration in the environment.
+    pub fn with_sandbox(mut self, sandbox: crate::sandbox::HostSandboxConfig) -> Self {
+        self.sandbox = Some(sandbox);
+        self
     }
 
     /// Terminates and reaps every tracked running script owned by `thread_id` (used during thread
@@ -535,8 +544,11 @@ impl ProjectScripts {
             Some(&wt_path),
             &env_opts,
         );
-        let mut sandbox_cfg = crate::sandbox::HostSandboxConfig::from_env()
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        let mut sandbox_cfg = match &self.sandbox {
+            Some(config) => config.clone(),
+            None => crate::sandbox::HostSandboxConfig::from_env()
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?,
+        };
         let mut sandbox_temp_dir = None;
         let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
             let temp_dir = crate::sandbox::SandboxTempDir::create()
@@ -588,18 +600,10 @@ impl ProjectScripts {
         cmd.process_group(0);
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut child = cmd.spawn()?;
+        let child = cmd.spawn()?;
+        // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
         #[cfg(unix)]
-        if let Some(launch) = sandboxed.take().map(|p| p.into_launch_status())
-            && let Err(reason) =
-                crate::sandbox::confirm_launch(&mut child, launch, SANDBOX_LAUNCH_WAIT).await
-        {
-            tracing::warn!(script = %script_id, %reason, "sandboxed project script did not start");
-            return Err(std::io::Error::other(format!(
-                "the sandbox did not start the script: {reason}"
-            )));
-        }
+        let launch = sandboxed.take().map(|p| p.into_launch_status());
         drop(sandboxed);
         let pid = child.id().ok_or_else(|| {
             std::io::Error::other("spawned script child exited before reporting a PID")
@@ -614,21 +618,48 @@ impl ProjectScripts {
             reaped: reaped.clone(),
         };
 
-        let mut guard = self
-            .running_scripts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard.retain(|entry| !entry.try_reap_if_exited());
-        guard.push(TrackedScriptProcess {
-            thread_id,
-            worktree_path,
-            script_id,
-            pgid,
-            stop_on_settle,
-            child: child_arc,
-            reaped,
-            _sandbox_temp_dir: sandbox_temp_dir,
-        });
+        // Registered before the sandbox answers, so a stop or delete of the thread meanwhile
+        // finds and stops it like any running script.
+        #[cfg(unix)]
+        let registered = (thread_id.clone(), script_id.clone());
+        {
+            let mut guard = self
+                .running_scripts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.retain(|entry| !entry.try_reap_if_exited());
+            guard.push(TrackedScriptProcess {
+                thread_id,
+                worktree_path,
+                script_id,
+                pgid,
+                stop_on_settle,
+                child: child_arc.clone(),
+                reaped: reaped.clone(),
+                _sandbox_temp_dir: sandbox_temp_dir,
+            });
+        }
+        #[cfg(unix)]
+        if let Some(launch) = launch {
+            let answer = crate::sandbox::wait_for_launch(launch, SANDBOX_LAUNCH_WAIT).await;
+            let stopped = reaped.load(Ordering::SeqCst)
+                || child_arc
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_none();
+            if answer.is_err() || stopped {
+                let reason = answer
+                    .err()
+                    .unwrap_or_else(|| "it was stopped while starting".to_owned());
+                stop_tracked_child(&child_arc, pgid, &reaped).await;
+                let (thread_id, script_id) = registered;
+                self.unregister_running_script(&thread_id, &script_id, pid);
+                tracing::warn!(script = %script_id, %reason, "sandboxed project script did not start");
+                return Err(std::io::Error::other(format!(
+                    "the sandbox did not start the script: {reason}"
+                )));
+            }
+        }
         Ok(handle)
     }
 
