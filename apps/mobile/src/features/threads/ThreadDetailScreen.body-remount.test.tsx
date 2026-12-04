@@ -145,6 +145,13 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { readonly children?: ReactNode }) => createElement("span", null, props.children),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => createElement("span", { "data-spinner": "true" }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { readonly name: string }) =>
+    createElement("span", { "data-symbol": props.name }),
+}));
 vi.mock("../../components/RenderErrorBoundary", () => ({
   RenderErrorBoundary: (props: { readonly children?: ReactNode }) =>
     createElement("div", { "data-testid": "render-error-boundary" }, props.children),

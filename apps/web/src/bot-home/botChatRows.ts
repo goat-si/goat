@@ -8,11 +8,12 @@
 // its reason, an engine error, a secret request), and the single-entry work rows v1 emits on their own for the person
 // (MessagesTimeline.logic.ts ~1611-1628: system notices such as routine runs and "Asked: ... · waiting", notifications,
 // errors, answered questions). Left out: tool work groups, thinking, turn and attempt folds, thread cards, subagent and fork
-// events, proposed plans, viewed images, context compaction and the other coding-only rows.
+// events, provider context handoffs (engine plumbing: "codex → claude"), proposed plans, viewed images, context compaction
+// and the other coding-only rows. The person's own handoff asks (human_handoff) and secret requests stay: they are decisions.
 
 const BOT_CHAT_ROW_KINDS = new Set(["message", "sent-message", "assistant-meta", "working", "html-render", "mcp-app"]);
-/** Standalone events that are threads: the right panel lists them. */
-const THREAD_EVENT_TYPES = new Set(["subagent", "fork"]);
+/** Standalone events that are threads (the right panel lists them) or engine plumbing (the thread view shows them). */
+const THREAD_EVENT_TYPES = new Set(["subagent", "fork", "handoff"]);
 const PERSON_FACING_WORK_TYPES = new Set(["system_notice", "notification", "error"]);
 
 interface WorkEntry {

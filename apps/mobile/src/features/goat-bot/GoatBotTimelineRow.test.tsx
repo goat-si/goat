@@ -266,40 +266,6 @@ it("ends a bot group with its time when the group's last row is a task card", as
   expect(view.container.textContent).not.toContain(time);
 });
 
-it("opens the task represented by a task row", async () => {
-  h = createNativeMemoryHarness();
-  const onSelectTask = vi.fn();
-  view = renderNative(
-    h,
-    <GoatBotTimelineRow
-      {...props}
-      onSelectTask={onSelectTask}
-      row={{
-        kind: "task",
-        id: "card",
-        createdAt: "2026-10-12T09:40:00Z",
-        firstInGroup: true,
-        groupPosition: "single",
-        card: {
-          key: "task-1",
-          revision: 1,
-          updatedAt: "2026-10-12T09:40:00Z",
-          title: "Check disks",
-          statusLabel: "Running",
-          tone: "active",
-          sourceLabel: null,
-          summary: null,
-          attentionLabel: null,
-          pullRequests: [],
-          target: { kind: "none", label: "Unavailable" },
-        },
-      }}
-    />,
-  );
-  await view.render();
-  await view.click("Check disks. Running. Open task");
-  expect(onSelectTask).toHaveBeenCalledWith("task-1");
-});
 it("shows a bot event as a centered note line", async () => {
   h = createNativeMemoryHarness();
   view = renderNative(

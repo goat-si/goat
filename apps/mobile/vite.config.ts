@@ -39,6 +39,7 @@ const reactTests = [
   "src/features/threads/work-shimmer-arbiter.test.tsx",
   "src/features/threads/ComposerSlot.test.tsx",
   "src/features/threads/ComposerStatusBanners.test.tsx",
+  "src/features/threads/FloatingWorkingControl.screen.test.tsx",
   "src/features/review/ReviewCommentComposerSheet.test.tsx",
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/usePullRequestList.pending.test.tsx",
@@ -242,6 +243,7 @@ const reactTests = [
   "src/features/voice-input/useVoiceInputController.test.tsx",
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
+  "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

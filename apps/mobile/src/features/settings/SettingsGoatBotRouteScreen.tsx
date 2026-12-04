@@ -204,11 +204,19 @@ function GoatBotProfileSection({
     capabilities?.goatBotMembers === true && readable
       ? (listed?.bots.filter((bot) => bot.role !== "main") ?? [])
       : [];
+  const activeMembers = members.filter((bot) => bot.state !== "deleted");
+  const archivedMembers = members.filter((bot) => bot.state === "deleted");
+  // Memory isolation is offered for the bots that still answer: the main bot and active members.
+  const isolatable =
+    capabilities?.goatBotMemoryIsolation === true && readable
+      ? [...(main === undefined ? [] : [main]), ...activeMembers]
+      : [];
   const manage = useMobileBotManage(environmentId, main?.name);
   // The sheet holds the bot's profile, so a list read again on reconnect keeps it open; it closes
   // for good once this computer may not be read.
   const [editing, setEditing] = useState<BotProfile | null>(null);
   const [busyBotId, setBusyBotId] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   if (editing !== null && !readable) setEditing(null);
   if (!supported) return null;
   // Starting over, a refusal being asked again is still loading; one that stands is not.
@@ -223,14 +231,10 @@ function GoatBotProfileSection({
       () => setBusyBotId((current) => (current === bot.botId ? null : current)),
     );
   };
-  const onPressMemberLifecycle = (bot: BotProfile) => {
-    if (bot.state === "deleted") {
-      void runMemberLifecycle(bot, "restore");
-      return;
-    }
+  const onPressArchive = (bot: BotProfile) => {
     Alert.alert(
       `Archive ${bot.name}?`,
-      "Its conversation is kept and you can restore it later.",
+      "It stops answering. Its conversation is kept and you can restore it from Archived.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -243,6 +247,16 @@ function GoatBotProfileSection({
       ],
     );
   };
+  const memberValue = (bot: BotProfile, idle: string) =>
+    busyBotId === bot.botId
+      ? bot.state === "deleted"
+        ? "Restoring…"
+        : "Archiving…"
+      : !connected
+        ? "Offline"
+        : !manage.mayManage
+          ? "Permission required"
+          : idle;
   return (
     <>
       <SettingsSection title="Profile">
@@ -286,35 +300,141 @@ function GoatBotProfileSection({
           />
         ) : null}
       </SettingsSection>
-      {members.length > 0 ? (
+      {isolatable.length > 0 ? (
+        <BotMemoryIsolationSection
+          bots={isolatable}
+          connected={connected}
+          mayEdit={mayEdit}
+          canEdit={manage.canEdit}
+          // Read when pressed: a refusal not yet rendered sends nothing.
+          onChange={(bot, excluded) =>
+            isComputerReadable(registry, environmentId)
+              ? manage.setMemoryIsolation(bot, excluded)
+              : Promise.resolve(null)
+          }
+        />
+      ) : null}
+      {activeMembers.length > 0 ? (
         <SettingsSection title="Member bots">
-          {members.map((bot) => {
-            const archived = bot.state === "deleted";
-            const busy = busyBotId === bot.botId;
-            return (
-              <SettingsRow
-                key={bot.botId}
-                icon={archived ? "arrow.uturn.backward" : "archivebox"}
-                label={[bot.avatar, bot.name].filter(Boolean).join(" ")}
-                value={
-                  busy
-                    ? archived
-                      ? "Restoring…"
-                      : "Archiving…"
-                    : !connected
-                      ? "Offline"
-                      : !manage.mayManage
-                        ? "Permission required"
-                        : archived
-                          ? "Restore"
-                          : "Archive"
-                }
-                disabled={busyBotId !== null || !manage.canManage}
-                onPress={() => onPressMemberLifecycle(bot)}
-              />
-            );
-          })}
+          {activeMembers.map((bot) => (
+            <SettingsRow
+              key={bot.botId}
+              icon="archivebox"
+              label={botLabel(bot)}
+              value={memberValue(bot, "Archive")}
+              disabled={busyBotId !== null || !manage.canManage}
+              onPress={() => onPressArchive(bot)}
+            />
+          ))}
         </SettingsSection>
+      ) : null}
+      {archivedMembers.length > 0 ? (
+        // Folded by default so bots that no longer answer stay out of the way.
+        <SettingsSection title="Archived bots">
+          <SettingsRow
+            icon={archivedOpen ? "chevron.down" : "chevron.right"}
+            label={`Archived (${archivedMembers.length})`}
+            value={archivedOpen ? "Hide" : "Show"}
+            onPress={() => setArchivedOpen((open) => !open)}
+          />
+          {archivedOpen ? (
+            <>
+              {archivedMembers.map((bot) => (
+                <SettingsRow
+                  key={bot.botId}
+                  icon="arrow.uturn.backward"
+                  label={botLabel(bot)}
+                  value={memberValue(bot, "Restore")}
+                  disabled={busyBotId !== null || !manage.canManage}
+                  onPress={() => void runMemberLifecycle(bot, "restore")}
+                />
+              ))}
+              <Text className="px-4 py-2 text-foreground-muted">
+                Archived bots keep their conversation until you restore them. A phone can't delete
+                a bot for good.
+              </Text>
+            </>
+          ) : null}
+        </SettingsSection>
+      ) : null}
+    </>
+  );
+}
+
+function botLabel(bot: BotProfile) {
+  return [bot.avatar, bot.name].filter(Boolean).join(" ");
+}
+
+/**
+ * One switch per bot that answers: on, the bot reads neither USER.md nor the shared MEMORY.md and
+ * keeps to its own memory. Offline or without permission the switches keep the last value read and
+ * stay off, saying why; a failed save puts the switch back and says what went wrong.
+ */
+function BotMemoryIsolationSection({
+  bots,
+  connected,
+  mayEdit,
+  canEdit,
+  onChange,
+}: {
+  readonly bots: ReadonlyArray<BotProfile>;
+  readonly connected: boolean;
+  readonly mayEdit: boolean;
+  readonly canEdit: boolean;
+  readonly onChange: (bot: BotProfile, excluded: boolean) => Promise<string | null>;
+}) {
+  const [saving, setSaving] = useState<{ readonly botId: string; readonly value: boolean } | null>(
+    null,
+  );
+  // Saved values the bot list has not reported yet; dropped once it agrees.
+  const [saved, setSaved] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [error, setError] = useState<string | null>(null);
+  const stale = [...saved].filter(([botId, value]) =>
+    bots.some((bot) => bot.botId === botId && (bot.excludeSharedMemory === true) === value),
+  );
+  if (stale.length > 0)
+    setSaved((current) => {
+      const next = new Map(current);
+      for (const [botId] of stale) next.delete(botId);
+      return next;
+    });
+  const valueOf = (bot: BotProfile) =>
+    saving?.botId === bot.botId
+      ? saving.value
+      : (saved.get(bot.botId) ?? bot.excludeSharedMemory === true);
+  const change = async (bot: BotProfile, value: boolean) => {
+    setSaving({ botId: bot.botId, value });
+    setError(null);
+    const failure = await onChange(bot, value);
+    if (failure === null) setSaved((current) => new Map(current).set(bot.botId, value));
+    else setError(failure);
+    setSaving(null);
+  };
+  return (
+    <>
+      <SettingsSection title="Memory">
+        {bots.map((bot) => (
+          <SettingsSwitchRow
+            key={bot.botId}
+            label={`Keep ${bot.name}'s memory separate`}
+            subtitle="It won't read USER.md or the shared MEMORY.md. Takes effect with its next message."
+            value={valueOf(bot)}
+            disabled={!canEdit || saving !== null}
+            onValueChange={(value) => void change(bot, value)}
+          />
+        ))}
+      </SettingsSection>
+      {!connected ? (
+        <Text className="text-foreground-muted">Changing memory needs the computer connected.</Text>
+      ) : !mayEdit ? (
+        <Text className="text-foreground-muted">
+          This device doesn't have permission to change bot memory.
+        </Text>
+      ) : null}
+      {error ? (
+        <Text accessibilityRole="alert" className="text-danger-foreground">
+          {error}
+        </Text>
       ) : null}
     </>
   );

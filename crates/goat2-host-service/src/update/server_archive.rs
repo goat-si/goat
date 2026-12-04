@@ -24,24 +24,25 @@ pub const CLI_BINARIES: [&str; 4] = [
 const SERVER_HELPERS: [&str; 3] = ["engine-helper", "forge-helper", "browser-helper"];
 
 /// `requiredServerArchiveEntries` (release-types.ts) for Rust's `os` and `arch`
-/// (`std::env::consts`), relative to the archive folder; folders end with `/`. None where no
-/// server archive list exists (macOS: the desktop app carries the host there).
+/// (`std::env::consts`), relative to the archive folder; folders end with `/`.
 pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
-    let windows = match os {
-        "linux" => false,
-        "windows" => true,
+    let target = match (os, arch) {
+        ("linux", "x86_64" | "aarch64") => "linux",
+        ("windows", "x86_64" | "aarch64") => "windows",
+        ("macos", "aarch64") => "macos",
         _ => return None,
     };
-    let arch = match arch {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        _ => return None,
-    };
+    let windows = target == "windows";
     let exe = if windows { ".exe" } else { "" };
     let mut entries: Vec<String> = CLI_BINARIES
         .iter()
         .map(|name| format!("{name}{exe}"))
         .collect();
+    match target {
+        "linux" => entries.push("libonnxruntime.so".to_owned()),
+        "windows" => entries.push("onnxruntime.dll".to_owned()),
+        _ => {}
+    }
     entries.extend(
         [
             "LICENSE",
@@ -65,11 +66,20 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         entries.push(format!("{helper}/dist/main.js"));
         entries.push(format!("{helper}/node_modules/"));
     }
-    // `GOAT2_HC_PINS`: hc ships for linux-x64 and linux-arm64 only.
-    if !windows && matches!(arch, "x64" | "arm64") {
-        entries.extend(
+    match target {
+        "windows" => entries.extend(
+            [
+                "hc.exe",
+                "conpty/conpty.dll",
+                "conpty/x64/OpenConsole.exe",
+                "herdr-core/LICENSE",
+                "herdr-core/THIRD-PARTY-NOTICES/",
+            ]
+            .map(str::to_owned),
+        ),
+        _ => entries.extend(
             ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"].map(str::to_owned),
-        );
+        ),
     }
     Some(entries)
 }
@@ -91,7 +101,10 @@ pub fn write_test_server_pieces(folder: &Path) -> std::io::Result<Vec<String>> {
     ];
     pieces.extend(required_entries_here().unwrap_or_default());
     let mut top: Vec<String> = Vec::new();
-    for piece in pieces.iter().filter(|piece| *piece != "goat2-host") {
+    for piece in pieces
+        .iter()
+        .filter(|piece| *piece != "goat2-host" && *piece != "goat2-host.exe")
+    {
         let file = match piece.strip_suffix('/') {
             Some(dir) => folder.join(dir).join("pkg/index.js"),
             None => folder.join(piece),
@@ -277,7 +290,121 @@ mod tests {
                 "windows {arch}"
             );
         }
-        assert_eq!(required_entries("macos", "aarch64"), None);
+        let darwin = installer_list("install-goat2-server.sh", "darwin_server_pieces=", '\'');
+        assert_eq!(
+            required_entries("macos", "aarch64").unwrap(),
+            darwin,
+            "macos aarch64"
+        );
+        assert_eq!(required_entries("macos", "x86_64"), None);
+    }
+
+    #[test]
+    fn the_required_entries_match_canonical_platform_lists() {
+        let linux_expected = vec![
+            "goat2-host",
+            "goat2",
+            "goat2-acp-mcp-bridge",
+            "goat2-screen-cell",
+            "libonnxruntime.so",
+            "LICENSE",
+            "NOTICE",
+            "runtime-manifest.json",
+            "release-public-key.pem",
+            "node/bin/node",
+            "node/LICENSE",
+            "engine-helper/package.json",
+            "engine-helper/dist/main.js",
+            "engine-helper/node_modules/",
+            "forge-helper/package.json",
+            "forge-helper/dist/main.js",
+            "forge-helper/node_modules/",
+            "browser-helper/package.json",
+            "browser-helper/dist/main.js",
+            "browser-helper/node_modules/",
+            "hc",
+            "herdr-core/LICENSE",
+            "herdr-core/THIRD-PARTY-NOTICES",
+        ];
+        for arch in ["x86_64", "aarch64"] {
+            assert_eq!(required_entries("linux", arch).unwrap(), linux_expected);
+        }
+
+        let windows_expected = vec![
+            "goat2-host.exe",
+            "goat2.exe",
+            "goat2-acp-mcp-bridge.exe",
+            "goat2-screen-cell.exe",
+            "onnxruntime.dll",
+            "LICENSE",
+            "NOTICE",
+            "runtime-manifest.json",
+            "release-public-key.pem",
+            "node/node.exe",
+            "node/LICENSE",
+            "engine-helper/package.json",
+            "engine-helper/dist/main.js",
+            "engine-helper/node_modules/",
+            "forge-helper/package.json",
+            "forge-helper/dist/main.js",
+            "forge-helper/node_modules/",
+            "browser-helper/package.json",
+            "browser-helper/dist/main.js",
+            "browser-helper/node_modules/",
+            "hc.exe",
+            "conpty/conpty.dll",
+            "conpty/x64/OpenConsole.exe",
+            "herdr-core/LICENSE",
+            "herdr-core/THIRD-PARTY-NOTICES/",
+        ];
+        for arch in ["x86_64", "aarch64"] {
+            assert_eq!(required_entries("windows", arch).unwrap(), windows_expected);
+        }
+
+        let macos_expected = vec![
+            "goat2-host",
+            "goat2",
+            "goat2-acp-mcp-bridge",
+            "goat2-screen-cell",
+            "LICENSE",
+            "NOTICE",
+            "runtime-manifest.json",
+            "release-public-key.pem",
+            "node/bin/node",
+            "node/LICENSE",
+            "engine-helper/package.json",
+            "engine-helper/dist/main.js",
+            "engine-helper/node_modules/",
+            "forge-helper/package.json",
+            "forge-helper/dist/main.js",
+            "forge-helper/node_modules/",
+            "browser-helper/package.json",
+            "browser-helper/dist/main.js",
+            "browser-helper/node_modules/",
+            "hc",
+            "herdr-core/LICENSE",
+            "herdr-core/THIRD-PARTY-NOTICES",
+        ];
+        assert_eq!(
+            required_entries("macos", "aarch64").unwrap(),
+            macos_expected
+        );
+    }
+
+    #[test]
+    fn write_test_server_pieces_satisfies_check_required_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = if cfg!(windows) {
+            "goat2-host.exe"
+        } else {
+            "goat2-host"
+        };
+        fs::write(dir.path().join(host), b"#!/bin/sh\nexit 0\n").unwrap();
+        let top = write_test_server_pieces(dir.path()).unwrap();
+        assert!(!top.is_empty());
+        if let Some(entries) = required_entries_here() {
+            check_required(dir.path(), &entries).unwrap();
+        }
     }
 
     #[cfg(unix)]

@@ -13,6 +13,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
+import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
@@ -32,6 +33,7 @@ import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } 
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
+import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -182,17 +184,18 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
 /** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-/** One card as the list shows it, or null when the list leaves it out. */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>): ThreadCard | null {
-  if (c.kind === "bot" || c.archivedAt) return null;
+/** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
+ * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on. */
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations = false): ThreadCard | null {
+  if ((c.kind === "bot" && !showBotConversations) || c.archivedAt) return null;
   const unread = unreadOf(c, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>): Record<string, ThreadCard> {
+export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread);
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -434,8 +437,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
-  // The list's cards (docs/structure/72): thread cards, not bots or archived ones, with unread from readState.ts + manual unread.
-  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread]);
+  // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
+  // with unread from readState.ts + manual unread.
+  const showBotConversations = useShowBotConversationsInThreads();
+  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread, showBotConversations), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -456,7 +461,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads());
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -935,6 +940,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const viewId = card ? threadKey(card.id, card.machine) : null;
   const thread = useThread(viewId);
   const view = useThreadView(viewId);
+  const settled = useSettledLines(view);
   const agents = useAgents(client, viewId);
   const agentPanel = useThreadRightPanel(viewId);
   const hostCards = useHostSelector((s) => s.state.cards, (a, b) => a === b);
@@ -1127,7 +1133,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         intentionallyClosed: snap.intentionallyClosed,
         demo: snap.demo,
         fenced,
-        providerUsage: !card && newTarget.machine ? null : usage,
+        // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
+        providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
         locale,
@@ -1698,11 +1705,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view?.subscriptionError ? <div role="alert" style={{ padding: 16 }}>{view.subscriptionError} <button type="button" onClick={() => client.retryThreadView(viewId!)}>Retry</button></div> : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
-        && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty : card && view ? (
+        && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
+        : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />
+        : card && view ? (
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? "Parent thread" } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? "Parent thread" } : null} enableFind threadId={threadKey(card.id, card.machine)} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={(text) => {
@@ -1743,6 +1752,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>}
         <V1ThreadComposer
           variant="thread"
+          providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip
