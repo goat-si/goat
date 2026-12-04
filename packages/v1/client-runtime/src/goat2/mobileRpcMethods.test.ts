@@ -1164,4 +1164,201 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(sessionGrantsScope(legacyState, AuthFilesystemReadScope)).toBe(true);
     expect(sessionGrantsScope(legacyState, AuthSettingsWriteScope)).toBe(false);
   });
+
+  it("preserves the owning host's reason for unavailable CUA reads on non-macOS instead of returning empty states", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "computer_use_permissions") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "unavailable",
+                    reason: "not_available",
+                    message: "computer use permissions are not available on this host",
+                    retryable: false,
+                  },
+                };
+              }
+              if (frame.type === "list_desktop_apps") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "linux",
+                      computerUseEnabled: false,
+                      windowTitlesAvailable: false,
+                      unavailableReason: "unsupported_platform",
+                      apps: [],
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const cuaStatus = yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+          const cuaAppsErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          return { cuaStatus, cuaAppsErr };
+        }),
+      ),
+    );
+
+    expect(result.cuaStatus).toMatchObject({
+      platform: "other",
+      running: false,
+      tools: "unavailable",
+      failure: "computer use permissions are not available on this host",
+      display: {
+        capability: "unavailable",
+        reason: "computer use permissions are not available on this host",
+      },
+    });
+    expect(String((result.cuaAppsErr as Error).message)).toBe(
+      "Computer use isn't available on this host.",
+    );
+
+    const degradedWithApps = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let call = 0;
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "list_desktop_apps") {
+                call += 1;
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    desktopApps: {
+                      platform: "macos",
+                      computerUseEnabled: true,
+                      windowTitlesAvailable: false,
+                      unavailableReason: call === 1 ? "permissions_needed" : "helper_unavailable",
+                      apps: [
+                        {
+                          id: "com.apple.Safari",
+                          name: "Safari",
+                          running: true,
+                          frontmost: true,
+                          installed: true,
+                          alwaysAllowed: false,
+                        },
+                      ],
+                    },
+                  },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          const permsErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          const helperErr = yield* Effect.flip(session.client[WS_METHODS.computerUseApps]({}));
+          return { permsErr, helperErr };
+        }),
+      ),
+    );
+    expect(String((degradedWithApps.permsErr as Error).message)).toBe(
+      "Computer use needs Accessibility and Screen Recording permission.",
+    );
+    expect(String((degradedWithApps.helperErr as Error).message)).toBe(
+      "The computer use helper is not running.",
+    );
+  });
+
+  it("surfaces computer_use_permissions diagnosticReason and does not swallow transport/auth CUA check failures", async () => {
+    const diagResult = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "computer_use_permissions"
+                ? {
+                    type: "command_result",
+                    ok: true,
+                    value: {
+                      computerUsePermissions: {
+                        platform: "macos",
+                        state: "driver_unavailable",
+                        accessibility: "unknown",
+                        screenRecording: "unknown",
+                        nextStep: null,
+                        diagnosticReason: "Helper binary is missing.",
+                        panes: {
+                          accessibility: {
+                            url: "x-apple.systempreferences:accessibility",
+                            name: "Accessibility",
+                          },
+                          screenRecording: {
+                            url: "x-apple.systempreferences:screen",
+                            name: "Screen Recording",
+                          },
+                        },
+                        checkedAt: 1_700_000_000_000,
+                        enabled: true,
+                      },
+                    },
+                  }
+                : { type: "command_result", ok: true },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          return yield* session.client[WS_METHODS.serverCheckComputerUse]({});
+        }),
+      ),
+    );
+    expect(diagResult).toMatchObject({
+      platform: "darwin",
+      running: false,
+      tools: "unavailable",
+      failure: "Helper binary is missing.",
+      display: { capability: "unavailable", reason: "Helper binary is missing." },
+    });
+
+    const authErr = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "computer_use_permissions"
+                ? {
+                    type: "command_result",
+                    ok: false,
+                    error: {
+                      code: "permission_denied",
+                      reason: "not_authorized",
+                      message: "Not authorized",
+                      retryable: false,
+                    },
+                  }
+                : { type: "command_result", ok: true },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          return yield* Effect.flip(session.client[WS_METHODS.serverCheckComputerUse]({}));
+        }),
+      ),
+    );
+    expect(String((authErr as Error).message)).toContain("Not authorized");
+  });
 });

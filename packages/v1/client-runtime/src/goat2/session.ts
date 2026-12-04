@@ -24,6 +24,7 @@ import {
 import type {
   ComputerUsePermissions,
   ComputerUsePlatform,
+  DesktopAppsUnavailableReason,
   HostSettings,
   MachineInterest,
   MachineRef,
@@ -420,38 +421,115 @@ function mapComputerUsePlatform(platform: ComputerUsePlatform): "darwin" | "linu
   }
 }
 
+const DESKTOP_APPS_UNAVAILABLE_REASON_TEXT: Readonly<
+  Record<DesktopAppsUnavailableReason, string>
+> = {
+  computer_use_disabled: "Computer use is off for this host.",
+  unsupported_platform: "Computer use isn't available on this host.",
+  permissions_needed: "Computer use needs Accessibility and Screen Recording permission.",
+  helper_unavailable: "The computer use helper is not running.",
+};
+
+function isUnavailableComputerUseCommandError(error: unknown): error is Goat2CommandError {
+  if (!(error instanceof Goat2CommandError)) return false;
+  const reason = error.reason.trim().toLowerCase();
+  const code = error.code.trim().toLowerCase();
+  return (
+    reason === "not_available" ||
+    reason === "unsupported" ||
+    reason === "unknown_command" ||
+    code === "unavailable" ||
+    code === "not_available" ||
+    code === "unsupported" ||
+    code === "unknown_command" ||
+    code === "bad_frame"
+  );
+}
+
 function toV1CuaHostStatus(permissions: ComputerUsePermissions | undefined): CuaHostStatus {
   if (!permissions) {
+    const reason = "Computer use isn't available on this host.";
     return decodeCuaHostStatus({
       platform: "other",
       running: false,
+      failure: reason,
+      display: { capability: "unavailable", reason },
       tools: "unavailable",
     });
   }
+  const platform = mapComputerUsePlatform(permissions.platform);
   const enabled = permissions.enabled ?? true;
   const ready = permissions.state === "ready";
+  const reason = permissions.nextStep?.trim() || permissions.diagnosticReason?.trim() || undefined;
+  const display =
+    !ready && reason !== undefined
+      ? platform !== "darwin" ||
+        permissions.state === "driver_unavailable" ||
+        permissions.state === "identity_unverified" ||
+        permissions.state === "helper_unreachable"
+        ? { capability: "unavailable" as const, reason }
+        : permissions.state === "permission_missing"
+          ? { capability: "partial" as const, reason }
+          : undefined
+      : undefined;
   return decodeCuaHostStatus({
-    platform: mapComputerUsePlatform(permissions.platform),
+    platform,
     running: ready,
-    ...(permissions.nextStep && !ready ? { failure: permissions.nextStep } : {}),
+    ...(reason !== undefined && !ready ? { failure: reason } : {}),
+    ...(display !== undefined ? { display } : {}),
     tools: !enabled ? "off" : ready ? "available" : "unavailable",
   });
 }
 
 function checkGoat2ComputerUse(wire: Wire): Effect.Effect<CuaHostStatus, unknown> {
-  return wire
-    .command({ type: "computer_use_permissions" })
-    .pipe(Effect.map((value) => toV1CuaHostStatus(value?.computerUsePermissions)));
+  return wire.command({ type: "computer_use_permissions" }).pipe(
+    Effect.map((value) => toV1CuaHostStatus(value?.computerUsePermissions)),
+    Effect.catchIf(isUnavailableComputerUseCommandError, (error) => {
+      const reason = error.message.trim() || "Computer use isn't available on this host.";
+      return Effect.succeed(
+        decodeCuaHostStatus({
+          platform: "other",
+          running: false,
+          failure: reason,
+          display: { capability: "unavailable", reason },
+          tools: "unavailable",
+        }),
+      );
+    }),
+  );
 }
 
 function listGoat2ComputerUseApps(
   wire: Wire,
 ): Effect.Effect<{ readonly apps: ReadonlyArray<ComputerUseApp> }, unknown> {
   return wire.command({ type: "list_desktop_apps" }).pipe(
-    Effect.map((value) => {
-      const rawApps = value?.desktopApps?.apps ?? [];
+    Effect.flatMap((value) => {
+      const listing = value?.desktopApps;
+      if (!listing) {
+        return Effect.fail(
+          new Goat2CommandError({
+            code: "unavailable",
+            reason: "not_available",
+            message: "Desktop apps listing is not available on this host.",
+          }),
+        );
+      }
+      const unavailableReason =
+        listing.unavailableReason ??
+        (listing.computerUseEnabled === false ? "computer_use_disabled" : undefined);
+      if (unavailableReason !== undefined) {
+        return Effect.fail(
+          new Goat2CommandError({
+            code: "unavailable",
+            reason: unavailableReason,
+            message:
+              DESKTOP_APPS_UNAVAILABLE_REASON_TEXT[unavailableReason] ??
+              "Computer use isn't available on this host.",
+          }),
+        );
+      }
       const apps: Array<ComputerUseApp> = [];
-      for (const app of rawApps) {
+      for (const app of listing.apps ?? []) {
         const id = app.id.trim();
         const name = app.name.trim();
         if (id.length === 0 || name.length === 0) continue;
@@ -461,7 +539,7 @@ function listGoat2ComputerUseApps(
           // Skip malformed entries rather than dropping the whole list.
         }
       }
-      return { apps };
+      return Effect.succeed({ apps });
     }),
   );
 }

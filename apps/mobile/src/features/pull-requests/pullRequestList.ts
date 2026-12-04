@@ -322,6 +322,8 @@ export function mergeEnvironmentPullRequestPages(
     viewers,
     localSearchHosts,
     errors,
+    hasProviders: sources.some(({ pages }) => pages.head.providers.length > 0),
+    loadedSourceCount: sources.length,
     continued: sources.some(({ pages }) => pages.continued),
   };
 }

@@ -14,6 +14,7 @@ import {
   composerThreadMayRunUnattended,
   matchComposerAppItems,
   matchComposerCapabilityItems,
+  turnCapabilityAvailability,
 } from "@goat/client-runtime/composerCapabilityItems";
 import {
   appCapabilityContextRecord,
@@ -537,11 +538,14 @@ export function useComposerCommandMenu({
     },
   });
   // Bare `@` never fetches CUA apps (matches desktop `shouldFetchComputerUseTargets`).
-  const computerUseApps = useEnvironmentQuery(
+  const computerUseAppsQuery = useEnvironmentQuery(
     shouldFetchApps && environmentId !== null
       ? serverEnvironment.computerUseApps({ environmentId, input: {} })
       : null,
-  ).data?.apps;
+  );
+  const computerUseApps = computerUseAppsQuery.error
+    ? undefined
+    : computerUseAppsQuery.data?.apps;
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: shouldSearchFiles ? projectCwd : null,
@@ -1029,6 +1033,15 @@ export function useComposerCommandMenu({
   };
 
   const fileSearchError = shouldSearchFiles ? pathSearch.error : null;
+  const isAppPrefix = trigger?.kind === "path" && parsedMention?.prefix === "app";
+  const appCapabilityAvailability = isAppPrefix
+    ? turnCapabilityAvailability("computer-use", capabilityContext)
+    : null;
+  const appUnavailableError = isAppPrefix
+    ? appCapabilityAvailability?.state === "unavailable"
+      ? appCapabilityAvailability.reason
+      : computerUseAppsQuery.error
+    : null;
 
   return {
     selection,
@@ -1041,19 +1054,25 @@ export function useComposerCommandMenu({
         ? pullRequestSearch.isPending
         : trigger?.kind === "path"
           ? (shouldSearchFiles && pathSearch.isPending) ||
-            (shouldSearchThreads && threadSearch.isPending)
+            (shouldSearchThreads && threadSearch.isPending) ||
+            (isAppPrefix &&
+              (computerUseAppsQuery.isPending || appCapabilityAvailability?.state === "checking"))
           : false,
     error:
       trigger?.kind === "pull-request"
-        ? pullRequestProjectId === null || pullRequestRepository === null
+        ? pullRequestProjectId === null ||
+          pullRequestRepository === null ||
+          pullRequestSearch.noRepository
           ? "Pull requests are unavailable for this project."
           : pullRequestSearch.error
         : trigger?.kind === "path"
           ? fileSearchError
             ? fileSearchError
-            : shouldSearchThreads && threadSearch.failed
-              ? "Couldn't search threads."
-              : null
+            : appUnavailableError
+              ? appUnavailableError
+              : shouldSearchThreads && threadSearch.failed
+                ? "Couldn't search threads."
+                : null
           : null,
     onSelect,
     dismiss,

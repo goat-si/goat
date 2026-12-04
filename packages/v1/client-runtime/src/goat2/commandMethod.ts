@@ -281,11 +281,25 @@ function escapeReadableMarkdownLabel(label: string): string {
     .replace(/[\\[\]]/g, (ch) => (ch === "[" ? "&#91;" : ch === "]" ? "&#93;" : "\\\\"));
 }
 
+function firstNonEmptyText(...values: ReadonlyArray<string | undefined>): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return "";
+}
+
 function renderMappedReadableReference(record: V1ComposerContextRecord): string | null {
   if (record.kind === "thread" && "threadId" in record) {
-    const title = escapeReadableMarkdownLabel(record.title || record.label || record.threadId);
-    const safeId = encodeURIComponent(record.threadId.trim());
-    const host = "host" in record && typeof record.host === "string" ? record.host.trim() : "";
+    const remote = decodeRemoteMachineThreadId(record.threadId);
+    const rawThreadId = remote ? remote.threadId : record.threadId;
+    const title = escapeReadableMarkdownLabel(
+      firstNonEmptyText(record.title, record.label, rawThreadId),
+    );
+    const safeId = encodeURIComponent(rawThreadId.trim());
+    const host = firstNonEmptyText(
+      "host" in record && typeof record.host === "string" ? record.host : undefined,
+      remote?.nodeId,
+    ).trim();
     return host
       ? `[Thread: ${title}](thread:${encodeURIComponent(host)}:${safeId})`
       : `[Thread: ${title}](thread:${safeId})`;
@@ -293,13 +307,14 @@ function renderMappedReadableReference(record: V1ComposerContextRecord): string 
   if (record.kind === "capability" && "capability" in record) {
     const app = capabilityRecordApp(record);
     if (app) {
-      const name = escapeReadableMarkdownLabel(app.name || record.label || app.id);
+      const name = escapeReadableMarkdownLabel(firstNonEmptyText(app.name, record.label, app.id));
       return `[@${name}](app:${encodeURIComponent(app.id.trim())})`;
     }
     return null;
   }
   if (record.kind === "preview-tab" && "tabId" in record) {
-    return `@tab(${record.environmentId}/${record.browserInstanceId}/${record.tabId}; ${record.title}; ${record.url})`;
+    const title = firstNonEmptyText(record.title, record.label, record.tabId).trim();
+    return `@tab(${record.environmentId}/${record.browserInstanceId}/${record.tabId}; ${title}; ${record.url})`;
   }
   return null;
 }
@@ -313,14 +328,19 @@ function toGoat2ContextRecord(
     const remote = decodeRemoteMachineThreadId(record.threadId);
     const threadId = sanitizeContextField(remote ? remote.threadId : record.threadId);
     if (threadId === undefined) return null;
-    const title = sanitizeContextLabel(record.title || record.label);
+    const title = sanitizeContextLabel(record.title) ?? sanitizeContextLabel(record.label);
+    const hostName = sanitizeContextLabel(
+      "host" in record && typeof record.host === "string" ? record.host : undefined,
+    );
     const mentionId = toValidMentionId(record.contextId, usedIds, index);
     return {
       kind: "thread",
       mentionId,
       threadId,
       ...(title !== undefined ? { title } : {}),
-      ...(remote !== null ? { machine: { nodeId: remote.nodeId, name: remote.nodeId } } : {}),
+      ...(remote !== null
+        ? { machine: { nodeId: remote.nodeId, name: hostName ?? remote.nodeId } }
+        : {}),
     };
   }
   if (record.kind === "capability" && "capability" in record) {
@@ -328,7 +348,7 @@ function toGoat2ContextRecord(
     if (!app) return null;
     const appBundleId = sanitizeContextField(app.id);
     if (appBundleId === undefined) return null;
-    const name = sanitizeContextLabel(app.name || record.label);
+    const name = sanitizeContextLabel(app.name) ?? sanitizeContextLabel(record.label);
     const mentionId = toValidMentionId(record.contextId, usedIds, index);
     return {
       kind: "app",
@@ -340,7 +360,7 @@ function toGoat2ContextRecord(
   if (record.kind === "preview-tab" && "tabId" in record) {
     const tabId = sanitizeContextField(record.tabId);
     if (tabId === undefined) return null;
-    const title = sanitizeContextLabel(record.title || record.label);
+    const title = sanitizeContextLabel(record.title) ?? sanitizeContextLabel(record.label);
     const url = sanitizeContextField(record.url);
     const environmentId = sanitizeContextField(record.environmentId);
     const browserInstanceId = sanitizeContextField(record.browserInstanceId);
@@ -795,7 +815,7 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     ) {
       return dispatchError(
         input,
-        error.message || "This operation is not supported on this connection",
+        error.message.trim() || "This operation is not supported on this connection",
         "unsupported",
         error,
       );

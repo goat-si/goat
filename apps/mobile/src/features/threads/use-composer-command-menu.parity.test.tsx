@@ -95,7 +95,16 @@ const queryHarness = vi.hoisted(() => ({
   threadSearchFailed: false,
   computerUseAppsCalls: 0,
   computerUseApps: [] as Array<{ id: string; name: string }>,
+  computerUseAppsError: null as string | null,
   capabilityError: null as string | null,
+  capabilityStatus: { platform: "darwin" as const, running: true } as {
+    platform: "darwin" | "linux" | "win32" | "other";
+    running: boolean;
+    failure?: string;
+    display?: { capability: "available" | "partial" | "unavailable"; reason: string };
+  },
+  pullRequestSearchError: null as string | null,
+  pullRequestSearchNoRepository: false,
 }));
 
 vi.mock("../../state/queries", () => ({
@@ -117,7 +126,12 @@ vi.mock("../../state/queries", () => ({
       failed: Boolean(query) && queryHarness.threadSearchFailed,
     };
   },
-  useComposerPullRequestSearch: () => ({ entries: [], isPending: false, error: null }),
+  useComposerPullRequestSearch: () => ({
+    entries: [],
+    isPending: false,
+    error: queryHarness.pullRequestSearchError,
+    noRepository: queryHarness.pullRequestSearchNoRepository,
+  }),
 }));
 
 vi.mock("../../state/use-composer-drafts", () => ({
@@ -141,7 +155,8 @@ vi.mock("../../lib/useThreadContextHosts", () => ({ useThreadContextHosts: () =>
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: unknown) => ({
     data: atom ? { apps: queryHarness.computerUseApps } : null,
-    error: null,
+    error: atom ? queryHarness.computerUseAppsError : null,
+    isPending: false,
   }),
 }));
 vi.mock("./useComposerCapabilityContext", () => ({
@@ -151,7 +166,7 @@ vi.mock("./useComposerCapabilityContext", () => ({
     mayRunUnattended: false,
     computerUse: queryHarness.capabilityError
       ? { error: queryHarness.capabilityError }
-      : { enabled: true, status: { platform: "macos" } },
+      : { enabled: true, status: queryHarness.capabilityStatus },
   }),
 }));
 
@@ -227,7 +242,11 @@ beforeEach(() => {
   queryHarness.threadSearchFailed = false;
   queryHarness.computerUseAppsCalls = 0;
   queryHarness.computerUseApps = [];
+  queryHarness.computerUseAppsError = null;
   queryHarness.capabilityError = null;
+  queryHarness.capabilityStatus = { platform: "darwin", running: true };
+  queryHarness.pullRequestSearchError = null;
+  queryHarness.pullRequestSearchNoRepository = false;
 });
 
 async function mountMenu(input: {
@@ -238,6 +257,10 @@ async function mountMenu(input: {
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly offersSideChat?: boolean;
   readonly onShowStatus?: () => void;
+  readonly pullRequestProjectId?: ProjectId | null;
+  readonly pullRequestRepositoryIdentity?: Parameters<
+    typeof useComposerCommandMenu
+  >[0]["pullRequestRepositoryIdentity"];
 }) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const state: {
@@ -256,6 +279,12 @@ async function mountMenu(input: {
       ownerKey: "draft-parity",
       environmentId: ENV_ID,
       projectCwd: "/repo",
+      ...(input.pullRequestProjectId !== undefined
+        ? { pullRequestProjectId: input.pullRequestProjectId }
+        : {}),
+      ...(input.pullRequestRepositoryIdentity !== undefined
+        ? { pullRequestRepositoryIdentity: input.pullRequestRepositoryIdentity }
+        : {}),
       threadShells: input.threadShells ?? [],
       selectedProviderStatus: input.provider ?? null,
       serverConfig:
@@ -770,6 +799,109 @@ describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () =>
       expect(second.state.menu?.items[0]?.id).toBe("skill:zeta-check");
     } finally {
       await second.cleanup();
+    }
+  });
+
+  it("shows the owning host's CUA unavailability reason under @app: instead of an empty state", async () => {
+    queryHarness.capabilityStatus = {
+      platform: "other",
+      running: false,
+      failure: "computer use permissions are not available on this host",
+      display: {
+        capability: "unavailable",
+        reason: "computer use permissions are not available on this host",
+      },
+    };
+    const nonMac = await mountMenu({ initialDraft: "@app:" });
+    try {
+      expect(nonMac.state.menu?.items).toEqual([]);
+      expect(nonMac.state.menu?.error).toBe(
+        "computer use permissions are not available on this host",
+      );
+      expect(nonMac.container.textContent).toContain(
+        "computer use permissions are not available on this host",
+      );
+      expect(nonMac.container.textContent).not.toContain("No matching mentions");
+    } finally {
+      await nonMac.cleanup();
+    }
+
+    queryHarness.capabilityStatus = { platform: "darwin", running: true };
+    queryHarness.computerUseAppsError = "desktop apps listing is not available on this host";
+    const appsUnavailable = await mountMenu({ initialDraft: "@app:" });
+    try {
+      expect(appsUnavailable.state.menu?.error).toBe(
+        "desktop apps listing is not available on this host",
+      );
+      expect(appsUnavailable.container.textContent).toContain(
+        "desktop apps listing is not available on this host",
+      );
+    } finally {
+      await appsUnavailable.cleanup();
+    }
+
+    // Even when macOS permissions are partial and cached apps exist, a typed CUA apps error
+    // suppresses selectable app rows and shows the host's unavailability reason.
+    queryHarness.capabilityStatus = {
+      platform: "darwin",
+      running: false,
+      display: {
+        capability: "partial",
+        reason: "Grant Screen Recording in System Settings.",
+      },
+    };
+    queryHarness.computerUseApps = [{ id: "com.apple.Safari", name: "Safari" }];
+    queryHarness.computerUseAppsError =
+      "Computer use needs Accessibility and Screen Recording permission.";
+    const degradedApps = await mountMenu({ initialDraft: "@app:" });
+    try {
+      expect(degradedApps.state.menu?.items).toEqual([]);
+      expect(degradedApps.state.menu?.error).toBe(
+        "Computer use needs Accessibility and Screen Recording permission.",
+      );
+      expect(degradedApps.container.textContent).toContain(
+        "Computer use needs Accessibility and Screen Recording permission.",
+      );
+    } finally {
+      await degradedApps.cleanup();
+    }
+  });
+
+  it("distinguishes non-repository projects from PR lookup failures and no matching PRs in # search", async () => {
+    const prTarget = {
+      pullRequestProjectId: PROJECT_ID,
+      pullRequestRepositoryIdentity: {
+        displayName: "acme/app",
+      } as NonNullable<Parameters<typeof useComposerCommandMenu>[0]["pullRequestRepositoryIdentity"]>,
+    };
+    queryHarness.pullRequestSearchNoRepository = true;
+    const nonRepo = await mountMenu({ initialDraft: "#", ...prTarget });
+    try {
+      expect(nonRepo.state.menu?.error).toBe("Pull requests are unavailable for this project.");
+      expect(nonRepo.container.textContent).toContain(
+        "Pull requests are unavailable for this project.",
+      );
+    } finally {
+      await nonRepo.cleanup();
+    }
+
+    queryHarness.pullRequestSearchNoRepository = false;
+    queryHarness.pullRequestSearchError = "Forge authentication required";
+    const lookupFailed = await mountMenu({ initialDraft: "#", ...prTarget });
+    try {
+      expect(lookupFailed.state.menu?.error).toBe("Forge authentication required");
+      expect(lookupFailed.container.textContent).toContain("Forge authentication required");
+    } finally {
+      await lookupFailed.cleanup();
+    }
+
+    queryHarness.pullRequestSearchError = null;
+    const emptyRepo = await mountMenu({ initialDraft: "#", ...prTarget });
+    try {
+      expect(emptyRepo.state.menu?.error).toBeNull();
+      expect(emptyRepo.container.textContent).toContain("No matching pull requests.");
+    } finally {
+      await emptyRepo.cleanup();
     }
   });
 });
