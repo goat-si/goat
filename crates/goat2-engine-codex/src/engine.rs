@@ -4878,12 +4878,15 @@ impl Actor {
             .map(|(turn, _)| turn.clone())
             .collect();
         for turn in due {
-            // Ended (or never ran here): nothing to stop. Seen running and not ended within the
-            // grace: end the process. Not seen running yet (queued behind another turn): look
-            // again a grace later.
+            // Ended: nothing to stop. Running and not ended within the grace: end the process.
+            // Running means Codex named it (turn/started) or reports the thread active with no
+            // other turn it named and no run of GOAT's (the late answer said it started). Not
+            // running (queued, or the thread idle): it costs nothing yet; look again a grace later.
+            let running = self.native_running.as_deref() == Some(turn.as_str())
+                || (self.native_running.is_none() && self.owned.is_none() && self.thread_active);
             if self.settled.contains(&turn) {
                 self.late_stops.remove(&turn);
-            } else if self.native_running.as_deref() == Some(turn.as_str()) {
+            } else if running {
                 self.late_stops.clear();
                 self.exit(
                     "the stop did not finish within the grace period; GOAT ended the Codex process",
