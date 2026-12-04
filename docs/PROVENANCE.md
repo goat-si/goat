@@ -3955,3 +3955,11 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 ## Partial-file commit safety (lane goat2_git_sync item 4, 2026-12-04)
 
 `crates/goat2-host-forge/src/forge/git_actions/partial_commit.rs` ports GOAT 1 @ `064e2b2814d` `apps/server/src/vcs/commitOperationHeads.ts:1-6` (operation heads, `sequencer` included) and `apps/server/src/vcs/GitVcsDriverCore.ts:1840-1903` (`stageCommitChanges`: state files resolved from the physical cwd, reftable `CHERRY_PICK_HEAD`/`REVERT_HEAD` refs checked with `core.warnAmbiguousRefs=false rev-parse --verify --quiet --symbolic-full-name`, unselected unmerged paths from `diff --cached --name-only --diff-filter=U -z` keep the index); ported to Rust. `git_actions.rs` `check_no_partial_commit_conflict_state` now calls it, the selected-path staging skips `reset` while an unselected conflict exists, and the commit then passes `--only --pathspec-from-file=- --pathspec-file-nul` (literal pathspecs), as `GitVcsDriverCore.ts:2041-2056` does. GOAT 2 keeps its literal repo-root pathspecs (`--literal-pathspecs`) where v1 writes `:(top,literal)` pathspecs; same paths. Tests: `git_actions/partial_commit_tests.rs` (new).
+## Git pull contracts and host operation
+
+| GOAT 2 | GOAT 1 @ `064e2b2814d` | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/git_sync.rs` | `packages/contracts/src/git.ts:129-132,358-363` | Adapted request payload and pull result. |
+| `crates/goat2-host-forge/src/forge/git_actions/pull.rs` | `apps/server/src/vcs/GitVcsDriverCore.ts:2348-2515`, `apps/server/src/vcs/gitRemoteParsing.ts:71-116` | Ported to Rust using the Git runner. |
+| `apps/web/src/v1/seam/goat2/forge/gitActions.logic.ts`, `apps/mobile/src/features/threads/ThreadGitControls.tsx` | `apps/web/src/components/GitActionsControl.logic.ts:318-322` @ `064e2b2814d` | Adapted quick actions: pull is gated on host capability until wiring is available. |
+| `packages/v1/client-runtime/src/goat2/gitMethods.ts` | `packages/contracts/src/git.ts:129-132,358-363`, `packages/contracts/src/rpc.ts:585` @ `064e2b2814d` | Adapted v1 pull RPC to the host capability and command protocol. |

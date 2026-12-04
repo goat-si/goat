@@ -50,6 +50,7 @@ import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-wo
 import { vcsEnvironment } from "../../../state/vcs";
 import { resolveGitOverviewReviewNavigationAction } from "./git-overview-navigation";
 import { GitActionFailure, menuItemIconName, statusSummary } from "./gitSheetComponents";
+import { pullLatestRow } from "./gitPullAvailability";
 import {
   LinkedPullRequestRow,
   linkedPullRequestKey,
@@ -294,17 +295,20 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
           />
         ))}
         {behindCount > 0 ? (
-          <ListRow
-            icon="arrow.down.circle"
-            label="Pull latest"
-            description={
-              canWriteSourceControl
-                ? `${behindCount} commit${behindCount === 1 ? "" : "s"} behind upstream`
-                : "This connection cannot change source control."
-            }
-            disabled={!canWriteSourceControl || busy || !isRepo}
-            onPress={() => void gitActions.onPullSelectedThreadBranch()}
-          />
+          (() => {
+            // host_status.gitPull is not on the wire yet (it lands with the post-W2 wiring commit of
+            // lane goat2_git_sync item 2), so no GOAT 2 host serves Pull today.
+            const row = pullLatestRow({ behindCount, canWriteSourceControl, busy, isRepo, gitPullSupported: false });
+            return (
+              <ListRow
+                icon="arrow.down.circle"
+                label="Pull latest"
+                description={row.description}
+                disabled={row.disabled}
+                onPress={() => void gitActions.onPullSelectedThreadBranch()}
+              />
+            );
+          })()
         ) : null}
         <ListRow
           icon="text.bubble"
