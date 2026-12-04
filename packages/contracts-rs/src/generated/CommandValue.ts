@@ -66,6 +66,7 @@ import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { SshHostPrepareResult } from "./SshHostPrepareResult.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
+import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
@@ -255,6 +256,10 @@ projectOpened?: ProjectOpened,
  * never null.
  */
 stopAgents?: Array<StopAgentResult>,
+/**
+ * Result of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
+ */
+stopHeldTurnOutcome?: StopHeldTurnOutcome,
 /**
  * Result of `memory_list_files`.
  */

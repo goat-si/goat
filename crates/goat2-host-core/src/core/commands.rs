@@ -3424,7 +3424,8 @@ fn execute_part(frame: &Command) -> u8 {
         Command::ResumeQueue { .. }
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
-        | Command::StopThread { .. } => 3,
+        | Command::StopThread { .. }
+        | Command::StopHeldTurn { .. } => 3,
         Command::ArchiveThread { .. }
         | Command::DeleteThread { .. }
         | Command::ListDeleteReceipts { .. }
@@ -5389,6 +5390,21 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await
         }
         Command::StopThread { thread_id, .. } => {
+            if let Some(run_id) = host.stop_pending_start(&thread_id).await {
+                // Fire Msg::Stop without awaiting a reply so StopThread never deadlocks behind
+                // `begin_run -> session.start_turn` while holding `command_lock`.
+                let _ = host.send(
+                    &thread_id,
+                    Msg::Stop {
+                        hold: true,
+                        reply: None,
+                    },
+                );
+                return Ok(CommandValue {
+                    run_id: Some(run_id),
+                    ..thread_value(&thread_id)
+                });
+            }
             let run_id = ask(host, &thread_id, |tx| Msg::Stop {
                 hold: true,
                 reply: Some(tx),
@@ -5396,6 +5412,17 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             .await?;
             Ok(CommandValue {
                 run_id,
+                ..thread_value(&thread_id)
+            })
+        }
+        Command::StopHeldTurn {
+            thread_id,
+            native_turn_id,
+            ..
+        } => {
+            let outcome = host.stop_held_turn(&thread_id, &native_turn_id).await?;
+            Ok(CommandValue {
+                stop_held_turn_outcome: Some(outcome),
                 ..thread_value(&thread_id)
             })
         }
@@ -8093,7 +8120,7 @@ impl WsHost for Host {
         Some(Host::soft_delete_receipts_enabled(self))
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
-        self.fenced_threads()
+        self.overlaid_threads()
     }
     fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
         Host::read_refreshed_since(self, card_seq)
