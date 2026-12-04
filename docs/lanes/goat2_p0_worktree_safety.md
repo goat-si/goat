@@ -11,9 +11,14 @@ is GOAT 2 `file:line` at the lane head, GOAT 1 at `origin/dev`.
 |---|---|---|---|
 | P0-02.3 | #3758 | N/A on GOAT 2 (already closed by design) + guard test | see below |
 | P0-02.6 | #3703 | defect on GOAT 2 (wider than v1): fixed red-first | see below |
-| P1-04.2 | #3690, #3738, PR #4032 | #3690 defect on GOAT 2: fixed red-first; #3738 and #4032 per item below (two open items handed to the coordinator) | see below |
+| P1-04.2 | #3690, #3738, PR #4032 | #3690 defect on GOAT 2: fixed red-first; #3738 and #4032 per item below (#3666 and #3757 routed back by the coordinator and fixed red-first, landed `5cc5f83299`; #3562 latent and unreachable today) | see below |
 | backlog P1.md:318 (marker half) | v1 `thread.reverted` | defect on GOAT 2: fixed (coordinator option B: host file + contract-first slice); option A (log event) DEFERRED to the owner's conversation-rewind decision | see below |
 | coordinator add (2026-12-04) | macOS gate | test isolation gap, fixed red-first on branch `goat2_p0_worktree_safety_mactest` | see below |
+
+Landed: `94a7ca622a` (macOS test fix), `7b6a0359e9` (rows above + marker contract), `5cc5f83299` (#3666, #3757 follow-up). macOS
+post-merge (C4) on macmini at goat2 `1dd6e9df8b`: goat2-host-worktree 156/0, goat2-host-checkpoint 69/0, goat2-host-terminal 32/0
+(1 ignored), goat2-host-core --lib 669/0 (2 ignored), goat2-host worktree_restore + mcp_worktree + worktree_threads +
+checkpoint_revert + remote_panels 63/0; 0 .dSYM.
 
 ## P0-02.3 (#3758): snapshot-to-delete race in Storage Cleanup
 
