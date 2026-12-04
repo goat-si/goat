@@ -1386,17 +1386,28 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       fallbackTranscript()
     );
 
-  const queueBanner = queued.length > 0 && bot.threadId ? (
-    <div style={{ boxSizing: "border-box", maxWidth: 700, paddingInline: 24, width: "100%" }}>
-      <P.QueueBanner
-        count={queued.length}
-        header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-        rows={queueOpen ? <QueuedMessages key={bot.threadId} queued={queued} threadId={bot.threadId} running={running} run={runCommand}
-          displayText={collapseV1CapabilityContextForDraft}
-          edit={(q) => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); }} /> : null}
+  const queueBanner =
+    queued.length > 0 && bot.threadId ? (
+      <QueuedMessages
+        key={bot.threadId}
+        queued={queued}
+        threadId={bot.threadId}
+        running={running}
+        run={runCommand}
+        editingInputId={editing}
+        onCancelEdit={() => {
+          setEditing(null);
+          setEditingDraft("");
+        }}
+        expanded={queueOpen}
+        onExpandedChange={setQueueOpen}
+        displayText={collapseV1CapabilityContextForDraft}
+        edit={(q) => {
+          setEditing(q.inputId);
+          setEditingDraft(collapseV1CapabilityContextForDraft(q.text));
+        }}
       />
-    </div>
-  ) : null;
+    ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !fenced;
@@ -1484,7 +1495,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
             {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
-        {queueBanner}
         <V1ThreadComposer
           variant="bot"
           bannerDock={
@@ -1512,8 +1522,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
                 onStopBackgroundWork={handleStopBackgroundWork}
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={BOT_NOOP_RESTORE}
+                attachedAbove={queueBanner}
               />
-            ) : null
+            ) : queueBanner
           }
           drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
