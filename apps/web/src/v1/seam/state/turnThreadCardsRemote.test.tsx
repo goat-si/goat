@@ -41,7 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderCards(cards: ReadonlyArray<ThreadCard>, targets: TurnThreadTarget[]) {
+function renderCards(cards: ReadonlyArray<ThreadCard>, targets: TurnThreadTarget[], environmentId: string = GOAT2_ENVIRONMENT_ID) {
   const sent: ClientFrame[] = [];
   const listeners = new Set<(frame: HostFrame) => void>();
   const transport: Transport = {
@@ -54,14 +54,14 @@ function renderCards(cards: ReadonlyArray<ThreadCard>, targets: TurnThreadTarget
       return () => listeners.delete(cb);
     },
   };
-  // The cache holds remote cards under their bare id; the client keys them by machine (L1 S2), as live ones arrive.
+  // Cards are held under their machine-scoped key (L1 S2), so one id on two machines stays two cards.
   const client = new HostClient(transport, {
     outbox: memoryStorage(),
-    cache: { load: () => ({ cards: Object.fromEntries(cards.map((c) => [c.id, c])), bots: {} }), save: () => {} },
+    cache: { load: () => ({ cards: Object.fromEntries(cards.map((c) => [threadKey(c.id, c.machine), c])), bots: {} }), save: () => {} },
     demo: null,
   });
   const onOpenThread = vi.fn();
-  const ctx = { activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID, onOpenThread } as unknown as TimelineRowSharedState;
+  const ctx = { activeThreadEnvironmentId: environmentId, onOpenThread } as unknown as TimelineRowSharedState;
   const row: CardsRow = { kind: "thread-cards", id: "cards-1", createdAt: "2026-12-01T12:00:00.000Z", runId: "r1", targets } as CardsRow;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -225,6 +225,32 @@ describe("turn thread cards for a thread on another machine", () => {
     expect(container.textContent).not.toContain("Not available in this app");
     expect(onOpenThread).not.toHaveBeenCalled();
     // While its card is missing, the card asks the host to link that machine so the card can arrive.
+    expect(interestFrames(sent).some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
+  });
+
+  it("in a thread on another machine, a child it started there (no host) opens on that machine, never a same-id card here", () => {
+    // Owner bug 2026-12-04: a lane on the studio started a review task; from this Mac its card must open on the studio.
+    const review = card("t-review", "Review round 1", { machine: STUDIO, status: "running", parent: { threadId: "t-lane", byItemId: "call-1" } as never });
+    const sameIdHere = card("t-review", "A local thread with the same id");
+    const { container, onOpenThread } = renderCards([review, sameIdHere], [
+      { threadId: "t-review", title: "Review", via: "launch", host: null, nodeId: null },
+    ], STUDIO.nodeId);
+    const button = container.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toContain("Review round 1");
+    expect(container.textContent).not.toContain("A local thread with the same id");
+    act(() => button!.click());
+    expect(onOpenThread.mock.calls).toEqual([[threadKey("t-review", STUDIO)]]);
+  });
+
+  it("in a thread on another machine, a child whose card has not arrived links that machine and says where it is", () => {
+    const lane = card("t-lane", "Lane", { machine: STUDIO });
+    const { container, onOpenThread, sent } = renderCards([lane], [
+      { threadId: "t-gate", title: "Gate runner", via: "launch", host: null, nodeId: null },
+    ], STUDIO.nodeId);
+    expect(container.querySelectorAll("button")).toHaveLength(0);
+    expect(container.textContent).toContain("On Mac Studio · can't reach it from here right now");
+    expect(container.textContent).not.toContain("Not available in this app");
+    expect(onOpenThread).not.toHaveBeenCalled();
     expect(interestFrames(sent).some((frame) => frame.includes("peer-b") && frame.includes("visible"))).toBe(true);
   });
 

@@ -1,0 +1,36 @@
+# Build and test
+
+## Dev builds stay small
+
+- The workspace dev profile builds without debug info (no `.dSYM` on macOS). Do not add `RUSTFLAGS` or profile
+  overrides that bring it back; for one run with file:line backtraces use
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>`, then `cargo clean -p <crate>`.
+- Each worktree keeps its own `target/`; never set a shared `CARGO_TARGET_DIR`. Incremental compilation stays off.
+- One pnpm store per machine; never `npm install` in this repo.
+- Scratch output goes to `~/.cache/goat2/scratch/<task>/`, overwritten per run, never `mktemp` build folders.
+
+## What to run for a change
+
+| Change | Run |
+|---|---|
+| docs only | `pnpm check:ratchets`; `python3 scripts/v1-lift.py --check` if a lifted file changed |
+| TypeScript | `pnpm -r typecheck`, `pnpm check:ratchets`, the touched package's tests (`pnpm --filter <pkg> test`) |
+| one Rust crate | `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>` |
+| a `goat2-host-*` crate | the above plus `cargo test -p goat2-host` (it re-exports them) and `cargo check --workspace --all-targets --locked` |
+| contracts | `cargo test -p goat2-contracts`, regenerate `packages/contracts-rs`, `pnpm -r typecheck` |
+| `pen/` (Go) | `gofmt -l .`, `go vet ./...`, `go test ./...` in `pen/` (Go version pinned in `pen/go.mod`) |
+
+`scripts/lane-merge.sh` picks the same scope automatically when it gates a branch.
+
+## Tests that start a child process
+
+A test that starts a fake child and then bounds it with a deadline must first wait (bounded) for the child to prove
+it started (pid file, ready line), and only then arm the deadline. Never read a child's output after a fixed sleep.
+Prove a new test of this kind with 50 runs under CPU load (`RUST_TEST_THREADS=4` plus busy loops), on a machine
+nobody is using interactively.
+
+## Platform notes
+
+- Linux release binaries link against glibc 2.28: never call a newer glibc symbol directly (for example use
+  `libc::syscall(libc::SYS_gettid)`, not `libc::gettid()`).
+- macOS: tests that compare paths canonicalize both sides; a home or data folder can be a symlink onto another volume.

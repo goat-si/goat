@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -14,8 +14,19 @@ import {
   sanitizeGuideTargetName,
 } from "./guideController.ts";
 
+/**
+ * A test folder under ~/.cache/goat2/scratch/<area>, named by its real path. The product resolves bundle paths with
+ * realpath, and ~/.cache/goat2 can be a symlink onto another disk (on macmini it is), so expectations are built on
+ * the real path too.
+ */
+function scratchRoot(area: string, name: string): string {
+  const base = join(homedir(), ".cache/goat2/scratch", area);
+  mkdirSync(base, { recursive: true });
+  return join(realpathSync(base), name);
+}
+
 it("authorizes only an existing helper within the app, or the app for local requests", () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-test-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-test-${process.pid}`);
   const app = join(root, "GOAT.app"), helper = join(app, "Contents/Helpers/Helper.app"), outside = join(root, "Outside.app");
   mkdirSync(helper, { recursive: true }); mkdirSync(outside); mkdirSync(join(app, "Contents/Helpers/NotApp"));
   try {
@@ -71,7 +82,7 @@ it("returns granted, replaces guides, closes only matching IDs, and refuses unsu
   assert.deepEqual(await off.showPermissionGuide("off", "accessibility", "local"), { refused: true, reason: "unsupported" });
 });
 it("does not poll GOAT grants for a helper target", async () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-helper-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-helper-${process.pid}`);
   const app = join(root, "GOAT.app"), target = join(app, "Contents/Helpers/Helper.app"); mkdirSync(target, { recursive: true });
   try {
     let probe: () => boolean | Promise<boolean> = () => true, calls = 0;
@@ -106,7 +117,7 @@ it("keeps the active guide when a replacement is refused", async () => {
 });
 
 it("passes the validated real path to the helper", async () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-real-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-real-${process.pid}`);
   const app = join(root, "GOAT.app"), real = join(app, "Contents/Helpers/Real.app"), alias = join(app, "Contents/Helpers/Alias.app");
   mkdirSync(real, { recursive: true }); symlinkSync(real, alias);
   try {
@@ -119,7 +130,7 @@ it("passes the validated real path to the helper", async () => {
 });
 
 it("returns unavailable when the target vanishes during validation", async () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-gone-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-gone-${process.pid}`);
   const app = join(root, "GOAT.app"), target = join(app, "Contents/Helpers/Helper.app"); mkdirSync(target, { recursive: true });
   try {
     const c = createGuideController({ helper: { close() {}, async show() { statSync(target); return true; } }, platform: "darwin", packaged: true,
@@ -144,7 +155,7 @@ it("refuses when deadline passes during grant check", async () => {
 });
 
 it("resolves default helper target in exact precedence order and skips symlinks", () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-precedence-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-precedence-${process.pid}`);
   const app = join(root, "GOAT 2 (Dev).app");
   const exe = join(app, "Contents/MacOS/GOAT 2 (Dev)");
   const fakeHome = join(root, "home");
@@ -219,7 +230,7 @@ it("resolves default helper target in exact precedence order and skips symlinks"
 });
 
 it("hardens local target validation against symlinks, symlinked helper dirs, invalid paths, and bad shapes", () => {
-  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-harden-${process.pid}`);
+  const root = scratchRoot("desktop_permguide", `guide-harden-${process.pid}`);
   const app = join(root, "GOAT.app");
   const realHelper = join(app, "Contents/Helpers/Real.app");
   const aliasHelper = join(app, "Contents/Helpers/Alias.app");
@@ -365,7 +376,7 @@ it("closeLocalPermissionGuide closes local guides and cancels in-flight local op
 });
 
 it("polls grantedTarget and opts.isGranted for local Settings guides targeting a helper bundle", async () => {
-  const root = join(homedir(), ".cache/goat2/scratch/w2d", `guide-local-helper-${process.pid}`);
+  const root = scratchRoot("w2d", `guide-local-helper-${process.pid}`);
   const app = join(root, "GOAT.app");
   const helperTarget = join(app, "Contents/Helpers/Helper.app");
   mkdirSync(helperTarget, { recursive: true });
@@ -453,7 +464,7 @@ it("polls grantedTarget and opts.isGranted for local Settings guides targeting a
 });
 
 it("still opens a local helper guide when grantedTarget throws so unanswered state can be surfaced", async () => {
-  const root = join(homedir(), ".cache/goat2/scratch/w2d", `guide-unanswered-${process.pid}`);
+  const root = scratchRoot("w2d", `guide-unanswered-${process.pid}`);
   const app = join(root, "GOAT.app");
   const helperTarget = join(app, "Contents/Helpers/Helper.app");
   mkdirSync(helperTarget, { recursive: true });
@@ -514,6 +525,26 @@ it("still opens a local helper guide when grantedTarget throws so unanswered sta
     );
     assert.equal(await probe(), false);
     assert.equal(ownCalls, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("a data dir that is itself a symlink onto another disk still resolves its managed helper", () => {
+  const root = scratchRoot("desktop_permguide", `guide-symlinked-data-${process.pid}`);
+  const app = join(root, "GOAT 2 (Dev).app");
+  const exe = join(app, "Contents/MacOS/GOAT 2 (Dev)");
+  const fakeHome = join(root, "home");
+  const elsewhere = join(root, "ssd", "goat2-dev");
+  const managedReal = join(elsewhere, "computer-use-helper", "GOAT Computer Use.app");
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(managedReal, { recursive: true });
+  mkdirSync(fakeHome, { recursive: true });
+  symlinkSync(elsewhere, join(fakeHome, ".goat2-dev"));
+  try {
+    const opts = { homeDir: fakeHome, dataDir: join(fakeHome, ".goat2-dev") };
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), { bundlePath: managedReal, name: "GOAT Computer Use" });
+    assert.equal(resolveTrustedGuideTarget(join(fakeHome, ".goat2-dev", "computer-use-helper", "GOAT Computer Use.app"), "host", exe, opts), managedReal);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

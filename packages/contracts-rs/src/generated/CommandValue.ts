@@ -57,6 +57,7 @@ import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
 import type { PullRequestActionResult } from "./PullRequestActionResult.ts";
 import type { PullRequestActivity } from "./PullRequestActivity.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
@@ -79,6 +80,7 @@ import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadLocation } from "./ThreadLocation.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
@@ -95,7 +97,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of revert_checkpoint.
  */
@@ -169,6 +171,10 @@ gitCheckoutBranch?: GitCheckoutBranchResult,
  * Result of `git_init`. Absent-only; null is invalid.
  */
 gitInit?: GitInitResult,
+/**
+ * Result of `publish_repository`. Absent-only; null is invalid.
+ */
+publishRepository?: PublishRepositoryResult,
 /**
  * Result of `git_delete_branch`. Absent-only; null is invalid.
  */

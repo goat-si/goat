@@ -66,6 +66,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
     };
     let mut handle = factory.start(spec).await.expect("start");
     let settings = TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: selection,
         runtime_mode: RuntimeMode::FullAccess,

@@ -81,12 +81,19 @@ import {
   type MobileGoatBotNotHome,
   type MobileGoatBotEnsureDestination,
 } from "./mobileGoatBotEnsure";
-import { useKeptWhileOffline } from "./useKeptWhileOffline";
+import {
+  type GoatBotKeptWork,
+  goatBotWorkListScope,
+  useKeptWhileOffline,
+} from "./useKeptWhileOffline";
 
 const NO_TASK_IDS: ReadonlyArray<string> = [];
 // A chat with no conversation to read has no history on its way.
 const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
   Atom.withLabel("goat-bot-history-status:none"),
+);
+const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
+  Atom.withLabel("goat-bot-history-error:none"),
 );
 
 interface Session {
@@ -412,18 +419,19 @@ export function useMobileGoatBotSession(
       : null,
   );
   // Offline the list is not read; the last answer for this computer and bot still decides which
-  // task cards the chat leaves to Home.
-  const listedTaskIds = useMemo(
-    () =>
-      threads.data === null
-        ? null
-        : threads.data.rows.flatMap((row) => (row.kind === "task" ? [row.task.taskId] : [])),
-    [threads.data],
+  // task cards the chat leaves to Home, and Home gets that same answer to list them from.
+  const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
+  const keptList = useKeptWhileOffline(threads.data, workScope, environment?.connected !== true);
+  const keptWork = useMemo<GoatBotKeptWork | null>(
+    () => (keptList === null ? null : { scope: workScope, list: keptList }),
+    [keptList, workScope],
   );
-  const keptTaskIds = useKeptWhileOffline(
-    listedTaskIds,
-    JSON.stringify([environmentId, member?.botId ?? null]),
-    environment?.connected !== true,
+  const keptTaskIds = useMemo(
+    () =>
+      keptList === null
+        ? null
+        : keptList.rows.flatMap((row) => (row.kind === "task" ? [row.task.taskId] : [])),
+    [keptList],
   );
   const knownTaskIds = keptTaskIds ?? NO_TASK_IDS;
   const connection = useAtomValue(
@@ -672,6 +680,10 @@ export function useMobileGoatBotSession(
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
+  // A stream that failed before anything arrived stays "empty"; its error says it will not arrive.
+  const historyError = useAtomValue(
+    historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
+  );
   const queue = session?.queue;
   useEffect(() => {
     if (!visible || !queue) return;
@@ -840,6 +852,13 @@ export function useMobileGoatBotSession(
       (target ? configs.get(target.environmentId) : undefined)?.environment.capabilities
         .goatBotOpenAsks === true,
     supportsTaskThreads,
+    /**
+     * Home can list this chat's work now: connected, or offline with the list last read here for
+     * this computer and bot. Opened offline before any read, Home has nothing to list it from.
+     */
+    homeListsWork: connected || keptTaskIds !== null,
+    /** The work list behind homeListsWork, kept per computer and bot, for Home to list offline. */
+    keptWork,
     /** The bot's computer that Home and task screens read, for the main bot and members, is up. */
     homeConnected: connected,
     /** Changes when a task record in the conversation changes; null while the chat is hidden. */
@@ -858,13 +877,17 @@ export function useMobileGoatBotSession(
     /**
      * The conversation shows nothing yet because its history is still arriving from a connected
      * computer; the chat says it is loading instead of calling itself empty. Offline nothing more
-     * arrives, and rows already shown are never hidden behind it.
+     * arrives, a failed read arrives no more than that, and rows already shown are never hidden
+     * behind it.
      */
     historyLoading:
       connected &&
       historyRef !== null &&
       rows.length === 0 &&
+      historyError === null &&
       (historyStatus === "empty" || historyStatus === "synchronizing"),
+    /** The connected computer failed to send the conversation and nothing of it is shown. */
+    historyFailed: connected && historyRef !== null && rows.length === 0 && historyError !== null,
     replyingSince,
     activity,
     /** The bot's own turns asking a question in this chat, which the task list never shows. */

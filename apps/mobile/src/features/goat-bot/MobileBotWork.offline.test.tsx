@@ -156,6 +156,8 @@ const state = vi.hoisted(() => ({
   routineTasks: [] as object[],
   // How often Home drew its status card: once per Home render.
   statusRenders: 0,
+  // The work list the chat behind Home keeps for its computer and bot.
+  chatWork: null as GoatBotKeptWork | null,
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) =>
@@ -384,6 +386,7 @@ vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
 });
 import { resetTaskReadAcknowledgementsForTests } from "@goat/client-runtime/goatBot";
 import { MobileBotWork } from "./MobileBotWork";
+import { goatBotWorkListScope, type GoatBotKeptWork } from "./useKeptWhileOffline";
 
 // The chat's header chip opens the home; this stands in for it.
 function WorkWithChip(props: Omit<Parameters<typeof MobileBotWork>[0], "open" | "onOpenChange">) {
@@ -444,6 +447,7 @@ afterEach(async () => {
     machinesKey: undefined,
     routineTasks: [],
     statusRenders: 0,
+    chatWork: null,
   });
   state.draft.mockClear();
   state.openTask.mockClear();
@@ -463,6 +467,7 @@ async function open(taskId?: string) {
         onOpenThread={state.openThread}
         onDraft={state.draft}
         workRevision={state.workRevision}
+        chatWork={state.chatWork}
       />,
     ),
   );
@@ -819,6 +824,31 @@ it("rows behind a task's peek stop following the clock, and show the right time 
     expect(home()?.textContent).toContain("Working · 15m");
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it("keeps its work listed when the bot's thread changes in the render its computer drops, as the chat does (S2f P2-a)", async () => {
+  state.rows = [task("t1", "Check the disks")];
+  await open();
+  expect(button("Check the disks")?.hasAttribute("disabled")).toBe(false);
+  // One render: the bot's conversation moves to a new thread and its computer goes offline.
+  state.botRef = { threadId: "bot-2", environmentId: "env" };
+  state.connected = false;
+  await open();
+  expect(button("Check the disks")?.hasAttribute("disabled")).toBe(true);
+});
+
+it("with no list of its own, lists offline the work the chat kept for this computer and bot only (S2f P2-a)", async () => {
+  const list = { rows: [task("t1", "Check the disks")], remoteWork: [] } as never;
+  state.connected = false;
+  state.chatWork = { scope: goatBotWorkListScope("env", null), list };
+  await open();
+  expect(button("Check the disks")?.hasAttribute("disabled")).toBe(true);
+  // Another bot's list, or another computer's, is not this one's.
+  for (const scope of [goatBotWorkListScope("env", "scout"), goatBotWorkListScope("env2", null)]) {
+    state.chatWork = { scope, list };
+    await open();
+    expect(button("Check the disks"), scope).toBeUndefined();
   }
 });
 

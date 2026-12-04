@@ -39,8 +39,12 @@ const screenSession = vi.hoisted(() => ({
   availability: "ready" as string,
   // The conversation's history is still on its way, so an empty chat is not yet known to be empty.
   historyLoading: false,
+  // The connected computer failed to send the conversation, so an empty chat is a failure.
+  historyFailed: false,
   // Whether the bot's computer, which Home and task screens read, is connected.
   homeConnected: true,
+  // Whether Home can list the chat's work: connected, or offline with a list read before.
+  homeListsWork: true,
   // The computer GOAT Bot waits on, whether this app knows it, and whether it refused this device.
   homeLabel: null as string | null,
   homeKnown: false,
@@ -49,6 +53,9 @@ const screenSession = vi.hoisted(() => ({
   moveTarget: null as { environmentId: string; label: string } | null,
   // Each task's newest chip in the conversation, which says which questions it took answers to.
   taskChips: new Map() as ReadonlyMap<string, unknown>,
+  // The work list the session keeps for its computer and bot, and what Home was handed of it.
+  keptWork: null as unknown,
+  homeWork: undefined as unknown,
 }));
 // Where the screen navigates, and which remote computers a card's work thread can reach.
 const navigation = vi.hoisted(() => ({ dispatch: vi.fn() }));
@@ -200,10 +207,12 @@ vi.mock("./MobileBotWork", () => ({
     onDraft?: (text: string) => boolean;
     onEditBot?: () => void;
     onDismissed?: () => void;
+    chatWork?: unknown;
   }) => {
     screenSession.workTaskId = props.taskId;
     screenSession.homeOpen = props.open ?? false;
     screenSession.chatTasks = props.chatTasks ?? [];
+    screenSession.homeWork = props.chatWork;
     screenSession.draft = props.onDraft ?? null;
     screenSession.editBot = props.onEditBot ?? null;
     screenSession.homeGone = props.onDismissed ?? null;
@@ -569,6 +578,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
     return {
       availability: screenSession.availability,
       historyLoading: screenSession.historyLoading,
+      historyFailed: screenSession.historyFailed,
       rows: screenSession.rows,
       canSend: composer.canSend,
       attachmentSupport: composer.support,
@@ -579,6 +589,8 @@ vi.mock("./useMobileGoatBotSession", () => ({
       activity: screenSession.activity,
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
+      homeListsWork: screenSession.homeListsWork,
+      keptWork: screenSession.keptWork,
       homeLabel: screenSession.homeLabel,
       homeKnown: screenSession.homeKnown,
       refusedBy: screenSession.refusedBy,
@@ -632,6 +644,8 @@ export function setupComposer() {
 /** Resets the bot computer's connection, navigation and reachable remote computers. */
 export function setupTaskNavigation() {
   screenSession.homeConnected = true;
+  screenSession.homeListsWork = true;
+  screenSession.historyFailed = false;
   screenSession.supportsTaskThreads = false;
   screenSession.rows = [];
   navigation.dispatch.mockReset();

@@ -81,6 +81,7 @@ import {
 import { GoatBotModelPill } from "./GoatBotModelPill";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { GoatBotReplyCards } from "./GoatBotReplyCards";
+import { GoatBotDocumentCard } from "./GoatBotDocumentCard";
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider, GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
@@ -137,6 +138,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly botEmoji?: string | null | undefined;
   /** A member bot's color, on its avatar beside an update; messages and controls stay neutral. */
   readonly accent?: GoatBotAccent | null | undefined;
+  /** The reply is still arriving; it reads as a document only once it has finished. */
+  readonly streaming?: boolean | undefined;
 }) {
   const { row } = props;
   const botName = props.botName ?? "GOAT Bot";
@@ -290,7 +293,10 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           {memory}
         </GoatBotQuestionCard>
       ) : (
-        <GoatBotReplyCards text={row.text} renderText={renderText} footer={memory} />
+        <>
+          <GoatBotReplyCards text={row.text} renderText={renderText} footer={memory} />
+          {props.streaming ? null : <GoatBotDocumentCard text={row.text} renderText={renderText} />}
+        </>
       )}
       <GoatBotReplyFiles text={row.text} />
       <GoatBotBotCaption at={row.createdAt} groupPosition={row.groupPosition} />
@@ -422,9 +428,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   // The main chat holds messages and decisions, as the web's bot chat does (owner D3): work cards
   // leave it wherever Home lists the chat's work (chatTasks below). A server without task threads
-  // has no such list, so its cards stay as the only way to that work. A task's own view has its
-  // card above.
-  const hidesTaskCards = taskId !== undefined || session.supportsTaskThreads;
+  // has no such list, and an app opened offline before Home ever read one has nothing to list them
+  // from, so there the cards stay as the only way to that work. A task's own view has its card above.
+  const homeListsTasks = session.supportsTaskThreads && session.homeListsWork;
+  const hidesTaskCards = taskId !== undefined || homeListsTasks;
   const visibleRows = useMemo(
     () =>
       hidesTaskCards ? goatBotChatRows(session.rows, (row) => row.kind === "task") : session.rows,
@@ -481,10 +488,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const [inputHeight, setInputHeight] = useState(44);
   const inputMaxHeight = goatBotInputMaxHeight(useWindowDimensions().height);
   const eventsKey = events.key;
+  // Which replies are still arriving, as a value that changes when that does, never per token.
+  const streamingKey = [...session.streamingReplyIds].join("\n");
+  const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, placement, opened }),
-    [accent, eventsKey, focusDivider, placement, opened],
+    () => ({ accent, eventsKey, focusDivider, placement, opened, streamingKey }),
+    [accent, eventsKey, focusDivider, placement, opened, streamingKey],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -512,6 +522,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             botName={title}
             botEmoji={botEmoji}
             accent={accent}
+            streaming={streaming.has(item.id)}
           />
         </GoatBotStepsAbove>
       );
@@ -534,6 +545,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       title,
       botEmoji,
       accent,
+      streaming,
     ],
   );
   // Where the caret goes once the home sheet has gone, after a request filled the box from it.
@@ -606,10 +618,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const chatTasks = useMemo(
     () =>
-      taskId === undefined && session.supportsTaskThreads
+      taskId === undefined && homeListsTasks
         ? session.rows.flatMap((row) => (row.kind === "task" ? [row.card] : []))
         : [],
-    [taskId, session.supportsTaskThreads, session.rows],
+    [taskId, homeListsTasks, session.rows],
   );
   // A reply still arriving asks for no listing until it has finished.
   const fileReplies = useMemo(
@@ -699,6 +711,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             taskChips={session.taskChips}
             renderTaskApprovals={taskId && ApprovalCards ? renderApprovals : undefined}
             chatTasks={chatTasks}
+            chatWork={session.keptWork}
             taskCardInfo={taskCard?.card ?? null}
             taskTitle={props.taskTitle}
             taskCard={
@@ -807,7 +820,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               <GoatBotEmptyChat
                 title={title}
                 taskView={taskId !== undefined}
-                availability={session.availability}
+                // A conversation that failed to load says so instead of looking empty.
+                availability={session.historyFailed ? "error" : session.availability}
                 historyLoading={session.historyLoading}
                 refusedBy={session.refusedBy}
               />

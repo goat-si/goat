@@ -1,0 +1,617 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  ConnectionDriver,
+  ConnectionTransientError,
+  Connectivity,
+  CredentialStore,
+  EnvironmentRegistry,
+  Goat2PenConnectionTarget,
+  ProfileStore,
+  Wakeups,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "@goat/client-runtime/connection";
+import { ClientCapabilities, Persistence } from "@goat/client-runtime/platform";
+import type { RpcSession } from "@goat/client-runtime/rpc";
+import { EnvironmentId } from "@goat/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
+
+// storage.ts (the hub store service) loads the secure-store catalog backend.
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("expo-secure-store", () => ({
+  deleteItemAsync: vi.fn(),
+  getItemAsync: vi.fn(),
+  setItemAsync: vi.fn(),
+}));
+
+import { resolveMobileMaxConcurrentConnections } from "./governor-instance";
+import { createMobileSocketGovernor } from "./mobile-socket-governor";
+import type { MobileSocketGovernor } from "./mobile-socket-governor";
+import {
+  MOBILE_PEER_IDLE_RELEASE_MS,
+  createMobileOneHopDemand,
+  type MobileOneHopDemandOptions,
+} from "./one-hop-demand";
+import { entryHostFirstTargetStoreLayer } from "./one-hop-boot-order";
+import {
+  releaseEvictedPeer,
+  runMobileOneHopDemand,
+  type MobileDemandState,
+} from "./one-hop-demand-loop";
+import { HubEnvironmentStore } from "./storage";
+
+/**
+ * 1-hop (D6) against a real EnvironmentRegistry built with the production registry options
+ * (resolveMobileMaxConcurrentConnections() with no build flags) and fake Pen dials.
+ */
+
+function penTarget(index: number): Goat2PenConnectionTarget {
+  return new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make(`pen-env-${index}`),
+    label: `Machine ${index}`,
+    connectionId: `pen:node-${index}`,
+    nodeId: `node-${index}`,
+    noisePub: "pub",
+    relays: ["wss://relay.example"],
+    phoneKeyRef: `key-${index}`,
+  });
+}
+
+const env = (index: number) => EnvironmentId.make(`pen-env-${index}`);
+
+function makeHarness(options: {
+  readonly targets: ReadonlyArray<Goat2PenConnectionTarget>;
+  readonly failingNodeIds?: ReadonlyArray<string>;
+  readonly network?: "online" | "offline";
+  /** Stored hub and last active entry: the registry gets the production boot-order store. */
+  readonly bootOrder?: {
+    readonly hubId: EnvironmentId | null;
+    readonly lastActiveEntryId: EnvironmentId | null;
+  };
+  /** The hybrid-cap build: every socket takes a governor lease, as platform.ts does. */
+  readonly governor?: MobileSocketGovernor;
+}) {
+  return Effect.gen(function* () {
+    const dialed = yield* Ref.make<ReadonlyArray<string>>([]);
+    const network = yield* SubscriptionRef.make<"unknown" | "offline" | "online">(
+      options.network ?? "online",
+    );
+    const failing = new Set(options.failingNodeIds ?? []);
+    let socketSeq = 0;
+
+    const driver = ConnectionDriver.of({
+      connect: (entry) =>
+        Effect.gen(function* () {
+          const target = entry.target;
+          if (target._tag !== "Goat2PenConnectionTarget") {
+            return yield* Effect.die(new Error("Expected Goat2PenConnectionTarget"));
+          }
+          yield* Ref.update(dialed, (current) => [...current, target.nodeId]);
+          if (failing.has(target.nodeId)) {
+            return yield* new ConnectionTransientError({
+              reason: "endpoint-unavailable",
+              detail: "machine asleep",
+            });
+          }
+          const closed = yield* Deferred.make<never, ConnectionTransientError>();
+          socketSeq += 1;
+          const lease = options.governor?.acquireSocket({
+            socketId: `sock-${socketSeq}`,
+            nodeId: target.nodeId,
+            routeKind: "relay",
+            close: () => {
+              Deferred.doneUnsafe(
+                closed,
+                Exit.fail(
+                  new ConnectionTransientError({ reason: "transport", detail: "governor-closed" }),
+                ),
+              );
+            },
+          });
+          const session = yield* Effect.acquireRelease(
+            Effect.succeed({
+              client: {} as RpcSession["client"],
+              initialConfig: Effect.die(new Error("unused")),
+              subscribeServerConfig: () => Stream.never,
+              ready: Effect.void,
+              probe: Effect.void,
+              inboundFrames: Effect.succeed(0),
+              closed: Deferred.await(closed),
+            } satisfies RpcSession),
+            () => Effect.sync(() => lease?.release()),
+          );
+          const prepared: PreparedConnection = {
+            environmentId: target.environmentId,
+            label: target.label,
+            httpBaseUrl: "https://pen.local",
+            socketUrl: "wss://pen.local/ws",
+            httpAuthorization: null,
+            target,
+          };
+          return {
+            prepared,
+            session,
+            refusedRouteIds: [],
+            openProbeSocket: Effect.fail(
+              new ConnectionTransientError({ reason: "endpoint-unavailable", detail: "unused" }),
+            ),
+          };
+        }),
+      checkHost: () => Effect.succeed("unchecked" as const),
+      checkRoute: () => Effect.succeed("unchecked" as const),
+      preflight: () => Effect.succeed(false),
+    });
+
+    const deps = Layer.mergeAll(
+      Layer.succeed(
+        Persistence.ConnectionTargetStore,
+        Persistence.ConnectionTargetStore.of({
+          list: Effect.succeed(options.targets),
+          listDisabled: Effect.succeed([]),
+        }),
+      ),
+      Layer.succeed(
+        Persistence.ConnectionRegistrationStore,
+        Persistence.ConnectionRegistrationStore.of({
+          register: () => Effect.void,
+          setRoutes: () => Effect.void,
+          remove: () => Effect.void,
+          setEnabled: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        Persistence.EnvironmentCacheStore,
+        Persistence.EnvironmentCacheStore.of({
+          loadShellMeta: () => Effect.succeedNone,
+          saveShellMeta: () => Effect.void,
+          loadShell: () => Effect.succeedNone,
+          saveShell: () => Effect.void,
+          loadThread: () => Effect.succeedNone,
+          saveThread: () => Effect.void,
+          removeThread: () => Effect.void,
+          loadServerConfig: () => Effect.succeedNone,
+          saveServerConfig: () => Effect.void,
+          loadVcsRefs: () => Effect.succeedNone,
+          saveVcsRefs: () => Effect.void,
+          removeVcsRefs: () => Effect.void,
+          clearVcsRefs: () => Effect.void,
+          clear: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        Persistence.EnvironmentOwnedDataCleanup,
+        Persistence.EnvironmentOwnedDataCleanup.of({ clear: () => Effect.void }),
+      ),
+      Layer.succeed(
+        ProfileStore.ConnectionProfileStore,
+        ProfileStore.ConnectionProfileStore.of({
+          get: () => Effect.succeedNone,
+          put: () => Effect.void,
+          remove: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        CredentialStore.ConnectionCredentialStore,
+        CredentialStore.ConnectionCredentialStore.of({
+          get: () => Effect.succeedNone,
+          put: () => Effect.void,
+          remove: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        Connectivity.Connectivity,
+        Connectivity.Connectivity.of({
+          status: SubscriptionRef.get(network),
+          changes: SubscriptionRef.changes(network),
+        }),
+      ),
+      Layer.succeed(Wakeups.ConnectionWakeups, Wakeups.ConnectionWakeups.of({ changes: Stream.never })),
+      Layer.succeed(ConnectionDriver, driver),
+      Layer.succeed(
+        ClientCapabilities.SshEnvironmentGateway,
+        ClientCapabilities.SshEnvironmentGateway.of({
+          provision: () => Effect.die(new Error("unused")),
+          prepare: () => Effect.die(new Error("unused")),
+          disconnect: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        HubEnvironmentStore,
+        HubEnvironmentStore.of({
+          readHub: Effect.succeed(options.bootOrder?.hubId ?? null),
+          setHub: () => Effect.void,
+        }),
+      ),
+    );
+
+    // Production registry options: no EXPO_PUBLIC_ build flags set.
+    const maxConcurrentConnections = resolveMobileMaxConcurrentConnections();
+    const bootOrder = options.bootOrder;
+    const registryLayer = EnvironmentRegistry.layerWithOptions({
+      ...(maxConcurrentConnections === undefined ? {} : { maxConcurrentConnections }),
+      useFullJitterReconnectBackoff: true,
+    }).pipe(
+      Layer.provide(
+        bootOrder === undefined
+          ? Layer.empty
+          : entryHostFirstTargetStoreLayer({
+              enabled: true,
+              readLastActiveEntry: () => bootOrder.lastActiveEntryId,
+            }),
+      ),
+      Layer.provide(deps),
+    );
+    return { registryLayer, dialed, network };
+  });
+}
+
+/** Manual timer for the controller's idle release, so the test decides when it fires. */
+function manualTimers() {
+  const pending = new Map<number, () => void>();
+  let next = 0;
+  const options: Pick<MobileOneHopDemandOptions, "setTimer" | "clearTimer"> = {
+    setTimer: (callback) => {
+      next += 1;
+      pending.set(next, callback);
+      return next;
+    },
+    clearTimer: (handle) => {
+      pending.delete(handle as number);
+    },
+  };
+  const fireAll = () => {
+    const callbacks = [...pending.values()];
+    pending.clear();
+    for (const callback of callbacks) callback();
+  };
+  return { options, fireAll, pendingCount: () => pending.size };
+}
+
+const awaitPhase = (
+  registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
+  environmentId: EnvironmentId,
+  predicate: (state: SupervisorConnectionState) => boolean,
+) =>
+  Effect.gen(function* () {
+    const current = yield* registry.state(environmentId);
+    if (predicate(current)) return current;
+    return yield* registry
+      .stateChanges(environmentId)
+      .pipe(Stream.filter(predicate), Stream.runHead, Effect.map(Option.getOrThrow));
+  });
+
+/** Environments whose supervisor wants a connection right now (dialing or connected). */
+const desiredIds = (
+  registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
+  ids: ReadonlyArray<EnvironmentId>,
+) =>
+  Effect.gen(function* () {
+    const desired: Array<EnvironmentId> = [];
+    for (const id of ids) {
+      if ((yield* registry.state(id)).desired) desired.push(id);
+    }
+    return desired;
+  });
+
+const FIVE = [1, 2, 3, 4, 5].map(penTarget);
+const FIVE_IDS = FIVE.map((target) => target.environmentId);
+
+describe("mobile 1-hop connection demand (D6)", () => {
+  it.effect("production registry boot with 5 saved machines dials exactly one", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        yield* TestClock.adjust("10 seconds");
+        expect(yield* Ref.get(harness.dialed)).toEqual(["node-1"]);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+      }).pipe(Effect.provide(harness.registryLayer), Effect.scoped);
+    }),
+  );
+
+  it.effect("Bots boot dials only the entry host: stored Home, else last active (3-5 saved)", () =>
+    Effect.gen(function* () {
+      for (const count of [3, 4, 5]) {
+        for (const source of ["hub", "last-active"] as const) {
+          const targets = FIVE.slice(0, count);
+          const ids = targets.map((target) => target.environmentId);
+          const entry = source === "hub" ? env(count) : env(2);
+          const hubId = source === "hub" ? entry : null;
+          const harness = yield* makeHarness({
+            targets,
+            bootOrder: { hubId, lastActiveEntryId: source === "hub" ? env(1) : entry },
+          });
+          const governor = createMobileSocketGovernor();
+          const demand = createMobileOneHopDemand({
+            readConfiguredHome: () => hubId,
+            readLastActiveEntry: () => (source === "hub" ? env(1) : entry),
+          });
+          yield* Effect.gen(function* () {
+            const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+            yield* registry.start;
+            yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+            // The shell's own fallback is its first enabled machine.
+            demand.setHome(hubId ?? env(1));
+            yield* awaitPhase(registry, entry, (state) => state.phase === "connected");
+            yield* TestClock.adjust("30 seconds");
+            const node = entry.replace("pen-env-", "node-");
+            expect(yield* Ref.get(harness.dialed)).toEqual([node]);
+            expect(yield* desiredIds(registry, ids)).toEqual([entry]);
+            expect(governor.getSnapshot().homeNodeId).toBe(node);
+          }).pipe(
+            Effect.provide(harness.registryLayer),
+            Effect.scoped,
+            Effect.ensuring(Effect.sync(() => governor.dispose())),
+          );
+        }
+      }
+    }),
+  );
+
+  it.effect("an unreachable entry host fails over to exactly one next machine", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE, failingNodeIds: ["node-1"] });
+      const governor = createMobileSocketGovernor();
+      const written: Array<EnvironmentId> = [];
+      const demand = createMobileOneHopDemand({
+        readConfiguredHome: () => env(1),
+        writeLastActiveEntry: (id) => written.push(id),
+      });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        demand.setHome(env(1));
+        for (let step = 0; step < 20; step += 1) {
+          yield* TestClock.adjust("5 seconds");
+          if ((yield* registry.state(env(2))).phase === "connected") break;
+        }
+        yield* awaitPhase(registry, env(2), (state) => state.phase === "connected");
+        yield* TestClock.adjust("30 seconds");
+        const dialed = yield* Ref.get(harness.dialed);
+        // Home tried until it counts as unreachable, then one fallback; nobody else woken.
+        expect(dialed.filter((node) => node === "node-1").length).toBeGreaterThanOrEqual(3);
+        expect(dialed.filter((node) => node !== "node-1")).toEqual(["node-2"]);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(2)]);
+        expect(demand.snapshot().entryId).toBe(env(2));
+        expect(written).toEqual([env(2)]);
+        expect(governor.getSnapshot().homeNodeId).toBe("node-2");
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(Effect.sync(() => governor.dispose())),
+      );
+    }),
+  );
+
+  it.effect("an offline phone never fails over (it would wake every machine)", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE, network: "offline" });
+      const governor = createMobileSocketGovernor();
+      const demand = createMobileOneHopDemand({ readConfiguredHome: () => env(1) });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        demand.setHome(env(1));
+        yield* TestClock.adjust("120 seconds");
+        expect(yield* Ref.get(harness.dialed)).toEqual([]);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        expect(demand.snapshot().failedEntryIds).toEqual([]);
+        // Back online: the same single entry host connects.
+        yield* SubscriptionRef.set(harness.network, "online");
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        expect(yield* Ref.get(harness.dialed)).toEqual(["node-1"]);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(Effect.sync(() => governor.dispose())),
+      );
+    }),
+  );
+
+  it.effect("Threads, a machine screen and an explicit pick dial their peer on demand", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE });
+      const governor = createMobileSocketGovernor();
+      const timers = manualTimers();
+      const demand = createMobileOneHopDemand({
+        ...timers.options,
+        readConfiguredHome: () => env(1),
+        // The persisted focused machine is the Threads tab's peer at boot.
+        readFocusedMachine: () => env(4),
+      });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        demand.setHome(env(1));
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Ref.get(harness.dialed)).toEqual(["node-1"]);
+
+        // Threads tab: the focused peer dials at once.
+        demand.setSurface({ tab: "threads" });
+        yield* awaitPhase(registry, env(4), (state) => state.phase === "connected");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(4)]);
+
+        // Opening a thread on another machine swaps the one peer slot to it.
+        demand.setSurface({ routeEnvironmentId: env(5) });
+        yield* awaitPhase(registry, env(5), (state) => state.phase === "connected");
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+
+        // Back to the Bots list: the peer lingers for the idle window, then is released.
+        demand.setSurface({ routeEnvironmentId: null, tab: "bots" });
+        yield* TestClock.adjust("1 second");
+        expect(timers.pendingCount()).toBe(1);
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+        timers.fireAll();
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+
+        // An explicit pick (focus from a list, a new pairing) dials from Bots too.
+        demand.requestPeer({ environmentId: env(2), nodeId: null });
+        yield* awaitPhase(registry, env(2), (state) => state.phase === "connected");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(2)]);
+
+        expect(yield* Ref.get(harness.dialed)).toEqual(["node-1", "node-4", "node-5", "node-2"]);
+        expect(MOBILE_PEER_IDLE_RELEASE_MS).toBe(60_000);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(Effect.sync(() => governor.dispose())),
+      );
+    }),
+  );
+
+  it.effect("a thread left open through a governor background close redials on foreground", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ targets: FIVE });
+      const governor = createMobileSocketGovernor();
+      const demand = createMobileOneHopDemand({
+        ...manualTimers().options,
+        readConfiguredHome: () => env(1),
+      });
+      const state: MobileDemandState = {
+        homeEnvironmentId: null,
+        focusedEnvironmentId: null,
+        focusedNodeId: null,
+      };
+      const foregroundListeners = new Set<() => void>();
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(
+          runMobileOneHopDemand(demand, {
+            governor,
+            state,
+            subscribeForeground: (listener) => {
+              foregroundListeners.add(listener);
+              return () => foregroundListeners.delete(listener);
+            },
+          }),
+        );
+        demand.setHome(env(1));
+        // A thread on machine 5 is open (deep link or tap), then the phone is backgrounded.
+        demand.setSurface({ routeEnvironmentId: env(5) });
+        yield* awaitPhase(registry, env(5), (current) => current.phase === "connected");
+        expect(state.focusedNodeId).toBe("node-5");
+
+        // The hybrid-cap governor closes the direct socket after 30s in the background.
+        releaseEvictedPeer(
+          { slot: "direct", socketId: "sock-5", nodeId: "node-5", reason: "background" },
+          state,
+          demand,
+        );
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        // Still in the background: no redial behind the governor's back.
+        yield* TestClock.adjust("60 seconds");
+        // Home and the opened thread's machine dial concurrently at boot.
+        expect([...(yield* Ref.get(harness.dialed))].sort()).toEqual(["node-1", "node-5"]);
+
+        // Foreground with the same thread still on screen (no navigation or focus change).
+        for (const listener of foregroundListeners) listener();
+        yield* awaitPhase(
+          registry,
+          env(5),
+          (current) => current.desired && current.phase === "connected",
+        );
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+        expect([...(yield* Ref.get(harness.dialed))].sort()).toEqual(["node-1", "node-5", "node-5"]);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(Effect.sync(() => governor.dispose())),
+      );
+    }),
+  );
+
+  it.effect("hybrid cap: focus picks alone own the peer, so no visible socket is closed as switched away", () =>
+    Effect.gen(function* () {
+      // The governor's close timers run on setTimeout; Effect's scheduler and TestClock do not.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const evictions: Array<{ readonly nodeId: string; readonly reason: string }> = [];
+      // The hybrid-cap build (one-hop-demand-instance.ts): explicit focus picks only.
+      const demand = createMobileOneHopDemand({
+        ...manualTimers().options,
+        readConfiguredHome: () => env(1),
+        explicitPeersOnly: true,
+      });
+      const state: MobileDemandState = {
+        homeEnvironmentId: null,
+        focusedEnvironmentId: null,
+        focusedNodeId: null,
+      };
+      // Wired as runtime.ts wires the app's governor.
+      const governor = createMobileSocketGovernor({
+        onSocketEvicted: (info) => {
+          evictions.push({ nodeId: info.nodeId, reason: info.reason });
+          releaseEvictedPeer(info, state, demand);
+        },
+      });
+      // What focusMobileMachine does: the governor focus and the peer request move together.
+      const focusMachine = (index: number) => {
+        governor.focusMachine({ nodeId: `node-${index}`, name: `Machine ${index}` });
+        demand.requestPeer({ environmentId: env(index), nodeId: null });
+      };
+      governor.setHomeMachine("node-1");
+      const harness = yield* makeHarness({ targets: FIVE, governor });
+      const pastSwitchGrace = Effect.gen(function* () {
+        vi.advanceTimersByTime(20_000);
+        yield* TestClock.adjust("2 seconds");
+      });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor, state }));
+        demand.setHome(env(1));
+        yield* awaitPhase(registry, env(1), (current) => current.phase === "connected");
+
+        // R2 order: machine 2 picked, then machine 3's settings screen opens.
+        focusMachine(2);
+        yield* awaitPhase(registry, env(2), (current) => current.phase === "connected");
+        demand.setSurface({ routeEnvironmentId: env(3) });
+        yield* pastSwitchGrace;
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(2)]);
+        expect((yield* registry.state(env(2))).phase).toBe("connected");
+
+        // R3 order: machine 3's screen stays open while machine 4 is picked.
+        focusMachine(4);
+        yield* awaitPhase(registry, env(4), (current) => current.phase === "connected");
+        yield* pastSwitchGrace;
+        expect(governor.getSnapshot().focusedNodeId).toBe("node-4");
+        expect(governor.getSnapshot().directSocket?.nodeId).toBe("node-4");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(4)]);
+        expect((yield* registry.state(env(4))).phase).toBe("connected");
+
+        // No visible socket was closed as switched away, and the route never dialed its machine.
+        expect(evictions.filter((eviction) => eviction.reason !== "replaced")).toEqual([]);
+        const dialed = yield* Ref.get(harness.dialed);
+        expect(dialed).toEqual(["node-1", "node-2", "node-4"]);
+        expect(governor.getActiveSocketCount()).toBe(2);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(
+          Effect.sync(() => {
+            governor.dispose();
+            vi.useRealTimers();
+          }),
+        ),
+      );
+    }),
+  );
+});
