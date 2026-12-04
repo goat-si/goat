@@ -43,7 +43,7 @@ repo_sha="$(gh api "repos/$REPO/git/ref/heads/$branch" --jq .object.sha 2>/dev/n
 
 # A commit from before the lanes existed has a ci.yml without the lane input, and that file runs every job anyway.
 lane_args=(-f "lane=$lane")
-if ! git show "$sha:.github/workflows/ci.yml" | grep -q '^      lane:$'; then
+if ! git show "$sha:.github/workflows/ci.yml" | grep '^      lane:$' >/dev/null; then
   [ "$lane" = full ] || { echo "ci-full: $sha's ci.yml has no lanes; only --lane full applies" >&2; exit 2; }
   lane_args=()
 fi

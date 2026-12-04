@@ -358,7 +358,7 @@ prepare_devbuild() {
 # driver. Checked on the build host after signing and again on the installing Mac after the copy.
 cu_helper_check() {
   local app="$1" helper id cdhash want_cdhash want_driver driver
-  helper="$(find "$app/Contents/Helpers" -maxdepth 1 -name '*.app' 2>/dev/null | head -1)"
+  helper="$(find "$app/Contents/Helpers" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null)"
   want_cdhash="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2ComputerUseHelperCDHash' "$app/Contents/Info.plist" 2>/dev/null || true)"
   want_driver="$(/usr/libexec/PlistBuddy -c 'Print :GOAT2CuaDriverVersion' "$app/Contents/Info.plist" 2>/dev/null || true)"
   [[ -n "$helper" && -n "$want_cdhash" && -n "$want_driver" ]] || {

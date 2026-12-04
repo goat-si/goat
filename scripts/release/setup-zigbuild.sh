@@ -88,7 +88,7 @@ tar -xJf "$zig_archive" -C "$zig_extract"
 if [ -x "$zig_extract/zig" ]; then
   mv "$zig_extract" "$ZIG_DIR"
 else
-  zig_bin="$(find "$zig_extract" -maxdepth 2 -type f -name zig | head -n 1)"
+  zig_bin="$(find "$zig_extract" -maxdepth 2 -type f -name zig -print -quit)"
   if [ -z "$zig_bin" ]; then
     echo "setup-zigbuild: extracted Zig archive does not contain a zig binary" >&2
     rm -rf "$zig_extract"
@@ -100,7 +100,7 @@ fi
 chmod 0755 "$ZIG_DIR/zig"
 
 tar -xJf "$czb_archive" -C "$czb_extract"
-czb_bin="$(find "$czb_extract" -maxdepth 3 -type f -name cargo-zigbuild | head -n 1)"
+czb_bin="$(find "$czb_extract" -maxdepth 3 -type f -name cargo-zigbuild -print -quit)"
 if [ -z "$czb_bin" ]; then
   echo "setup-zigbuild: extracted cargo-zigbuild archive does not contain cargo-zigbuild" >&2
   rm -rf "$czb_extract"

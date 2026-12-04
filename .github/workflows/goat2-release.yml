@@ -990,14 +990,15 @@ jobs:
               distro="$(. /etc/os-release; echo "${ID:-unknown} ${VERSION_ID:-unknown}")"
               echo "distro: ${distro}"
               [ "${distro}" = "ubuntu 22.04" ]
-              ldd --version | head -n 1
+              # sed reads all of ldd output: with head, ldd can die of SIGPIPE (exit 141) under pipefail (run 47419549338)
+              ldd --version | sed -n 1p
 
               mkdir -p /tmp/srv /tmp/desk
               tar -xzf "/assets/goat2-host-linux-${ARCH}.tar.gz" -C /tmp/srv
               srv_dir="/tmp/srv/goat2-host-linux-${ARCH}"
               srv_ver="$("${srv_dir}/goat2-host" version)"
               printf "%s\n" "$srv_ver"
-              printf "%s\n" "$srv_ver" | grep -qF -- "$TAG"
+              printf "%s\n" "$srv_ver" | grep -F -- "$TAG" >/dev/null
               "${srv_dir}/goat2" --version
               "${srv_dir}/goat2-acp-mcp-bridge" --help >/dev/null
               "${srv_dir}/goat2-screen-cell" --help >/dev/null
@@ -1007,7 +1008,7 @@ jobs:
               desk_bin="/tmp/desk/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}/resources/bin"
               desk_ver="$("${desk_bin}/goat2-host" version)"
               printf "%s\n" "$desk_ver"
-              printf "%s\n" "$desk_ver" | grep -qF -- "$TAG"
+              printf "%s\n" "$desk_ver" | grep -F -- "$TAG" >/dev/null
               "${desk_bin}/goat2" --version
               "${desk_bin}/hc" --version
             '
