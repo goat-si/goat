@@ -12,8 +12,15 @@ import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
-export function ThreadApprovalCard({ entry }: { entry: ChildThreadApproval }) {
+export function ThreadApprovalCard({
+  entry,
+  presentation,
+}: {
+  entry: ChildThreadApproval;
+  presentation?: "inspector";
+}) {
   const gt = useGT();
+  const inspector = presentation === "inspector";
   const title = gt("{member} requests approval", { member: entry.title });
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -23,10 +30,20 @@ export function ThreadApprovalCard({ entry }: { entry: ChildThreadApproval }) {
   return (
     <section
       aria-label={title}
-      className="rounded-lg border border-border bg-background p-3 text-xs"
+      className={
+        inspector
+          ? "min-w-0 space-y-3 text-sm"
+          : "rounded-lg border border-border bg-background p-3 text-xs"
+      }
     >
       <p className="mb-2 font-medium">{title}</p>
-      <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono">
+      <pre
+        className={
+          inspector
+            ? "max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed"
+            : "max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono"
+        }
+      >
         {approval.detail ||
           {
             command: gt("Command"),
@@ -54,7 +71,13 @@ export function ThreadApprovalCard({ entry }: { entry: ChildThreadApproval }) {
               )}
         </p>
       ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div
+        className={
+          inspector
+            ? "flex flex-wrap justify-end gap-2 border-b border-border pb-4"
+            : "mt-2 flex flex-wrap gap-2"
+        }
+      >
         <ComposerPendingApprovalActions
           requestId={approval.requestId}
           isResponding={responding}

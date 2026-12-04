@@ -1226,6 +1226,7 @@ export interface DesktopBridge extends DesktopBridgeParts, PenMembers.DesktopPen
   getWindowFullscreenState: () => boolean;
   onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => () => void;
   /** App window zoom; older desktop shells omit this method. */
+  setRoomFilePreviewOpen?: (open: boolean) => void;
   getWindowZoomFactor?: () => number;
   getUpdateState: () => Promise<DesktopUpdateState>;
   setUpdateChannel: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateState>;

@@ -87,7 +87,14 @@ export function RoomProviderInput({
           setDismissed(false);
         }}
         onKeyDown={(e) => {
-          if (!highlighted || e.nativeEvent.isComposing) return;
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (!highlighted) {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+            return;
+          }
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             setIndex(

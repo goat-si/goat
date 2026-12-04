@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 
 type Props = {
+  onPreviewFile?: ((path: string, line: number | undefined) => void) | undefined;
   answers: readonly RoomMessage[];
   members: readonly { handle: string }[];
   defaultHandle?: string | null | undefined;
@@ -29,6 +30,7 @@ function ComparisonBody({
   format,
   disabled,
   onReview,
+  onPreviewFile,
 }: Props) {
   const gt = useGT();
   const [selection, setSelection] = useState(() => answers.slice(0, 2).map((answer) => answer.seq));
@@ -80,6 +82,7 @@ function ComparisonBody({
             {answer && (
               <article className="min-h-0 overflow-auto break-words">
                 <ChatMarkdown
+                  onPreviewFile={onPreviewFile}
                   text={format(answer.text)}
                   cwd={cwd}
                   environmentId={environmentId}
@@ -137,6 +140,13 @@ export function RoomAnswerComparison(props: Props) {
         <DialogPopup className="max-h-[min(78dvh,48rem)] max-w-5xl">
           <ComparisonBody
             {...props}
+            onPreviewFile={
+              props.onPreviewFile &&
+              ((path, line) => {
+                setOpen(false);
+                props.onPreviewFile?.(path, line);
+              })
+            }
             onReview={(seqs, handle, instruction) => {
               props.onReview(seqs, handle, instruction);
               setOpen(false);

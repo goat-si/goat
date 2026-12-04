@@ -3,6 +3,7 @@ import { EnvironmentId, ThreadId, type SuperRoomView } from "@goat/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
+import { RoomExecutionLayout } from "./RoomExecutionLayout";
 import { RoomHandoffTrail } from "./RoomHandoffTrail";
 
 const approval = vi.hoisted(() => ({ read: vi.fn(), respond: vi.fn() }));
@@ -38,25 +39,27 @@ it("follows original and result links and offers actions for the exact receiving
   const onChange = vi.fn();
   const onJump = vi.fn();
   const view = (delivery: SuperRoomView["deliveries"][number]) => (
-    <RoomHandoffTrail
-      sender="OpenCode"
-      name={(handle) => handle}
-      deliveries={[delivery]}
-      status={{
-        queued: "Queued",
-        done: "Delivered",
-        running: "Running",
-        stopped: "Stopped",
-        failed: "Failed",
-        limited: "Limited",
-      }}
-      environmentId={EnvironmentId.make("local")}
-      members={[]}
-      disabled={false}
-      onChange={onChange}
-      onJump={onJump}
-      onMention={() => {}}
-    />
+    <RoomExecutionLayout>
+      <RoomHandoffTrail
+        sender="OpenCode"
+        name={(handle) => handle}
+        deliveries={[delivery]}
+        status={{
+          queued: "Queued",
+          done: "Delivered",
+          running: "Running",
+          stopped: "Stopped",
+          failed: "Failed",
+          limited: "Limited",
+        }}
+        environmentId={EnvironmentId.make("local")}
+        members={[]}
+        disabled={false}
+        onChange={onChange}
+        onJump={onJump}
+        onMention={() => {}}
+      />
+    </RoomExecutionLayout>
   );
   const queued = {
     seq: 11,
@@ -73,7 +76,7 @@ it("follows original and result links and offers actions for the exact receiving
   await using screen = await render(view(queued));
   const open = screen.getByRole("button", { name: "View execution details" });
   await open.click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("complementary", { name: "View execution details" });
   await dialog.getByRole("button", { name: "Original request" }).click();
   expect(onJump).toHaveBeenCalledWith(2);
   await open.click();

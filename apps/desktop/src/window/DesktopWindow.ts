@@ -28,6 +28,7 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
   MENU_ACTION_CHANNEL,
+  ROOM_FILE_PREVIEW_WIDTH_CHANNEL,
   QUIT_SHORTCUT_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_BEGIN_CHANNEL,
@@ -366,6 +367,47 @@ export const make = Effect.gen(function* () {
       readonly bounds: DesktopAppSettings.DesktopWindowBounds;
       readonly isMaximized: boolean;
     } | null = null;
+    let previewRequested = false;
+    let boundsBeforePreview: Electron.Rectangle | null = null;
+    function setRoomFilePreviewOpen(open: boolean) {
+      previewRequested = open;
+      if (
+        window.isDestroyed() ||
+        window.isMaximized() ||
+        window.isFullScreen() ||
+        window.isMinimized()
+      )
+        return;
+      if (!open) {
+        if (boundsBeforePreview) window.setBounds(boundsBeforePreview);
+        boundsBeforePreview = null;
+        return;
+      }
+      if (boundsBeforePreview) return;
+      const bounds = window.getBounds();
+      const area = Electron.screen.getDisplayMatching(bounds).workArea;
+      const width = Math.min(bounds.width + 384, area.width);
+      if (width <= bounds.width) return;
+      boundsBeforePreview = bounds;
+      window.setBounds({
+        ...bounds,
+        width,
+        x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+      });
+    }
+    window.webContents.on("ipc-message", (event, channel, open: unknown) => {
+      if (
+        channel === ROOM_FILE_PREVIEW_WIDTH_CHANNEL &&
+        event.senderFrame === window.webContents.mainFrame &&
+        typeof open === "boolean" &&
+        isSameOriginRendererNavigation({
+          applicationUrl,
+          navigationUrl: window.webContents.getURL(),
+        })
+      ) {
+        setRoomFilePreviewOpen(open);
+      }
+    });
     const readPersistableState = () => {
       if (window.isDestroyed()) {
         return null;
@@ -377,13 +419,14 @@ export const make = Effect.gen(function* () {
       }
       const isMaximized = window.isMaximized();
       const bounds =
-        window.isFullScreen() || isMaximized
+        boundsBeforePreview ??
+        (window.isFullScreen() || isMaximized
           ? normalBoundsOnWindowDisplay(
               window.getNormalBounds(),
               window.getBounds(),
               readDisplayBoundsOrEmpty(),
             )
-          : window.getBounds();
+          : window.getBounds());
       const persistableBounds = DesktopAppSettings.normalizeMainWindowBounds({
         x: Math.round(bounds.x),
         y: Math.round(bounds.y),
@@ -679,10 +722,20 @@ export const make = Effect.gen(function* () {
       event.preventDefault();
       window.setTitle(environment.displayName);
     });
+    if (environment.platform !== "darwin")
+      window.on("leave-full-screen", () => {
+        setRoomFilePreviewOpen(previewRequested);
+      });
+    window.on("restore", () => {
+      setRoomFilePreviewOpen(previewRequested);
+    });
     window.on("resize", scheduleBoundsPersist);
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
-    window.on("unmaximize", scheduleBoundsPersist);
+    window.on("unmaximize", () => {
+      setRoomFilePreviewOpen(previewRequested);
+      scheduleBoundsPersist();
+    });
     window.on("close", () => {
       runFork(flushBoundsPersist);
     });
@@ -698,6 +751,7 @@ export const make = Effect.gen(function* () {
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
       });
       window.on("leave-full-screen", () => {
+        setRoomFilePreviewOpen(previewRequested);
         syncMacosWindowButtons(window);
         window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
       });
@@ -746,6 +800,9 @@ export const make = Effect.gen(function* () {
       return retryInMs;
     };
 
+    window.webContents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && !details.isSameDocument) setRoomFilePreviewOpen(false);
+    });
     window.webContents.on("did-finish-load", () => {
       if (
         environment.isDevelopment &&

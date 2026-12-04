@@ -83,6 +83,34 @@ it("clears a recovered read error and keeps an unsuccessful post visible across 
   expect((screen.getByRole("textbox").element() as HTMLTextAreaElement).value).toBe("Try posting");
 });
 
+it.each([5, 6])("shows up to five avatars for a group of %i", async (count) => {
+  const members = Array.from({ length: count }, (_, i) => ({
+    handle: "agent" + i,
+    label: "Agent " + i,
+    threadId: "thread" + i,
+  }));
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: { enabled: true, limit: 2, members, providers: members, messages: [], deliveries: [] },
+  });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make("project")}
+    />,
+  );
+  const group = screen.getByRole("button", { name: `Group members (${count})` });
+  for (const member of members.slice(0, 5)) {
+    await expect.element(group.getByTitle(member.label)).toBeVisible();
+  }
+  expect(group.getByText("...", { exact: true }).elements()).toHaveLength(count > 5 ? 1 : 0);
+  if (count > 5) {
+    expect(group.getByTitle("Agent 5").elements()).toHaveLength(0);
+    await group.click();
+    await expect.element(page.getByRole("listitem").filter({ hasText: "Agent 5" })).toBeVisible();
+  }
+});
+
 it("removes and adds a member in the selected group", async () => {
   const roomId = "204a4510-3ed1-4162-acf5-be4135bf324c";
   const projectId = ProjectId.make("project");
@@ -122,6 +150,53 @@ it("removes and adds a member in the selected group", async () => {
   await expect.element(screen.getByText("Group members (1)")).toBeVisible();
 });
 
+it("chooses a default responder by keyboard inside the members popup", async () => {
+  const members = ["Alpha", "Bravo", "Charlie"].map((handle) => ({
+    handle,
+    label: handle,
+    threadId: handle,
+  }));
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      members,
+      defaultHandle: "Alpha",
+      providers: members.slice(0, 2),
+      messages: [],
+      deliveries: [],
+    },
+  });
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make("project")}
+    />,
+  );
+  await screen.getByRole("button", { name: "Group members (3)" }).click();
+  const picker = page.getByRole("combobox", { name: "Default responder" });
+  await picker.click();
+  await expect
+    .element(page.getByRole("option", { name: "Charlie" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(picker).toBeVisible();
+  expect(change).not.toHaveBeenCalled();
+  await expect.element(picker).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  const bravo = page.getByRole("option", { name: "Bravo" });
+  await expect.element(bravo).toBeVisible();
+  await userEvent.keyboard("b");
+  await expect.element(bravo).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(change.mock.lastCall?.[0].input.change).toEqual({
+    kind: "defaultMember",
+    handle: "Bravo",
+  });
+});
+
 it("retains the chosen audience across sends and restores it separately for each conversation", async () => {
   const provider = {
     handle: "codex",
@@ -152,11 +227,10 @@ it("retains the chosen audience across sends and restores it separately for each
   );
   await using screen = await render(room());
   const select = screen.getByRole("combobox", { name: "Reply mode" });
-  await expect.element(select).toHaveValue("auto");
-  expect((select.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe(
-    "Direct messages are answered by Codex",
-  );
-  await userEvent.selectOptions(select, "all");
+  await expect.element(select).toHaveTextContent("Direct messages are answered by Codex");
+  expect(select.element().textContent).toBe("Direct messages are answered by Codex");
+  await select.click();
+  await page.getByRole("option", { name: /@All members/ }).click();
   for (const text of ["First question", "Follow-up"]) {
     await screen.getByRole("textbox").fill(text);
     await screen.getByRole("button", { name: "Post", exact: true }).click();
@@ -165,16 +239,17 @@ it("retains the chosen audience across sends and restores it separately for each
         input: expect.objectContaining({ change: expect.objectContaining({ mode: "all", text }) }),
       }),
     );
-    await expect.element(select).toHaveValue("all");
+    await expect.element(select).toHaveTextContent("@All members (1)");
   }
   const second = randomUUID();
   await screen.rerender(room(second));
-  await expect.element(select).toHaveValue("auto");
-  await userEvent.selectOptions(select, "note");
+  await expect.element(select).toHaveTextContent("Direct messages are answered by Codex");
+  await select.click();
+  await page.getByRole("option", { name: "Note only" }).click();
   await screen.rerender(room());
-  await expect.element(select).toHaveValue("all");
+  await expect.element(select).toHaveTextContent("@All members (1)");
   await screen.rerender(room(second));
-  await expect.element(select).toHaveValue("note");
+  await expect.element(select).toHaveTextContent("Note only");
 });
 
 it("previews explicit recipients over broadcast, identifies offline members, and keeps notes silent", async () => {
@@ -205,7 +280,8 @@ it("previews explicit recipients over broadcast, identifies offline members, and
   const mode = screen.getByRole("combobox", { name: "Reply mode" });
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
-  await userEvent.selectOptions(mode, "all");
+  await mode.click();
+  await page.getByRole("option", { name: /@All members/ }).click();
   await draft.fill("Everyone?");
   await expect.element(screen.getByRole("status")).toHaveTextContent("Unavailable: offline");
   await expect.element(send).toBeDisabled();
@@ -213,14 +289,15 @@ it("previews explicit recipients over broadcast, identifies offline members, and
   await expect.element(screen.getByRole("status")).toHaveTextContent("Unknown provider @missing");
   await expect.element(send).toBeDisabled();
   await draft.fill("@builder review this");
-  expect((mode.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe("Will wake @builder");
+  expect(mode.element().textContent).toBe("Will wake @builder");
   await send.click();
   expect(change.mock.lastCall?.[0].input.change).toMatchObject({
     mode: "auto",
     text: "@builder review this",
   });
-  await expect.element(mode).toHaveValue("all");
-  await userEvent.selectOptions(mode, "note");
+  await expect.element(mode).toHaveTextContent("@All members (3)");
+  await mode.click();
+  await page.getByRole("option", { name: "Note only" }).click();
   await draft.fill("logs from @missing @offline @codex");
   await expect.element(send).toBeEnabled();
   await send.click();
@@ -296,26 +373,41 @@ it("keeps delivery details and retries behind the per-message receipt", async ()
   });
   change.mockReset().mockResolvedValue({ _tag: "Success" });
   await using screen = await render(
-    <RoomPanel
-      environmentId={EnvironmentId.make("groups")}
-      projectId={ProjectId.make("project")}
-    />,
+    <div style={{ display: "flex", width: 780, height: 600 }}>
+      <RoomPanel
+        environmentId={EnvironmentId.make("groups")}
+        projectId={ProjectId.make("project")}
+      />
+    </div>,
   );
   const receipt = screen.getByText("Delivered 1 · Failed 1");
   await expect.element(receipt).toBeVisible();
   await expect.element(page.getByText(/42 tokens/)).not.toBeInTheDocument();
-  await receipt.click();
+  await expect.element(screen.getByRole("group", { name: "OpenCode · Failed" })).toBeVisible();
   await screen
     .getByRole("group", { name: "Codex · Delivered" })
     .getByRole("button", { name: "View execution details" })
     .click();
-  await expect.element(page.getByRole("dialog").getByText(/42 tokens/)).toBeVisible();
-  await page.getByRole("button", { name: "Close" }).click();
+  await expect
+    .element(
+      page.getByRole("complementary", { name: "View execution details" }).getByText(/42 tokens/),
+    )
+    .toBeVisible();
+  const details = page.getByRole("complementary", { name: "View execution details" });
+  const composer = screen.getByRole("textbox").first();
+  expect(details.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(
+    composer.element().getBoundingClientRect().right,
+  );
+  await composer.fill("Draft while inspecting");
+  await expect.element(composer).toHaveValue("Draft while inspecting");
   await screen
     .getByRole("group", { name: "OpenCode · Failed" })
     .getByRole("button", { name: "View execution details" })
     .click();
-  await page.getByRole("dialog").getByRole("button", { name: "Retry" }).click();
+  await page
+    .getByRole("complementary", { name: "View execution details" })
+    .getByRole("button", { name: "Retry" })
+    .click();
   expect(change).toHaveBeenCalledWith(
     expect.objectContaining({
       input: expect.objectContaining({ change: { kind: "retry", seq: 1, handle: "OpenCode" } }),
@@ -393,7 +485,8 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
     />,
   );
   const mode = screen.getByRole("combobox", { name: "Reply mode" });
-  await userEvent.selectOptions(mode, "note");
+  await mode.click();
+  await page.getByRole("option", { name: "Note only" }).click();
   await screen.getByRole("button", { name: "Follow up" }).click();
   await screen.getByRole("textbox").fill("Check @codex's suggestion");
   await screen.getByRole("button", { name: "Post", exact: true }).click();
@@ -402,7 +495,7 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
     reference: { handle: "builder", seqs: [3] },
     text: "Check @codex's suggestion",
   });
-  await expect.element(mode).toHaveValue("note");
+  await expect.element(mode).toHaveTextContent("Note only");
   await screen.getByRole("button", { name: "Reply to #1" }).click();
   await expect.element(screen.getByText(question.text)).toBeVisible();
   expect(document.activeElement?.getAttribute("data-room-seq")).toBe("2");
@@ -442,6 +535,7 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
         ...(answered ? answers : []),
         ...(followed ? [followUp] : []),
       ],
+      outbox: [],
       answers: answered ? answers : [],
       deliveries: posted
         ? handles.map((handle) => {
@@ -473,17 +567,18 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
     else posted = true;
     return { _tag: "Success" };
   });
-  using _clock = fakeTimers();
   await using screen = await render(<RoomPanel {...{ environmentId, projectId, roomId }} />);
+  const group = screen.getByRole("button", { name: "Group members (4)" });
+  for (const handle of handles) await expect.element(group.getByTitle(handle)).toBeVisible();
   const mode = screen.getByRole("combobox", { name: "Reply mode" });
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
-  await userEvent.selectOptions(mode, "all");
+  await mode.click();
+  await page.getByRole("option", { name: /@All members/ }).click();
   await draft.fill(question.text);
   await send.click();
   await expect.element(screen.getByText("Already public")).toBeVisible();
   answered = true;
-  await act(() => vi.advanceTimersByTimeAsync(3000));
   await expect.element(screen.getByText("Already public")).not.toBeInTheDocument();
   const original = screen.getByRole("listitem").filter({ hasText: question.text });
   await expect.element(original.getByText(/2\/4 replied/)).toBeVisible();
@@ -493,26 +588,32 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
     .getByRole("button", { name: "Follow up" })
     .click();
   await draft.fill(followUp.text);
-  await send.click();
-  await expect.element(mode).toHaveValue("all");
+  await screen.getByRole("button", { name: "Queue", exact: true }).click();
+  await expect.element(mode).toHaveTextContent("@All members (4)");
   failed = true;
-  await act(() => vi.advanceTimersByTimeAsync(3000));
 
-  await original.getByText(/2\/4 replied/).click();
+  await expect.element(original.getByText("Provider timed out")).toBeVisible();
   await original
     .getByRole("group", { name: "minimax · Failed" })
     .getByRole("button", { name: "View execution details" })
     .click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("complementary", { name: "View execution details" });
   const retry = dialog.getByRole("button", { name: "Retry" });
   await expect.element(dialog.getByText("Provider timed out")).toBeVisible();
   await retry.click();
   await expect.element(dialog.getByText("Provider timed out")).not.toBeInTheDocument();
   const target = (change: object) => ({ environmentId, input: { projectId, roomId, change } });
   expect(change.mock.calls.map(([command]) => command)).toEqual([
-    target({ kind: "post", mode: "all", requestId: expect.any(String), text: question.text }),
     target({
       kind: "post",
+      ordered: true,
+      mode: "all",
+      requestId: expect.any(String),
+      text: question.text,
+    }),
+    target({
+      kind: "post",
+      ordered: true,
       mode: "auto",
       requestId: expect.any(String),
       text: followUp.text,
@@ -520,4 +621,130 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
     }),
     target({ kind: "retry", handle: "minimax", seq: 1 }),
   ]);
+});
+
+it.each(["running", "queued"])(
+  "queues a follow-up and stops the exact %s member run",
+  async (state) => {
+    const member = {
+      handle: "tester",
+      label: "Tester",
+      threadId: "t",
+      modelSelection: { instanceId: "tester", model: "sample" },
+    };
+    const outbox: { requestId: string; text: string }[] = [];
+    read.mockReset().mockResolvedValue({
+      _tag: "Success",
+      value: {
+        enabled: true,
+        limit: 2,
+        providers: [member],
+        members: [member],
+        outbox,
+        turnActive: true,
+        defaultHandle: member.handle,
+        messages: [{ seq: 1, author: null, text: "First job" }],
+        deliveries: [{ seq: 1, handle: member.handle, state, runningAttempt: 3 }],
+      },
+    });
+    let release!: () => void;
+    change
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => {
+              outbox.push({ requestId: "draft", text: "Next job" });
+              resolve({ _tag: "Success" });
+            };
+          }),
+      )
+      .mockResolvedValue({ _tag: "Success" });
+    await using screen = await render(
+      <RoomPanel environmentId={EnvironmentId.make("queue")} projectId={ProjectId.make("demo")} />,
+    );
+    const draft = screen.getByRole("textbox");
+    await draft.fill("Next job");
+    await expect.element(screen.getByRole("button", { name: "Queue", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(screen.getByRole("button", { name: "Loading…" }))
+      .toHaveAttribute("aria-busy", "true");
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(change.mock.calls[0]?.[0].input.change).toMatchObject({
+      kind: "post",
+      ordered: true,
+      text: "Next job",
+    });
+    await act(async () => release());
+    await expect
+      .element(screen.getByRole("list", { name: "Queued" }).getByText("Next job"))
+      .toBeVisible();
+    expect(
+      screen.getByRole("list", { name: "Room messages" }).getByText("Next job").elements(),
+    ).toHaveLength(0);
+    await screen.getByRole("button", { name: "Stop", exact: true }).click();
+    expect(change.mock.calls[1]?.[0].input.change).toEqual({
+      kind: "stopHandoff",
+      seq: 1,
+      handle: "tester",
+      attempt: 3,
+    });
+  },
+);
+
+it("restores a queued draft to the composer with its audience and queue position", async () => {
+  const member = { handle: "tester", label: "Tester" };
+  const outbox = [
+    { requestId: "one", text: "First queued", mode: "all" },
+    { requestId: "two", text: "Second queued", mode: "note" },
+  ];
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      providers: [member],
+      members: [member],
+      defaultHandle: "tester",
+      messages: [],
+      deliveries: [],
+      turnActive: true,
+      outbox,
+    },
+  });
+  change.mockReset().mockImplementation(async ({ input }) => {
+    if (input.change.kind === "removeQueued") outbox.splice(0, 1);
+    return { _tag: "Success" };
+  });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("queue-edit")}
+      projectId={ProjectId.make("demo")}
+    />,
+  );
+  const row = screen.getByRole("listitem").filter({ hasText: "First queued" });
+  await row.getByRole("button", { name: "Sort" }).click();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(change.mock.lastCall?.[0].input.change).toEqual({
+    kind: "moveQueued",
+    requestId: "one",
+    target: "two",
+    after: true,
+  });
+  await row.getByRole("button", { name: "Edit" }).click();
+  const draft = screen.getByRole("textbox");
+  await expect.element(draft).toHaveValue("First queued");
+  await expect
+    .element(screen.getByRole("combobox", { name: "Reply mode" }))
+    .toHaveTextContent("@All members (1)");
+  await draft.fill("First edited");
+  await userEvent.keyboard("{Enter}");
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    kind: "post",
+    ordered: true,
+    beforeQueued: "two",
+    mode: "all",
+    text: "First edited",
+  });
 });
