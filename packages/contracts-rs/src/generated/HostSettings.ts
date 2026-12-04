@@ -147,4 +147,15 @@ memoryDreamRequireL1Approval?: boolean,
 /**
  * Whether local semantic memory embeddings are enabled on this host (default true).
  */
-memorySemanticEnabled?: boolean, };
+memorySemanticEnabled?: boolean,
+/**
+ * Auto-settle a thread once its linked pull request merges (v1 `sidebarAutoSettleOnMerge`,
+ * `packages/contracts/src/settings.ts:1277` @ `064e2b2814d`). Default true.
+ */
+sidebarAutoSettleOnMerge?: boolean,
+/**
+ * Keep threads with a linked pull request out of inactivity auto-settlement (v1
+ * `sidebarAutoSettleKeepPullRequests`, `packages/contracts/src/settings.ts:1274` @
+ * `064e2b2814d`). Default false.
+ */
+sidebarAutoSettleKeepPullRequests?: boolean, };

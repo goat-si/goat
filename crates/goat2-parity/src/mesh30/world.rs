@@ -254,6 +254,8 @@ impl World {
                     unread: false,
                     context_usage: None,
                     open_resends: None,
+                    pull_requests: None,
+                    background_wake: false,
                 });
                 machine_of.push(m);
                 base_titles.push(title);

@@ -19,7 +19,7 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 12] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 14] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -32,6 +32,8 @@ pub const AGENT_WRITABLE_KEYS: [&str; 12] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "sidebarAutoSettleOnMerge",
+    "sidebarAutoSettleKeepPullRequests",
 ];
 
 pub const PERSON_ONLY_KEYS: [&str; 13] = [
@@ -50,7 +52,7 @@ pub const PERSON_ONLY_KEYS: [&str; 13] = [
     "memorySemanticEnabled",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 25] = [
+pub const ALL_KNOWN_KEYS: [&str; 27] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -63,6 +65,8 @@ pub const ALL_KNOWN_KEYS: [&str; 25] = [
     "snoozePresets",
     "snoozeLimitedThreads",
     "autoResumeLimitedThreads",
+    "sidebarAutoSettleOnMerge",
+    "sidebarAutoSettleKeepPullRequests",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -88,7 +92,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 27] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -160,6 +164,18 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
         value_type: "boolean",
         agent_writable: true,
         description: "Automatically resume usage-limited threads once the limit resets.",
+    },
+    SettingDescriptor {
+        key: "sidebarAutoSettleOnMerge",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Automatically settle threads when their linked pull requests merge or close.",
+    },
+    SettingDescriptor {
+        key: "sidebarAutoSettleKeepPullRequests",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Keep threads with open pull requests out of inactivity auto-settlement.",
     },
     SettingDescriptor {
         key: "mcpServers",
@@ -559,7 +575,9 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
-        | "autoResumeLimitedThreads" => {
+        | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests" => {
             parse_bool_value(key, value)?;
         }
         "threadTitleInstructions" => {
@@ -668,6 +686,8 @@ pub fn build_update_frame(
     let mut snooze_presets = None;
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
+    let mut sidebar_auto_settle_on_merge = None;
+    let mut sidebar_auto_settle_keep_pull_requests = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -707,6 +727,12 @@ pub fn build_update_frame(
             "autoResumeLimitedThreads" => {
                 auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
             }
+            "sidebarAutoSettleOnMerge" => {
+                sidebar_auto_settle_on_merge = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleKeepPullRequests" => {
+                sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
+            }
             _ => unreachable!("validate_patch enforces agent-writable allowlist"),
         }
     }
@@ -720,6 +746,8 @@ pub fn build_update_frame(
         snooze_presets,
         snooze_limited_threads,
         auto_resume_limited_threads,
+        sidebar_auto_settle_on_merge,
+        sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         computer_use_enabled,
         show_agent_cursor: None,
@@ -769,7 +797,9 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         "computerUseEnabled"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
-        | "autoResumeLimitedThreads" => match raw.trim().to_ascii_lowercase().as_str() {
+        | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests" => match raw.trim().to_ascii_lowercase().as_str() {
             "true" | "on" | "1" => Value::Bool(true),
             "false" | "off" | "0" => Value::Bool(false),
             _ => return Err(invalid_value_error(key)),
@@ -796,6 +826,8 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
+        | "sidebarAutoSettleOnMerge"
+        | "sidebarAutoSettleKeepPullRequests"
         | "threadTitleInstructions"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
@@ -896,6 +928,8 @@ pub fn build_human_update_frame(
     let mut snooze_presets = None;
     let mut snooze_limited_threads = None;
     let mut auto_resume_limited_threads = None;
+    let mut sidebar_auto_settle_on_merge = None;
+    let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
     let mut computer_use_enabled = None;
     let mut show_agent_cursor = None;
@@ -934,6 +968,12 @@ pub fn build_human_update_frame(
             }
             "autoResumeLimitedThreads" => {
                 auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleOnMerge" => {
+                sidebar_auto_settle_on_merge = Some(parse_bool_value(key, value)?);
+            }
+            "sidebarAutoSettleKeepPullRequests" => {
+                sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
             }
             "keepAwakeWhileAgentsWork" => {
                 keep_awake_while_agents_work = Some(parse_bool_value(key, value)?);
@@ -1004,6 +1044,8 @@ pub fn build_human_update_frame(
         snooze_presets,
         snooze_limited_threads,
         auto_resume_limited_threads,
+        sidebar_auto_settle_on_merge,
+        sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         computer_use_enabled,
         show_agent_cursor,
@@ -1164,6 +1206,8 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "newWorktreesStartFromOrigin"
             | "snoozeLimitedThreads"
             | "autoResumeLimitedThreads"
+            | "sidebarAutoSettleOnMerge"
+            | "sidebarAutoSettleKeepPullRequests"
             | "keepAwakeWhileAgentsWork"
             | "enableAgentThemeWrites"
             | "showAgentCursor"
@@ -1213,6 +1257,10 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "snoozePresets" => Some(json!(settings.snooze_presets)),
         "snoozeLimitedThreads" => Some(json!(settings.snooze_limited_threads)),
         "autoResumeLimitedThreads" => Some(json!(settings.auto_resume_limited_threads)),
+        "sidebarAutoSettleOnMerge" => Some(json!(settings.sidebar_auto_settle_on_merge)),
+        "sidebarAutoSettleKeepPullRequests" => {
+            Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
+        }
         _ => None,
     }
 }

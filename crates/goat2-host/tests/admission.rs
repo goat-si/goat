@@ -395,6 +395,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         screen_relay: false,
         screen_relay_ready: false,
         forge: false,
+        thread_pr_tracking: false,
         secrets: false,
         remote_thread_context: false,
         dev_import: None,

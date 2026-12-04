@@ -2125,6 +2125,7 @@ async fn handle_merge_back_inner(
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
+            | Command::WatchThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
@@ -3428,6 +3429,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. }
+        | Command::SubscribePullRequestRefreshes { .. }
         | Command::SubscribePullRequest { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
@@ -6188,6 +6191,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             computer_use_enabled,
             show_agent_cursor,
@@ -6258,6 +6263,12 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(on) = auto_resume_limited_threads {
                         s.auto_resume_limited_threads = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_on_merge {
+                        s.sidebar_auto_settle_on_merge = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_keep_pull_requests {
+                        s.sidebar_auto_settle_keep_pull_requests = on;
                     }
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
@@ -6707,6 +6718,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    viewer_review_requested: None,
+                    merged_at: None,
+                    closed_at: None,
                 }
             });
             forge.link_thread_pr(
@@ -6751,6 +6765,10 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ..Default::default()
             })
         }
+        Command::WatchThreadPullRequest { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "pull request watch toggle is not enabled on this host yet",
+        )),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }

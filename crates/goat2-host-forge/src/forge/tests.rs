@@ -128,6 +128,9 @@ impl ForgeBackend for FakeBackend {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
         })
     }
     async fn read_detail(
@@ -638,7 +641,8 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "updatedAt": null, "syncedAt": "now",
         "author": {"login": "user", "name": null, "avatarUrl": null, "isBot": false},
         "additions": 4294967295u64, "deletions": 0, "changedFiles": 1,
-        "reviewDecision": "future-review", "checksState": "future-check", "mergeability": "future-merge", "rebaseRequired": false
+        "reviewDecision": "future-review", "checksState": "future-check", "mergeability": "future-merge", "rebaseRequired": false,
+        "viewerReviewRequested": true, "mergedAt": "2026-12-04T08:00:00Z", "closedAt": "2026-12-04T08:00:00Z"
     });
     assert!(helper::validate_summary(valid.clone(), &key).is_ok());
     let mut variants: Vec<Value> = Vec::new();
@@ -668,9 +672,24 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
     ] {
         let mut v = valid.clone();
         v[optional] = Value::Null;
+        variants.push(v);
+    }
+    for (field, bad) in [
+        ("viewerReviewRequested", json!("yes")),
+        ("mergedAt", json!("")),
+        ("mergedAt", json!("   ")),
+        ("mergedAt", json!(123)),
+        ("closedAt", json!("")),
+        ("closedAt", json!(false)),
+    ] {
+        let mut v = valid.clone();
+        v[field] = bad;
         variants.push(v);
     }
     for count in [json!(-1), json!(1.5), json!(4294967296u64)] {
@@ -719,6 +738,9 @@ fn raw_summary_validation_enforces_fields_nullability_bounds_and_identity() {
         "checksState",
         "mergeability",
         "rebaseRequired",
+        "viewerReviewRequested",
+        "mergedAt",
+        "closedAt",
     ] {
         optional_absent.as_object_mut().unwrap().remove(field);
     }
@@ -842,6 +864,9 @@ impl ScopedForgeBackend for ScopedFake {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                viewer_review_requested: None,
+                merged_at: None,
+                closed_at: None,
             })
         }
         .boxed())
@@ -1324,6 +1349,9 @@ impl ScopedForgeBackend for DetailBackend {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                viewer_review_requested: None,
+                merged_at: None,
+                closed_at: None,
             };
             Ok(ForgeRead::Detail(PullRequestDetail {
                 summary,
@@ -1675,6 +1703,9 @@ fn make_pr_summary(
         checks_state: None,
         mergeability: None,
         rebase_required: None,
+        viewer_review_requested: None,
+        merged_at: None,
+        closed_at: None,
     }
 }
 
@@ -1885,19 +1916,27 @@ fn legacy_single_pr_and_multi_pr_json_load_seamlessly_and_deduplicate() {
     let legacy_pr = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(10, "feat/legacy", PullRequestState::Open, "Legacy"),
+        linked_at: None,
+        dismissed: false,
     };
     let dup_a = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "Old Title"),
+        linked_at: None,
+        dismissed: false,
     };
     let mut dup_b = LinkedPullRequest {
         cwd: cwd.clone(),
         summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "New Title"),
+        linked_at: None,
+        dismissed: false,
     };
     dup_b.summary.repository = "OWNER/REPO".into();
     let other = LinkedPullRequest {
         cwd,
         summary: make_pr_summary(21, "feat/b", PullRequestState::Open, "Second"),
+        linked_at: None,
+        dismissed: false,
     };
 
     let raw = serde_json::json!({

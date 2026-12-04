@@ -58,6 +58,8 @@ export const REMOTE_THREAD_OPS = {
   vcs_diff: OWNER, vcs_patch: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
   git_checkout_branch: OWNER, git_delete_branch: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
+  // Wired on local + remote_panel in Slice 2 (currently refused locally and remotely).
+  watch_thread_pull_request: no("Watching pull requests of"),
   // composer and run
   // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:
   // it mints a remote thread's files as drafts of this host (no threadId), and send_input (owner) carries their bytes to
@@ -88,7 +90,10 @@ export const REMOTE_THREAD_OPS = {
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = ["workspace_asset_url"];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
+  "workspace_asset_url",
+  "watch_thread_pull_request",
+];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type

@@ -331,6 +331,8 @@ pub(crate) async fn set_default(
         snooze_presets: None,
         snooze_limited_threads: None,
         auto_resume_limited_threads: None,
+        sidebar_auto_settle_on_merge: None,
+        sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         computer_use_enabled: None,
         show_agent_cursor: None,
