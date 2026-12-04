@@ -117,6 +117,7 @@ async fn world() -> World {
         display_name: Some("Off".into()),
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     })
     .await
     .unwrap();

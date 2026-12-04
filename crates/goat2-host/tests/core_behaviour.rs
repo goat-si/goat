@@ -3854,6 +3854,7 @@ fn refresh(key: &str, instance: Option<&str>) -> ClientFrame {
         client_request_id: key.into(),
         instance_id: instance.map(Into::into),
         refresh_models: None,
+        machine: None,
     }
 }
 
@@ -3868,6 +3869,7 @@ fn set_instance(key: &str, id: &str, driver: &str, enabled: bool) -> ClientFrame
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     }
 }
 
@@ -7086,6 +7088,7 @@ fn set_instance_with(
         acp_agent_id: None,
         enabled: true,
         display_name: None,
+        machine: None,
         config: goat2_contracts::ProviderConfigPatch(
             config
                 .iter()

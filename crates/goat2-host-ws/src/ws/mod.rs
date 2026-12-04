@@ -4,6 +4,7 @@ pub mod peer;
 mod peer_open;
 pub mod phone;
 pub mod remote_panel;
+pub mod remote_settings;
 mod remote_thread;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
@@ -309,7 +310,7 @@ async fn upgrade(
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| connection(socket, app, None))
+        .on_upgrade(move |socket| Box::pin(connection(socket, app, None)))
 }
 /// A connection's outgoing queue, counted in bytes. The connection's own sender (command
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
@@ -1012,6 +1013,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let mut files_conn = crate::files::ws::Conn::default();
     // Remote-thread Files, terminal and Git panel streams (lane N9).
     let mut remote_panel_conn = remote_panel::RemotePanelConn::default();
+    // Machine-scoped remote settings and providers streams/RPCs.
+    let mut remote_settings_conn = remote_settings::RemoteSettingsConn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     struct AbortOnDrop(JoinHandle<()>);
@@ -1109,6 +1112,13 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         let Some(frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
+                        // Machine-scoped settings and provider frames route to the named peer over Pen 2.
+                        let frame = if remote_settings::is_settings_frame(&frame) {
+                            let Some(frame) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                            frame
+                        } else {
+                            frame
+                        };
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
                         if matches!(
@@ -1242,8 +1252,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
                             let conn_alive = conn_alive.clone();
                             tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
-                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
+                                crate::send_trace::ACTIVE.scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame))).await
+                            } else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await };
                             match reply {
                                 Ok(value) => {
                                     if let Some(subs) = refresh { flush_providers(&subs).await; }
@@ -1353,7 +1363,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     drop(slot);
                                 });
                             }
-                            ClientFrame::SubscribeProviders { sub_id } => {
+                            ClientFrame::SubscribeProviders { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 let (flush_tx, flush_rx) = mpsc::unbounded_channel();
                                 providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
@@ -1401,7 +1411,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
                                 }
                             }
-                            ClientFrame::SubscribeSettings { sub_id } => {
+                            ClientFrame::SubscribeSettings { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_settings() {
                                     Some(rx) => { let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
@@ -1603,6 +1613,39 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            ClientFrame::SubscribePullRequestRefreshes { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let mut rx = forge.subscribe_refreshes();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let initial = *rx.borrow_and_update();
+                                            send(
+                                                &tx,
+                                                HostFrame::PullRequestRefreshes {
+                                                    sub_id: id.clone(),
+                                                    epoch: initial,
+                                                },
+                                            );
+                                            while rx.changed().await.is_ok() {
+                                                let epoch = *rx.borrow_and_update();
+                                                send(
+                                                    &tx,
+                                                    HostFrame::PullRequestRefreshes {
+                                                        sub_id: id.clone(),
+                                                        epoch,
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
                                 }
                             }
                             // P3-G pull request surface lease + check/detail polling subscription.
@@ -1834,6 +1877,7 @@ async fn settings_feed(
             &tx,
             HostFrame::Settings {
                 sub_id: sub_id.clone(),
+                machine: None,
                 settings,
                 external_mcp_injection_enabled: Some(true),
             },
@@ -2332,6 +2376,7 @@ async fn providers(
                 &tx.unbounded(),
                 HostFrame::Providers {
                     sub_id: sub_id.clone(),
+                    machine: None,
                     providers,
                     provider_handoff,
                 },
@@ -2468,6 +2513,7 @@ async fn host_status(
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
+                        remote_settings: true,
                         remote_secret_answers: true,
                         remote_assets: true,
                         remote_skills: true,
@@ -2491,6 +2537,8 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        // PR card state / watch toggle / refresh broadcast capability switch.
+                        thread_pr_tracking: true,
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
                         // CQ remote @thread context resolution capability.

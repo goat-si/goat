@@ -77,6 +77,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_mark_read: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
+        remote_settings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -85,6 +86,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         screen_relay: false,
         screen_relay_ready: false,
         forge: false,
+        thread_pr_tracking: false,
         secrets: false,
         remote_thread_context: false,
         dev_import: Some(DevImportStatus {

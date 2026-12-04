@@ -760,6 +760,7 @@ export type * from "./TerminalStatusQuality.ts";
 export type * from "./TerminalSummary.ts";
 export type * from "./ThreadCapabilities.ts";
 export type * from "./ThreadCard.ts";
+export type * from "./ThreadCardPullRequest.ts";
 export type * from "./ThreadChanged.ts";
 export type * from "./ThreadCreated.ts";
 export type * from "./ThreadCursor.ts";

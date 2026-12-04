@@ -696,6 +696,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Start the inbox feed (docs/structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
     /// every open item and again on each change, whole or (with `acceptParts`) in parts.
@@ -756,6 +765,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Start the usage ledger feed: sends `usage` on subscribe and whenever aggregated usage changes.
     SubscribeUsage {
@@ -1208,6 +1226,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         memory_semantic_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::sidebar_auto_settle_on_merge]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        sidebar_auto_settle_on_merge: Option<bool>,
+        /// Sets [crate::HostSettings::sidebar_auto_settle_keep_pull_requests]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        sidebar_auto_settle_keep_pull_requests: Option<bool>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -1274,6 +1310,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<String>")]
         disabled_built_in_skills: Option<Vec<String>>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
     /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
@@ -1701,6 +1746,15 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         refresh_models: Option<bool>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderInstallStart {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1832,6 +1886,15 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<Vec<ProviderEnvironmentPatch>>")]
         #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
         environment: Vec<ProviderEnvironmentPatch>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Remove a user-added provider instance (extra account or ACP agent), its stored settings
     /// and its per-instance credentials. Refused for built-in default instances.
@@ -1843,6 +1906,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
 
     /// Start `subscribeCards`. No cursor means "from the start".
@@ -2716,6 +2788,43 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+    },
+    /// Toggle explicit host watch on a pull request for a thread (v1 `thread.pull-request.watch`,
+    /// `apps/server/src/pullRequest/PullRequestWatchService.ts:105-178` @ `064e2b2814d`).
+    /// Answer: `command_result` with `threadPullRequest`.
+    #[serde(deserialize_with = "closed_watch_thread_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    WatchThreadPullRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: crate::PullRequestRef,
+        watching: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 2048))]
+        url: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Subscribe to host-wide pull request refresh epochs (`HostFrame::PullRequestRefreshes`),
+    /// emitted on subscribe and whenever PR links, watches, or forge caches invalidate.
+    #[serde(deserialize_with = "closed_subscribe_pull_request_refreshes")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribePullRequestRefreshes {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
     },
     /// Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on
     /// initial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence
@@ -5466,6 +5575,9 @@ impl ClientFrame {
             | Self::UnlinkThreadPullRequest {
                 client_request_id, ..
             }
+            | Self::WatchThreadPullRequest {
+                client_request_id, ..
+            }
             | Self::SearchThreads {
                 client_request_id, ..
             }
@@ -6523,6 +6635,13 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         soft_delete_receipts: Option<bool>,
+        /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
+        /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
+        /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+        /// false (older hosts drop unknown `machine` fields and would apply writes locally).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_settings: bool,
         /// This host sends a person's answer to a secret request of a thread on another machine
         /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
         /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
@@ -6588,6 +6707,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         forge: bool,
+        /// True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,
+        /// `subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        thread_pr_tracking: bool,
         /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
         /// `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -6695,6 +6819,15 @@ pub enum HostFrame {
     },
     Providers {
         sub_id: String,
+        /// Present when this feed serves another Pen-linked machine; absent for the local host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         providers: Vec<ServerProviderEntry>,
         /// True when this host can move a started thread to another provider instance (G16,
         /// `provider.switched`). A UI offers the switch only when this is true AND both
@@ -6781,6 +6914,15 @@ pub enum HostFrame {
     /// The current host settings (answer for `subscribe_settings`).
     Settings {
         sub_id: String,
+        /// Present when this feed serves another Pen-linked machine; absent for the local host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         settings: crate::settings::HostSettings,
         /// True when the host injects external MCP servers and `agentToolListing` into engine
         /// sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
@@ -7424,6 +7566,15 @@ pub enum HostFrame {
         sub_id: String,
         detail: Box<crate::PullRequestDetail>,
     },
+    /// Monotonic pull request refresh epoch emitted to `subscribe_pull_request_refreshes`
+    /// subscribers when PR links, watches, or forge caches invalidate.
+    PullRequestRefreshes {
+        sub_id: String,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        epoch: u64,
+    },
     /// Live host-wide computer-use control state pushed on WebSocket connect and whenever
     /// emergency stop or explicit resume changes state.
     ComputerUseState {
@@ -7584,13 +7735,14 @@ pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
-closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstanceId>, Option<String>, Option<bool>), {
+closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstanceId>, Option<String>, Option<bool>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default)] instance_id: Option<ProviderInstanceId>,
     #[serde(default, deserialize_with = "provider_cwd")] cwd: Option<String>,
-    #[serde(default)] refresh_models: Option<bool>
-}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id, r.cwd, r.refresh_models));
+    #[serde(default)] refresh_models: Option<bool>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id, r.cwd, r.refresh_models, r.machine));
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
@@ -9135,6 +9287,79 @@ fn closed_unlink_thread_pull_request<'de, D: serde::Deserializer<'de>>(
         return Err(invalid());
     }
     Ok((r.req_id, r.client_request_id, r.thread_id, pr, r.machine))
+}
+
+type WatchThreadPullRequestFields = (
+    String,
+    String,
+    ThreadId,
+    crate::PullRequestRef,
+    bool,
+    Option<String>,
+    Option<crate::MachineRef>,
+);
+fn closed_watch_thread_pull_request<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<WatchThreadPullRequestFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawPrRef {
+        host: String,
+        repository: String,
+        number: std::num::NonZeroU32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: RawPrRef,
+        watching: bool,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        url: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let pr = crate::PullRequestRef {
+        host: r.pull_request.host,
+        repository: r.pull_request.repository,
+        number: r.pull_request.number,
+    };
+    if !valid_pr_ref(&pr) {
+        return Err(invalid());
+    }
+    if let Some(ref url) = r.url
+        && !valid_pr_url(url, &pr)
+    {
+        return Err(serde::de::Error::custom("invalid pull request url"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.thread_id,
+        pr,
+        r.watching,
+        r.url,
+        r.machine,
+    ))
+}
+
+fn closed_subscribe_pull_request_refreshes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        sub_id: String,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok(r.sub_id)
 }
 
 type SubscribePullRequestFields = (

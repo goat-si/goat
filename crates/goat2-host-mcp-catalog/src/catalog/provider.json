@@ -10,7 +10,7 @@
     "guide": "The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -20,6 +20,12 @@
           "minLength": 1,
           "maxLength": 200,
           "description": "Match model ids and labels. Replaces the short list."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       }
     },
@@ -45,11 +51,11 @@
     "path": "provider.diagnose",
     "name": "goat_provider_diagnose",
     "summary": "Diagnose provider readiness",
-    "description": "Diagnose provider readiness on this machine and suggest fixes.",
-    "guide": "Each instance has checks (enabled, executable, auth, models, readiness), reasons, and suggested fixes. fix.actor distinguishes an agent action from a person's installation, update, sign-in, or approval step. Relay human instructions instead of reading credentials or attempting sign-in for the person. fix.path, when present, is the goat_call path for the step. Diagnosis does not install software. A matching instanceId refreshes that instance's readiness snapshot first; otherwise the current snapshots are used. driver selects every instance of one driver. goat_provider_addable_list provides this environment's per-driver install and sign-in state.",
+    "description": "Diagnose provider readiness on this machine or an authorized remote Pen 2 machine and suggest fixes.",
+    "guide": "Each instance has checks (enabled, executable, auth, models, readiness), reasons, and suggested fixes. fix.actor distinguishes an agent action from a person's installation, update, sign-in, or approval step. Relay human instructions instead of reading credentials or attempting sign-in for the person. fix.path, when present, is the goat_call path for the step. Diagnosis does not install software. A matching instanceId refreshes that instance's readiness snapshot first; otherwise the current snapshots are used. driver selects every instance of one driver. Pass host to diagnose a remote machine. goat_provider_addable_list provides an environment's per-driver install and sign-in state.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -67,6 +73,12 @@
           "description": "Diagnose every instance of one driver. An unknown driver returns an empty diagnoses list.",
           "maxLength": 64,
           "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       }
     },
@@ -87,15 +99,22 @@
     "path": "provider.addable_list",
     "name": "goat_provider_addable_list",
     "summary": "List providers that can be added, with install and sign-in state",
-    "description": "List provider drivers this environment can add, their installation and sign-in readiness, and configured instances.",
-    "guide": "The driver list includes Codex, Claude, Cursor, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. This call lists the current environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
+    "description": "List provider drivers this environment or an authorized remote Pen 2 machine can add, their installation and sign-in readiness, and configured instances.",
+    "guide": "The driver list includes Codex, Claude, Cursor, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. Pass host to inspect a remote machine, or omit for the current environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
+        }
+      }
     },
     "annotations": {
       "idempotentHint": true,

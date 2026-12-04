@@ -42,6 +42,8 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   ],
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
+  sidebarAutoSettleOnMerge: true,
+  sidebarAutoSettleKeepPullRequests: false,
   keepAwakeWhileAgentsWork: true,
 };
 

@@ -807,6 +807,8 @@ pub struct ThreadSendAttachmentsArgs {
 pub struct EnvironmentSettingsReadArgs {
     #[serde(default)]
     pub keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `environment.usage` (`goat_environment_usage`) arguments.
@@ -829,6 +831,8 @@ pub struct EnvironmentUsageArgs {
 pub struct EnvironmentSettingsUpdateArgs {
     pub patch: serde_json::Map<String, serde_json::Value>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.set_enabled` (`goat_provider_set_enabled`) arguments.
@@ -838,6 +842,8 @@ pub struct ProviderSetEnabledArgs {
     pub instance_id: String,
     pub enabled: bool,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.update` (`goat_provider_update`) arguments.
@@ -850,6 +856,8 @@ pub struct ProviderUpdateArgs {
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.set_default` (`goat_provider_set_default`) arguments.
@@ -860,6 +868,8 @@ pub struct ProviderSetDefaultArgs {
     #[serde(default)]
     pub model: Option<String>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.check` (`goat_provider_check`) arguments.
@@ -871,6 +881,8 @@ pub struct ProviderCheckArgs {
     #[serde(default)]
     pub refresh_models: Option<bool>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `machine.status` (`goat_machine_status`) arguments.

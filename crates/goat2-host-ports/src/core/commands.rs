@@ -51,7 +51,8 @@ pub fn require_local_thread_for_command(
         | Command::HandoffWorktree { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
-        | Command::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        | Command::UnlinkThreadPullRequest { thread_id, .. }
+        | Command::WatchThreadPullRequest { thread_id, .. } => Some(thread_id),
         _ => None,
     };
     if thread_id.is_some_and(|id| host.store().card(id).is_none())

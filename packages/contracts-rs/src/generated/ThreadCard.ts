@@ -19,6 +19,7 @@ import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { ProviderWait } from "./ProviderWait.ts";
 import type { RunId } from "./RunId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
+import type { ThreadCardPullRequest } from "./ThreadCardPullRequest.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
@@ -247,4 +248,17 @@ contextUsage?: ThreadTokenUsageSnapshot,
  * `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
  * `openAsks`). Omitted when 0; folded by the store with `openAsks`.
  */
-openResends?: number | null, };
+openResends?: number | null,
+/**
+ * Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).
+ * Absent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`
+ * or `cards.sqlite` (the store strips it).
+ */
+pullRequests?: Array<ThreadCardPullRequest>,
+/**
+ * Wire-only. True when the latest finished run answered a non-terminal background progress
+ * wake (such as a PR watch update while the watch remains active) with no human steer (v1
+ * `latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds
+ * desktop notifications' 5 s completion grace window. Omitted when false; stripped by store.
+ */
+backgroundWake?: boolean, };

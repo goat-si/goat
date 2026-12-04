@@ -128,6 +128,7 @@ pub struct DedupeCache {
     order: VecDeque<(String, u64)>,
     reads: HashMap<String, DedupeEntry>,
     read_order: VecDeque<String>,
+    patch_provider_outcomes: HashMap<String, (bool, goat2_contracts::ProviderCodeMode)>,
     seq: u64,
     capacity: usize,
 }
@@ -144,6 +145,7 @@ impl DedupeCache {
             order: VecDeque::new(),
             reads: HashMap::new(),
             read_order: VecDeque::new(),
+            patch_provider_outcomes: HashMap::new(),
             seq: 0,
             capacity,
         }
@@ -260,7 +262,25 @@ impl DedupeCache {
                 .is_some_and(|(cur, _)| *cur == old_seq)
             {
                 self.entries.remove(&old_key);
+                self.patch_provider_outcomes.remove(&old_key);
             }
+        }
+    }
+
+    pub(crate) fn patch_provider_outcome(
+        &self,
+        key: &str,
+    ) -> Option<(bool, goat2_contracts::ProviderCodeMode)> {
+        self.patch_provider_outcomes.get(key).copied()
+    }
+
+    pub(crate) fn insert_patch_provider_outcome(
+        &mut self,
+        key: String,
+        outcome: (bool, goat2_contracts::ProviderCodeMode),
+    ) {
+        if self.capacity > 0 {
+            self.patch_provider_outcomes.insert(key, outcome);
         }
     }
 
@@ -1688,6 +1708,17 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    // Defense in depth: a settings/provider command targeting another machine must be routed via
+    // `remote_settings_rpc` (never silently applied to the local host).
+    if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(&frame)
+        && crate::api::WsHost::this_machine(host)
+            .is_none_or(|local| local.node_id != machine.node_id)
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "remote settings commands must be forwarded to the target machine",
+        ));
+    }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
@@ -2224,6 +2255,7 @@ async fn handle_merge_back_inner(
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
+            | Command::WatchThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
@@ -3530,6 +3562,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ThreadPullRequest { .. }
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. }
+        | Command::SubscribePullRequestRefreshes { .. }
         | Command::SubscribePullRequest { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
@@ -6292,6 +6326,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_presets,
             snooze_limited_threads,
             auto_resume_limited_threads,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             computer_use_enabled,
             show_agent_cursor,
@@ -6306,9 +6342,11 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             let mut next_memory_settings = None;
+            let mut prev_auto_settle_on_merge = false;
             host.inner
                 .settings
                 .update(|s| {
+                    prev_auto_settle_on_merge = s.sidebar_auto_settle_on_merge;
                     if let Some(mode) = goat_bot_alerts {
                         s.goat_bot_alerts = mode.into();
                     }
@@ -6363,6 +6401,12 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(on) = auto_resume_limited_threads {
                         s.auto_resume_limited_threads = on;
                     }
+                    if let Some(on) = sidebar_auto_settle_on_merge {
+                        s.sidebar_auto_settle_on_merge = on;
+                    }
+                    if let Some(on) = sidebar_auto_settle_keep_pull_requests {
+                        s.sidebar_auto_settle_keep_pull_requests = on;
+                    }
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
@@ -6408,6 +6452,17 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
+                let sweep_host = host.clone();
+                let task = tokio::spawn(async move {
+                    let _ = crate::thread_actions::timers::sweep(
+                        &sweep_host,
+                        sweep_host.inner.opts.auto_settle_after,
+                    )
+                    .await;
+                });
+                host.track(&task);
+            }
             if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
                 next_memory_settings
             {
@@ -6609,6 +6664,11 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     {
                         record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), branch)
                             .map_err(store_error)?;
+                    }
+                    if result.pr.summary.is_some()
+                        && let Some(ref tid) = thread_id
+                    {
+                        host.refresh_pr_card(tid);
                     }
                     Ok(CommandValue {
                         git_action: Some(Box::new(result)),
@@ -7001,13 +7061,22 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    viewer_review_requested: None,
+                    merged_at: None,
+                    closed_at: None,
                 }
             });
-            forge.link_thread_pr(
-                thread_id.clone(),
-                thread_cwd.clone().unwrap_or_default(),
-                summary,
-            );
+            {
+                let _watch_lock = host.inner.pr_watch_lock.lock().await;
+                forge
+                    .try_link_thread_pr(
+                        thread_id.clone(),
+                        thread_cwd.clone().unwrap_or_default(),
+                        summary,
+                    )
+                    .map_err(crate::forge::ws::map_forge_error)?;
+            }
+            host.refresh_pr_card(&thread_id);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await
@@ -7035,7 +7104,46 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ));
             };
             let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
-            forge.unlink_thread_pr(&thread_id, &pull_request);
+            // v1 Orchestrator.ts:3335-3347: atomically stop any active watch and tombstone the
+            // PR link under pr_watch_lock, surfacing persistence errors fail-closed.
+            crate::core::pr_watch::unlink_thread_pr_and_unwatch(host, &thread_id, &pull_request)
+                .await?;
+            let status = forge
+                .thread_pull_request(&thread_id, thread_cwd, false)
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
+        }
+        Command::WatchThreadPullRequest {
+            thread_id,
+            pull_request,
+            watching,
+            url,
+            ..
+        } => {
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+            }
+            let Some(forge) = crate::api::WsHost::forge(host) else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "forge is not available on this host",
+                ));
+            };
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            if watching {
+                let cwd = thread_cwd.clone().unwrap_or_default();
+                crate::core::pr_watch::register_ui(host, thread_id.clone(), cwd, pull_request, url)
+                    .await?;
+            } else {
+                crate::core::pr_watch::unregister_ui(host, &thread_id, &pull_request).await?;
+            }
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await
@@ -7506,6 +7614,210 @@ async fn get_turn_item(
 
 /// How long get_turn_item waits for a subagent transcript read.
 const SUBAGENT_DETAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum PatchProviderReceipt {
+    Ok {
+        enabled: bool,
+        code_mode: goat2_contracts::ProviderCodeMode,
+    },
+    Err {
+        error: CommandError,
+    },
+}
+
+/// Atomically patches `enabled` and/or `code_mode` on an existing provider instance with
+/// `command_lock` serialization, durable pending-first `command_receipts` reservation and
+/// finalization (surviving target host restart, LRU eviction, and mid-mutation crashes), and
+/// writer-locked read-modify-write so concurrent person renames, enables, or deletes are never
+/// clobbered or undone.
+pub(crate) async fn patch_existing_provider_instance_idempotent(
+    host: &Host,
+    client_request_id: String,
+    instance_id: String,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(bool, goat2_contracts::ProviderCodeMode), CommandError> {
+    if enabled.is_none() && code_mode.is_none() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "at least one of enabled or codeMode must be provided",
+        ));
+    }
+    if host.inner.providers.instance(&instance_id).is_none() {
+        let _ = host
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await;
+    }
+    let _guard = host
+        .inner
+        .command_lock
+        .lock("patch_provider_instance")
+        .await;
+    let args = serde_json::json!({
+        "type": "patch_provider_instance",
+        "instanceId": instance_id,
+        "enabled": enabled,
+        "codeMode": code_mode,
+    });
+    let cached = {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        dedupe.get(&client_request_id).map(|entry| {
+            let outcome = dedupe.patch_provider_outcome(&client_request_id);
+            (entry, outcome)
+        })
+    };
+    if let Some((entry, outcome)) = cached {
+        if entry.args.as_ref() != Some(&args) {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ));
+        }
+        if !entry.rerun {
+            return match entry.reply {
+                Ok(_) => {
+                    if let Some(saved) = outcome {
+                        Ok(saved)
+                    } else {
+                        Err(command_error(
+                            Reason::UnknownOutcome,
+                            "the previous provider patch outcome could not be recovered",
+                        ))
+                    }
+                }
+                Err(err) => Err(err),
+            };
+        }
+    }
+    // Check and durably reserve the receipt BEFORE mutating provider state. Fails closed when the
+    // receipt store is unavailable, on argument conflict, or if an earlier attempt crashed after
+    // reservation without finalizing its receipt.
+    let key_host = host.clone();
+    let keys = tokio::task::spawn_blocking(move || key_host.keys())
+        .await
+        .map_err(|_| command_error(Reason::NotAvailable, "command receipt store unavailable"))?;
+    let pending_marker = serde_json::json!({ "pending": true });
+    let reserved = crate::core::command_receipts::reserve_raw(
+        &keys,
+        &client_request_id,
+        &args,
+        &pending_marker,
+    )
+    .await
+    .map_err(|()| command_error(Reason::NotAvailable, "command receipt store unavailable"))?;
+    if let Some(found) = reserved {
+        return match found {
+            crate::core::command_receipts::RawFound::Conflict => Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            )),
+            crate::core::command_receipts::RawFound::Replay(raw) => {
+                if raw.get("pending") == Some(&serde_json::Value::Bool(true)) {
+                    return Err(command_error(
+                        Reason::UnknownOutcome,
+                        "a previous attempt with this clientRequestId did not finish recording its receipt",
+                    ));
+                }
+                let parsed: PatchProviderReceipt = serde_json::from_value(raw).map_err(|_| {
+                    command_error(
+                        Reason::UnknownOutcome,
+                        "the saved provider patch receipt could not be decoded",
+                    )
+                })?;
+                let (reply, outcome) = match parsed {
+                    PatchProviderReceipt::Ok { enabled, code_mode } => {
+                        (Ok(CommandValue::default()), Ok((enabled, code_mode)))
+                    }
+                    PatchProviderReceipt::Err { error } => (Err(error.clone()), Err(error)),
+                };
+                {
+                    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+                    dedupe.insert(
+                        client_request_id.clone(),
+                        DedupeEntry {
+                            args: Some(args),
+                            rebuilt: None,
+                            reply,
+                            rerun: false,
+                        },
+                    );
+                    if let Ok(val) = outcome {
+                        dedupe.insert_patch_provider_outcome(client_request_id, val);
+                    }
+                }
+                outcome
+            }
+        };
+    }
+
+    let patch_res = host
+        .inner
+        .providers
+        .patch_existing_instance(host, &instance_id, enabled, code_mode)
+        .map_err(provider_refusal);
+    let receipt_payload = match &patch_res {
+        Ok((next_enabled, effective_code_mode)) => PatchProviderReceipt::Ok {
+            enabled: *next_enabled,
+            code_mode: *effective_code_mode,
+        },
+        Err(error) => PatchProviderReceipt::Err {
+            error: error.clone(),
+        },
+    };
+    let receipt_json = serde_json::to_value(&receipt_payload).map_err(|_| {
+        command_error(
+            Reason::UnknownOutcome,
+            "command completed but its receipt could not be encoded",
+        )
+    })?;
+    let finalized = crate::core::command_receipts::finalize_raw(
+        &keys,
+        &client_request_id,
+        &args,
+        &receipt_json,
+    )
+    .await
+    .is_ok();
+    let reply: CommandReply = if finalized {
+        patch_res
+            .as_ref()
+            .map(|_| CommandValue::default())
+            .map_err(Clone::clone)
+    } else {
+        Err(command_error(
+            Reason::UnknownOutcome,
+            "command completed but its receipt could not be stored",
+        ))
+    };
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        dedupe.insert(
+            client_request_id.clone(),
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun: false,
+            },
+        );
+        if finalized && let Ok(outcome) = patch_res {
+            dedupe.insert_patch_provider_outcome(client_request_id, outcome);
+        }
+    }
+    reply?;
+    let (next_enabled, effective_code_mode) = patch_res?;
+    if next_enabled && enabled == Some(true) {
+        let probing = host.clone();
+        let id = instance_id;
+        let task = tokio::spawn(async move {
+            let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
+        });
+        host.track(&task);
+    }
+    Ok((next_enabled, effective_code_mode))
+}
 
 fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::CommandError {
     use crate::providers::ProviderRefusal as R;
@@ -8150,7 +8462,20 @@ impl WsHost for Host {
         machine: &goat2_contracts::MachineRef,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
-        crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
+        Box::pin(crate::mcp::remote_dispatch::ui_thread_panel(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_settings_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(
+            self, machine, frame,
+        ))
+        .await
     }
     async fn remote_asset_url(
         &self,
@@ -10840,6 +11165,7 @@ mod dedupe_tests {
                 value: value.map(str::to_owned),
                 sensitive: None,
             }],
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("tok-SECRET-1")));
         assert!(kept.is_string(), "a digest: {kept}");
@@ -10867,6 +11193,7 @@ mod dedupe_tests {
                 .into(),
             ),
             environment: Vec::new(),
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
         assert!(kept.is_string(), "expected keyed digest, got {kept}");
@@ -10900,6 +11227,7 @@ mod dedupe_tests {
                 .into(),
             ),
             environment: Vec::new(),
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("opencode-pw-SECRET-1")));
         assert!(kept.is_string(), "expected keyed digest, got {kept}");
@@ -11216,6 +11544,7 @@ mod dedupe_tests {
             client_request_id: "rp-sanitize".into(),
             instance_id: None,
             refresh_models: None,
+            machine: None,
         })
         .await
         .unwrap();
