@@ -24,6 +24,8 @@ import * as ThreadsState from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   buildFleetMachineSummaries,
+  isFleetThreadWaiting,
+  isFleetThreadWorking,
   mergeFleetEnvironmentInputs,
   type FleetActivityInput,
   type FleetEnvironmentInput,
@@ -39,6 +41,10 @@ interface InboxSummaryLike {
 
 export interface BoundedFleetLiveState {
   readonly liveMachineIds: ReadonlyArray<EnvironmentId>;
+  /**
+   * The live machines' threads as of their last change that matters to machine summaries (membership, machine,
+   * waiting or working). A change of anything else keeps this state, so the lists reading it do not render.
+   */
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 }
 
@@ -55,6 +61,22 @@ const EMPTY_BOUNDED_LIVE_STATE_ATOM = Atom.make<BoundedFleetLiveState>(
   EMPTY_BOUNDED_LIVE_STATE,
 ).pipe(Atom.withLabel("mobile-fleet:empty-bounded-live-state"));
 
+/** What a thread adds to machine summaries (fleetModel computeFleetActivityCounts, buildFleetMachineSummaries). */
+function fleetActivityKey(thread: EnvironmentThreadShell): string {
+  const machine = thread.source.remoteMachine;
+  const activity = isFleetThreadWaiting(thread) ? "w" : isFleetThreadWorking(thread) ? "r" : "-";
+  return (
+    String(thread.environmentId) + "\0" + String(thread.id) + "\0" + activity + "\0" +
+    (machine ? machine.nodeId + "\0" + machine.name : "")
+  );
+}
+
+/**
+ * On GOAT 2 the live machine is the home host, whose thread index holds every linked machine's threads: presenting
+ * each of them again on every card change and re-rendering the machine pill cost O(threads) per change, the largest
+ * single cost in the 25-machine fixture (PERF fleet). Each source row is presented once, and the state is kept when no
+ * thread changed what a machine summary shows.
+ */
 export function createBoundedFleetThreadShellsAtom(deps: {
   readonly liveMachineIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly environmentThreadIndexAtom: (
@@ -63,19 +85,42 @@ export function createBoundedFleetThreadShellsAtom(deps: {
   readonly maxLiveMachines?: number;
 }): Atom.Atom<BoundedFleetLiveState> {
   const cap = Math.max(1, Math.floor(deps.maxLiveMachines ?? MAX_LIVE_MACHINES));
+  const presented = new Map<EnvironmentId, WeakMap<OrchestrationV2ThreadShell, EnvironmentThreadShell>>();
+  let previous: BoundedFleetLiveState | null = null;
+  let previousKeys: ReadonlyArray<string> = [];
   return Atom.make((get): BoundedFleetLiveState => {
     const rawIds = get(deps.liveMachineIdsAtom);
     const liveMachineIds = Array.isArray(rawIds) ? rawIds.slice(0, cap) : [];
     const threads: Array<EnvironmentThreadShell> = [];
+    const keys: Array<string> = [];
     for (const environmentId of liveMachineIds) {
       const index = get(deps.environmentThreadIndexAtom(environmentId));
       if (index instanceof Map || (index && typeof index.values === "function")) {
+        let cache = presented.get(environmentId);
+        if (cache === undefined) presented.set(environmentId, (cache = new WeakMap()));
         for (const thread of index.values()) {
-          threads.push(presentThreadShell(environmentId, thread));
+          let shell = cache.get(thread);
+          if (shell === undefined) cache.set(thread, (shell = presentThreadShell(environmentId, thread)));
+          threads.push(shell);
+          keys.push(fleetActivityKey(shell));
         }
       }
     }
-    return { liveMachineIds, threads };
+    for (const environmentId of presented.keys()) {
+      if (!liveMachineIds.includes(environmentId)) presented.delete(environmentId);
+    }
+    if (
+      previous !== null &&
+      previous.liveMachineIds.length === liveMachineIds.length &&
+      previous.liveMachineIds.every((id, i) => id === liveMachineIds[i]) &&
+      previousKeys.length === keys.length &&
+      previousKeys.every((key, i) => key === keys[i])
+    ) {
+      return previous;
+    }
+    previous = { liveMachineIds, threads };
+    previousKeys = keys;
+    return previous;
   }).pipe(Atom.withLabel("mobile-fleet:bounded-live-thread-shells"));
 }
 

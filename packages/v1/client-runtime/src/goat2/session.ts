@@ -70,6 +70,7 @@ import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
+import { followGoat2Fleet } from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import type { HostFrame } from "./frames.ts";
 import {
@@ -759,11 +760,7 @@ export const makeGoat2RpcSession = (
                 send(setGoat2MachineInterest(wire, { machine, level })),
             });
             yield* Effect.addFinalizer(() => Effect.sync(() => fleet.close()));
-            yield* wire.subscribe({ type: "subscribe_fleet" }).pipe(
-              Stream.runForEach((frame) => Effect.sync(() => {
-                if (frame.type === "fleet") fleet.update(frame.snapshot.machines);
-              })),
-            );
+            yield* followGoat2Fleet(wire, (machines) => fleet.update(machines));
           })),
         ),
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),

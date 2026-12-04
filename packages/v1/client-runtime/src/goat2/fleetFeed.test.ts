@@ -1,0 +1,67 @@
+import { describe, expect, it } from "@effect/vitest";
+import type { FleetMachine } from "@goat2/contracts-rs";
+import { Duration, Effect } from "effect";
+import { followGoat2Fleet } from "./fleetFeed.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import { makeGoat2Wire } from "./wire.ts";
+
+const summary = (nodeId: string, state: "online" | "offline" = "online") => ({
+  machine: { nodeId, name: nodeId.toUpperCase() },
+  state,
+  running: 1,
+  lastSeenAt: "2026-12-04T00:00:00Z",
+});
+const names = (machines: ReadonlyArray<FleetMachine>) => machines.map((m) => m.status.machine.nodeId + ":" + m.status.state);
+
+const follow = (host: ReturnType<typeof makeHostDouble>, firstFrameMs?: number, push?: () => void) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket);
+        const seen: Array<Array<string>> = [];
+        yield* followGoat2Fleet(wire, (machines) => void seen.push(names(machines)), firstFrameMs === undefined ? undefined : { firstFrameMs }).pipe(
+          Effect.forkScoped,
+        );
+        yield* Effect.sleep("60 millis");
+        push?.();
+        yield* Effect.sleep(Duration.millis((firstFrameMs ?? 0) + 60));
+        return seen;
+      }),
+    ),
+  );
+
+describe("followGoat2Fleet", () => {
+  it("reads the compact summary and its deltas, sorted by node id, and never opens the whole-fleet feed", async () => {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_fleet_summary: [{ type: "fleet_summary", seq: 1, machines: [summary("b"), summary("a")], alertCount: 0 }] as never },
+    });
+    const seen = await follow(host, undefined, () => {
+      const sub = host.sent.find((frame) => frame.type === "subscribe_fleet_summary");
+      host.push({ type: "fleet_delta", subId: (sub as { subId: string }).subId, seq: 2, updated: [summary("c", "offline")], removed: ["a"] });
+    });
+    expect(seen).toEqual([["a:online", "b:online"], ["b:online", "c:offline"]]);
+    expect(host.sent.some((frame) => frame.type === "subscribe_fleet")).toBe(false);
+  });
+
+  it("falls back to the whole-fleet feed when the host refuses the summary", async () => {
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_fleet_summary: [{ type: "error", code: "unknown_frame", message: "no" }] as never,
+        subscribe_fleet: [{ type: "fleet", snapshot: { machines: [{ status: { machine: { nodeId: "x", name: "X" }, state: "online" } }] } }] as never,
+      },
+    });
+    expect(await follow(host)).toEqual([["x:online"]]);
+  });
+
+  it("falls back to the whole-fleet feed when an older host never answers the summary (it drops unknown frames)", async () => {
+    const host = makeHostDouble({
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_fleet") {
+          push({ type: "fleet", subId: frame.subId, snapshot: { machines: [{ status: { machine: { nodeId: "x", name: "X" }, state: "online" } }] } });
+        }
+      },
+      subscriptions: { subscribe_fleet_summary: [] },
+    });
+    expect(await follow(host, 100)).toEqual([["x:online"]]);
+  });
+});
