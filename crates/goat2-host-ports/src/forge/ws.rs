@@ -1,0 +1,624 @@
+//! WebSocket handlers for forge & Git status reads (`git_status`, `forge_providers`,
+//! `pull_request_get`, `thread_pull_request`) and the `subscribe_pull_request` visibility-lease
+//! polling subscription (Part 3, lane P3-G).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{
+    AgentSurfaceErrorCode, ClientFrame, CommandError, CommandValue, HostFrame,
+    PullRequestCheckStatus, PullRequestChecksState, PullRequestDetail, PullRequestState, ThreadId,
+    ThreadKind,
+};
+use serde_json::Value;
+
+use super::PullRequestRef;
+use super::host::{
+    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, PullRequestListInput,
+};
+use crate::api::{Reason, WsHost, command_error};
+
+/// Map [`ForgeHostError`] to a wire [`CommandError`] (v1 `AgentSurfaceError` shape).
+pub fn map_forge_error(err: ForgeHostError) -> CommandError {
+    match err {
+        ForgeHostError::InvalidRequest(msg) => command_error(Reason::InvalidRequest, msg),
+        ForgeHostError::Precondition(msg) => CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "failed_precondition".to_owned(),
+            message: msg,
+            retryable: false,
+            details: None,
+        },
+        ForgeHostError::NotFound(msg) => CommandError {
+            code: AgentSurfaceErrorCode::NotFound,
+            reason: "not_found".to_owned(),
+            message: msg,
+            retryable: false,
+            details: None,
+        },
+        ForgeHostError::Unavailable(msg) => command_error(Reason::NotAvailable, msg),
+        ForgeHostError::RateLimited { retry_at } => CommandError {
+            code: AgentSurfaceErrorCode::ResourceExhausted,
+            reason: "rate_limited".into(),
+            message: "Forge rate limit reached".into(),
+            retryable: true,
+            details: retry_at.map(|n| serde_json::json!({"retryAt":n})),
+        },
+        ForgeHostError::Busy(msg) => CommandError {
+            code: AgentSurfaceErrorCode::ResourceExhausted,
+            reason: "busy".to_owned(),
+            message: msg,
+            retryable: true,
+            details: None,
+        },
+        ForgeHostError::Timeout(msg) => CommandError {
+            code: AgentSurfaceErrorCode::Timeout,
+            reason: "timeout".to_owned(),
+            message: msg,
+            retryable: true,
+            details: None,
+        },
+        ForgeHostError::Failed(msg) => command_error(Reason::Internal, msg),
+    }
+}
+
+fn map_list_error(err: super::ForgeError) -> CommandError {
+    match err {
+        super::ForgeError::PayloadTooLarge => CommandError {
+            code: AgentSurfaceErrorCode::InvalidRequest,
+            reason: "payload_too_large".into(),
+            message: "Pull request list is too large; narrow it with filters.".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::BadRequest => CommandError {
+            code: AgentSurfaceErrorCode::InvalidRequest,
+            reason: "bad_request".into(),
+            message: "Invalid pull request list request.".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::Unauthenticated => CommandError {
+            code: AgentSurfaceErrorCode::Unauthenticated,
+            reason: "authentication_required".into(),
+            message: "Forge authentication required".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::Forbidden => CommandError {
+            code: AgentSurfaceErrorCode::PermissionDenied,
+            reason: "forbidden".into(),
+            message: "Forge access forbidden".into(),
+            retryable: false,
+            details: None,
+        },
+        super::ForgeError::NoRepository => CommandError {
+            code: AgentSurfaceErrorCode::Unavailable,
+            reason: "no_repository".into(),
+            message: "No supported repository origin found.".into(),
+            retryable: false,
+            details: None,
+        },
+        other => map_forge_error(other.into()),
+    }
+}
+
+/// Map [`GitRunActionError`] to a wire [`CommandError`], preserving `completed` step details on
+/// partial failure after repository mutation.
+pub fn map_git_action_error(err: GitRunActionError) -> CommandError {
+    let mut mapped = map_forge_error(err.error);
+    if err.completed.is_some() {
+        mapped.details = err.completed;
+    }
+    mapped
+}
+
+/// Collect all known workspace roots on this host (live user threads, live thread worktrees,
+/// and live registered projects; mirrors v1 `KnownWorkspaces` and `core/commands.rs` P3-F).
+pub fn known_workspaces(host: &dyn WsHost) -> Vec<PathBuf> {
+    let mut known: Vec<PathBuf> = host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|card| {
+            card.archived_at.is_none()
+                && (card.kind == ThreadKind::User || card.workspace.is_some())
+        })
+        .filter_map(|card| {
+            crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                .ok()
+                .filter(|path| !path.trim().is_empty())
+        })
+        .map(PathBuf::from)
+        .collect();
+    if let Ok(projects_rx) = host.watch_projects() {
+        for project in projects_rx.borrow().iter() {
+            if project.archived_at.is_none() && !project.workspace_root.as_str().is_empty() {
+                known.push(PathBuf::from(project.workspace_root.as_str()));
+            }
+        }
+    }
+    known
+}
+
+/// Resolve the thread's primary workspace path (preferring worktree, then workspace root, then
+/// user thread engine cwd). Returns `None` when a worktree thread's directory is missing or
+/// unreadable on disk.
+pub fn thread_cwd_for_card(card: &goat2_contracts::ThreadCard) -> Option<PathBuf> {
+    let has_workspace = card.workspace.as_ref().is_some_and(|w| {
+        w.worktree_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+            || !w.root.trim().is_empty()
+    });
+    if !(has_workspace || card.kind == ThreadKind::User) {
+        return None;
+    }
+    crate::worktree::wiring::resolve_existing_thread_cwd(card)
+        .ok()
+        .filter(|cwd| !cwd.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+/// Enforce workspace confinement (`known_workspace`) and optional thread workspace binding on
+/// `cwd` before running any git/forge operation or opening a PR surface lease.
+#[allow(clippy::result_large_err)]
+pub async fn validate_cwd_and_thread(
+    host: &dyn WsHost,
+    cwd: PathBuf,
+    thread_id: Option<&ThreadId>,
+) -> Result<(), CommandError> {
+    if !cwd.is_absolute() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "cwd must be an absolute path.",
+        ));
+    }
+    let Some(cwd_str) = cwd.to_str().map(str::to_owned) else {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "cwd must be valid UTF-8.",
+        ));
+    };
+
+    let known = known_workspaces(host);
+    let thread_roots = match thread_id {
+        Some(tid) => {
+            let Some(card) = host.store().card(tid) else {
+                return Err(command_error(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(command_error(Reason::NotAllowed, "thread is archived"));
+            }
+            let resolved = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+                .map_err(|err| command_error(Reason::NotAvailable, err.to_string()))?;
+            let mut roots = Vec::new();
+            if (card.kind == ThreadKind::User || card.workspace.is_some())
+                && !resolved.trim().is_empty()
+            {
+                roots.push(PathBuf::from(resolved));
+            }
+            Some(roots)
+        }
+        None => None,
+    };
+
+    tokio::task::spawn_blocking(move || {
+        if !crate::files::file_io::known_workspace(&cwd_str, &known) {
+            // Canonicalization cannot establish confinement for a missing folder. Only classify
+            // an exact registered root (and, when supplied, exact thread root) as unavailable;
+            // this remains a refusal and never authorizes an operation on a lexical path.
+            let registered = known.iter().any(|root| root == &cwd);
+            let bound = thread_roots
+                .as_ref()
+                .is_none_or(|roots| roots.iter().any(|root| root == &cwd));
+            if registered && bound && !cwd.is_dir() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "Workspace folder is unavailable.",
+                ));
+            }
+            return Err(command_error(
+                Reason::NotAllowed,
+                "cwd is outside known workspaces",
+            ));
+        }
+        if let Some(roots) = thread_roots
+            && !crate::files::file_io::known_workspace(&cwd_str, &roots)
+        {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "cwd does not belong to the specified thread",
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "workspace check did not finish"))?
+}
+
+pub enum ForgeReadRequest {
+    PullRequestList {
+        cwd: PathBuf,
+        host: Option<String>,
+        repository: Option<String>,
+        query: Option<String>,
+        state: goat2_contracts::PullRequestListState,
+        involvement: goat2_contracts::PullRequestInvolvement,
+        limit: u8,
+        cursor: Option<goat2_contracts::PullRequestListCursor>,
+    },
+    GitStatus {
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+        include_pr: bool,
+    },
+    ForgeProviders {
+        cwd: Option<PathBuf>,
+    },
+    PullRequestGet {
+        cwd: PathBuf,
+        pull_request: goat2_contracts::PullRequestRef,
+        include_detail: bool,
+        refresh: bool,
+    },
+    ThreadPullRequest {
+        thread_id: ThreadId,
+        refresh: bool,
+    },
+}
+
+/// One forge/git read frame taken apart for execution outside the host command lock.
+pub struct TakenRead {
+    pub req_id: String,
+    key: String,
+    args: Value,
+    pub request: ForgeReadRequest,
+}
+
+impl TakenRead {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn args(&self) -> Value {
+        self.args.clone()
+    }
+}
+
+/// Extract a read-only forge/git frame, or return any other frame untouched.
+#[allow(clippy::result_large_err)]
+pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
+    if !matches!(
+        frame,
+        ClientFrame::GitStatus { .. }
+            | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::PullRequestList { .. }
+            | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::ThreadPullRequest { .. }
+    ) {
+        return Err(frame);
+    }
+    let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove("reqId");
+    }
+    match frame {
+        ClientFrame::GitStatus {
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            include_pr,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::GitStatus {
+                cwd: PathBuf::from(cwd.as_str()),
+                thread_id,
+                include_pr: include_pr == Some(true),
+            },
+        }),
+        ClientFrame::ForgeProviders {
+            req_id,
+            client_request_id,
+            cwd,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::ForgeProviders {
+                cwd: cwd.map(|c| PathBuf::from(c.as_str())),
+            },
+        }),
+        ClientFrame::PullRequestList {
+            req_id,
+            client_request_id,
+            cwd,
+            host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::PullRequestList {
+                cwd: PathBuf::from(cwd.as_str()),
+                host,
+                repository,
+                query,
+                state,
+                involvement,
+                limit,
+                cursor,
+            },
+        }),
+        ClientFrame::PullRequestGet {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            include_detail,
+            refresh,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::PullRequestGet {
+                cwd: PathBuf::from(cwd.as_str()),
+                pull_request,
+                include_detail: include_detail == Some(true),
+                refresh: refresh == Some(true),
+            },
+        }),
+        ClientFrame::ThreadPullRequest {
+            req_id,
+            client_request_id,
+            thread_id,
+            refresh,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::ThreadPullRequest {
+                thread_id,
+                refresh: refresh == Some(true),
+            },
+        }),
+        other => Err(other),
+    }
+}
+
+/// Reserve `clientRequestId` and execute one forge/git read outside the host command lock.
+pub async fn serve_read(host: &dyn WsHost, taken: TakenRead) -> HostFrame {
+    if let Err(error) = host.reserve_read(&taken.key, taken.args).await {
+        return HostFrame::command_err(taken.req_id, error);
+    }
+    let Some(forge) = host.forge() else {
+        return HostFrame::command_err(
+            taken.req_id,
+            command_error(Reason::NotAvailable, "forge is not available on this host"),
+        );
+    };
+    match execute_read(host, &forge, taken.request).await {
+        Ok(value) => HostFrame::command_ok(taken.req_id, value),
+        Err(error) => HostFrame::command_err(taken.req_id, error),
+    }
+}
+
+pub async fn execute_read(
+    host: &dyn WsHost,
+    forge: &ForgeHost,
+    request: ForgeReadRequest,
+) -> Result<CommandValue, CommandError> {
+    match request {
+        ForgeReadRequest::PullRequestList {
+            cwd,
+            host: requested_host,
+            repository,
+            query,
+            state,
+            involvement,
+            limit,
+            cursor,
+        } => {
+            validate_cwd_and_thread(host, cwd.clone(), None).await?;
+            let page = forge
+                .pull_request_list(PullRequestListInput {
+                    cwd,
+                    host: requested_host,
+                    repository,
+                    query,
+                    state,
+                    involvement,
+                    limit,
+                    cursor,
+                })
+                .await
+                .map_err(map_list_error)?;
+            Ok(CommandValue {
+                pull_request_list: Some(page),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::GitStatus {
+            cwd,
+            thread_id,
+            include_pr,
+        } => {
+            validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
+            let status = forge
+                .git_status(&cwd, thread_id.as_ref(), include_pr)
+                .await
+                .map_err(map_forge_error)?;
+            Ok(CommandValue {
+                git_status: Some(status),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::ForgeProviders { cwd } => {
+            if let Some(ref cwd_path) = cwd {
+                validate_cwd_and_thread(host, cwd_path.clone(), None).await?;
+            }
+            let providers = forge.forge_providers(cwd).await.map_err(map_forge_error)?;
+            Ok(CommandValue {
+                forge_providers: Some(providers),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::PullRequestGet {
+            cwd,
+            pull_request,
+            include_detail,
+            refresh,
+        } => {
+            validate_cwd_and_thread(host, cwd.clone(), None).await?;
+            let (summary, detail) = forge
+                .pull_request_get(cwd, pull_request, include_detail, refresh)
+                .await
+                .map_err(map_forge_error)?;
+            Ok(CommandValue {
+                pull_request: Some(summary),
+                pull_request_detail: detail.map(Box::new),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::ThreadPullRequest { thread_id, refresh } => {
+            let Some(card) = host.store().card(&thread_id) else {
+                return Err(command_error(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(command_error(Reason::NotAllowed, "thread is archived"));
+            }
+            let thread_cwd = thread_cwd_for_card(&card);
+            let status = forge
+                .thread_pull_request(&thread_id, thread_cwd, refresh)
+                .await
+                .map_err(map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+fn next_poll_interval(detail: Option<&PullRequestDetail>, cadence: ForgePollCadence) -> Duration {
+    let Some(detail) = detail else {
+        return cadence.open_interval;
+    };
+    if detail.summary.state == PullRequestState::Merged {
+        return cadence.merged_interval;
+    }
+    let pending_checks = detail.summary.checks_state == Some(PullRequestChecksState::Pending)
+        || detail.checks.as_ref().is_some_and(|checks| {
+            checks
+                .iter()
+                .any(|c| c.status == PullRequestCheckStatus::Pending)
+        });
+    if pending_checks {
+        cadence.checks_pending_interval
+    } else {
+        cadence.open_interval
+    }
+}
+
+/// Serve one `subscribe_pull_request` subscription until aborted (`unsubscribe` or disconnect).
+///
+/// Holds a [`super::host::PrSurfaceLease`] for the entire lifetime of the subscription so
+/// dropping/aborting the task closes the `ForgeService` surface immediately and guarantees zero
+/// background polling once closed.
+pub async fn serve_pull_request_subscription(
+    host: Arc<dyn WsHost>,
+    forge: Arc<ForgeHost>,
+    sub_id: String,
+    cwd: PathBuf,
+    pull_request: goat2_contracts::PullRequestRef,
+    thread_id: Option<ThreadId>,
+    send_frame: impl Fn(HostFrame) + Send + Sync,
+) {
+    if let Err(err) = validate_cwd_and_thread(host.as_ref(), cwd.clone(), thread_id.as_ref()).await
+    {
+        send_frame(HostFrame::Error {
+            sub_id: Some(sub_id),
+            req_id: None,
+            code: err.reason,
+            message: err.message,
+        });
+        return;
+    }
+    let pr_ref = PullRequestRef {
+        cwd,
+        host: pull_request.host,
+        repository: pull_request.repository,
+        number: pull_request.number,
+    };
+    let lease = match forge.open_pr_surface(pr_ref.clone()) {
+        Ok(lease) => lease,
+        Err(err) => {
+            let mapped = map_forge_error(err);
+            send_frame(HostFrame::Error {
+                sub_id: Some(sub_id),
+                req_id: None,
+                code: mapped.reason,
+                message: mapped.message,
+            });
+            return;
+        }
+    };
+    let mut invalidations = forge.subscribe_invalidations();
+    let cadence = forge.poll_cadence();
+    let mut last_sent: Option<PullRequestDetail> = None;
+
+    loop {
+        match lease.read_detail().await {
+            Ok(detail) => {
+                if last_sent.as_ref() != Some(&detail) {
+                    send_frame(HostFrame::PullRequestChanged {
+                        sub_id: sub_id.clone(),
+                        detail: Box::new(detail.clone()),
+                    });
+                    last_sent = Some(detail);
+                }
+            }
+            Err(err) => {
+                let mapped = map_forge_error(err);
+                send_frame(HostFrame::Error {
+                    sub_id: Some(sub_id.clone()),
+                    req_id: None,
+                    code: mapped.reason,
+                    message: mapped.message,
+                });
+            }
+        }
+
+        let wait = next_poll_interval(last_sent.as_ref(), cadence);
+        let sleep = tokio::time::sleep(wait);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                biased;
+                recv = invalidations.recv() => {
+                    match recv {
+                        Ok(ref invalidated) if invalidated == &pr_ref => break,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+                _ = &mut sleep => break,
+            }
+        }
+    }
+}

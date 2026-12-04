@@ -1504,12 +1504,15 @@ impl ForgeHost {
 
 /// Optional production `HelperConfig` from `GOAT2_FORGE_HELPER_NODE` + `GOAT2_FORGE_HELPER_ENTRY`
 /// (+ optional `GOAT2_FORGE_HELPER_RUN_AS_NODE=1` for bundled Electron binaries).
-/// Returns `None` unless explicitly configured (zero ambient guessing at startup).
+/// Without `GOAT2_FORGE_HELPER_ENTRY` (a headless install: nothing sets it) the helper and Node the
+/// server archive ships beside the host are used (`forge-helper/dist/main.js`, `node/bin/node`); nothing
+/// else is guessed, so a host with neither stays without a forge helper.
 fn default_helper_config() -> Option<HelperConfig> {
     helper_config_from_vars(
         std::env::var_os("GOAT2_FORGE_HELPER_NODE"),
         std::env::var_os("GOAT2_FORGE_HELPER_ENTRY"),
         std::env::var_os("GOAT2_FORGE_HELPER_RUN_AS_NODE"),
+        goat2_engine_api::process::current_exe_dir().as_deref(),
     )
 }
 
@@ -1517,9 +1520,18 @@ fn helper_config_from_vars(
     node: Option<std::ffi::OsString>,
     entry: Option<std::ffi::OsString>,
     run_as_node: Option<std::ffi::OsString>,
+    exe_dir: Option<&Path>,
 ) -> Option<HelperConfig> {
-    let program = node.filter(|v| !v.is_empty()).map(PathBuf::from)?;
-    let entry = entry.filter(|v| !v.is_empty())?;
+    let node = node.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let (program, entry) = match entry.filter(|v| !v.is_empty()) {
+        Some(entry) => (node?, entry),
+        None => {
+            let dir = exe_dir?;
+            let entry = goat2_engine_api::process::bundled_helper_entry(dir, "forge-helper")?;
+            let program = node.or_else(|| goat2_engine_api::process::bundled_node(dir))?;
+            (program, entry.into_os_string())
+        }
+    };
     if !program.is_absolute() {
         return None;
     }
@@ -1927,6 +1939,41 @@ mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
 
+    // goat2_server_full_archive: a headless install has no GOAT2_FORGE_HELPER_* variables; the forge helper and
+    // Node the server archive ships beside goat2-host serve PR list, detail and watch.
+    #[test]
+    fn a_headless_install_uses_the_forge_helper_and_node_beside_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(helper_config_from_vars(None, None, None, Some(dir.path())).is_none());
+        let entry = dir.path().join("forge-helper").join("dist").join("main.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "// helper").unwrap();
+        // The helper alone is not enough: the forge helper needs an absolute Node.
+        assert!(helper_config_from_vars(None, None, None, Some(dir.path())).is_none());
+        let node = if cfg!(windows) {
+            dir.path().join("node").join("node.exe")
+        } else {
+            dir.path().join("node").join("bin").join("node")
+        };
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, "node").unwrap();
+        let cfg = helper_config_from_vars(None, None, None, Some(dir.path()))
+            .expect("bundled forge helper");
+        assert_eq!(cfg.program, node);
+        assert_eq!(cfg.args, vec![entry.into_os_string()]);
+        assert!(!cfg.run_as_node);
+        // An explicit entry still needs its explicit Node (the desktop app sets both).
+        assert!(
+            helper_config_from_vars(
+                None,
+                Some(OsString::from("/app/forge-helper/dist/main.js")),
+                None,
+                Some(dir.path())
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn helper_config_from_vars_parses_run_as_node_and_serves_forge() {
         let node_path = if cfg!(windows) {
@@ -1945,6 +1992,7 @@ mod host_config_tests {
             Some(OsString::from(node_path)),
             Some(OsString::from(entry_path)),
             Some(OsString::from("1")),
+            None,
         )
         .expect("helper config with run_as_node=1");
         assert_eq!(cfg_on.program, PathBuf::from(node_path));
@@ -1956,6 +2004,7 @@ mod host_config_tests {
             Some(OsString::from(node_path)),
             Some(OsString::from(entry_path)),
             None,
+            None,
         )
         .expect("helper config with run_as_node unset");
         assert!(!cfg_off.run_as_node);
@@ -1966,11 +2015,16 @@ mod host_config_tests {
                 Some(OsString::from("node")),
                 Some(OsString::from(entry_path)),
                 Some(OsString::from("1")),
+                None,
             )
             .is_none()
         );
-        assert!(helper_config_from_vars(None, Some(OsString::from(entry_path)), None).is_none());
-        assert!(helper_config_from_vars(Some(OsString::from(node_path)), None, None).is_none());
+        assert!(
+            helper_config_from_vars(None, Some(OsString::from(entry_path)), None, None).is_none()
+        );
+        assert!(
+            helper_config_from_vars(Some(OsString::from(node_path)), None, None, None).is_none()
+        );
 
         // 4. ForgeHost constructed with this configured helper reports serves_forge() == true.
         let dir = tempfile::tempdir().unwrap();

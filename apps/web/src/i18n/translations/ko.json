@@ -2066,6 +2066,7 @@
   "threadPr.conflictsNotice": "{baseBranch} 브랜치와 충돌이 있어요. 병합 전에 충돌을 해결해 주세요.",
   "threadPr.openOnHost": "{host}에서 열기",
   "threadPr.details": "자세히",
+  "threadPr.unlink": "스레드에서 연결 해제",
   "threadPr.switcherAria": "연결된 풀 리퀘스트",
   "pulls.loadingAria": "풀 리퀘스트를 불러오는 중",
   "pulls.loading": "풀 리퀘스트를 불러오는 중…",

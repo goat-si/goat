@@ -1057,7 +1057,8 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
         json!({ "path": format!("nonexistent.{raw_token}") }),
     )
     .await;
-    assert_eq!(desc_err_env["status"], "error");
+    // An unknown name is searched (MCP-T3 S4); the answer echoes the query and must stay redacted.
+    assert_eq!(desc_err_env["status"], "ok", "{desc_err_env}");
     error_bodies.push(desc_err_raw);
 
     let (bad_arg_raw, bad_arg_env) = mcp_tool_call_with_raw(
@@ -1074,9 +1075,22 @@ async fn client_token_redacted_everywhere_in_logs_diagnostics_store_and_errors()
     assert_eq!(bad_arg_env["status"], "error");
     error_bodies.push(bad_arg_raw);
 
+    // A search that matches still never returns the token, whole or split into words (MCP-T3 S4).
+    for arguments in [
+        json!({ "path": format!("thread.{raw_token}") }),
+        json!({ "query": format!("thread {raw_token}") }),
+    ] {
+        let (raw, envelope) =
+            mcp_tool_call_with_raw(&client, &mcp_url, &raw_token, "goat_describe", arguments).await;
+        assert_eq!(envelope["value"]["depth"], "search", "{envelope}");
+        assert!(envelope["value"]["total"].as_u64() > Some(0), "{envelope}");
+        error_bodies.push(raw);
+    }
+    // Search lowercases its words, so look for the token's random part in any case.
+    let suffix = raw_token.trim_start_matches("goat_mcp_").to_lowercase();
     for body in &error_bodies {
         assert!(
-            !body.contains(&raw_token),
+            !body.contains(&raw_token) && !body.to_lowercase().contains(&suffix),
             "HTTP /mcp error response leaked raw client token: {body}"
         );
     }
@@ -1581,6 +1595,43 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
     .await;
     let message = detail["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("names, summary or full"), "{detail}");
+
+    // MCP-T3 S4: an outside client gets full path detail by default (GOAT 1 describe.ts:264).
+    let full = mcp_describe(&client, &mcp_url, &token, json!({ "path": "thread.read" })).await;
+    assert!(full["value"]["entry"]["inputSchema"].is_object(), "{full}");
+    // A name that is no path or resource is searched.
+    let searched = mcp_describe(
+        &client,
+        &mcp_url,
+        &token,
+        json!({ "path": "launch thread", "detail": "full" }),
+    )
+    .await;
+    assert_eq!(searched["value"]["depth"], "search", "{searched}");
+    // detail full describes paths, so the search it becomes uses summary (no input schemas).
+    assert!(
+        (searched["value"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .all(|e| e.get("inputSchema").is_none()),
+        "{searched}"
+    );
+    assert!(
+        searched["value"]["entries"]
+            .as_array()
+            .is_some_and(|e| e.iter().any(|e| e["path"] == "thread.launch")),
+        "{searched}"
+    );
+    // goat_call on an unknown path names it and points at search (GOAT 1 handlers.ts:39-49).
+    let unknown = mcp_call(&client, &mcp_url, &token, "thread.lunch", json!({})).await;
+    assert_eq!(unknown["error"]["code"], "not_found", "{unknown}");
+    assert_eq!(unknown["error"]["reason"], "unknown_path", "{unknown}");
+    let message = unknown["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("thread.lunch") && message.contains("goat_describe"),
+        "{unknown}"
+    );
 
     running.shutdown().await;
 }

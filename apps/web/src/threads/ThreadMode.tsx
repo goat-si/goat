@@ -26,6 +26,7 @@ import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";
+import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../host/remoteThreadContextCapability.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
@@ -1024,12 +1025,21 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     [snap.outbox, card?.id, card?.machine?.nodeId, thread.acceptedClientRequestIds],
   );
   const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
-  // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
-  // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
+  // Unlogged messages (outbox), messages the host admitted to start the next run and steers on their way into the
+  // running turn render as v1's optimistic user message (a steer with its inline Steer marker); only inputs the host
+  // keeps waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
+  const handoff = useSteerHandoff({
+    threadKey: viewId,
+    queued: card && !fenced ? thread.queued : NO_QUEUED,
+    steering: card && !fenced ? thread.steering : NO_STEERING,
+    caughtUp: view?.caughtUp === true,
+  });
   const pending = useMemo(
     () =>
       buildPendingTimelineMessages({
         starting: thread.starting,
+        steering: handoff.steering,
+        running,
         outbox,
         fenced,
         connection: snap.connection,
@@ -1037,7 +1047,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, fenced, snap.connection, client],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const uncertainStop = useRef<{ body: string; key: string } | null>(null);
@@ -1355,7 +1365,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     ].filter(Boolean);
     return parts.join(" · ") || raw;
   };
-  const queued = card && !fenced ? thread.queued : [];
+  const queued = handoff.queued;
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
       rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} running={running} run={run}
@@ -1728,7 +1738,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" title={card?.machine || (!card && newTarget.machine) ? "Pull request search is unavailable for threads on another machine." : undefined} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords } : {})}
             onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

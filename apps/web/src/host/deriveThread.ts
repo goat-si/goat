@@ -21,6 +21,13 @@ export interface StartingInput extends QueuedInput {
   at: string;
 }
 
+/** A steer on its way into the active run. "accepted": still queued, mode steer, while a run is active (the host writes
+ * input.steering right after input.accepted unless it keeps the steer for the next turn); "sending": between
+ * input.steering and the engine's answer (input.delivered). */
+export interface SteeringInput extends StartingInput {
+  phase: "accepted" | "sending";
+}
+
 export interface DerivedThread {
   entries: TranscriptEntry[];
   openRequests: RequestOpened[];
@@ -30,6 +37,9 @@ export interface DerivedThread {
   /** Inputs the host admitted to start the next run right away (input.accepted startsRun, not withdrawn) that no run
    * carries yet: the start of the next run, never queue rows (v1 shows them as its optimistic user message). */
   starting: StartingInput[];
+  /** Steers on their way into the active run (see SteeringInput). An "accepted" one is also in queued: the surface
+   * decides how long it stays out of the queue banner (host/steerHandoff.ts). */
+  steering: SteeringInput[];
   activeRunId: string | null;
   activeRunStartedAt: string | null;
   /** clientRequestIds seen in input.accepted (settles outbox entries). */
@@ -91,6 +101,7 @@ export function stoppedThread(d: DerivedThread, at: string): DerivedThread {
     openRequests: [],
     queued: [],
     starting: [],
+    steering: [],
     activeRunId: null,
     activeRunStartedAt: null,
     requestItems: {},
@@ -107,7 +118,7 @@ interface AcceptedInfo {
 
 export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const out: DerivedThread = {
-    entries: [], openRequests: [], queued: [], starting: [], activeRunId: null, activeRunStartedAt: null,
+    entries: [], openRequests: [], queued: [], starting: [], steering: [], activeRunId: null, activeRunStartedAt: null,
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
@@ -552,18 +563,25 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       if (match && !ambiguous) out.requestItems[request.requestId] = match;
     }
   }
+  const withRequest = (q: QueuedInput): StartingInput => {
+    const a = accepted.get(q.inputId);
+    return {
+      ...q,
+      clientRequestId: a?.clientRequestId || q.inputId,
+      ...(a?.clientRequestId ? { hasClientRequestId: true } : {}),
+      at: a?.at ?? "",
+    };
+  };
+  for (const pending of pendingSteers.values()) {
+    if (out.activeRunId !== null && !delivered.has(pending.input.inputId)) out.steering.push({ ...withRequest(pending.input), phase: "sending" });
+  }
   for (const q of queue) {
     if (delivered.has(q.inputId)) continue;
     if (starting.has(q.inputId)) {
-      const a = accepted.get(q.inputId);
-      out.starting.push({
-        ...q,
-        clientRequestId: a?.clientRequestId || q.inputId,
-        ...(a?.clientRequestId ? { hasClientRequestId: true } : {}),
-        at: a?.at ?? "",
-      });
+      out.starting.push(withRequest(q));
     } else {
       out.queued.push(q);
+      if (q.mode === "steer" && out.activeRunId !== null) out.steering.push({ ...withRequest(q), phase: "accepted" });
     }
   }
   return out;

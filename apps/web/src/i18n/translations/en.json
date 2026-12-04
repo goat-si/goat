@@ -2066,6 +2066,7 @@
   "threadPr.conflictsNotice": "Conflicts with {baseBranch}. Resolve conflicts before merging.",
   "threadPr.openOnHost": "Open on {host}",
   "threadPr.details": "Details",
+  "threadPr.unlink": "Unlink from thread",
   "threadPr.switcherAria": "Linked pull requests",
   "pulls.loadingAria": "Loading pull requests",
   "pulls.loading": "Loading pull requests…",

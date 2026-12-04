@@ -35,6 +35,33 @@ pub fn is_host_runtime_env_key(name: &str) -> bool {
         .any(|key| key.eq_ignore_ascii_case(name))
 }
 
+/// The folder of the running executable with symlinks resolved. A headless install links
+/// `~/.local/bin/goat2-host` to `<prefix>/versions/<v>/goat2-host`, and the pieces the server archive ships
+/// (scripts/release/release-types.ts requiredServerArchiveEntries) sit beside the real file.
+pub fn current_exe_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    exe.parent().map(std::path::Path::to_path_buf)
+}
+
+/// A Node helper shipped beside the host in a server install: `<dir>/<helper>/dist/main.js`. The desktop app
+/// passes its own copy through `GOAT2_<HELPER>_HELPER_ENTRY` instead, which callers check first.
+pub fn bundled_helper_entry(dir: &std::path::Path, helper: &str) -> Option<std::path::PathBuf> {
+    let entry = dir.join(helper).join("dist").join("main.js");
+    entry.is_file().then_some(entry)
+}
+
+/// The Node shipped beside the host in a server install for its helpers: `<dir>/node/bin/node`
+/// (Windows `<dir>\node\node.exe`). A headless machine may have no Node of its own.
+pub fn bundled_node(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let node = if cfg!(windows) {
+        dir.join("node").join("node.exe")
+    } else {
+        dir.join("node").join("bin").join("node")
+    };
+    node.is_file().then_some(node)
+}
+
 /// Removes [HOST_RUNTIME_ENV_KEYS] and `ELECTRON_RUN_AS_NODE` from `command` (including any
 /// case-variant keys currently present in this process's environment).
 pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
@@ -380,6 +407,33 @@ pub fn check_working_folder(cwd: Option<&std::path::Path>) -> std::io::Result<()
 
 #[cfg(test)]
 mod working_folder_tests {
+    // goat2_server_full_archive: the helpers and Node a server install ships are found beside the host.
+    #[test]
+    fn helpers_and_node_beside_the_host_are_found_only_when_present() {
+        let dir = std::env::temp_dir().join(format!("goat2-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(super::bundled_helper_entry(&dir, "forge-helper"), None);
+        assert_eq!(super::bundled_node(&dir), None);
+        let entry = dir.join("forge-helper").join("dist").join("main.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, b"// helper").unwrap();
+        let node = if cfg!(windows) {
+            dir.join("node").join("node.exe")
+        } else {
+            dir.join("node").join("bin").join("node")
+        };
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, b"node").unwrap();
+        assert_eq!(
+            super::bundled_helper_entry(&dir, "forge-helper"),
+            Some(entry)
+        );
+        assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
+        assert_eq!(super::bundled_node(&dir), Some(node));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::check_working_folder;
 
     // goat2_engine_spawn_path: a missing working folder is named, never blamed on the program.
