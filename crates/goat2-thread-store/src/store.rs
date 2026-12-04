@@ -320,6 +320,10 @@ struct Slot {
     hints: BTreeMap<u64, u64>,
     /// (seq, start offset) of the last checkpoint line this process wrote: a compaction point.
     last_checkpoint: Option<(u64, u64)>,
+    /// Bytes of the checkpoint lines this process appended to the hot file since it opened or
+    /// last compacted it. Each copies the whole card and fold and only the newest is current, so
+    /// with a large fold (native agent history) they can make up most of the hot file.
+    hot_checkpoint_bytes: u64,
     /// A compaction of this thread is running (its compression happens without the thread lock).
     compacting: bool,
     /// The fold's native agent history (C5-8) is in memory. The index doc leaves it out to keep
@@ -360,6 +364,17 @@ impl Slot {
     }
 }
 
+/// A hot file past this size whose lines are more than half checkpoint copies is compacted before
+/// it reaches [StoreOptions::compact_bytes] (P0-02.4).
+const CHECKPOINT_HEAVY_MIN_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Whether a hot file holding `lines` bytes after its header, `checkpoints` of them checkpoint
+/// lines this process wrote, is due for compaction.
+fn compaction_due(lines: u64, checkpoints: u64, compact_bytes: u64) -> bool {
+    lines > compact_bytes
+        || (lines > CHECKPOINT_HEAVY_MIN_BYTES && checkpoints.saturating_mul(2) > lines)
+}
+
 /// A compaction decided under the thread lock: the hot file's lines before `cut` (the checkpoint
 /// line with seq `cut_seq`) move into a segment.
 struct CompactionPlan {
@@ -367,6 +382,9 @@ struct CompactionPlan {
     header_end: u64,
     cut: u64,
     cut_seq: u64,
+    /// [Slot::hot_checkpoint_bytes] when the plan was made: the copies the swap moves out. Lines
+    /// appended while the segment is written stay in the hot file and stay counted.
+    checkpoint_bytes: u64,
 }
 
 struct Shared {
@@ -1228,6 +1246,7 @@ impl Store {
             cache_error: None,
             hints: BTreeMap::new(),
             last_checkpoint: None,
+            hot_checkpoint_bytes: 0,
             compacting: false,
             native_loaded: true,
             subs: Vec::new(),
@@ -2845,8 +2864,10 @@ impl Store {
         })
     }
 
-    /// Compact when the hot file passed the threshold and this append wrote a checkpoint (one
-    /// follows every run.finished, so no run is active and the checkpoint carries the whole fold).
+    /// Compact when this append wrote a checkpoint (one follows every run.finished, so no run is
+    /// active and the checkpoint carries the whole fold) and the hot file either passed the
+    /// threshold or is past [CHECKPOINT_HEAVY_MIN_BYTES] and mostly superseded checkpoint copies
+    /// (P0-02.4: a fold with 256 native agents copies ~170 KB per run).
     fn compaction_plan(&self, slot: &mut Slot) -> Option<CompactionPlan> {
         // The last checkpoint written (by this append, or by startup settlement) is the cut; it is
         // taken either way so an old one is never reused.
@@ -2854,7 +2875,11 @@ impl Store {
         if slot.compacting
             || !matches!(slot.health, Health::Ready)
             || slot.fold.active_run_id.is_some()
-            || slot.len.saturating_sub(slot.header_end) <= self.opts.compact_bytes
+            || !compaction_due(
+                slot.len.saturating_sub(slot.header_end),
+                slot.hot_checkpoint_bytes,
+                self.opts.compact_bytes,
+            )
         {
             return None;
         }
@@ -2864,6 +2889,7 @@ impl Store {
             header_end: slot.header_end,
             cut,
             cut_seq,
+            checkpoint_bytes: slot.hot_checkpoint_bytes,
         })
     }
 
@@ -2940,6 +2966,9 @@ impl Store {
                 slot.log_file_id = None;
                 slot.hints.clear();
                 slot.last_checkpoint = None;
+                slot.hot_checkpoint_bytes = slot
+                    .hot_checkpoint_bytes
+                    .saturating_sub(plan.checkpoint_bytes);
             }
             Err(e) => {
                 slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
@@ -3449,11 +3478,14 @@ impl Store {
         }
         let mut bytes = Vec::new();
         let mut checkpoint_at = None;
+        let mut checkpoint_bytes = 0u64;
         for line in &lines {
+            let encoded = line::encode(line)?;
             if matches!(line.event, LogEvent::Checkpoint(_)) {
                 checkpoint_at = Some((line.seq, slot.len + bytes.len() as u64));
+                checkpoint_bytes += encoded.len() as u64;
             }
-            bytes.extend_from_slice(&line::encode(line)?);
+            bytes.extend_from_slice(&encoded);
         }
         // Every batch is synced before it is published or returned. A reader's cursor must never
         // pass lines a power loss could drop: startup settlement would reuse those seqs under the
@@ -3474,6 +3506,7 @@ impl Store {
         if checkpoint_at.is_some() {
             slot.last_checkpoint = checkpoint_at;
         }
+        slot.hot_checkpoint_bytes = slot.hot_checkpoint_bytes.saturating_add(checkpoint_bytes);
         // Card writes go through outside a run, on a status change and at run end; in a run they
         // are batched until `flush`.
         let write_through =
