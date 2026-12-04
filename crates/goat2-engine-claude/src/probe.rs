@@ -114,10 +114,13 @@ pub(crate) async fn run_output(
         command.env(key, value);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
-        .await
-        .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?
-        .map_err(|error| error.to_string())?;
+    let output = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        goat2_engine_api::spawn_guard::tokio_output(&mut command),
+    )
+    .await
+    .map_err(|_| format!("{} {} timed out", options.binary.display(), args.join(" ")))?
+    .map_err(|error| error.to_string())?;
     Ok((
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -841,7 +844,7 @@ async fn probe_control_initialize_and_usage(
     command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
 
-    let child = match command.spawn() {
+    let child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
         Ok(child) => child,
         Err(_) => {
             return ControlProbeResult {
@@ -1203,6 +1206,8 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".cache/goat2/scratch/pc");
         std::fs::create_dir_all(&root).unwrap();
+        // The child reports getcwd(), which resolves symlinks (~/.cache/goat2 may link to another volume).
+        let root = std::fs::canonicalize(root).unwrap();
         let scratch = Scratch(root.join(format!("claude-workspace-{}", util::uuid())));
         std::fs::create_dir(&scratch.0).unwrap();
         let fake = scratch.0.join("fake-claude");

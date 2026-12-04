@@ -8,18 +8,6 @@
  * these files renames its key in the same commit.
  */
 export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
-  "crates/goat2-engine-acp/src/bin/acp_mock_agent.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-acp slice)" },
-  "crates/goat2-engine-acp/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-acp slice)" },
-  "crates/goat2-engine-acp/src/registry/install.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-acp slice)" },
-  "crates/goat2-engine-acp/src/sign_in.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-acp slice)" },
-  "crates/goat2-engine-claude/src/auth.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-claude slice)" },
-  "crates/goat2-engine-claude/src/probe.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-claude slice)" },
-  "crates/goat2-engine-claude/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-claude slice)" },
-  "crates/goat2-engine-codex/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-codex slice)" },
-  "crates/goat2-engine-sdk/src/pi/probe.rs": { maxMatches: 1, reason: "not migrated yet (goat2-engine-sdk slice)" },
-  "crates/goat2-engine-sdk/src/process.rs": { maxMatches: 2, reason: "not migrated yet (goat2-engine-sdk slice)" },
-  "crates/goat2-host-assets/src/assets/app_icons.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-assets slice)" },
-  "crates/goat2-host-assets/src/files/ignore_rules.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-assets slice)" },
   "crates/goat2-host-assets/src/html_render/browser_capture.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-assets slice)" },
   "crates/goat2-host-checkpoint/src/checkpoint/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-checkpoint slice)" },
   "crates/goat2-host-cli/src/cli/service_cmd.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-cli slice)" },

@@ -124,10 +124,11 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   return findings;
 }
 
-// Sites that spawn a child or make a pipe or socketpair. On macOS std/tokio/mio set close-on-exec in a
-// second call, so each must run inside goat2_engine_api::spawn_guard (docs/lanes/goat2_spawn_cloexec.md).
+// Sites that spawn a child or make a pipe, socketpair or pseudo-terminal. On macOS std/tokio/mio set
+// close-on-exec in a second call, and `openpty` never sets it (on any system), so each must run inside
+// goat2_engine_api::spawn_guard with its close-on-exec calls (docs/lanes/goat2_spawn_cloexec.md).
 // Calls, and paths to the creating functions (a function reference runs wherever it is called).
-const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
+const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bopenpty\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
 // Spawn and wait in one call: never guarded, the lock would be held for the child's whole life.
 const SPAWN_AND_WAIT = /\.\s*output\s*\(\s*\)|\bCommand(?:Ext)?::(?:output|status)\s*\(/gu;
 // `.status()` is also an HTTP response's or a service's: it counts when its statement builds a Command

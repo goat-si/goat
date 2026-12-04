@@ -97,7 +97,7 @@ pub(crate) fn run_git_without(
     for name in unset {
         command.env_remove(name);
     }
-    let mut child = command
+    command
         .args(args)
         .current_dir(workdir)
         .stdin(if stdin.is_some() {
@@ -106,9 +106,10 @@ pub(crate) fn run_git_without(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
+    // writer and the reads run outside it.
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
     let writer = match (stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
             let _ = pipe.write_all(&input);
