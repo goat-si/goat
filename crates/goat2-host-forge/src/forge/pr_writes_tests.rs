@@ -8,6 +8,8 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
+#[path = "pr_writes_action_regressions.rs"]
+mod action_regressions;
 #[path = "pr_writes_read_invalidation_tests.rs"]
 mod read_invalidation;
 #[path = "pr_writes_review_regressions.rs"]

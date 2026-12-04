@@ -705,6 +705,13 @@ fn authorize(
                 .get("action")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
+            // v1 PullRequestService.ts:1667-1681 refuses a head guard on other actions or stacks.
+            if input.contains_key("headSha")
+                && (!matches!(action, "merge" | "enable-auto-merge")
+                    || input.contains_key("stackNumber"))
+            {
+                return Err(deny());
+            }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
                 return Err(deny());
             }
