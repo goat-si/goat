@@ -65,7 +65,7 @@ would keep sending memory after the person turned it off. That rule is replaced 
 
 ## Engines still ungated (actor-side check only)
 
-claudeAgent, antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: until their slices below land. The
+antigravity, grok, fx, acpRegistry, pi, omo, cursor, opencode, muse: until their slices below land. The
 fake engine (tests) was the only gated one in the contract slice.
 
 Codex is gated (branch `goat2_p0_send_gate_codex_v2`): the transport's writer task takes the permit right before it
@@ -97,6 +97,35 @@ in use the answer is only a diagnostic.
 Fix forward (Codex review R1 P2/P3): the Dev import holds the exclusive fence for the whole import (narrow it to the
 revocation and settings write); engine tests for a stop during a gate wait and for a refused adopting steer with a
 stop pending; a refusal after the call's deadline is reported as Unknown (safe side).
+
+Claude is gated (branch `goat2_p0_send_gate_claude`). Where memory goes: the session's instructions (frozen
+`<goat_memory>` and the first-message preamble) reach the CLI only as `appendSystemPrompt` in the stdin
+`initialize` control request, at the first start and again at every `--resume` reopen (a runtime-mode, effort or
+thinking change inside `start_turn`; the only two spawn sites). argv carries none of them: its
+`--append-system-prompt` exists only for the interactive terminal resume and holds the person's own launch
+arguments. A turn's memory (recall, brief notes) goes only in its user frame.
+
+- `start_gated` keeps the gate in the session. Each spawn takes a permit right before `ChildProcess::spawn` and drops
+  it right after (a start refused there spawns nothing: `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`); the
+  `initialize` goes through the writer task under its own permit, held across the write and flush only. A refusal at
+  the initialize writes nothing and ends the new CLI (a start: `NotAllowed`; a reopen: the session exits and the turn
+  is `Declined(SEND_REFUSED)`).
+- A reopen checks the session gate before it touches the old CLI: refused, no CLI starts or stops and the turn is
+  `Declined(SEND_REFUSED)`, so the host restarts the session without memory. Reopens happen only inside a turn start,
+  so a turn always waits for that answer.
+- `start_turn_gated` passes its gate to the writer task with the user frame (the Codex shape): gated lines wait for
+  their permit one at a time while ungated lines (the driver's answers to Claude's control requests, keep-alives,
+  control withdrawals, interrupts, approval answers, steers) keep being written; a permitted line whose caller stopped
+  waiting is not written; a refused one is never written and the turn is `Declined(SEND_REFUSED)` with no retry. An
+  ungated line may pass a waiting gated one because none refers to an unwritten turn: the host calls turn start,
+  steer, interrupt and answer one at a time, and `stop_gate` keeps an interrupt or a configuration change out of a
+  turn start.
+- Steers stay ungated: the host appends recall only to a turn start's input and never to a steer (`steer_now`).
+  `start_continuation_gated` ignores its gate: a Claude continuation writes nothing (it replays a wake turn Claude
+  already runs), and the host appends no recall to one.
+- Known edge (as already for a write that finds Claude not running): a wake folded into a turn start is withdrawn
+  (`ContinuationWithdrawn`) and replayed into the turn before its user frame is written; when that frame is then
+  refused, the turn is dropped and the wake is not offered again.
 
 ## Limit
 
