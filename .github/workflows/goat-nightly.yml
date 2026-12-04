@@ -1,24 +1,27 @@
 name: goat-nightly
 
-# GOAT release channels (docs/internals/release-channels.md).
-# Nightly builds dev: on its schedule, or by hand, prepare picks the newest dev commit
-# whose full manual goat-ci run ("goat-ci all on dev") succeeded, skips it when that commit
-# is already a published nightly or is not newer than the newest published nightly's commit,
-# and versions it as a prerelease of the next stable (<base>-nightly.<date>.<run>). A manual
-# run may name any dev commit, green or not, older or not.
-# Stable promotes a published nightly: its own schedule, or a manual run with
-# channel=stable, rebuilds the commit of the newest nightly that has been out for 24 hours
-# and is newer than the current stable, with the plain version, unless an open issue is
-# labeled release-blocker or the repository variable GOAT_STABLE_HOLD is 'true'
-# (.github/scripts/release-train.cjs). A manual run that names a nightly's commit promotes
-# it without those rules. The base is the patch after the newest stable tag, or the
-# manifests' version when higher. Both channels build every platform from the chosen
-# commit, sign and notarize macOS on the Mac Studio, verify everything, and publish to the
-# public goat-si/goat-releases repository. Nothing publishes unless the repository variable
-# GOAT_RELEASES_PUBLISH is 'true'; a manual run also needs its publish input. A schedule
-# runs the workflow file on the default branch, dev. Only the hosted publish job can read
-# the goat-releases App credentials. The pre-push guard
-# (.vite-hooks/goat-workflow-guard.mjs) enforces the gates below.
+# GOAT 1 release channels (docs/internals/release-channels.md) — manual-only on `dev`.
+# The repository's default branch is `goat2`, which keeps a minimal `workflow_dispatch`
+# stub at `.github/workflows/goat-nightly.yml` so GitHub Actions allows dispatching this
+# workflow with `--ref dev` (e.g. via `scripts/release-goat1-manual.sh`). Daily schedules
+# are disabled while GOAT 1 is in manual maintenance mode.
+#
+# Nightly builds dev: by hand, prepare picks the named dev commit (green or not, older or
+# not), or when `sha` is omitted picks the newest dev commit whose full manual goat-ci run
+# ("goat-ci all on dev") succeeded, skips it when that commit is already a published
+# nightly or is not newer than the newest published nightly's commit, and versions it as a
+# prerelease of the next stable (<base>-nightly.<date>.<run>).
+# Stable promotes a published nightly: a manual run with channel=stable rebuilds the commit
+# of the newest nightly that has been out for 24 hours and is newer than the current stable,
+# with the plain version, unless an open issue is labeled release-blocker or the repository
+# variable GOAT_STABLE_HOLD is 'true' (.github/scripts/release-train.cjs). A manual run
+# that names a nightly's commit promotes it without those rules. The base is the patch
+# after the newest stable tag, or the manifests' version when higher. Both channels build
+# every platform from the chosen commit, sign and notarize macOS on the Mac Studio, verify
+# everything, and publish to the public goat-si/goat-releases repository. Nothing publishes
+# unless the repository variable GOAT_RELEASES_PUBLISH is 'true' and the manual run sets
+# `publish=true`. Only the hosted publish job can read the goat-releases App credentials.
+# The pre-push guard (.vite-hooks/goat-workflow-guard.mjs) enforces the gates below.
 #
 # Jobs hand their outputs to each other through draft releases in goat-si/goat,
 # one per hand-off, tagged goat-nightly-staging-<run id>--<name>
@@ -30,12 +33,6 @@ name: goat-nightly
 # cancelled: then it keeps them, so "Re-run failed jobs" re-runs the failed jobs and
 # the jobs that depend on them, reusing the hand-offs the passing jobs staged.
 on:
-  # 03:00 KST nightly: a day without a newer green dev commit publishes nothing. 15:00 KST
-  # stable: twelve hours later, so yesterday's nightly has soaked for 24 hours. The stable
-  # cron string is matched in prepare's resolve step.
-  schedule:
-    - cron: "0 18 * * *"
-    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       sha:

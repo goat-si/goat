@@ -18,22 +18,43 @@ Each release carries the same set of files on both channels:
 
 ## Channels
 
-|                  | Nightly                                                  | Stable                                                                                                     |
-| ---------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Built from       | dev: its daily schedule or a manual run                  | a published nightly's dev commit, promoted on its own daily schedule or a manual run with `channel=stable` |
-| Version          | `X.Y.Z-nightly.YYYYMMDD.N`                               | `X.Y.Z`                                                                                                    |
-| GitHub release   | prerelease, never latest                                 | full release, marked latest                                                                                |
-| Update manifests | `nightly*.yml`                                           | `latest*.yml`                                                                                              |
-| Desktop app      | "GOAT (Nightly)", its own app ID                         | "GOAT"                                                                                                     |
-| Retention        | pruned once outside the newest 30 and older than 30 days | kept                                                                                                       |
+|                  | Nightly                                                  | Stable                                                                                |
+| ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Built from       | `dev`: manual `workflow_dispatch` (`--ref dev`)          | a published nightly's `dev` commit, promoted manually (`--ref dev`, `channel=stable`) |
+| Version          | `X.Y.Z-nightly.YYYYMMDD.N`                               | `X.Y.Z`                                                                               |
+| GitHub release   | prerelease, never latest                                 | full release, marked latest                                                           |
+| Update manifests | `nightly*.yml`                                           | `latest*.yml`                                                                         |
+| Desktop app      | "GOAT (Nightly)", its own app ID                         | "GOAT"                                                                                |
+| Retention        | pruned once outside the newest 30 and older than 30 days | kept                                                                                  |
 
 `X.Y.Z` is the patch after the newest stable tag in goat-releases, or the version in the four release manifests when that is higher, so a minor or major bump is still a one-line manifest change. Everything else follows from the version string: `resolveDesktopUpdateChannel` picks the branding and the feed channel, and `cliReleaseChannelOf` picks the runtime channel. A build therefore cannot ship with a feed that disagrees with its name.
 
 Both channels share one workflow because they differ only in version, manifest prefix, and release type. A separate stable workflow would duplicate the signing, verification and publish gates that the pre-push guard pins, and the two copies would drift.
 
+## Manual-only operation on `dev`
+
+`goat2` is now the repository's default branch while `dev` is the GOAT 1 maintenance branch. Daily `schedule` triggers have been removed from `.github/workflows/goat-nightly.yml` on `dev`, so GOAT 1 builds and releases run only when manually dispatched against `--ref dev` (GitHub Actions keeps the workflow registered via a minimal `workflow_dispatch`-only stub on `goat2` that refuses accidental runs on non-`dev` refs).
+
+Use the one-command helper script for ongoing GOAT 1 releases:
+
+```bash
+# Nightly from latest origin/dev HEAD (dry-run by default; add --publish to ship)
+bash scripts/release-goat1-manual.sh --channel nightly --publish --watch
+
+# Promote a published nightly commit to stable (bypasses soak/hold when --sha is given)
+bash scripts/release-goat1-manual.sh --channel stable --sha <commit> --publish --watch
+```
+
+Equivalent raw `gh` command:
+
+```bash
+gh workflow run goat-nightly.yml -R goat-si/goat --ref dev \
+  -f channel=stable -f sha=<commit> -f publish=true
+```
+
 ## Stable promotion
 
-`dev` is the only long-lived branch and the repository's default, so schedules and manual runs use `dev`'s copy of the workflow and a workflow fix applies on the next run. Stable is a nightly that has soaked: once a day, at 15:00 KST, twelve hours after the nightly, the workflow promotes the newest published nightly that
+Because `dev` is no longer the default branch, manual runs always pass `--ref dev` so they use `dev`'s copy of the workflow and any workflow fix applies on the next run. When `channel=stable` is dispatched without `sha`, `.github/scripts/release-train.cjs` promotes the newest published nightly that
 
 - was published at least 24 hours ago,
 - is newer than the current stable and its commit has not shipped as stable,
