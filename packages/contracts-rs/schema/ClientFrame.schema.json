@@ -10215,7 +10215,7 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -10251,9 +10251,11 @@
           "type": "string"
         },
         "commit": {
+          "minLength": 1,
           "type": "string"
         },
         "cursor": {
+          "minLength": 1,
           "type": "string"
         },
         "cwd": {
@@ -10262,9 +10264,11 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "path": {
+          "maxLength": 4096,
+          "minLength": 1,
           "type": "string"
         },
         "pullRequest": {
@@ -10307,6 +10311,7 @@
           "type": "string"
         },
         "commit": {
+          "minLength": 1,
           "type": "string"
         },
         "cwd": {
@@ -10315,12 +10320,14 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "newPath": {
+          "minLength": 1,
           "type": "string"
         },
         "oldPath": {
+          "minLength": 1,
           "type": "string"
         },
         "pullRequest": {
@@ -10365,7 +10372,7 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"

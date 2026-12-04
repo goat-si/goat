@@ -1539,7 +1539,7 @@ async fn repository_list_uses_origin_without_project_identity() {
     let (host, mut ws, server) = start_ws_host_with_config(
         data.path(),
         Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend)),
+            service: Some(ForgeService::with_credentials(backend.clone())),
             helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
@@ -1557,6 +1557,11 @@ async fn repository_list_uses_origin_without_project_identity() {
         "owner/repo"
     );
     assert_eq!(reply["value"]["pullRequestList"]["scopeId"], "scope");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-refresh","clientRequestId":"list-refresh","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"refresh":true})).await;
+    let refreshed = recv_until(&mut ws, |v| v["reqId"] == "list-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
     for (index, remote) in [
         "https://github.com/Owner/Repo.GIT",
         "ssh://git@github.com/Owner/Repo.git",
@@ -1612,6 +1617,7 @@ impl ScopedForgeBackend for MockScopedBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(context.operation, ForgeOperation::PullRequestList);
         assert_eq!(
             value.map(SecretValue::expose),

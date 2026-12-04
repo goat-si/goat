@@ -8,6 +8,7 @@ pub enum PrRead {
     LinkedThreads(goat2_contracts::PullRequestRef),
 }
 
+#[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
         ClientFrame::PullRequestTimeline {

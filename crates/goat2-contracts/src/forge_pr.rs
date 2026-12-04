@@ -12,6 +12,12 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     }
     Ok(s)
 }
+fn thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
+    nonempty(d).map(ThreadId)
+}
+fn project_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProjectId, D::Error> {
+    nonempty(d).map(ProjectId)
+}
 fn optional_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     nonempty(d).map(Some)
 }
@@ -521,7 +527,11 @@ pub struct PullRequestDiffFileContentsResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestLinkedThread {
+    #[serde(deserialize_with = "thread_id")]
+    #[schemars(with = "String", length(min = 1))]
     pub id: ThreadId,
+    #[serde(deserialize_with = "project_id")]
+    #[schemars(with = "String", length(min = 1))]
     pub project_id: ProjectId,
     pub title: String,
     #[serde(deserialize_with = "Option::<String>::deserialize")]

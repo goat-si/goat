@@ -1,14 +1,4 @@
 {
-  "$defs": {
-    "ProjectId": {
-      "description": "A project the thread belongs to (card index column).",
-      "type": "string"
-    },
-    "ThreadId": {
-      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
-      "type": "string"
-    }
-  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -19,10 +9,12 @@
       ]
     },
     "id": {
-      "$ref": "#/$defs/ThreadId"
+      "minLength": 1,
+      "type": "string"
     },
     "projectId": {
-      "$ref": "#/$defs/ProjectId"
+      "minLength": 1,
+      "type": "string"
     },
     "settled": {
       "type": "boolean"

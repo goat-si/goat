@@ -52,7 +52,7 @@ fn diff_args_reject_oversize_path() {
 fn linked_threads_reject_empty_ids() {
     assert!(
         serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(
-            json!({"threads":[""]})
+            json!({"threads":[{"id":"","projectId":"p","title":"Thread","archivedAt":null}]})
         )
         .is_err()
     );

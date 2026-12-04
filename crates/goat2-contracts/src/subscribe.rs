@@ -4886,7 +4886,7 @@ pub enum ClientFrame {
             deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_pr_diff")]
@@ -4906,7 +4906,7 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "String")]
+        #[schemars(with = "String", length(min = 1))]
         cursor: Option<String>,
         #[serde(
             default,
@@ -4914,7 +4914,7 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "String")]
+        #[schemars(with = "String", length(min = 1))]
         commit: Option<String>,
         #[serde(
             default,
@@ -4922,7 +4922,7 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "String")]
+        #[schemars(with = "String", length(min = 1, max = 4096))]
         path: Option<String>,
         #[serde(
             default,
@@ -4946,7 +4946,7 @@ pub enum ClientFrame {
             deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_pr_diff_file_contents")]
@@ -4966,10 +4966,12 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "String")]
+        #[schemars(with = "String", length(min = 1))]
         commit: Option<String>,
         change_type: crate::PullRequestChangeType,
+        #[schemars(length(min = 1))]
         old_path: String,
+        #[schemars(length(min = 1))]
         new_path: String,
         #[serde(
             default,
@@ -4985,7 +4987,7 @@ pub enum ClientFrame {
             deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_pr_linked_threads")]
@@ -5013,7 +5015,7 @@ pub enum ClientFrame {
             deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
 }

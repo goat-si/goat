@@ -149,3 +149,18 @@ fn pull_request_list_refresh_roundtrips() {
     let parsed: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
 }
+
+#[test]
+fn pr_read_schema_rejects_empty_diff_arguments() {
+    let validator = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        goat2_contracts::ClientFrame,
+    >())
+    .unwrap();
+    for frame in [
+        serde_json::json!({"type":"pull_request_diff","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"a/b","number":1},"cursor":""}),
+        serde_json::json!({"type":"pull_request_diff_file_contents","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"a/b","number":1},"changeType":"change","oldPath":"","newPath":"a"}),
+    ] {
+        assert!(!validator.is_valid(&frame), "{frame}");
+        assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
+    }
+}
