@@ -112,6 +112,21 @@ is nothing to lift. #3992 (two-phase `awaiting-workspace` confirmation) and #399
 `apps/desktop` (`DesktopUpdates.ts`, IPC, preload), outside this lane's listed scope; #3989 (manual check toast) and
 #3991 (release notes dialog) are web-side.
 
+What GOAT 2 has today (origin/goat2 `f3a604fd07b`; `goat2_update_auto` @ `aee0f18ef9e` changes only `apps/desktop/src/main.ts`
+and a permissions test under `apps/desktop`, and nothing in `apps/web/src/desktop`):
+
+1. Manual check feedback: the app menu's "Check for Updates…" activates the window and runs a check
+   (`apps/desktop/src/main.ts:1666-1669`, menu `apps/desktop/src/window/DesktopApplicationMenu.ts:35-36`, `:56-57`), but
+   the result ("GOAT is up to date", the error and Retry) only shows on Settings › About
+   (`apps/web/src/settings/AboutSettingsPage.tsx:18`, `apps/web/src/desktop/desktopUpdates.ts:53-132`). Same gap as #3989.
+2. Release notes: the desktop normalizes them into the update state (`apps/desktop/src/updates/releaseNotes.ts:187-239`,
+   `DesktopUpdates.ts:315-316`) and the web types carry them (`apps/web/src/env.d.ts:72-73`), but no web component reads
+   `releaseNotes`: no "What's changed" view.
+3. Two-phase `awaiting-workspace` install confirmation: absent (no match in `apps/desktop/src` or `apps/web/src`).
+4. Install failure diagnostics: `updateFailures.ts` redacts and summarizes causes, but nothing classifies
+   `EACCES`/`EPERM`/`EROFS` install failures or offers a direct download link (`EROFS` appears only in
+   `detectUpdateEnvironment.ts:81`, `:91`).
+
 ## R6 · mobile tail, anchoring, Pen batching, Swift self-capture (P1-04.4 item 4)
 
 Already on GOAT 2 or N/A; no red test is possible.
