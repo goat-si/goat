@@ -558,7 +558,7 @@ mod screen_driver_tests {
             (
                 "codex",
                 Arc::new(crate::engine::codex::codex_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "claudeAgent",
