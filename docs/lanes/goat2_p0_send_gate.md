@@ -35,18 +35,24 @@ would keep sending memory after the person turned it off. That rule is replaced 
 - Each live session records the policy (generation, ceiling) its frozen block was built under (`Session::memory_policy`,
   carried through `Msg::Started`). `Actor::session_memory_withdrawn` is `memory_send_allowed` on that policy.
 - Before a turn is dispatched (`on_permit`), a withdrawn session is stopped like a bot rotation and a fresh session
-  starts, resuming the same conversation, with memory built afresh under the current policy (none when memory is off;
-  the persisted frozen block of the resumed conversation is not reused: `Actor::memory_withdrawn`).
-- In the send window (`begin_run`, after `run.started`): the actor's own check, and for supporting engines a gate that
-  checks the session's policy as well as the turn's. A withdrawn session never takes the turn: the run ends unsent
+  starts, resuming the same conversation, with memory built afresh under the current policy (none when memory is off).
+- A persisted frozen block is reused for a resumed session only when it was built under the current policy: it records
+  the durable withdrawal epoch (`<data_dir>/memory_withdrawal_epoch`, moved by every turn-off) and the effective
+  ceiling (`FrozenL1Context::policy`); `load_resumed_session_memory_state` rejects any other (and older sidecars
+  without it). This also holds when no session was live at the change (idle stop, crash, host restart, a failed
+  replacement start).
+- In the send window (`begin_run`, after `run.started`): the actor checks the turn's memory, then the session's (a
+  change between the two is seen by the second), and for supporting engines passes a gate over every policy still in
+  play (the turn's if its memory is still in, the session's always). A withdrawn session never takes the turn: the run ends unsent
   (`run.finished` failed, reason "memory was turned off: ..."), its inputs are declined in their send window (back to
   the front of the queue, no resend request), the session stops, and the inputs run on the fresh session. A refusal
   for the turn's own memory only (recall, brief notes) still resends without it on the same session.
 - Steers carry no session memory in any engine (Codex `turn/steer` has no additionalContext; Claude, ACP, SDK and Pi
   write instructions once at start), so a running turn finishes on its session; the Codex adopting steer is part of
   `start_turn` and is covered by the Codex slice's gate.
-- Any thread's ceiling change moves the global policy generation, so it also restarts other threads' memory-carrying
-  sessions at their next turn. `set_thread_ceiling` has no production caller today.
+- Policy generations are per thread (`MemoryService::policy_generation_for` = the host-wide turn-off counter plus that
+  thread's ceiling version), so a child launch recording its own ceiling never restarts another thread's session or
+  drops its recall.
 
 ## Engines still ungated (actor-side check only)
 

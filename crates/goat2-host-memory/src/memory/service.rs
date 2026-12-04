@@ -116,10 +116,18 @@ pub struct MemoryService {
     enabled: AtomicBool,
     /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
     /// off: the host setting and this service are updated separately, so concurrent changes can
-    /// leave them apart) and whenever a thread's memory ceiling changes, after the change is
-    /// stored. Memory gathered for a provider send under one generation is dropped from that
-    /// send when the generation moved ([Self::policy_generation]).
+    /// leave them apart), after the change is stored. Host-wide; a thread's ceiling changes move
+    /// only that thread's version ([Self::ceiling_versions]). Memory gathered for a provider send
+    /// under one generation is dropped from that send when the generation moved
+    /// ([Self::policy_generation_for]).
     policy_generation: std::sync::atomic::AtomicU64,
+    /// P0-01.8: per thread, moved when that thread's recorded ceiling changes to another value
+    /// (a first ceiling is not a change: callers compare the ceiling itself too).
+    ceiling_versions: Mutex<HashMap<ThreadId, u64>>,
+    /// P0-01.8: the durable count of memory turn-offs (`<data_dir>/memory_withdrawal_epoch`).
+    /// A frozen session block records it when built; one built before a turn-off is never reused
+    /// for a resumed session, also after a host restart ([Self::withdrawal_epoch]).
+    withdrawal_epoch: std::sync::atomic::AtomicU64,
     /// P0-01.8 (v1 #3973): a provider write that carries memory holds this shared while it
     /// writes ([Self::send_fence_read]); a memory-off change holds it exclusively around storing
     /// the change and moving the generation ([Self::send_fence_pause]), so no write gathered
@@ -399,6 +407,7 @@ impl MemoryService {
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
         let receipts = Arc::new(TurnMemoryReceiptStore::with_memory_root(root.clone()));
+        let withdrawal_epoch = read_withdrawal_epoch(&data_dir);
         Ok(Arc::new(Self {
             data_dir,
             memory_root: root,
@@ -415,6 +424,8 @@ impl MemoryService {
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             policy_generation: std::sync::atomic::AtomicU64::new(0),
+            ceiling_versions: Mutex::new(HashMap::new()),
+            withdrawal_epoch: std::sync::atomic::AtomicU64::new(withdrawal_epoch),
             send_fence: Arc::new(tokio::sync::RwLock::new(())),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
@@ -1517,6 +1528,8 @@ impl MemoryService {
     pub fn update_settings(&self, memory_enabled: bool, memory_sync_enabled: bool) {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
         if !memory_enabled {
+            let epoch = self.withdrawal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            write_withdrawal_epoch(&self.data_dir, epoch);
             self.policy_generation.fetch_add(1, Ordering::SeqCst);
         }
         let prev_sync = self
@@ -1589,18 +1602,45 @@ impl MemoryService {
             .ceilings
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(thread_id, ceiling);
-        if previous != Some(ceiling) {
-            self.policy_generation.fetch_add(1, Ordering::SeqCst);
+            .insert(thread_id.clone(), ceiling);
+        // A change of this thread's ceiling moves only this thread's generation: other threads'
+        // memory (and their live sessions' frozen blocks) is not affected. A first ceiling is no
+        // change (a check compares the ceiling itself).
+        if previous.is_some_and(|p| p != ceiling) {
+            *self
+                .ceiling_versions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(thread_id)
+                .or_default() += 1;
         }
         Ok(())
     }
 
-    /// The memory policy generation (P0-01.8): it moves when memory is turned off or a thread's
-    /// ceiling changes. A caller captures it before it gathers memory for a provider send and
-    /// sends that memory only if it is unchanged right before the send.
+    /// The host-wide memory policy generation (P0-01.8): it moves when memory is turned off.
     pub fn policy_generation(&self) -> u64 {
         self.policy_generation.load(Ordering::SeqCst)
+    }
+
+    /// The memory policy generation of `thread` (P0-01.8): it moves when memory is turned off or
+    /// this thread's ceiling changes (both counters only grow, so their sum moves iff either
+    /// does). A caller captures it before it gathers memory for a provider send and sends that
+    /// memory only if it is unchanged right before the send.
+    pub fn policy_generation_for(&self, thread: &ThreadId) -> u64 {
+        let version = self
+            .ceiling_versions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(thread)
+            .copied()
+            .unwrap_or(0);
+        self.policy_generation.load(Ordering::SeqCst) + version
+    }
+
+    /// The durable count of memory turn-offs (P0-01.8): a frozen session block built under an
+    /// older epoch is never reused for a resumed session.
+    pub fn withdrawal_epoch(&self) -> u64 {
+        self.withdrawal_epoch.load(Ordering::SeqCst)
     }
 
     /// P0-01.8: held shared across one provider write that carries memory, after its sender
@@ -2222,6 +2262,29 @@ impl MemoryService {
     }
 }
 
+const WITHDRAWAL_EPOCH_FILE: &str = "memory_withdrawal_epoch";
+
+/// P0-01.8: the persisted memory withdrawal epoch (0 when absent or unreadable).
+fn read_withdrawal_epoch(data_dir: &Path) -> u64 {
+    std::fs::read_to_string(data_dir.join(WITHDRAWAL_EPOCH_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// P0-01.8: persists the memory withdrawal epoch (write then rename). A failure is logged; the
+/// in-memory epoch still moved, so this process never reuses an older frozen block.
+fn write_withdrawal_epoch(data_dir: &Path, epoch: u64) {
+    let path = data_dir.join(WITHDRAWAL_EPOCH_FILE);
+    let tmp = data_dir.join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp"));
+    let written = std::fs::create_dir_all(data_dir)
+        .and_then(|()| std::fs::write(&tmp, epoch.to_string()))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(err) = written {
+        tracing::warn!(%err, "failed to persist the memory withdrawal epoch");
+    }
+}
+
 fn map_bot_notes_init_error(err: BotNotesError) -> MemoryError {
     match err {
         BotNotesError::Memory(m) => m,
@@ -2501,20 +2564,63 @@ mod tests {
         assert_ne!(g1b, g1, "turned off again while it reads off");
         svc.update_settings(true, false);
         assert_eq!(svc.policy_generation(), g1b, "turned on");
-        let g1 = g1b;
+        // A thread's ceiling moves that thread's generation only (goat2_p0_run_lifecycle review:
+        // every child launch records a ceiling for its new thread).
+        let other = ThreadId::new("other-thread");
+        let g1 = svc.policy_generation_for(&thread);
+        let other_g1 = svc.policy_generation_for(&other);
         svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
             .await
             .unwrap();
-        let g2 = svc.policy_generation();
-        assert_ne!(g2, g1, "ceiling set");
+        assert_eq!(
+            svc.policy_generation_for(&thread),
+            g1,
+            "first ceiling: no change"
+        );
         svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
             .await
             .unwrap();
-        assert_eq!(svc.policy_generation(), g2, "same ceiling");
-        svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read)
+        assert_eq!(svc.policy_generation_for(&thread), g1, "same ceiling");
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
             .await
             .unwrap();
-        assert_ne!(svc.policy_generation(), g2, "ceiling changed");
+        let g2 = svc.policy_generation_for(&thread);
+        assert_ne!(g2, g1, "ceiling changed");
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+            .await
+            .unwrap();
+        assert_ne!(svc.policy_generation_for(&thread), g2, "changed back");
+        assert_eq!(svc.policy_generation_for(&other), other_g1, "other threads");
+        assert_eq!(svc.policy_generation(), g1b, "host-wide generation");
+        svc.update_settings(false, false);
+        assert_ne!(
+            svc.policy_generation_for(&other),
+            other_g1,
+            "memory off moves every thread"
+        );
+    }
+
+    /// P0-01.8: every turn-off moves the durable withdrawal epoch, which a reopened service reads
+    /// back (a frozen block built before a turn-off is never reused, also after a restart).
+    #[tokio::test]
+    async fn the_withdrawal_epoch_moves_on_every_turn_off_and_survives_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("open service");
+        let e0 = svc.withdrawal_epoch();
+        svc.update_settings(true, false);
+        assert_eq!(svc.withdrawal_epoch(), e0, "on stays on");
+        svc.set_thread_ceiling(ThreadId::new("t"), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        assert_eq!(svc.withdrawal_epoch(), e0, "a ceiling is checked by value");
+        svc.update_settings(false, false);
+        let e1 = svc.withdrawal_epoch();
+        assert_ne!(e1, e0);
+        drop(svc);
+        let reopened = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("reopen service");
+        assert_eq!(reopened.withdrawal_epoch(), e1);
     }
 
     /// P0-01.8: a memory-off change waits for a provider write that holds the send fence, holds
@@ -2555,7 +2661,10 @@ mod tests {
                 .expect("open service"),
         );
         let thread = ThreadId::new("ceiling-fence");
-        let g0 = svc.policy_generation();
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        let g0 = svc.policy_generation_for(&thread);
         let admitted = svc.send_fence_read().await;
         let change = tokio::spawn({
             let svc = Arc::clone(&svc);
@@ -2567,13 +2676,13 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!change.is_finished(), "changed under an admitted write");
-        assert_eq!(svc.policy_generation(), g0);
+        assert_eq!(svc.policy_generation_for(&thread), g0);
         drop(admitted);
         change
             .await
             .expect("task")
             .expect("changed after the write");
-        let g1 = svc.policy_generation();
+        let g1 = svc.policy_generation_for(&thread);
         assert_ne!(g1, g0);
         // An admitted write that outlasts the bound: the change is refused and nothing moves.
         let stuck = svc.send_fence_read().await;
@@ -2582,7 +2691,7 @@ mod tests {
                 .await,
             Err(SendFenceBusy)
         );
-        assert_eq!(svc.policy_generation(), g1);
+        assert_eq!(svc.policy_generation_for(&thread), g1);
         assert_eq!(
             svc.thread_ceiling(&thread),
             LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::None)
