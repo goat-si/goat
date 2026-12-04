@@ -132,7 +132,7 @@ pub(super) async fn engine_inputs(
 
 pub(super) fn queued_engine_input(input: &QueuedInput, prefix: &str) -> EngineInput {
     let range = prefix.len()..prefix.len() + input.text.len();
-    let trusted = super::actor::is_trusted_context_input(input);
+    let trusted = super::actor::is_native_skill_author(input);
     EngineInput {
         kind: goat2_engine_api::EngineInputKind::Prompt,
         authored_text: trusted.then(|| input.text.clone()),
