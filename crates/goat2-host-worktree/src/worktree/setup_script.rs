@@ -1647,6 +1647,39 @@ pub async fn run_setup_script_with_options(
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
+    run_setup_script_cancellable(shell, script, project_root, worktree, opts, on_line, None).await
+}
+
+/// Resolves once `cancel` reads true; never without one.
+#[cfg(unix)]
+async fn cancelled(cancel: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel.as_mut() {
+        Some(c) => {
+            // A dropped sender cannot cancel any more.
+            if c.wait_for(|stop| *stop).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// [`run_setup_script_with_options`] that a Stop can end: once `cancel` reads true before the
+/// shell exits, the script's process group is killed and reaped, and the run ends with
+/// `ErrorKind::Interrupted`.
+#[cfg(unix)]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        return Err(setup_stopped());
+    }
     if let Some(scratch) = opts.scratch_dir {
         std::fs::create_dir_all(scratch)?;
     }
@@ -1691,7 +1724,14 @@ pub async fn run_setup_script_with_options(
         state.clone(),
         forward.clone(),
     )));
-    let status = child.wait().await?;
+    let status = tokio::select! {
+        status = child.wait() => status?,
+        () = cancelled(&mut cancel) => {
+            guard.kill_now();
+            child.wait().await?;
+            return Err(setup_stopped());
+        }
+    };
     guard.disarm();
     let drain = async {
         for r in &mut readers {
@@ -1742,6 +1782,24 @@ pub async fn run_setup_script_with_options(
         std::io::ErrorKind::Unsupported,
         "Setup scripts run on macOS and Linux for now; this host cannot run them yet.",
     ))
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_cancellable(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    _cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_with_options(shell, script, project_root, worktree, opts, on_line).await
+}
+
+/// How a setup script ended by Stop reads: `ErrorKind::Interrupted`.
+pub fn setup_stopped() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "Setup stopped")
 }
 
 /// Ends logging for a run when dropped, under the state lock every logged line holds, so no line
