@@ -9,6 +9,10 @@ const MAX_STORED_ITEMS = 400;
 const MAX_PICKS_PER_ITEM = 24;
 const MAX_LATCHES_PER_ITEM = 16;
 const PRUNE_AGE_DAYS = 180;
+// Two tabs can race only while one's write is fresh: another tab that read storage before this write and
+// writes after it drops the pick. Past this window a snapshot without the pick means the other tab saw it
+// and pruned it on purpose, so this tab lets it go.
+const OWN_PICK_CONFIRM_WINDOW_MS = 10_000;
 
 interface StoredItemUsage {
   readonly pickTimestamps: ReadonlyArray<number>;
@@ -19,6 +23,12 @@ interface StoredItemUsage {
 type StoredUsageMap = Record<string, StoredItemUsage>;
 
 let memoryCache: StoredUsageMap | null = null;
+// Entries this tab wrote that no later storage event has shown back yet. Only these are merged into
+// another tab's snapshot, so a tab that merely read the store never writes on a storage event and
+// never brings back entries another tab pruned.
+let ownUnconfirmed: StoredUsageMap = {};
+// When this tab wrote each unconfirmed entry (wall clock), for OWN_PICK_CONFIRM_WINDOW_MS.
+let ownWrittenAt: Record<string, number> = {};
 let storageListenerAttached = false;
 const listeners = new Set<() => void>();
 
@@ -67,13 +77,46 @@ function parseStoredUsage(raw: string | null): StoredUsageMap {
   }
 }
 
+function storageAvailable(): boolean {
+  return typeof window !== "undefined" && !!window.localStorage;
+}
+
 function readFreshStorage(): StoredUsageMap {
-  if (typeof window === "undefined" || !window.localStorage) return {};
+  if (!storageAvailable()) return {};
   try {
     return parseStoredUsage(window.localStorage.getItem(STORAGE_KEY));
   } catch {
     return {};
   }
+}
+
+function persist(map: StoredUsageMap): boolean {
+  if (!storageAvailable()) return false;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    // Quota exceeded or restricted storage — keep the in-memory cache working.
+    return false;
+  }
+}
+
+/**
+ * Drops own picks the external snapshot already holds, and those written longer ago than the race window;
+ * returns whether any own pick is still missing.
+ */
+function settleOwnUnconfirmed(external: StoredUsageMap): boolean {
+  const now = Date.now();
+  for (const [id, own] of Object.entries(ownUnconfirmed)) {
+    const ext = external[id];
+    const held = ext !== undefined && own.pickTimestamps.every((ts) => ext.pickTimestamps.includes(ts));
+    const expired = now - (ownWrittenAt[id] ?? 0) > OWN_PICK_CONFIRM_WINDOW_MS;
+    if (held || expired) {
+      delete ownUnconfirmed[id];
+      delete ownWrittenAt[id];
+    }
+  }
+  return Object.keys(ownUnconfirmed).length > 0;
 }
 
 function ensureStorageListener(): void {
@@ -83,16 +126,17 @@ function ensureStorageListener(): void {
     if (event.key !== null && event.key !== STORAGE_KEY) return;
     if (event.key === null || event.newValue === null) {
       memoryCache = {};
+      ownUnconfirmed = {};
+      ownWrittenAt = {};
     } else {
       const external = readFreshStorage();
-      const merged = memoryCache ? mergeUsageMaps(memoryCache, external, Date.now()) : external;
-      memoryCache = merged;
-      if (JSON.stringify(merged) !== JSON.stringify(external)) {
-        try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-        } catch {
-          // Quota exceeded or restricted storage — keep merged in-memory cache working.
-        }
+      if (settleOwnUnconfirmed(external)) {
+        // The other tab's snapshot missed a pick this tab made (a race between two writers): restore only those.
+        const merged = mergeUsageMaps(ownUnconfirmed, external, Date.now());
+        memoryCache = merged;
+        persist(merged);
+      } else {
+        memoryCache = external;
       }
     }
     notify();
@@ -149,13 +193,7 @@ function readStorage(): StoredUsageMap {
 function writeStorage(next: StoredUsageMap): void {
   ensureStorageListener();
   memoryCache = next;
-  if (typeof window !== "undefined" && window.localStorage) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Quota exceeded or restricted storage — keep in-memory cache working.
-    }
-  }
+  persist(next);
   notify();
 }
 
@@ -184,7 +222,8 @@ export function getAllMentionUsage(): Readonly<Record<string, MentionUsageMetada
 
 /**
  * Records a user picking `itemId` while searching `rawQuery`.
- * Merges with fresh localStorage before persisting so competing tabs do not clobber each other.
+ * Starts from fresh localStorage plus this tab's own unconfirmed picks, so competing tabs do not clobber
+ * each other and entries another tab pruned are not written back from a stale cache.
  * Updates frecency pick history and query latch (`u = min(10, 0.9 * decayed_u + 1)`).
  */
 export function recordMentionPick(
@@ -193,7 +232,11 @@ export function recordMentionPick(
   now = Date.now(),
 ): void {
   if (!itemId) return;
-  const current = mergeUsageMaps(readStorage(), readFreshStorage(), now);
+  ensureStorageListener();
+  settleOwnUnconfirmed({});
+  const current = storageAvailable()
+    ? mergeUsageMaps(ownUnconfirmed, readFreshStorage(), now)
+    : { ...readStorage() };
   const prev = current[itemId];
   const cutoff = now - PRUNE_AGE_DAYS * MS_PER_DAY;
   const prevPicks = (prev?.pickTimestamps ?? []).filter((ts) => ts >= cutoff);
@@ -234,15 +277,25 @@ export function recordMentionPick(
     allIds.sort((a, b) => (current[a]?.lastUsedAt ?? 0) - (current[b]?.lastUsedAt ?? 0));
     for (const dropId of allIds.slice(0, allIds.length - MAX_STORED_ITEMS)) {
       delete current[dropId];
+      delete ownUnconfirmed[dropId];
+      delete ownWrittenAt[dropId];
     }
   }
 
   writeStorage(current);
+  const written = current[itemId];
+  if (written) {
+    ownUnconfirmed[itemId] = written;
+    ownWrittenAt[itemId] = Date.now();
+  }
 }
 
-export function __resetMentionUsageStoreForTests(): void {
-  memoryCache = {};
-  if (typeof window !== "undefined" && window.localStorage) {
+/** `keepStorage` simulates a freshly loaded tab: memory is dropped and reloaded from localStorage on next read. */
+export function __resetMentionUsageStoreForTests(options?: { readonly keepStorage?: boolean }): void {
+  memoryCache = options?.keepStorage ? null : {};
+  ownUnconfirmed = {};
+  ownWrittenAt = {};
+  if (!options?.keepStorage && typeof window !== "undefined" && window.localStorage) {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {

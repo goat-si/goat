@@ -50,8 +50,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   output, and Codex only while its session lives; 262/262 old items showed "Output isn't available any more"). Readers
   (`get_turn_item`) use the blob first, the engine's `read_item` only as a fallback. GOAT 1 also kept tool output.
 - Follow-ups: human/worker threads `steer`, bot threads `followup`, `interrupt` only by explicit button.
-  As in v1: a steer refused at admission (or a start onto a native turn GOAT never owned,
-  `CodexTurnStartGuard.ts:113-172`) fails closed; a steer the engine declines after admission becomes a
+  As in v1: a steer refused at admission fails closed. An ordinary start onto a Codex turn GOAT never owned is sent
+  into that turn as a steer and the run adopts it (v1 `CodexTurnStartGuard.ts:139-213`); if Codex refuses that
+  steer the start waits for the turn to end (owner 2026-12-04, goat2_codex_orphan_turn; v1 failed there), and a
+  thread busy with no turn Codex can name still fails closed. A steer the engine declines after admission becomes a
   queued followup with the same message id, child-result wakes too (`EffectWorker.ts:310-360`). No
   interrupt demotion: Stop holds the queue, stops wait-mode children, async children keep running and
   report later as inputs (`ChildNeedsStop.ts:5-50`). Owner decision 2026-11-28, see docs/parity/.

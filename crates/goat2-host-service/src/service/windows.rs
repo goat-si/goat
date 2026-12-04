@@ -139,14 +139,26 @@ impl Context<'_> {
         let out = task::decode_output(&out.stdout)?;
         task::parse_engine_pid(&out)
     }
+    /// Scheduler state and enabled flag through the Task Scheduler COM API, as pid_before does. Not
+    /// `schtasks /Query /FO CSV /V`: its headers and values follow the console language (Korean on
+    /// desktop-c795oh4 under code page 949), and its "Task To Run" field holds this task's own quoted
+    /// arguments without CSV escaping, so no row of ours parses.
+    fn scheduler_state(&self) -> Result<(bool, bool), String> {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $t=$s.GetFolder('\\').GetTask('{}'); '{{0}} {{1}}' -f [int]$t.State, $t.Enabled",
+            self.name.replace('\'', "''")
+        );
+        let encoded = encode_script(&script);
+        let out = self.run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        )?;
+        task::parse_task_state(&out)
+    }
     fn report(&self) -> Result<Value, String> {
         let installed = self.verify_owned()?;
         let (manager_running, enabled, pid) = if installed {
-            let csv = self.run(
-                "schtasks.exe",
-                &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
-            )?;
-            let (running, enabled) = task::parse_state(&csv, &self.name)?;
+            let (running, enabled) = self.scheduler_state()?;
             (running, enabled, self.pid()?.unwrap_or(0))
         } else {
             (false, false, 0)
@@ -195,11 +207,7 @@ impl Context<'_> {
     }
     fn ensure_stopped(&self) -> Result<(), String> {
         self.ensure_idle()?;
-        let csv = self.run(
-            "schtasks.exe",
-            &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
-        )?;
-        if task::parse_state(&csv, &self.name)?.0 || self.pid()?.is_some() {
+        if self.scheduler_state()?.0 || self.pid()?.is_some() {
             return Err("task is running or changed; refusing update".into());
         }
         Ok(())
@@ -220,14 +228,8 @@ impl Context<'_> {
         if expected.is_some() && old != expected {
             return Err("task process changed before stop".into());
         }
-        if old.is_none() {
-            let csv = self.run(
-                "schtasks.exe",
-                &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
-            )?;
-            if task::parse_state(&csv, &self.name)?.0 {
-                return Err("task is running without a verifiable EnginePID".into());
-            }
+        if old.is_none() && self.scheduler_state()?.0 {
+            return Err("task is running without a verifiable EnginePID".into());
         }
         if let Some(old) = old {
             let timeout = self.runner.stop_timeout().min(self.remaining()?);
@@ -851,11 +853,25 @@ mod tests {
         ) -> Result<task::CommandOutput, String> {
             let mut state = self.0.borrow_mut();
             let verb = if program == "powershell.exe" {
-                "pid"
+                let script = base64::engine::general_purpose::STANDARD
+                    .decode(args[3])
+                    .unwrap();
+                let units: Vec<u16> = script
+                    .chunks_exact(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .collect();
+                if String::from_utf16(&units).unwrap().contains(".GetTask(") {
+                    "state"
+                } else {
+                    "pid"
+                }
             } else {
                 args[0]
             };
-            state.calls.push(verb.to_owned());
+            // The state query replaced a schtasks /Query; keep its call name for the sequence checks.
+            state
+                .calls
+                .push(if verb == "state" { "/Query" } else { verb }.to_owned());
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
                 return Err("scripted inspection failure".into());
             }
@@ -871,13 +887,12 @@ mod tests {
                         });
                     }
                 },
-                "/Query" => format!(
-                    "\"TaskName\",\"Status\",\"Scheduled Task State\"\r\n\"{}\",\"{}\",\"Enabled\"\r\n",
-                    args[2],
+                "state" => format!(
+                    "{} True\r\n",
                     if state.pid.is_some() || state.scheduler_running {
-                        "Running"
+                        4
                     } else {
-                        "Ready"
+                        3
                     }
                 ),
                 "pid" => {

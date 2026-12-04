@@ -375,9 +375,15 @@ fn stage_archive_verified(
         if matches.len() > 1 {
             return Err(format!("archive contains multiple {sidecar} binaries"));
         }
-        if let Some(src) = matches.first() {
-            copy_verified_bin(src, &version_dir.join(sidecar), sidecar)?;
-        }
+        // Every sidecar is required: without goat2-acp-mcp-bridge each ACP agent (Antigravity,
+        // Grok, ...) refuses to start, and without goat2-screen-cell screen cells cannot run.
+        let Some(src) = matches.first() else {
+            return Err(format!(
+                "archive has no {sidecar}: a GOAT 2 server archive must ship {} beside {wanted}",
+                sidecar_names.join(" and ")
+            ));
+        };
+        copy_verified_bin(src, &version_dir.join(sidecar), sidecar)?;
     }
     Ok(stage)
 }
@@ -1397,6 +1403,7 @@ mod tests {
             b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
         )
         .unwrap();
+        write_sidecars(&source);
         let mut command = std::process::Command::new("tar");
         if malicious {
             fs::write(source.join("escape"), b"bad").unwrap();
@@ -1410,11 +1417,21 @@ mod tests {
             .arg(path)
             .arg("-C")
             .arg(&source)
-            .arg("goat2-host");
+            .arg("goat2-host")
+            .args(SIDECARS);
         if malicious {
             command.arg("escape");
         }
         assert!(command.status().unwrap().success());
+    }
+
+    const SIDECARS: [&str; 2] = ["goat2-acp-mcp-bridge", "goat2-screen-cell"];
+
+    /// The sidecars every server archive ships beside goat2-host.
+    fn write_sidecars(source: &Path) {
+        for name in SIDECARS {
+            fs::write(source.join(name), b"#!/bin/sh\necho sidecar\n").unwrap();
+        }
     }
 
     #[test]
@@ -1437,6 +1454,47 @@ mod tests {
         let stage = stage_archive(&dir.path().join("versions"), &file, None).unwrap();
         assert!(stage.root.join("version/goat2-host").is_file());
         assert_eq!(stage.version().unwrap(), "1");
+    }
+
+    /// A server archive without GOAT's sidecars must not install: the cc fleet ran
+    /// 0.0.0+03ad00b6949b staged from an archive with only goat2 and goat2-host, and every ACP
+    /// agent then failed to start ("GOAT's MCP bridge (goat2-acp-mcp-bridge) was not found next to
+    /// the GOAT executable"). Each missing sidecar is named.
+    #[test]
+    fn update_refuses_an_archive_without_its_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        for (missing, present) in [
+            ("goat2-acp-mcp-bridge", &[][..]),
+            ("goat2-screen-cell", &["goat2-acp-mcp-bridge"][..]),
+        ] {
+            let source = dir.path().join(format!("src-{missing}"));
+            fs::create_dir_all(&source).unwrap();
+            fs::write(
+                source.join("goat2-host"),
+                b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
+            )
+            .unwrap();
+            fs::write(source.join("goat2"), b"#!/bin/sh\necho cli\n").unwrap();
+            let mut members = vec!["goat2-host", "goat2"];
+            for name in present {
+                fs::write(source.join(name), b"#!/bin/sh\necho sidecar\n").unwrap();
+                members.push(name);
+            }
+            let file = dir.path().join(format!("release-{missing}.tar.gz"));
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&source)
+                .args(&members)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let sum = digest(&file).unwrap();
+            let err = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
+                .expect_err("an archive without its sidecars is refused");
+            assert!(err.contains(missing), "{err}");
+        }
     }
 
     #[test]
@@ -1603,12 +1661,14 @@ mod tests {
             .join(format!("archive-script-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("goat2-host"), script).unwrap();
+        write_sidecars(&source);
         let st = std::process::Command::new("tar")
             .arg("-czf")
             .arg(path)
             .arg("-C")
             .arg(&source)
             .arg("goat2-host")
+            .args(SIDECARS)
             .status()
             .unwrap();
         assert!(st.success());

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
-    ClientFrame, MachineInterest, MachinePath, MachineRef, ServerProviderState, ThreadStatus,
+    ClientFrame, MachinePath, MachineRef, ServerProviderState, ThreadStatus,
     is_ecmascript_whitespace,
 };
 use goat2_fleet::admission::{
@@ -672,36 +672,9 @@ pub(crate) fn relay_telemetry_json(counters: &RelayTrafficCounters) -> Value {
     Value::Object(obj)
 }
 
-/// Validates a machine device id: 1..=256 ASCII chars, starts with an ASCII alphanumeric,
-/// and contains only ASCII alphanumeric, `.`, `_`, or `-`.
-pub(crate) fn validate_device_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    if bytes.is_empty() || bytes.len() > 256 {
-        return false;
-    }
-    bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// Validates a Pen 2 node id: exactly 26 lowercase base32 characters (`a..=z` or `2..=7`).
-pub(crate) fn validate_pen_node_id(id: &str) -> bool {
-    id.len() == 26
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
-}
-
-/// Parses a machine interest level (`"focus"`, `"visible"`, `"summary"`).
-pub(crate) fn parse_interest(value: &str) -> Option<MachineInterest> {
-    match value {
-        "focus" => Some(MachineInterest::Focus),
-        "visible" => Some(MachineInterest::Visible),
-        "summary" => Some(MachineInterest::Summary),
-        _ => None,
-    }
-}
+// `validate_device_id`, `validate_pen_node_id` and `parse_interest` live in goat2-host-ports (PART_HOT Wave 2
+// W2-ports): the CLI validates its arguments with them.
+pub use goat2_host_ports::control::machine::*;
 
 fn clean_machine_name(value: &str) -> Option<String> {
     let trimmed = value.trim_matches(is_ecmascript_whitespace);

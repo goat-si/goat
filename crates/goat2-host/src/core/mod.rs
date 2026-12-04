@@ -8,7 +8,7 @@
 pub mod actor;
 mod card_forward;
 pub(crate) mod command_lock;
-pub(crate) mod command_receipts;
+pub(crate) use goat2_host_ports::core::command_receipts;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -43,117 +43,12 @@ pub const DEFAULT_MAX_CHILDREN_PER_PARENT: usize = 32;
 #[cfg(test)]
 static FAIL_PUBLISHED_DELETE: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new();
 
-/// Returns `true` when `id` names an option that controls Plan interaction mode.
-pub(crate) fn is_plan_mode_option_id(id: &str) -> bool {
-    let id = id.trim();
-    id.eq_ignore_ascii_case("interactionMode")
-        || id.eq_ignore_ascii_case("interaction_mode")
-        || id.eq_ignore_ascii_case("permissionMode")
-        || id.eq_ignore_ascii_case("permission_mode")
-        || id.eq_ignore_ascii_case("mode")
-        || id.eq_ignore_ascii_case("agent")
-        || id.eq_ignore_ascii_case("planMode")
-        || id.eq_ignore_ascii_case("plan_mode")
-}
-
-/// Returns `true` when a single provider option explicitly selects read-only Plan mode.
-pub(crate) fn option_selects_plan_mode(opt: &goat2_contracts::ProviderOptionSelection) -> bool {
-    let id = opt.id.trim();
-    match &opt.value {
-        goat2_contracts::ProviderOptionSelectionValue::Text(v) => {
-            let val = v.trim();
-            if id.eq_ignore_ascii_case("interactionMode")
-                || id.eq_ignore_ascii_case("interaction_mode")
-                || id.eq_ignore_ascii_case("permissionMode")
-                || id.eq_ignore_ascii_case("permission_mode")
-                || id.eq_ignore_ascii_case("mode")
-                || id.eq_ignore_ascii_case("agent")
-            {
-                val.eq_ignore_ascii_case("plan")
-            } else if id.eq_ignore_ascii_case("planMode") || id.eq_ignore_ascii_case("plan_mode") {
-                val.eq_ignore_ascii_case("plan") || val.eq_ignore_ascii_case("true") || val == "1"
-            } else {
-                false
-            }
-        }
-        goat2_contracts::ProviderOptionSelectionValue::Flag(true) => {
-            id.eq_ignore_ascii_case("planMode") || id.eq_ignore_ascii_case("plan_mode")
-        }
-        goat2_contracts::ProviderOptionSelectionValue::Flag(false) => false,
-    }
-}
-
-/// Returns `true` when `options` explicitly set a Plan-mode option key to a non-Plan value.
-pub(crate) fn options_drop_plan_mode(options: &[goat2_contracts::ProviderOptionSelection]) -> bool {
-    options
-        .iter()
-        .any(|opt| is_plan_mode_option_id(&opt.id) && !option_selects_plan_mode(opt))
-}
-
-/// Returns `true` when `(runtime_mode, model_selection)` puts a thread in read-only Plan mode.
-pub(crate) fn is_plan_mode_selection(
-    runtime_mode: &goat2_contracts::RuntimeMode,
-    model_selection: &goat2_contracts::ModelSelection,
-) -> bool {
-    if let goat2_contracts::RuntimeMode::Unknown(raw) = runtime_mode
-        && mcp_ops::is_plan_mode_key(raw)
-    {
-        return true;
-    }
-    model_selection
-        .options
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .any(|opt| option_selects_plan_mode(opt) || (mcp_ops::is_plan_mode_option_id(&opt.id) && matches!(&opt.value, goat2_contracts::ProviderOptionSelectionValue::Text(value) if mcp_ops::is_plan_mode_key(value))))
-}
-
-/// Returns the Plan-mode option entries present on `card` (if any).
-pub(crate) fn plan_mode_options_of(
-    card: &goat2_contracts::ThreadCard,
-) -> Vec<goat2_contracts::ProviderOptionSelection> {
-    card.engine
-        .model_selection
-        .options
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|opt| option_selects_plan_mode(opt))
-        .cloned()
-        .collect()
-}
-
-/// Returns `true` when `card`'s engine configuration puts the thread in read-only Plan mode
-/// (either via `RuntimeMode::Unknown("plan")` or a model-selection option such as
-/// `interactionMode: "plan"`, `permissionMode: "plan"`, `agent: "plan"`, `mode: "plan"`, or
-/// `planMode: true`).
-pub(crate) fn is_plan_mode_card(card: &goat2_contracts::ThreadCard) -> bool {
-    if let Some(mode) = &card.engine.interaction_mode {
-        return !matches!(mode, goat2_contracts::ProviderInteractionMode::Default);
-    }
-    is_plan_mode_selection(&card.engine.runtime_mode, &card.engine.model_selection)
-}
-
-/// Hard-refusal error returned whenever a thread in read-only Plan mode attempts CUA or a write.
-pub(crate) fn plan_mode_read_only_error(action: &str) -> crate::api::SurfaceResult {
-    crate::api::SurfaceResult::err(
-        crate::api::ErrorCode::PermissionDenied,
-        "plan_mode_read_only",
-        format!("{action} is refused while this thread is in Plan mode (read-only)."),
-        false,
-    )
-}
-
-/// Hard-refusal error returned whenever a Plan-mode thread attempts to spawn or continue a
-/// non-Plan child (GOAT v1 `HostToolAuthorization.ts` `interaction_mode_escalation_denied`).
-pub(crate) fn interaction_mode_escalation_denied_error(action: &str) -> crate::api::SurfaceResult {
-    crate::api::SurfaceResult::err(
-        crate::api::ErrorCode::PermissionDenied,
-        "interaction_mode_escalation_denied",
-        format!("{action} cannot escape Plan mode into a non-Plan thread."),
-        false,
-    )
-}
+// The Plan-mode helpers live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP router, the WebSocket
+// router and core all refuse writes with them.
+pub(crate) use goat2_host_ports::core::{
+    interaction_mode_escalation_denied_error, is_plan_mode_card, is_plan_mode_selection,
+    options_drop_plan_mode, plan_mode_options_of, plan_mode_read_only_error,
+};
 
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).

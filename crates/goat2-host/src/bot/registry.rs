@@ -83,11 +83,8 @@ pub fn face_for(_role: &BotRole, mut face: BotFace) -> BotFace {
     face
 }
 
-/// The bot store refuses instructions over 16384 UTF-8 bytes before writing (contracts check
-/// the 16384-character limit; JSON Schema cannot count bytes).
-pub fn instructions_fit(text: Option<&str>) -> bool {
-    text.is_none_or(|t| t.len() <= goat2_contracts::limits::BOT_INSTRUCTIONS_MAX_BYTES)
-}
+// `instructions_fit` lives in goat2-host-ports (the MCP router validates bot instructions with it too).
+pub use goat2_host_ports::bot::registry::instructions_fit;
 
 /// One profile change at a time per process (read, change, save and broadcast together), so
 /// update_bot, change_thread, deferred switch persistence, and startup/catalog reconciliation

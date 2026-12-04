@@ -1157,7 +1157,12 @@ export declare function useV1ComposerTriggers(input: {
   readonly remoteThread?: boolean;
   readonly pullRequestScope?:
     | { readonly kind: "local"; readonly cwd: string }
-    | { readonly kind: "remote"; readonly machine: string; readonly cwd: string | null }
+    | {
+        readonly kind: "remote";
+        readonly machine: string;
+        readonly cwd: string | null;
+        readonly machineRef?: import("@goat2/contracts-rs").MachineRef;
+      }
     | { readonly kind: "none" };
   readonly threadId: string | null;
   readonly providers?: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;

@@ -1418,7 +1418,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               value={activeDraft}
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
-              title={bot.card?.machine ? "Pull request search is unavailable for threads on another machine." : undefined}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
