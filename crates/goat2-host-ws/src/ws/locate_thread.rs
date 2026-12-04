@@ -173,8 +173,8 @@ async fn locate(host: &dyn WsHost, cache: &Cache, id: ThreadId) -> ThreadLocatio
     while let Ok(Some((machine, held))) = timeout_at(deadline, results.next()).await {
         pending.remove(&machine.node_id);
         match held {
-            Some(true) => owners.push(machine),
-            Some(false) => {}
+            Some(Some(owner)) => owners.push(owner),
+            Some(None) => {}
             None => unreachable.push(machine),
         }
     }
@@ -189,7 +189,7 @@ async fn probe(
     dialer: &dyn crate::mcp::remote_dispatch::PeerDialer,
     machine: &MachineRef,
     id: &ThreadId,
-) -> Option<bool> {
+) -> Option<Option<MachineRef>> {
     let mut opened = open_capable(dialer, machine, PEER_THREAD_PATH, MESH_CAP_UI_THREAD_VIEW)
         .await
         .ok()?;
@@ -250,7 +250,7 @@ async fn probe(
         .send(Message::Text(unsub.to_string().into()))
         .await;
     let _ = opened.socket.close(None).await;
-    result
+    result.map(|held| held.then_some(opened.hello.machine))
 }
 
 #[cfg(test)]

@@ -81,7 +81,7 @@ impl WsHost for BoundHost {
         self.host.peer_dialer()
     }
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
-        Some(Ok(serde_json::from_value(json!({"machines":[{"status":{"machine":{"nodeId":"device-b","name":"device-b"},"state":"online"}}]})).unwrap()))
+        Some(Ok(serde_json::from_value(json!({"machines":[{"status":{"machine":{"nodeId":"device-b","name":"stale name"},"state":"online"}}]})).unwrap()))
     }
     async fn reserve_read(
         &self,
@@ -1476,6 +1476,7 @@ async fn locate_remote_thread_without_a_card() {
     );
     let machine = result["value"]["threadLocation"]["machine"].clone();
     assert_eq!(machine["nodeId"], "device-b");
+    assert_eq!(machine["name"], "device-b");
     let dials = mesh.dialer.dials.load(Ordering::SeqCst);
     let cached = locate(&mut ws, "repeat", "locate-key", &child).await;
     assert_eq!(
