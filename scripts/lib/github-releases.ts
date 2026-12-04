@@ -31,6 +31,8 @@ export type GitHubRelease = typeof GitHubRelease.Type;
 export const GitHubReleaseTag = Schema.Struct({ name: Schema.String });
 export type GitHubReleaseTag = typeof GitHubReleaseTag.Type;
 const Contents = Schema.Struct({ sha: Schema.String });
+const GitHubApiErrorBody = Schema.Struct({ message: Schema.String });
+const decodeApiErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(GitHubApiErrorBody));
 
 export class GitHubReleaseError extends Schema.TaggedError<GitHubReleaseError>()(
   "GitHubReleaseError",
@@ -129,8 +131,24 @@ export const makeGitHubReleasesClient = Effect.fn("makeGitHubReleasesClient")(fu
             (reset !== null && (remaining === null || remaining === "0")) ||
             /secondary rate limit|abuse detection/i.test(text)));
       if (!retryable || attempt >= retries) {
+        const trimmed = text.trim();
+        const detail =
+          trimmed.length === 0
+            ? ""
+            : Option.match(decodeApiErrorBody(trimmed), {
+                onSome: ({ message }) => message.trim(),
+                onNone: () => trimmed.replace(/\s+/g, " "),
+              });
+        const acceptedPermissions = response.headers.get("x-accepted-github-permissions")?.trim();
+        const extras = [
+          detail ? detail.slice(0, 200) : "",
+          acceptedPermissions ? `accepted-permissions=${acceptedPermissions.slice(0, 120)}` : "",
+        ].filter((part) => part.length > 0);
         return yield* new GitHubReleaseError({
-          message: `GitHub release request returned HTTP ${response.status}.`,
+          message:
+            extras.length > 0
+              ? `GitHub release request returned HTTP ${response.status}: ${extras.join("; ")}.`
+              : `GitHub release request returned HTTP ${response.status}.`,
           status: response.status,
         });
       }
@@ -214,16 +232,19 @@ export const makeGitHubReleasesClient = Effect.fn("makeGitHubReleasesClient")(fu
         body,
       }).pipe(Effect.flatMap((response) => readJson(response, GitHubRelease))),
     // goat-nightly's per-run hand-off store. A draft creates no tag and stays hidden
-    // from anyone without push access.
-    createStagingDraft: (tag: string, target: string) =>
+    // from anyone without push access. Omit target_commitish so GitHub defaults to the
+    // repository's default branch: GITHUB_TOKEN lacks workflows:write and receives HTTP 403
+    // if target_commitish points to a non-default branch commit whose workflows differ.
+    createStagingDraft: (tag: string, target?: string) =>
       jsonRequest(`${base}/releases`, "POST", {
         tag_name: tag,
-        target_commitish: target,
         draft: true,
         prerelease: true,
         make_latest: "false",
         name: `${tag} (goat-nightly hand-off, deleted after the run)`,
-        body: "Temporary goat-nightly build hand-off. The run's cleanup job deletes it.",
+        body: target
+          ? `Temporary goat-nightly build hand-off for ${target}. The run's cleanup job deletes it.`
+          : "Temporary goat-nightly build hand-off. The run's cleanup job deletes it.",
       }).pipe(Effect.flatMap((response) => readJson(response, GitHubRelease))),
     publishDraft: (id: number, prerelease: boolean) =>
       jsonRequest(`${base}/releases/${id}`, "PATCH", {
