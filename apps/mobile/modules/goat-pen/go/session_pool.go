@@ -21,15 +21,14 @@ import (
 // session holds one, and the phone's WebSocket needs its own, so a node never has more than tunnelPoolMaxLive sessions
 // (busy or dialing), no more than the tunnel's two concurrent requests opened before.
 //
-// Idle retention is off (tunnelPoolMaxIdle 0, coordinator decision 2026-12-04): a session closes when its last
-// in-flight request ends, so it returns its phone slot at once. The node frees a slot only when a session's CLOSE
-// reaches it. A node older than contract v1.6 refuses a dial past the cap with 4401, which the phone reads as "no
-// longer listed" (penPairing.ts); an idle session kept for later could be that extra slot while another dial races
-// several paths. Nodes from v1.6 answer 4429 (busy) instead, and retention (1 idle session for 30 s) returns, by this
-// one constant, after the first published Nightly that carries such a node (docs/lanes/goat2_mobile_transport.md).
+// Idle retention keeps one session per node for tunnelPoolIdleTimeout after its last request (tunnelPoolMaxIdle 1), so
+// a burst of media requests costs one dial. A kept session holds one of the phone's 4 slots at the node. From Pen
+// contract v1.6 (4d44f3cefb4) a node answers a dial that finds no free slot with 4429 (busy), which the phone
+// retries and which leaves a path race running, never 4401 (no longer listed); retention was off (0) until a
+// published Nightly carried that node (coordinator decision 2026-12-04). A node older than v1.6 still answers 4401.
 const (
 	tunnelPoolMaxLive     = 2
-	tunnelPoolMaxIdle     = 0
+	tunnelPoolMaxIdle     = 1
 	tunnelPoolIdleTimeout = 30 * time.Second
 	// tunnelPoolBusyGrace is how long a request waits for a busy session before a second one is dialed: short
 	// requests queue behind each other on one warm session, a long transfer does not hold the others up.
