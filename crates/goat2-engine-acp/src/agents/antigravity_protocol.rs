@@ -1290,14 +1290,15 @@ pub fn finished_background_command_task_ids(text: &str) -> Vec<String> {
 
 /// v1 #3823 `isAntigravityBackgroundTaskWakeNotification`: a message chunk that reports a native
 /// background task's end (`Task id "<id>" finished with result:`), so a report arriving after the
-/// run ended wakes the thread instead of being dropped.
+/// run ended wakes the thread instead of being dropped. Agent messages only, as in v1: an injected
+/// user message is how a held run learns the task ended, so it must reach the run.
 pub fn is_background_task_wake_notification(params: &Value) -> bool {
     let Some(update) = params.get("update") else {
         return false;
     };
     if !matches!(
         str_at(update, "sessionUpdate"),
-        Some("agent_message_chunk" | "agent_message" | "user_message_chunk" | "user_message")
+        Some("agent_message_chunk" | "agent_message")
     ) {
         return false;
     }
