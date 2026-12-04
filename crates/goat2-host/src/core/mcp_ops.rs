@@ -11693,7 +11693,7 @@ mod mcp3b_contract_tests {
         };
         assert!(host.thread_turn_diff(&caller, empty).await.is_ok());
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = goat2_host_testkit::git()
                 .current_dir(dir.path())
                 .args(args)
                 .output()

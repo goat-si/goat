@@ -1,6 +1,9 @@
 //! R-E slice F: the fleet feed carries this machine's work counters (lane C's FleetMachineWork, R-C3), kept by the
 //! host from card changes: zero once seeded, then a running thread counts as running for its provider instance.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

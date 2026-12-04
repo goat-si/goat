@@ -4,6 +4,9 @@
 //! - 3-device out-of-order LWW convergence + store-and-forward relay + deterministic `conflicts/` loser.
 //! - Unsynced paths (`threads/<id>.md`, `projects/local-*.md`) stay strictly local.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;

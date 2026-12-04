@@ -1,3 +1,6 @@
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_contracts::{ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadId, ThreadKind};
 use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult, WsHost};
 use goat2_host::core::{Host, HostOptions};

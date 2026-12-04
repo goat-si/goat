@@ -2,7 +2,6 @@
 //! its checkpoint when it ends, and the Changes tab frames `vcs_diff` / `vcs_patch`.
 
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -394,7 +393,7 @@ async fn managed_worktree_diff_rollback_and_terminal_use_the_same_directory() {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=T",

@@ -1,6 +1,9 @@
 //! Thread title regeneration on the fake engine (P5-T title job, src/thread_actions/title.rs;
 //! lane C C5-7 regenerate_thread_title; v1 ThreadTitleRegenerationService.ts).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{

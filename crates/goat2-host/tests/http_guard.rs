@@ -1,6 +1,9 @@
 //! Integration tests for Wave 7-1: 4-layer DNS-rebinding & cross-origin HTTP/WS defense
 //! (`crates/goat2-host/src/http_guard.rs`) and `/mcp/runtime-challenge` HMAC pre-check.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

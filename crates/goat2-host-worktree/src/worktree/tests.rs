@@ -1,7 +1,6 @@
 //! Worktree module tests on real temporary git repositories.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use super::create::{
@@ -19,7 +18,7 @@ use super::remove::remove_worktree;
 use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
 
 fn sh(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=GOAT Test",
@@ -291,7 +290,7 @@ async fn creates_a_locked_worktree_and_releases_it() {
     );
     // no upstream for a local start point (branch.autoSetupMerge=false)
     assert!(
-        Command::new("git")
+        goat2_host_testkit::git()
             .args(["rev-parse", "--abbrev-ref", "feature/one@{upstream}"])
             .current_dir(&root)
             .output()
@@ -4009,7 +4008,7 @@ mod snapshot_tests {
         assert_eq!(store.expire(&git, now_ms(), 30).await, 0);
         assert_eq!(store.expire(&git, now_ms() + 31 * 86_400_000, 30).await, 1);
         assert!(store.rows().unwrap().is_empty());
-        let gone = Command::new("git")
+        let gone = goat2_host_testkit::git()
             .args(["rev-parse", "--verify", "--quiet", &row.snapshot_ref])
             .current_dir(&root)
             .output()

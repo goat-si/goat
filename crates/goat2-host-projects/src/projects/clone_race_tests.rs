@@ -119,7 +119,7 @@ async fn cancel_during_registration_preserves_clone_and_project() {
         ],
     ] {
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .args(args)
                 .current_dir(&src)
                 .status()

@@ -1,6 +1,9 @@
 //! Host thread actions end to end on the fake engine: settle / unsettle, snooze and its wake,
 //! the auto-settle sweep, and all of it across a host restart.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

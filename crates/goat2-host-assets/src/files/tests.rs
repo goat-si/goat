@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
@@ -12,7 +11,7 @@ use goat2_contracts::{WorkspaceEntry, WorkspaceEntryKind};
 use super::*;
 
 fn git(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
+    goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=t",
@@ -36,7 +35,7 @@ fn git(dir: &Path, args: &[&str]) -> bool {
 fn no_global_excludes(repo: &Path) -> bool {
     let empty = repo.join(".git/no-global-excludes");
     std::fs::write(&empty, b"").is_ok()
-        && Command::new("git")
+        && goat2_host_testkit::git()
             .args(["config", "core.excludesFile"])
             .arg(&empty)
             .current_dir(repo)
@@ -45,7 +44,7 @@ fn no_global_excludes(repo: &Path) -> bool {
 }
 
 fn has_git() -> bool {
-    Command::new("git")
+    goat2_host_testkit::git()
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
@@ -107,7 +106,7 @@ mod search_tests {
         let root = std::fs::canonicalize(dir.path()).unwrap();
         // A git workspace: the listing (and so search) answers ignore questions as git does.
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .args(["init", "-q"])
                 .current_dir(&root)
                 .status()
@@ -119,7 +118,7 @@ mod search_tests {
         // global ignore lists *.png failed imageOnly, lane G 2026-11-30).
         std::fs::write(root.join(".git/no-global-excludes"), b"").unwrap();
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .args(["config", "core.excludesFile"])
                 .arg(root.join(".git/no-global-excludes"))
                 .current_dir(&root)
@@ -288,7 +287,7 @@ mod search_tests {
         std::os::unix::fs::symlink(root.join(".git/note"), root.join("git.txt")).unwrap();
         // Tracked, then ignored: git keeps showing it, and so does search.
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .args(["add", "-f", "tracked.log"])
                 .current_dir(root)
                 .status()
@@ -736,7 +735,7 @@ fn check_ignore(
     paths: &[String],
 ) -> Option<Vec<String>> {
     use std::io::Write;
-    let mut child = Command::new("git")
+    let mut child = goat2_host_testkit::git()
         .args([
             "-c",
             "core.fsmonitor=false",

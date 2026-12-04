@@ -1,6 +1,9 @@
 //! `goat2-host stop` against the real binary: the recorded server is asked to stop with the token
 //! from host.json, and stop reports success only once that process has exited.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

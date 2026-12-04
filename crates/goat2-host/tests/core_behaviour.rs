@@ -1,6 +1,9 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
 #[path = "core_behaviour/queued_start.rs"]

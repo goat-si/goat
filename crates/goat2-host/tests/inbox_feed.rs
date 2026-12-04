@@ -2,6 +2,9 @@
 //! inbox once per change and publishes it to every subscribe_inbox; card churn outside the inbox
 //! fields never recomputes it, and an unchanged list is never published.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

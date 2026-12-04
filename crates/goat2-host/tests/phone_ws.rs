@@ -1286,7 +1286,7 @@ async fn paired_phone_browse_read_and_assets_succeed_and_preparing_worktree_fail
 
     // Initialize a minimal git repository so worktree thread creation can stage a Preparing card.
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = goat2_host_testkit::git()
             .args(args)
             .current_dir(&workspace)
             .env("GIT_AUTHOR_NAME", "Test")

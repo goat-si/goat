@@ -6,6 +6,9 @@
 //! over in-memory duplex streams, exercising the entire Pen 2 peer RPC transport, scope
 //! authorization, `<remote_reports>` prompt-injection framing, and completion wakes.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

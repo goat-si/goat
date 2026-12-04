@@ -9,7 +9,7 @@ fn sh(dir: &Path, args: &[&str]) -> String {
 }
 
 fn sh_at(dir: &Path, args: &[&str], date: Option<&str>) -> String {
-    let mut command = std::process::Command::new("git");
+    let mut command = goat2_host_testkit::git();
     command
         .args([
             "-c",

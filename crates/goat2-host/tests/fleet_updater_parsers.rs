@@ -1,6 +1,9 @@
 //! Pure fleet updater parsers: SSH host aliases, ~/.ssh/config hosts, OpenCodex role and sync
 //! output, and the combined remote runtime probe (moved out of the goat2-host facade, PART_HOT).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_contracts::fleet_update::OpenCodexRole;
 use goat2_host::service::fleet_updater::{
     is_valid_ssh_host_alias, parse_combined_remote_runtimes_output, parse_opencodex_role_from_json,

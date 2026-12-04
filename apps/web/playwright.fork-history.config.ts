@@ -1,3 +1,4 @@
+import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 
 const port = Number(process.env.GOAT2_WEB_PORT ?? 5734);

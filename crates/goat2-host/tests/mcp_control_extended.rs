@@ -8,6 +8,9 @@
 //! - `channel.list` & `channel.status`
 //! - `settings.write` approval gate outside `full-access` vs direct execution inside `full-access`
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

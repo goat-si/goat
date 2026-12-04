@@ -5,6 +5,9 @@
 //! - Delete-safe FTS5 index rebuild (`memory_rebuild_index`)
 //! - Compaction (`memory_compact`) and budget telemetry (`memory.status`)
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,3 +1,4 @@
+import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 import { homedir } from "node:os";
 import { join } from "node:path";

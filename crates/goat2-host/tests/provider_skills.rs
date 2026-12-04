@@ -5,6 +5,9 @@
 //! the workspace, GOAT, its own harness, .agents and then the other harnesses' skills, in the
 //! order the send path searches them for that provider.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

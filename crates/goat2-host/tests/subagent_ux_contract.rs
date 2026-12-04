@@ -10,6 +10,9 @@
 //!    `child.reported` persisted before the wake `input.accepted` with
 //!    `from: { kind: "child", threadId }`.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

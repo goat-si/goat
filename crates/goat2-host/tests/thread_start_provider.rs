@@ -3,6 +3,9 @@
 //! start a GOAT child on any installed provider. Without providerInstanceId the child inherits
 //! the caller's provider and G9c's cross-provider model refusal stays.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

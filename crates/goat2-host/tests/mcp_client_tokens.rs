@@ -1,6 +1,9 @@
 //! End-to-end HTTP `/mcp` integration tests for lane N16 (persistent external MCP client
 //! bearer tokens).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;

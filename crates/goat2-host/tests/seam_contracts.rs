@@ -1,3 +1,6 @@
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_contracts::{ClientFrame, memory::MemoryStatusSnapshot};
 use goat2_host::ws::phone::phone_frame_allowed;
 use serde_json::{Value, json};

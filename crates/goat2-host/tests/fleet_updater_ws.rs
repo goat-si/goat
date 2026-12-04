@@ -4,6 +4,9 @@
 //! - `fleet_update_apply` (OpenCodex Home-before-Children invariant)
 //! - `opencodex_sync`
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

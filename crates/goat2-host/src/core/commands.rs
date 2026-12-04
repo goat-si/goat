@@ -9281,13 +9281,12 @@ mod dedupe_tests {
         use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
-        use std::process::Command as ProcessCommand;
 
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| {
-            let output = ProcessCommand::new("git")
+            let output = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(args)
                 .output()

@@ -5,6 +5,9 @@
 //! with the setting in its launch environment (this process never changes its own environment).
 #![cfg(unix)]
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

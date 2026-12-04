@@ -5526,7 +5526,7 @@ mod tests {
             ],
             &["branch", "dev"],
         ] {
-            let status = std::process::Command::new("git")
+            let status = goat2_host_testkit::git()
                 .args(args)
                 .current_dir(&repo)
                 .env("GIT_CONFIG_GLOBAL", repo.join(".no-global"))
@@ -8089,7 +8089,7 @@ mod tests {
             json!({"entries": [], "truncated": false}),
             "{plain}"
         );
-        let init = std::process::Command::new("git")
+        let init = goat2_host_testkit::git()
             .args(["init", "-q"])
             .current_dir(&root)
             .status()
@@ -8097,7 +8097,7 @@ mod tests {
         assert!(init.success());
         // Hermetic: the machine's global excludes must not hide a.txt (lane G 2026-11-30).
         std::fs::write(root.join(".git/no-global-excludes"), b"").unwrap();
-        let config = std::process::Command::new("git")
+        let config = goat2_host_testkit::git()
             .args(["config", "core.excludesFile"])
             .arg(root.join(".git/no-global-excludes"))
             .current_dir(&root)

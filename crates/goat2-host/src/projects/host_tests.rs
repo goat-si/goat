@@ -270,7 +270,7 @@ fn script_selectors_output_tail_bounds_and_restart_recovery_match_v1() {
 }
 
 fn git_cmd(cwd: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=GOAT Test",
@@ -780,11 +780,9 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
 
 #[tokio::test]
 async fn auto_pull_wired_into_host_startup_and_project_update() {
-    use std::process::Command;
-
     let tmp = tempfile::tempdir().unwrap();
     let git_ok = |dir: &Path, args: &[&str]| {
-        let out = Command::new("git")
+        let out = goat2_host_testkit::git()
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "Test")

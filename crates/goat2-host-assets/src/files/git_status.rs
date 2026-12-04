@@ -148,7 +148,6 @@ fn ordinary(xy: &str) -> WorkspaceGitStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn entry(path: &str, status: WorkspaceGitStatus) -> WorkspaceGitStatusEntry {
         WorkspaceGitStatusEntry {
@@ -210,7 +209,7 @@ mod tests {
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = goat2_host_testkit::git()
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])
             .args(args)
             .current_dir(dir)
@@ -221,7 +220,7 @@ mod tests {
         if args.first() == Some(&"init") && !args.contains(&"--bare") {
             let empty = dir.join(".git/no-global-excludes");
             std::fs::write(&empty, b"").unwrap();
-            let status = Command::new("git")
+            let status = goat2_host_testkit::git()
                 .args(["config", "core.excludesFile"])
                 .arg(&empty)
                 .current_dir(dir)

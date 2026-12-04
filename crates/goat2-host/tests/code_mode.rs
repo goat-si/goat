@@ -2,6 +2,9 @@
 //! ephemeral redacted script endpoint + `ResolveRequest` purge, 1-call-only approval cards,
 //! `provider.update` MCP tool, and `goat2 provider update` CLI (`D-2026-12-01-R`).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

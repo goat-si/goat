@@ -3,6 +3,9 @@
 //! Its own test binary: tracing caches per-callsite interest process-wide, so a log capture shares
 //! no process with tests that run without a subscriber.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

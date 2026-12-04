@@ -3,6 +3,9 @@
 //! with them.
 #![cfg(unix)]
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::net::UnixListener;

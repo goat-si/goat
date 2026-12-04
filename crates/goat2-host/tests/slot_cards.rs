@@ -2,6 +2,9 @@
 //! (GOAT2_MAX_RUNS). Its own test binary: the cap is set in this process's environment, which
 //! no other test shares.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -703,10 +703,9 @@ mod test_hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
-        let out = Command::new("git")
+        let out = goat2_host_testkit::git()
             .current_dir(dir)
             .args(args)
             .output()
@@ -824,7 +823,7 @@ mod tests {
         assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
         snap.cleanup().await.unwrap();
         assert!(
-            !Command::new("git")
+            !goat2_host_testkit::git()
                 .current_dir(root)
                 .args(["show-ref", "--verify", "--quiet", &snap.ref_name])
                 .status()
@@ -895,7 +894,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            Command::new("git")
+            goat2_host_testkit::git()
                 .current_dir(root)
                 .args(["show-ref", "--verify", "--quiet", invalid_ref])
                 .status()

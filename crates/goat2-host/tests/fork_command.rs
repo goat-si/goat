@@ -162,7 +162,7 @@ async fn harness_with_store(
             &["config", "user.name", "Test"],
         ] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -173,7 +173,7 @@ async fn harness_with_store(
         std::fs::write(repo.join("tracked"), "base\n").unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "initial"]] {
             assert!(
-                std::process::Command::new("git")
+                goat2_host_testkit::git()
                     .current_dir(&repo)
                     .args(args)
                     .status()
@@ -812,7 +812,7 @@ async fn parent_budget_refuses_before_worktree_snapshot() {
     );
     assert_eq!(t.host.store().cards().len(), before);
     assert!(t.fake.fork_specs().is_empty());
-    let output = std::process::Command::new("git")
+    let output = goat2_host_testkit::git()
         .current_dir(repo)
         .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
         .output()
@@ -1144,7 +1144,7 @@ async fn worktree_fork_reuses_launch_saved_before_card() {
         .unwrap()
         .thread_id
         .unwrap();
-    let refs_before = std::process::Command::new("git")
+    let refs_before = goat2_host_testkit::git()
         .current_dir(&repo)
         .args([
             "for-each-ref",
@@ -1182,7 +1182,7 @@ async fn worktree_fork_reuses_launch_saved_before_card() {
         restarted.host.command(request).await.unwrap().thread_id,
         Some(id.clone())
     );
-    let refs_after = std::process::Command::new("git")
+    let refs_after = goat2_host_testkit::git()
         .current_dir(&repo)
         .args([
             "for-each-ref",
@@ -1271,7 +1271,7 @@ async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
     host.start(&[]).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let refs = std::process::Command::new("git")
+            let refs = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
                 .output()
@@ -1289,7 +1289,7 @@ async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
     .expect("orphan cleanup finishes");
     assert!(!launch(&orphan).exists());
     assert!(launch(&live).exists());
-    let refs = std::process::Command::new("git")
+    let refs = goat2_host_testkit::git()
         .current_dir(&repo)
         .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
         .output()
@@ -1314,7 +1314,7 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
         .unwrap();
     let live_ref = launch.extras.carry_snapshot.clone().unwrap();
     let orphan_ref = "refs/goat/snapshots/fork-11111111-1111-4111-8111-111111111111";
-    let output = std::process::Command::new("git")
+    let output = goat2_host_testkit::git()
         .current_dir(&repo)
         .args([
             "commit-tree",
@@ -1332,7 +1332,7 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
     let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
     for reference in [orphan_ref, live_ref.as_str()] {
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(["update-ref", reference, &oid])
                 .status()
@@ -1360,7 +1360,7 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
     host.start(&[]).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let exists = std::process::Command::new("git")
+            let exists = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(["show-ref", "--verify", "--quiet", orphan_ref])
                 .status()
@@ -1375,7 +1375,7 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
     .await
     .expect("orphan ref is cleaned");
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .current_dir(&repo)
             .args(["show-ref", "--verify", "--quiet", &live_ref])
             .status()
@@ -1390,7 +1390,7 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     let repo = t._dir.path().join("repo");
     let linked = t._dir.path().join("source-worktree");
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .current_dir(&repo)
             .args([
                 "worktree",
@@ -1449,7 +1449,7 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     let recorded: std::path::PathBuf =
         serde_json::from_slice(&std::fs::read(records[0].path()).unwrap()).unwrap();
     assert_eq!(recorded, std::fs::canonicalize(repo.join(".git")).unwrap());
-    let output = std::process::Command::new("git")
+    let output = goat2_host_testkit::git()
         .current_dir(&repo)
         .args([
             "commit-tree",
@@ -1466,14 +1466,14 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     assert!(output.status.success());
     let oid = String::from_utf8(output.stdout).unwrap().trim().to_owned();
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .current_dir(&repo)
             .args(["update-ref", &reference, &oid])
             .status()
             .unwrap()
             .success()
     );
-    let listing = std::process::Command::new("git")
+    let listing = goat2_host_testkit::git()
         .current_dir(&recorded)
         .args([
             "for-each-ref",
@@ -1508,7 +1508,7 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     t.host.store().delete(&id).unwrap();
     t.host.store().delete(&t.source).unwrap();
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .current_dir(&repo)
             .args(["worktree", "remove", "--force", linked.to_str().unwrap()])
             .status()
@@ -1538,7 +1538,7 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
     host.start(&[]).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let exists = std::process::Command::new("git")
+            let exists = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(["show-ref", "--verify", "--quiet", &reference])
                 .status()
@@ -1578,7 +1578,7 @@ async fn fork_launch_save_failure_creates_no_card_or_snapshot() {
     assert_eq!(t.host.store().cards().len(), before);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let output = std::process::Command::new("git")
+            let output = goat2_host_testkit::git()
                 .current_dir(&repo)
                 .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
                 .output()

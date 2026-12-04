@@ -1739,7 +1739,7 @@ impl ForgeBackend for MultiPrBackend {
 }
 
 fn run_git_sync(cwd: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = goat2_host_testkit::git()
         .args(args)
         .current_dir(cwd)
         .env("GIT_AUTHOR_NAME", "GOAT Test")

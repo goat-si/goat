@@ -6,6 +6,9 @@
 //!    (including `$cxc-loop`, `$goat:*`, `$goat-discipline`) and wires `SessionSpec.skills` safely.
 //! 4. Bot threads retain their existing bot persona/instructions without regression.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

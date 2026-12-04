@@ -2,6 +2,9 @@
 //! finding 4): the app's "Restart GOAT Host" ends a host only when the host itself reports no work
 //! and is still app-owned; the token is required.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

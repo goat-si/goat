@@ -2,6 +2,9 @@
 //! parity: `goat_describe`, `goat_call`, legacy aliases, idempotency, persistence across host
 //! restarts, bound & unbound firing, pause/resume/delete, webhook deliveries, and `scheduler.status`.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};

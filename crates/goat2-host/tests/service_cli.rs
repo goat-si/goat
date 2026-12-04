@@ -1,4 +1,8 @@
 //! CLI dispatch only: this test refuses the development binary before invoking systemd.
+
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 #[cfg(target_os = "linux")]
 #[test]
 fn service_install_is_enabled_without_opt_in() {

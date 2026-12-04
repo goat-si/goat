@@ -4,6 +4,9 @@
 //! - B5: Child-completion wake queue priority, coalescing, and queue mutation guards
 //! - C2: Fail-closed atomic `promote_to_steer` refusal with zero `InputChanged` events
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use goat2_contracts::{

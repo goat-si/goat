@@ -2,6 +2,9 @@
 //! `SecretRequests` / `HostSecretLedger` wiring, `handoff.create` delivery, `secret_reader`
 //! wiring, and `docs/structure/71` I-3 redaction / zero-dedupe invariants.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

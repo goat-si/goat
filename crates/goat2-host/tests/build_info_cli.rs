@@ -3,6 +3,9 @@
 //! before it runs the CLI. This file is its own test binary, so its own process:
 //! `build_info::is_set` is process-global, and nothing else here may stamp it first.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_host::cli::EXIT_OK;
 use goat2_host_kit::build_info;
 

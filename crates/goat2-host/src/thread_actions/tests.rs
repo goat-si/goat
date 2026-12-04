@@ -824,7 +824,6 @@ impl TapSeq for ThreadCard {
 
 mod promote_and_delete_receipt_tests {
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::sync::Arc;
 
     use goat2_contracts::{
@@ -842,7 +841,7 @@ mod promote_and_delete_receipt_tests {
     use super::{NOW, at, card};
 
     fn git(cwd: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = goat2_host_testkit::git()
             .args([
                 "-c",
                 "user.name=GOAT Test",

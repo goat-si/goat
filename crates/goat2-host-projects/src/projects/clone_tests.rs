@@ -9,7 +9,7 @@ use serde_json::json;
 use super::clone::*;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = goat2_host_testkit::git()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

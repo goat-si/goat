@@ -3,6 +3,9 @@
 //! field keeps its value, an empty list stays empty, everything survives reopening the data
 //! folder, and a stored day from a newer build reads back and survives an unrelated update.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

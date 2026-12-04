@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -286,7 +285,7 @@ fn remote_machine() -> Value {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
+    let out = goat2_host_testkit::git()
         .current_dir(dir)
         .env("GIT_AUTHOR_NAME", "Test User")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")

@@ -327,7 +327,7 @@ async fn remote_options_return_peer_projects_and_enabled_providers() {
     std::fs::create_dir(&repo).unwrap();
     std::fs::create_dir(&plain).unwrap();
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .arg("init")
             .arg("-q")
             .arg(&repo)
@@ -618,7 +618,7 @@ async fn remote_dial_does_not_hold_command_lock_and_cancel_retry_recontacts() {
 fn init_test_repo(dir: &std::path::Path) {
     std::fs::create_dir_all(dir).unwrap();
     let run = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = goat2_host_testkit::git()
             .args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", dir.join(".no-global"))
