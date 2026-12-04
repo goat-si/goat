@@ -1426,6 +1426,9 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 // A person's attachments for this host's threads, sent before the input naming them.
                                 | crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentOffer { .. }
                                 | crate::mcp::remote_dispatch::PeerRpcBody::UiAttachmentChunk { .. }
+                                // A person's view of this host's thread files (H3).
+                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAssetOpen { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::UiAssetRead { .. }
                         );
                         let is_mutating_ui_control = match &req.body {
                             crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { .. } => true,

@@ -221,6 +221,7 @@ fn panel_client_frames_roundtrip_optional_thread_id_and_machine() {
             "threadId": "thr-1",
             "machine": machine()
         }),
+        json!({"type":"git_init", "reqId":"r-init", "clientRequestId":"c-init", "cwd":"/repo", "threadId":"thr-1", "machine":machine()}),
         json!({
             "type": "git_delete_branch",
             "reqId": "r20",

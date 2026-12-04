@@ -16,7 +16,8 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat/client-runtime/goat2/machine-identity";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,
@@ -399,18 +400,25 @@ function ThreadRouteContent(
     hasPendingCreation: selectedThreadCreation !== null,
   });
   const { selectedThreadCwd } = useSelectedThreadWorktree();
-  // Terminal, files and project scripts address the paired host, never the remote machine that owns the thread.
   const remoteThread = selectedThread !== null && isRemoteMachineThread(selectedThread);
+  const remotePanels = useSyncExternalStore(
+    subscribeRemotePanelCapability,
+    () => remotePanelCapability(selectedThread?.environmentId ?? null),
+    () => false,
+  );
+  const panelsAvailable = !remoteThread || (remotePanels && selectedThread.id?.startsWith("goat2-remote:"));
   const remoteManagementReason = remoteThread
-    ? gt("Manage this thread on {machine}.", {
-        machine: selectedThread?.source.remoteMachine?.name ?? gt("the remote Mac"),
-      })
+    ? remotePanels
+      ? gt("Manage this thread on {machine}.", {
+          machine: selectedThread?.source.remoteMachine?.name ?? gt("the remote Mac"),
+        })
+      : gt("Files, Git and Terminal on {machine} require an update to GOAT 2 on the paired host.", {
+          machine: selectedThread?.source.remoteMachine?.name ?? gt("the remote Mac"),
+        })
     : null;
   const composer = useThreadComposerState();
-  // Git reads and actions take only the thread's folder: on the paired host that is ITS repo at the same path, so a
-  // remote thread gets none of them (status would show the wrong repo; pull/actions would change it).
-  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled && !remoteThread });
-  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled && !remoteThread });
+  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled && panelsAvailable });
+  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled && panelsAvailable });
   const requests = useSelectedThreadRequests();
   useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
@@ -566,10 +574,10 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    auxiliaryQueriesEnabled && !remoteThread && selectedThread !== null && selectedThreadCwd !== null
+    auxiliaryQueriesEnabled && panelsAvailable && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
-          input: { cwd: selectedThreadCwd },
+          input: { cwd: selectedThreadCwd, ...(selectedThread.id?.startsWith("goat2-remote:") ? { threadId: selectedThread.id } : {}) },
         })
       : null,
   );
@@ -674,6 +682,7 @@ function ThreadRouteContent(
     selectedThread !== null && selectedThreadCwd !== null ? (
       <ThreadFileNavigatorPane
         cwd={selectedThreadCwd}
+        threadId={selectedThread.id}
         environmentId={selectedThread.environmentId}
         headerInset={inspectorHeaderInset}
         projectName={selectedThreadProject?.title ?? "Files"}
@@ -893,8 +902,8 @@ function ThreadRouteContent(
           }
         : undefined,
     onOpenFilesInspector:
-      !remoteThread && fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
-    onOpenGitInspector: !remoteThread && fileInspector.supported ? handleOpenGitInspector : undefined,
+      panelsAvailable && fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
+    onOpenGitInspector: panelsAvailable && fileInspector.supported ? handleOpenGitInspector : undefined,
     onMergeBack:
       !remoteThread && mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()
@@ -903,11 +912,11 @@ function ThreadRouteContent(
     gitStatus: gitStatus.data,
     gitOperationLabel: gitState.gitOperationLabel,
     canOpenTerminal:
-      !remoteThread &&
+      panelsAvailable &&
       Boolean(selectedThreadProject?.workspaceRoot) &&
       (canReadTerminal || canOperateTerminal),
     canOperateTerminal,
-    canOpenFiles: !remoteThread && Boolean(selectedThreadProject?.workspaceRoot),
+    canOpenFiles: panelsAvailable && Boolean(selectedThreadProject?.workspaceRoot),
     projectScripts:
       selectedThreadProject && !remoteThread
         ? resolveProjectScripts(
@@ -1148,12 +1157,12 @@ function ThreadRouteContent(
               subtitle={threadSyncLabel ?? remoteManagementReason ?? headerSubtitle}
               headerColor={headerColor}
               usesNativeHeaderGlass={usesNativeHeaderGlass}
-              localWorkspaceAvailable={!remoteThread && composer.cloudState.showLocalWorkspace}
+              localWorkspaceAvailable={panelsAvailable && (remoteThread || composer.cloudState.showLocalWorkspace)}
               remoteManagementReason={remoteManagementReason}
               gitControls={threadGitControlProps}
-              hasThreadCwd={!remoteThread && selectedThreadCwd !== null}
+              hasThreadCwd={panelsAvailable && selectedThreadCwd !== null}
               hasWorkspaceRoot={Boolean(selectedThreadProject?.workspaceRoot)}
-              fileInspectorSupported={!remoteThread && fileInspector.supported}
+              fileInspectorSupported={panelsAvailable && fileInspector.supported}
               inspectorMode={inspectorMode}
               onToggleInspector={handleToggleInspector}
               onOpenGitInspector={handleOpenGitInspector}

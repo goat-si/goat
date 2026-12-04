@@ -1,3 +1,4 @@
+import { clearRemotePanelCapability, setRemotePanelCapability } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
@@ -887,11 +888,13 @@ export const makeGoat2RpcSession = (
     const ensureHostStatusSubscription = Effect.gen(function* () {
       if (yield* Ref.getAndSet(hostStatusStreamStarted, true)) return;
       yield* getHello.pipe(
-        Effect.andThen(
+        Effect.flatMap((h) =>
           wire.subscribe({ type: "subscribe_host_status" }).pipe(
-            Stream.runForEach(() =>
+            Stream.runForEach((frame) =>
               Effect.gen(function* () {
-                const h = yield* getHello;
+                if (frame.type === "host_status") {
+                  setRemotePanelCapability(h.environmentId, wire, frame.remotePanels === true);
+                }
                 const tracking = wire.threadPrTracking() === true;
                 const updated = yield* Ref.modify(liveConfigStateRef, (current) => {
                   if (current.threadPrTracking === tracking) {
@@ -913,6 +916,7 @@ export const makeGoat2RpcSession = (
                 }
               }),
             ),
+            Effect.ensuring(Effect.sync(() => clearRemotePanelCapability(h.environmentId, wire))),
           ),
         ),
         Effect.catch(() => Effect.void),

@@ -37,6 +37,8 @@ function readConnection(client: HostClient): ConnectionState | undefined {
 
 interface EnsureOptions {
   readonly threadId?: string | null;
+  /** The thread's machine when it runs on another one: its catalog is read there. */
+  readonly machine?: { readonly nodeId: string; readonly name: string } | null;
   readonly maxAgeMs?: number;
   readonly now?: () => number;
   readonly force?: boolean;
@@ -211,6 +213,7 @@ class ComposerSkillCatalogStore {
       .then(() =>
         this.client.listComposerSkills({
           ...(options?.threadId ? { threadId: options.threadId } : {}),
+          ...(options?.machine ? { machine: options.machine } : {}),
           ...(this.cwd ? { cwd: this.cwd } : {}),
         }),
       )
@@ -249,13 +252,14 @@ class ComposerSkillCatalogStore {
 
 let clientStores = new WeakMap<HostClient, Map<string, ComposerSkillCatalogStore>>();
 
-function getStore(client: HostClient, cwd: string | null): ComposerSkillCatalogStore {
+/** A thread on another machine has its own catalog (that machine's skills); `scope` keys it apart from any cwd. */
+function getStore(client: HostClient, cwd: string | null, scope?: string): ComposerSkillCatalogStore {
   let byCwd = clientStores.get(client);
   if (!byCwd) {
     byCwd = new Map<string, ComposerSkillCatalogStore>();
     clientStores.set(client, byCwd);
   }
-  const key = cwd ?? "";
+  const key = scope !== undefined ? `scope:${scope}` : (cwd ?? "");
   let store = byCwd.get(key);
   if (!store) {
     store = new ComposerSkillCatalogStore(client, cwd);
@@ -270,17 +274,33 @@ const GET_EMPTY_SNAPSHOT = () => EMPTY_SNAPSHOT;
 export function ensureComposerSkillCatalogLoaded(
   client: HostClient | null | undefined,
   cwd: string | null,
-  options?: EnsureOptions,
+  options?: EnsureOptions & { readonly scope?: string },
 ): Promise<void> | null {
   if (!client) return null;
-  return getStore(client, cwd).ensureLoaded(options);
+  return getStore(client, cwd, options?.scope).ensureLoaded(options);
+}
+
+/** A thread on another machine reads that machine's skills when this host can (host status remoteSkills): the catalog
+ * scope for that thread, or undefined when this machine's own catalog applies. */
+export function useOwnerSkillsScope(
+  client: HostClient | null | undefined,
+  machine: { readonly nodeId: string } | null,
+  threadId: string | null,
+): string | undefined {
+  const on = useSyncExternalStore(
+    (onChange) => (client && typeof client.watchHostStatus === "function" ? client.watchHostStatus(() => onChange()) : () => {}),
+    () => typeof client?.remoteSkills === "function" && client.remoteSkills() === true,
+    () => false,
+  );
+  return machine !== null && threadId !== null && on ? `${machine.nodeId}:${threadId}` : undefined;
 }
 
 export function useComposerSkillCatalogFeed(
   client: HostClient | null | undefined,
   cwd: string | null,
+  scope?: string,
 ): ComposerSkillCatalogFeedSnapshot {
-  const store = client ? getStore(client, cwd) : null;
+  const store = client ? getStore(client, cwd, scope) : null;
   return useSyncExternalStore(
     store ? store.subscribe : NOOP_SUBSCRIBE,
     store ? store.getSnapshot : GET_EMPTY_SNAPSHOT,

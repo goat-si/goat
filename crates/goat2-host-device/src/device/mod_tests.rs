@@ -189,9 +189,10 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     use axum::http::StatusCode;
 
     use super::host::DeviceHost as _;
-    use super::test_support::FakeDeviceHost;
+    use super::test_support::{FakeDeviceHost, FakeHubDevice};
 
-    let fake = FakeDeviceHost::new(Vec::new());
+    let udid = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(udid, "iPhone 16").booted()]);
     let upstream_secret = fake.agent().token().to_owned();
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
@@ -208,7 +209,17 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     .await
     .unwrap();
 
-    let udid = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    for thread in ["t-a", "t-b"] {
+        svc.open(DeviceOpenInput {
+            thread_id: thread.to_owned(),
+            host_id: None,
+            device_id: udid.to_owned(),
+            platform: DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+    }
     let _info_a = svc
         .agent_target(
             "t-a",
@@ -251,10 +262,11 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     assert_eq!(url_a, url_b);
 
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let rpc_call = |url: &str, tok: &str| {
+    let rpc_call = |url: &str, tok: &str, thread: &str| {
         let client = http.clone();
         let target = format!("{url}/rpc");
         let token = tok.to_owned();
+        let session = agent::agent_device_session(thread, LOCAL_DEVICE_HOST_ID, udid);
         async move {
             client
                 .post(target)
@@ -264,7 +276,7 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "agent_device.command",
-                    "params": { "token": token, "command": "snapshot" }
+                    "params": { "token": token, "session": session, "command": "snapshot" }
                 }))
                 .send()
                 .await
@@ -273,8 +285,14 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     };
 
     // Before revocation: both projects succeed through the host proxy.
-    assert_eq!(rpc_call(&url_a, &tok_a).await.status(), StatusCode::OK);
-    assert_eq!(rpc_call(&url_b, &tok_b).await.status(), StatusCode::OK);
+    assert_eq!(
+        rpc_call(&url_a, &tok_a, "t-a").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        rpc_call(&url_b, &tok_b, "t-b").await.status(),
+        StatusCode::OK
+    );
 
     // Revoke proj-a while keeping proj-b allowed.
     let mut revoke_a = BTreeMap::new();
@@ -291,14 +309,99 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     // Previously captured proj-a credential MUST be rejected immediately at the host daemon proxy,
     // even when calling HTTP directly (bypassing the shim).
     assert_eq!(
-        rpc_call(&url_a, &tok_a).await.status(),
+        rpc_call(&url_a, &tok_a, "t-a").await.status(),
         StatusCode::UNAUTHORIZED
     );
     // proj-b MUST remain authorized against the still-running daemon.
-    assert_eq!(rpc_call(&url_b, &tok_b).await.status(), StatusCode::OK);
+    assert_eq!(
+        rpc_call(&url_b, &tok_b, "t-b").await.status(),
+        StatusCode::OK
+    );
     // The daemon saw exactly the three authorized calls, each rewritten to its own token.
     assert_eq!(fake.agent().commands().len(), 3);
 
     svc.shutdown_all().await;
     assert!(!fake.agent_running().await);
+}
+
+/// The real chain on a real iOS Simulator: the pinned agent-device CLI through the shim and the host proxy to the
+/// local daemon. Project A's screenshot artifact downloads to disk; A's config naming B's session is refused.
+/// Opt-in: `GOAT2_DEVICE_SIM_UDID=<udid> cargo test -p goat2-host-device real_agent_cli -- --ignored`.
+#[tokio::test]
+#[ignore = "needs a real iOS Simulator (GOAT2_DEVICE_SIM_UDID), Node.js and network for the agent-device install"]
+async fn real_agent_cli_drives_only_its_own_session_through_the_proxy() {
+    let udid = std::env::var("GOAT2_DEVICE_SIM_UDID").expect("set GOAT2_DEVICE_SIM_UDID");
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "ui".to_owned());
+    svc.configure(DeviceConfigureInput {
+        enabled: Some(true),
+        agent_access_enabled: Some(false),
+        onboarding_completed: Some(true),
+        project_agent_access: Some(BTreeMap::from([
+            ("proj-a".to_owned(), Some(true)),
+            ("proj-b".to_owned(), Some(true)),
+        ])),
+    })
+    .await
+    .unwrap();
+    let mut infos = Vec::new();
+    for (thread, project) in [("t-a", "proj-a"), ("t-b", "proj-b")] {
+        svc.open(DeviceOpenInput {
+            thread_id: thread.to_owned(),
+            host_id: None,
+            device_id: udid.clone(),
+            platform: DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+        infos.push(
+            svc.agent_target(
+                thread,
+                LOCAL_DEVICE_HOST_ID,
+                &udid,
+                DevicePlatform::Ios,
+                Some(project),
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    let run = |args: Vec<String>| {
+        tokio::process::Command::new(&infos[0].command)
+            .args(args)
+            .env("AGENT_DEVICE_NO_UPDATE_NOTIFIER", "1")
+            .output()
+    };
+    // An agent's first command opens an app in its session (agent-device help: "open <app>").
+    let mut open = vec!["open".to_owned(), "com.apple.Preferences".to_owned()];
+    open.extend(infos[0].target_args.iter().cloned());
+    open.push("--json".to_owned());
+    let out = run(open).await.unwrap();
+    assert!(
+        out.status.success(),
+        "open failed: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let shot = tmp.path().join("shot.png");
+    let mut args = vec!["screenshot".to_owned(), shot.to_string_lossy().into_owned()];
+    args.extend(infos[0].target_args.iter().cloned());
+    args.push("--json".to_owned());
+    let out = run(args.clone()).await.unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "screenshot failed: {stdout}");
+    let png = std::fs::read(&shot).unwrap();
+    assert_eq!(&png[..4], b"\x89PNG");
+
+    let session_b = agent::agent_device_session("t-b", LOCAL_DEVICE_HOST_ID, &udid);
+    let at = args.iter().position(|a| a == "--session").unwrap() + 1;
+    args[at] = session_b;
+    let out = run(args).await.unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success(),
+        "project A drove project B's session: {stdout}"
+    );
+    assert!(stdout.contains("not open for this project"), "{stdout}");
+    svc.shutdown_all().await;
 }

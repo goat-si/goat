@@ -16,6 +16,7 @@ import { useSyncExternalStore } from "react";
 import type {
   ForgeProviderStatus,
   GitActionResult,
+  GitInitResult,
   GitStackedAction,
   GitStatusResult,
   MachineRef,
@@ -320,6 +321,7 @@ export interface ForgePort {
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
+  initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   /** Start or stop explicit host pull request watching for a thread. */
@@ -608,6 +610,13 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return parsed;
       });
     },
+    async initGit(input) {
+      if (!enabled) throw unavailableError();
+      const result = await client.gitInit(input);
+      if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
+      if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
+      return result.value.gitInit;
+    },
     async runGitAction(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
@@ -786,6 +795,7 @@ const DISABLED_PORT: ForgePort = {
   getVersion: () => 0,
   subscribe: () => () => {},
   getGitStatus: async () => { throw unavailableError(); },
+  initGit: async () => { throw unavailableError(); },
   runGitAction: async () => { throw unavailableError(); },
   getThreadPullRequest: async () => ({ pullRequest: null }),
   getPullRequest: async () => { throw unavailableError(); },
