@@ -7244,8 +7244,21 @@ async fn get_turn_item(
 /// How long get_turn_item waits for a subagent transcript read.
 const SUBAGENT_DETAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum PatchProviderReceipt {
+    Ok {
+        enabled: bool,
+        code_mode: goat2_contracts::ProviderCodeMode,
+    },
+    Err {
+        error: CommandError,
+    },
+}
+
 /// Atomically patches `enabled` and/or `code_mode` on an existing provider instance with
-/// `command_lock` serialization, durable `command_receipts` / `dedupe` idempotency, and
+/// `command_lock` serialization, durable pending-first `command_receipts` reservation and
+/// finalization (surviving target host restart, LRU eviction, and mid-mutation crashes), and
 /// writer-locked read-modify-write so concurrent person renames, enables, or deletes are never
 /// clobbered or undone.
 pub(crate) async fn patch_existing_provider_instance_idempotent(
@@ -7293,42 +7306,116 @@ pub(crate) async fn patch_existing_provider_instance_idempotent(
                     if let Some(saved) = outcome {
                         Ok(saved)
                     } else {
-                        let fallback_enabled = enabled.unwrap_or_else(|| {
-                            host.inner
-                                .providers
-                                .instance(&instance_id)
-                                .is_none_or(|i| i.enabled)
-                        });
-                        let fallback_code_mode = code_mode.unwrap_or_else(|| {
-                            host.inner
-                                .providers
-                                .instance(&instance_id)
-                                .map_or(goat2_contracts::ProviderCodeMode::Auto, |i| {
-                                    crate::providers::settings::code_mode_of(&i.config)
-                                })
-                        });
-                        Ok((fallback_enabled, fallback_code_mode))
+                        Err(command_error(
+                            Reason::UnknownOutcome,
+                            "the previous provider patch outcome could not be recovered",
+                        ))
                     }
                 }
                 Err(err) => Err(err),
             };
         }
     }
+    // Check and durably reserve the receipt BEFORE mutating provider state. Fails closed when the
+    // receipt store is unavailable, on argument conflict, or if an earlier attempt crashed after
+    // reservation without finalizing its receipt.
+    let key_host = host.clone();
+    let keys = tokio::task::spawn_blocking(move || key_host.keys())
+        .await
+        .map_err(|_| command_error(Reason::NotAvailable, "command receipt store unavailable"))?;
+    let pending_marker = serde_json::json!({ "pending": true });
+    let reserved = crate::core::command_receipts::reserve_raw(
+        &keys,
+        &client_request_id,
+        &args,
+        &pending_marker,
+    )
+    .await
+    .map_err(|()| command_error(Reason::NotAvailable, "command receipt store unavailable"))?;
+    if let Some(found) = reserved {
+        return match found {
+            crate::core::command_receipts::RawFound::Conflict => Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            )),
+            crate::core::command_receipts::RawFound::Replay(raw) => {
+                if raw.get("pending") == Some(&serde_json::Value::Bool(true)) {
+                    return Err(command_error(
+                        Reason::UnknownOutcome,
+                        "a previous attempt with this clientRequestId did not finish recording its receipt",
+                    ));
+                }
+                let parsed: PatchProviderReceipt = serde_json::from_value(raw).map_err(|_| {
+                    command_error(
+                        Reason::UnknownOutcome,
+                        "the saved provider patch receipt could not be decoded",
+                    )
+                })?;
+                let (reply, outcome) = match parsed {
+                    PatchProviderReceipt::Ok { enabled, code_mode } => {
+                        (Ok(CommandValue::default()), Ok((enabled, code_mode)))
+                    }
+                    PatchProviderReceipt::Err { error } => (Err(error.clone()), Err(error)),
+                };
+                {
+                    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+                    dedupe.insert(
+                        client_request_id.clone(),
+                        DedupeEntry {
+                            args: Some(args),
+                            rebuilt: None,
+                            reply,
+                            rerun: false,
+                        },
+                    );
+                    if let Ok(val) = outcome {
+                        dedupe.insert_patch_provider_outcome(client_request_id, val);
+                    }
+                }
+                outcome
+            }
+        };
+    }
+
     let patch_res = host
         .inner
         .providers
         .patch_existing_instance(host, &instance_id, enabled, code_mode)
         .map_err(provider_refusal);
-    let mut reply: CommandReply = patch_res.as_ref().map(|_| CommandValue::default()).map_err(Clone::clone);
-    if box_record_command_receipt(host, &client_request_id, &args, reply.as_ref(), false)
-        .await
-        .is_err()
-    {
-        reply = Err(command_error(
+    let receipt_payload = match &patch_res {
+        Ok((next_enabled, effective_code_mode)) => PatchProviderReceipt::Ok {
+            enabled: *next_enabled,
+            code_mode: *effective_code_mode,
+        },
+        Err(error) => PatchProviderReceipt::Err {
+            error: error.clone(),
+        },
+    };
+    let receipt_json = serde_json::to_value(&receipt_payload).map_err(|_| {
+        command_error(
+            Reason::UnknownOutcome,
+            "command completed but its receipt could not be encoded",
+        )
+    })?;
+    let finalized = crate::core::command_receipts::finalize_raw(
+        &keys,
+        &client_request_id,
+        &args,
+        &receipt_json,
+    )
+    .await
+    .is_ok();
+    let reply: CommandReply = if finalized {
+        patch_res
+            .as_ref()
+            .map(|_| CommandValue::default())
+            .map_err(Clone::clone)
+    } else {
+        Err(command_error(
             Reason::UnknownOutcome,
             "command completed but its receipt could not be stored",
-        ));
-    }
+        ))
+    };
     {
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
         dedupe.insert(
@@ -7340,7 +7427,7 @@ pub(crate) async fn patch_existing_provider_instance_idempotent(
                 rerun: false,
             },
         );
-        if let Ok(outcome) = patch_res {
+        if finalized && let Ok(outcome) = patch_res {
             dedupe.insert_patch_provider_outcome(client_request_id, outcome);
         }
     }
