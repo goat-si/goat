@@ -9,6 +9,7 @@
 
 pub mod node_inspector;
 pub mod process;
+pub mod spawn_guard;
 pub mod time;
 pub mod tool_redaction;
 
