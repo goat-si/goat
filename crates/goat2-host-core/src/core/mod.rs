@@ -790,6 +790,47 @@ pub struct Inner {
     pub(crate) dev_import_lock: Mutex<()>,
 }
 
+fn project_card_pull_requests(
+    linked: &[crate::forge::host::LinkedPullRequest],
+    watches: &[pr_watch::WatchCardState],
+    limit: Option<usize>,
+) -> Vec<goat2_contracts::ThreadCardPullRequest> {
+    let iter = linked.iter().take(limit.unwrap_or(usize::MAX));
+    iter.map(|entry| {
+        let s = &entry.summary;
+        let watch = watches.iter().find(|w| {
+            w.number == s.number
+                && w.host.eq_ignore_ascii_case(&s.host)
+                && w.repository.eq_ignore_ascii_case(&s.repository)
+        });
+        goat2_contracts::ThreadCardPullRequest {
+            host: s.host.clone(),
+            repository: s.repository.clone(),
+            number: s.number,
+            url: s.url.clone(),
+            state: s.state.clone(),
+            title: goat2_contracts::text::clamp_chars(
+                &s.title,
+                goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
+            ),
+            head_branch: s.head_branch.clone(),
+            base_branch: s.base_branch.clone(),
+            is_draft: s.is_draft,
+            updated_at: s.updated_at.clone(),
+            merged_at: s.merged_at.clone(),
+            closed_at: s.closed_at.clone(),
+            linked_at: entry.linked_at.clone(),
+            review_decision: s.review_decision.clone(),
+            checks_state: s.checks_state.clone(),
+            mergeability: s.mergeability.clone(),
+            watching: watch.is_some(),
+            watch_holding: watch.is_some_and(|w| w.holding),
+            watch_started_at: watch.and_then(|w| w.started_at.clone()),
+        }
+    })
+    .collect()
+}
+
 impl Inner {
     /// [Host::with_fence]: the stored card with the thread's in-memory fence, provider wait,
     /// background wake flag, and compact linked pull request / watch state overlaid.
@@ -821,42 +862,11 @@ impl Inner {
                     .get(&card.id)
                     .cloned()
                     .unwrap_or_default();
-                let projected: Vec<goat2_contracts::ThreadCardPullRequest> = linked
-                    .into_iter()
-                    .take(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX)
-                    .map(|entry| {
-                        let s = entry.summary;
-                        let watch = watches.iter().find(|w| {
-                            w.number == s.number
-                                && w.host.eq_ignore_ascii_case(&s.host)
-                                && w.repository.eq_ignore_ascii_case(&s.repository)
-                        });
-                        goat2_contracts::ThreadCardPullRequest {
-                            host: s.host,
-                            repository: s.repository,
-                            number: s.number,
-                            url: s.url,
-                            state: s.state,
-                            title: goat2_contracts::text::clamp_chars(
-                                &s.title,
-                                goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
-                            ),
-                            head_branch: s.head_branch,
-                            base_branch: s.base_branch,
-                            is_draft: s.is_draft,
-                            updated_at: s.updated_at,
-                            merged_at: s.merged_at,
-                            closed_at: s.closed_at,
-                            linked_at: entry.linked_at,
-                            review_decision: s.review_decision,
-                            checks_state: s.checks_state,
-                            mergeability: s.mergeability,
-                            watching: watch.is_some(),
-                            watch_holding: watch.is_some_and(|w| w.holding),
-                            watch_started_at: watch.and_then(|w| w.started_at.clone()),
-                        }
-                    })
-                    .collect();
+                let projected = project_card_pull_requests(
+                    &linked,
+                    &watches,
+                    Some(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX),
+                );
                 card.pull_requests = Some(projected);
             }
         }
@@ -2846,6 +2856,48 @@ impl Host {
             events
         };
         let appended = self.inner.store.append_decided(id, &mut safe_build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Atomically read all authoritative persisted PR links + active watches + the thread's
+    /// current durable card, build events, and commit to the store before releasing locks.
+    /// Lock order: `pr_watch_lock` -> `publish_order(id)` -> `approval_values` ->
+    /// `forge.thread_prs_save_lock` -> `store` -> `runtime`/`pr_watch_cache` (strict DAG).
+    pub(crate) async fn append_decided_with_pr_state(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(
+            &goat2_contracts::ThreadCard,
+            &[goat2_contracts::ThreadCardPullRequest],
+            bool,
+        ) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let _watch_guard = self.inner.pr_watch_lock.lock().await;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        let appended = self.inner.forge.with_linked_thread_prs(id, |linked| {
+            let watches = self
+                .inner
+                .pr_watch_cache
+                .lock()
+                .expect("pr watch cache")
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let has_active_watch = !watches.is_empty();
+            let prs = project_card_pull_requests(linked, &watches, None);
+            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                let mut events = build(card, &prs, has_active_watch);
+                crate::secrets::redact_tool_outputs(&mut events);
+                self.redact_approval_events(&mut events);
+                events
+            };
+            self.inner.store.append_decided(id, &mut safe_build)
+        })?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
         }

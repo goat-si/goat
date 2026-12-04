@@ -6748,13 +6748,16 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     closed_at: None,
                 }
             });
-            forge
-                .try_link_thread_pr(
-                    thread_id.clone(),
-                    thread_cwd.clone().unwrap_or_default(),
-                    summary,
-                )
-                .map_err(crate::forge::ws::map_forge_error)?;
+            {
+                let _watch_lock = host.inner.pr_watch_lock.lock().await;
+                forge
+                    .try_link_thread_pr(
+                        thread_id.clone(),
+                        thread_cwd.clone().unwrap_or_default(),
+                        summary,
+                    )
+                    .map_err(crate::forge::ws::map_forge_error)?;
+            }
             host.refresh_pr_card(&thread_id);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
@@ -6783,12 +6786,10 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ));
             };
             let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
-            forge
-                .unlink_thread_pr(&thread_id, &pull_request)
-                .map_err(crate::forge::ws::map_forge_error)?;
-            // v1 Orchestrator.ts:3335-3347: unlinking stops any active watch on that PR.
-            crate::core::pr_watch::unregister_for_unlink(host, &thread_id, &pull_request).await;
-            host.refresh_pr_card(&thread_id);
+            // v1 Orchestrator.ts:3335-3347: atomically stop any active watch and tombstone the
+            // PR link under pr_watch_lock, surfacing persistence errors fail-closed.
+            crate::core::pr_watch::unlink_thread_pr_and_unwatch(host, &thread_id, &pull_request)
+                .await?;
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await

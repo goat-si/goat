@@ -105,6 +105,7 @@ pub(crate) async fn sync_thread_now(
     let mut changed = false;
     let mut saw_terminal_transition = false;
 
+    let mut discovery_err: Option<String> = None;
     if let Some(ref cwd_path) = cwd
         && host.forge().can_discover_prs()
     {
@@ -125,7 +126,14 @@ pub(crate) async fn sync_thread_now(
                 }
             }
             Err(err) => {
-                return Err(err.to_string());
+                // Never let a branch discovery failure (e.g. broken checkout, no upstream,
+                // transient discovery error) suppress refreshing already-linked PR snapshots.
+                tracing::debug!(
+                    thread = %card.id,
+                    error = %err,
+                    "headless branch PR discovery failed; continuing linked PR snapshot refresh"
+                );
+                discovery_err = Some(err.to_string());
             }
         }
     }
@@ -133,6 +141,7 @@ pub(crate) async fn sync_thread_now(
     // Refresh open linked PR snapshots when a forge service is configured so state transitions
     // (open -> merged/closed, checks, review decision, mergeability) reach ThreadCard without
     // requiring a UI click.
+    let mut refresh_err: Option<String> = None;
     if host.forge().serves_forge() {
         let linked = host.forge().linked_thread_prs(&card.id);
         for entry in linked {
@@ -160,10 +169,12 @@ pub(crate) async fn sync_thread_now(
                         summary.state,
                         PullRequestState::Merged | PullRequestState::Closed
                     );
-                    if host
-                        .forge()
-                        .update_linked_pr_summary(&card.id, fetch_cwd, summary)
-                    {
+                    let updated = {
+                        let _watch_guard = host.inner.pr_watch_lock.lock().await;
+                        host.forge()
+                            .update_linked_pr_summary(&card.id, fetch_cwd, summary)
+                    };
+                    if updated {
                         changed = true;
                         if was_open && is_terminal {
                             saw_terminal_transition = true;
@@ -180,6 +191,9 @@ pub(crate) async fn sync_thread_now(
                         error = %err,
                         "headless PR snapshot refresh failed"
                     );
+                    if refresh_err.is_none() {
+                        refresh_err = Some(err.to_string());
+                    }
                 }
             }
         }
@@ -196,8 +210,16 @@ pub(crate) async fn sync_thread_now(
             )
         });
         if has_terminal {
-            crate::thread_actions::timers::settle_thread_if_due(host, &card.id);
+            crate::thread_actions::timers::settle_thread_if_due(host, &card.id).await;
         }
+    }
+    if let Some(err) = refresh_err {
+        return Err(err);
+    }
+    if let Some(err) = discovery_err
+        && !changed
+    {
+        return Err(err);
     }
     Ok(changed)
 }

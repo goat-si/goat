@@ -417,6 +417,14 @@ pub(crate) async fn register(
         ));
     }
     if host
+        .forge()
+        .is_pr_dismissed(&thread, &pr.host, &pr.repository, pr.number)
+    {
+        return Err(
+            "Pull request was unlinked from this thread; link it again before watching.".to_owned(),
+        );
+    }
+    if host
         .runtime_of(&caller.thread_id)
         .is_some_and(|runtime| runtime.stopping)
     {
@@ -451,10 +459,10 @@ pub(crate) async fn register(
         checks_pending,
     });
     save_and_sync(host, &watches).map_err(|e| e.to_string())?;
-    drop(_lock);
-    drop(_fence);
     host.forge()
         .update_linked_pr_summary(&thread, cwd.clone(), detail.summary);
+    drop(_lock);
+    drop(_fence);
     host.forge().invalidate_pr(&crate::forge::PullRequestRef {
         cwd,
         host: pr.host,
@@ -508,11 +516,8 @@ pub(crate) async fn register_ui(
     let watch_url = url
         .filter(|u| goat2_contracts::valid_pr_url(u, &pr))
         .unwrap_or_else(|| detail.summary.url.clone());
-    // Explicit user watch ensures the PR is linked (clearing any prior unlink tombstone) before
-    // recording the watch so the card always projects the watched PR cleanly.
-    host.forge()
-        .try_link_thread_pr(thread.clone(), cwd.clone(), detail.summary.clone())
-        .map_err(crate::forge::ws::map_forge_error)?;
+    // Link and watch commit atomically under pr_watch_lock so a concurrent unlink cannot
+    // tombstone the PR between link and watch save and leave a hidden live watch.
     let already_watching = {
         let _lock = host.inner.pr_watch_lock.lock().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
@@ -523,6 +528,9 @@ pub(crate) async fn register_ui(
         }
         let mut watches =
             read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        host.forge()
+            .try_link_thread_pr(thread.clone(), cwd.clone(), detail.summary.clone())
+            .map_err(crate::forge::ws::map_forge_error)?;
         if watches.iter().any(|w| same(w, &thread, &pr)) {
             true
         } else {
@@ -606,7 +614,7 @@ async fn unregister_without_caller(
             number: pr.number,
         });
         host.refresh_pr_card(thread);
-        crate::thread_actions::timers::settle_thread_if_due(host, thread);
+        crate::thread_actions::timers::settle_thread_if_due(host, thread).await;
     }
     Ok(removed)
 }
@@ -622,12 +630,74 @@ pub(crate) async fn unregister_ui(
         .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))
 }
 
-/// Called when a linked PR is unlinked from `thread` (v1 `Orchestrator.ts:3335-3347`): stops any
-/// active watch on that PR so it cannot keep holding the thread or waking it after unlink.
-pub(crate) async fn unregister_for_unlink(host: &Host, thread: &ThreadId, pr: &PullRequestRef) {
-    if let Err(err) = unregister_without_caller(host, thread, pr).await {
-        tracing::warn!(thread = %thread, error = %err, "failed to stop PR watch on unlink");
+/// Atomically stop any active PR watch and tombstone the thread PR link under `pr_watch_lock`
+/// (v1 `Orchestrator.ts:3335-3347`). Persists watch removal before tombstoning so a watch-file
+/// I/O error fails closed without leaving a hidden live watch on a tombstoned PR, and restores
+/// the watch best-effort if tombstoning fails.
+pub(crate) async fn unlink_thread_pr_and_unwatch(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+) -> Result<bool, Refused> {
+    let (unlinked, removed_watch, ids, cwd_opt) = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        let mut watches =
+            read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        let mut removed_watches = Vec::new();
+        let mut kept_watches = Vec::with_capacity(watches.len());
+        for watch in watches.drain(..) {
+            if same(&watch, thread, pr) {
+                removed_watches.push(watch);
+            } else {
+                kept_watches.push(watch);
+            }
+        }
+        let removed_watch = !removed_watches.is_empty();
+        let cwd_opt = removed_watches.first().map(|w| w.cwd.clone());
+        let ids: Vec<String> = removed_watches.iter().flat_map(wake_ids).collect();
+        if removed_watch {
+            save_and_sync(host, &kept_watches)
+                .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        }
+        let unlinked = match host.forge().unlink_thread_pr(thread, pr) {
+            Ok(unlinked) => unlinked,
+            Err(err) => {
+                if removed_watch {
+                    kept_watches.extend(removed_watches);
+                    if let Err(restore_err) = save_and_sync(host, &kept_watches) {
+                        tracing::warn!(
+                            thread = %thread,
+                            error = %restore_err,
+                            "failed to restore PR watch after unlink persistence failure"
+                        );
+                    }
+                }
+                return Err(crate::forge::ws::map_forge_error(err).into());
+            }
+        };
+        (unlinked, removed_watch, ids, cwd_opt)
+    };
+    if !ids.is_empty()
+        && (host.runtime_of(thread).is_some()
+            || host.inner.store.card(thread).is_some_and(|c| {
+                c.status == goat2_contracts::ThreadStatus::Queued || c.active_run_id.is_some()
+            }))
+    {
+        let _ = commands::ask(host, thread, |tx| Msg::CancelWatchWakes(ids, tx)).await;
     }
+    if removed_watch {
+        host.forge().invalidate_pr(&crate::forge::PullRequestRef {
+            cwd: cwd_opt.unwrap_or_default(),
+            host: pr.host.clone(),
+            repository: pr.repository.clone(),
+            number: pr.number,
+        });
+    }
+    host.refresh_pr_card(thread);
+    if unlinked || removed_watch {
+        crate::thread_actions::timers::settle_thread_if_due(host, thread).await;
+    }
+    Ok(unlinked)
 }
 
 pub(crate) async fn unregister(
@@ -664,7 +734,7 @@ pub(crate) async fn unregister(
     if removed {
         host.forge().bump_refresh_epoch();
         host.refresh_pr_card(thread);
-        crate::thread_actions::timers::settle_thread_if_due(host, thread);
+        crate::thread_actions::timers::settle_thread_if_due(host, thread).await;
     }
     Ok(removed)
 }
@@ -980,7 +1050,7 @@ async fn apply(
     }
     host.refresh_pr_card(&original.thread_id);
     if pending.ended {
-        crate::thread_actions::timers::settle_thread_if_due(host, &original.thread_id);
+        crate::thread_actions::timers::settle_thread_if_due(host, &original.thread_id).await;
     }
     Ok(())
 }
@@ -1384,5 +1454,235 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(next.remark_ids.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn register_ui_holds_pr_watch_lock_before_linking_and_mcp_register_rejects_dismissed() {
+        use crate::api::Caller;
+        use crate::core::HostOptions;
+        use crate::core::commands::{NewThread, create_thread};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::forge::host::{ForgeHostConfig, ForgePollCadence};
+        use crate::forge::protocol::{
+            PullRequestActivity as ProtoActivity, PullRequestCheck as ProtoCheck,
+            PullRequestDetail as ProtoDetail,
+        };
+        use crate::forge::{
+            ForgeBackend, ForgeBackendError, ForgeService, PullRequestRef as ForgePrRef,
+        };
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{ModelSelection, RunId, RuntimeMode, ThreadKind};
+        use std::num::NonZeroU32;
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::Notify;
+        use tokio::time::timeout;
+
+        fn proto_detail() -> ProtoDetail {
+            ProtoDetail {
+                summary: detail("pending").summary,
+                body: Some(String::new()),
+                head_sha: Some("abc".into()),
+                reviewers: Some(Vec::new()),
+                checks: Some(vec![ProtoCheck {
+                    name: "ci".into(),
+                    status: "pending".into(),
+                    description: None,
+                    url: None,
+                    required: Some(true),
+                    placeholder: None,
+                }]),
+                merge_capabilities: None,
+            }
+        }
+
+        struct GatedBackend {
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+            armed: Mutex<bool>,
+        }
+
+        #[async_trait::async_trait]
+        impl ForgeBackend for GatedBackend {
+            async fn read_pull_request(
+                &self,
+                _req: &ForgePrRef,
+            ) -> Result<goat2_contracts::PullRequestSummary, ForgeBackendError> {
+                Ok(proto_detail().summary)
+            }
+            async fn read_detail(
+                &self,
+                _req: &ForgePrRef,
+            ) -> Result<ProtoDetail, ForgeBackendError> {
+                let should_wait = {
+                    let mut armed = self.armed.lock().unwrap();
+                    let was = *armed;
+                    *armed = false;
+                    was
+                };
+                if should_wait {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(proto_detail())
+            }
+            async fn read_activity(
+                &self,
+                _req: &ForgePrRef,
+            ) -> Result<ProtoActivity, ForgeBackendError> {
+                Ok(ProtoActivity {
+                    comments: Vec::new(),
+                    check_runs: Vec::new(),
+                    viewer: "agent".into(),
+                    comments_truncated: false,
+                    review_threads_truncated: false,
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let backend = Arc::new(GatedBackend {
+            entered: entered.clone(),
+            release: release.clone(),
+            armed: Mutex::new(true),
+        });
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        opts.forge = Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend.clone())),
+            helper: None,
+            pr_driver: None,
+            credential_source: None,
+            poll: ForgePollCadence {
+                open_interval: Duration::from_secs(600),
+                checks_pending_interval: Duration::from_secs(600),
+                merged_interval: Duration::from_secs(600),
+            },
+            git: Default::default(),
+        });
+        let host = Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let tid = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Race test".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap()
+        .id;
+        let pr = PullRequestRef {
+            host: "github.com".into(),
+            repository: "acme/repo".into(),
+            number: NonZeroU32::new(7).unwrap(),
+        };
+
+        // 1. Start register_ui, pause inside snapshot, then hold pr_watch_lock while releasing
+        //    snapshot. register_ui MUST NOT call try_link_thread_pr before acquiring pr_watch_lock.
+        let reg_host = host.clone();
+        let reg_tid = tid.clone();
+        let reg_cwd = dir.path().to_path_buf();
+        let reg_pr = pr.clone();
+        let reg_task =
+            tokio::spawn(
+                async move { register_ui(&reg_host, reg_tid, reg_cwd, reg_pr, None).await },
+            );
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("register_ui entered snapshot");
+
+        let lock_guard = host.inner.pr_watch_lock.lock().await;
+        release.notify_one();
+        // Give register_ui a chance to proceed past snapshot up to pr_watch_lock.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            host.forge().linked_thread_prs(&tid).is_empty(),
+            "register_ui must NOT link the PR before acquiring pr_watch_lock (would race unlink)"
+        );
+        drop(lock_guard);
+        let _ = timeout(Duration::from_secs(5), reg_task)
+            .await
+            .expect("register_ui finished")
+            .unwrap()
+            .unwrap();
+        assert_eq!(host.forge().linked_thread_prs(&tid).len(), 1);
+        assert_eq!(read(&path(&host)).unwrap().len(), 1);
+
+        // 2. MCP register must refuse to create a watch if the PR was unlinked/tombstoned while
+        //    snapshot() was in flight!
+        let _ = unregister_without_caller(&host, &tid, &pr).await.unwrap();
+        let run_id = RunId::new("mcp-watch-run");
+        host.runtime_update(&tid, |rt| rt.active_run = Some(run_id.clone()));
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: tid.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+        *backend.armed.lock().unwrap() = true;
+        let mcp_host = host.clone();
+        let mcp_tid = tid.clone();
+        let mcp_cwd = dir.path().to_path_buf();
+        let mcp_pr = pr.clone();
+        let mcp_task = tokio::spawn(async move {
+            register(
+                &mcp_host,
+                &caller,
+                mcp_tid,
+                mcp_cwd,
+                mcp_pr,
+                "https://github.com/acme/repo/pull/7".into(),
+            )
+            .await
+        });
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("mcp register entered snapshot");
+        // Unlink the PR while MCP snapshot() is in flight!
+        assert!(host.forge().unlink_thread_pr(&tid, &pr).unwrap());
+        release.notify_one();
+        let mcp_res = timeout(Duration::from_secs(5), mcp_task)
+            .await
+            .expect("mcp register finished")
+            .unwrap();
+        assert!(
+            mcp_res.is_err(),
+            "MCP watch registration must refuse when PR was unlinked/tombstoned during snapshot"
+        );
+        assert!(
+            read(&path(&host)).unwrap().is_empty(),
+            "no hidden live watch may exist for an unlinked/tombstoned PR"
+        );
+        host.shutdown().await;
     }
 }

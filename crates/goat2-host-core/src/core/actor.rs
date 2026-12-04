@@ -5127,6 +5127,54 @@ impl Actor {
         }
     }
 
+    /// True iff `batch` is non-empty and consists exclusively of non-terminal PR watch progress
+    /// wakes (`pr-watch:progress:`). Uses the in-memory set on the hot path and falls back to
+    /// durable `LogEvent::InputAccepted` lines so a host restart between input acceptance and
+    /// run start preserves `backgroundWake`.
+    async fn classify_background_wake_batch(&mut self, batch: &[QueuedInput]) -> bool {
+        let result = if batch.is_empty()
+            || !batch
+                .iter()
+                .all(|q| q.source == goat2_contracts::InputSource::System)
+        {
+            false
+        } else if batch
+            .iter()
+            .all(|q| self.progress_wake_inputs.contains(&q.input_id))
+        {
+            true
+        } else {
+            let store = self.host.store().clone();
+            let thread = self.id.clone();
+            let missing: std::collections::HashSet<InputId> = batch
+                .iter()
+                .filter(|q| !self.progress_wake_inputs.contains(&q.input_id))
+                .map(|q| q.input_id.clone())
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                let Ok(lines) = store.read_after(&thread, 0) else {
+                    return false;
+                };
+                let mut matched = std::collections::HashSet::new();
+                for line in lines {
+                    if let LogEvent::InputAccepted(accepted) = line.event
+                        && missing.contains(&accepted.input_id)
+                        && accepted.client_request_id.starts_with("pr-watch:progress:")
+                    {
+                        matched.insert(accepted.input_id);
+                    }
+                }
+                matched.len() == missing.len()
+            })
+            .await
+            .unwrap_or(false)
+        };
+        for q in batch {
+            self.progress_wake_inputs.remove(&q.input_id);
+        }
+        result
+    }
+
     /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
@@ -5142,13 +5190,7 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
-        let is_background_wake = !batch.is_empty()
-            && batch
-                .iter()
-                .all(|q| self.progress_wake_inputs.contains(&q.input_id));
-        for q in &batch {
-            self.progress_wake_inputs.remove(&q.input_id);
-        }
+        let is_background_wake = self.classify_background_wake_batch(&batch).await;
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });
@@ -5394,13 +5436,7 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
-        let is_background_wake = !batch.is_empty()
-            && batch
-                .iter()
-                .all(|q| self.progress_wake_inputs.contains(&q.input_id));
-        for q in &batch {
-            self.progress_wake_inputs.remove(&q.input_id);
-        }
+        let is_background_wake = self.classify_background_wake_batch(&batch).await;
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });

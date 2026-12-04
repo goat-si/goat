@@ -777,6 +777,26 @@ impl ForgeHost {
         Ok(result)
     }
 
+    /// Run `f` with the thread's visible (non-dismissed) linked PRs while holding
+    /// `thread_prs_save_lock`, so callers can evaluate PR state and commit a thread decision
+    /// atomically against concurrent link, unlink, discovery, or summary mutations without
+    /// blocking concurrent read-only card projections (`linked_thread_prs`).
+    pub fn with_linked_thread_prs<R>(
+        &self,
+        thread_id: &ThreadId,
+        f: impl FnOnce(&[LinkedPullRequest]) -> R,
+    ) -> R {
+        let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+        let visible: Vec<LinkedPullRequest> = self
+            .thread_prs
+            .lock()
+            .expect("thread prs")
+            .get(thread_id)
+            .map(|list| list.iter().filter(|e| !e.dismissed).cloned().collect())
+            .unwrap_or_default();
+        f(&visible)
+    }
+
     /// Explicitly link (or update in place) a PR on a thread, clearing any unlink tombstone, and
     /// return an error if persisting `thread-prs.json` fails.
     pub fn try_link_thread_pr(

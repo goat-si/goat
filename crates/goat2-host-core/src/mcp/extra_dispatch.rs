@@ -1182,16 +1182,19 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    if let Err(err) = host
-        .forge()
-        .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
     {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "storage_failed",
-            format!("Failed to persist pull request link: {err}"),
-            true,
-        );
+        let _watch_lock = host.inner.pr_watch_lock.lock().await;
+        if let Err(err) =
+            host.forge()
+                .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+        {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to persist pull request link: {err}"),
+                true,
+            );
+        }
     }
 
     let persisted = PersistedPrLink {
@@ -1510,16 +1513,19 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         Err(e) => return *e,
     };
     if !known_in_memory && !known_persisted {
-        if let Err(err) =
-            host.forge()
-                .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
         {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                err.to_string(),
-                true,
-            );
+            let _watch_lock = host.inner.pr_watch_lock.lock().await;
+            if let Err(err) =
+                host.forge()
+                    .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+            {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    err.to_string(),
+                    true,
+                );
+            }
         }
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),

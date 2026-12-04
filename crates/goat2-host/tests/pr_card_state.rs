@@ -74,12 +74,21 @@ impl ForgeBackend for MockBackend {
 
 struct MockPrDriver {
     prs: Mutex<Vec<PullRequestSummary>>,
+    fail_discovery: Mutex<Option<String>>,
 }
 
 impl MockPrDriver {
     fn new(prs: Vec<PullRequestSummary>) -> Arc<Self> {
         Arc::new(Self {
             prs: Mutex::new(prs),
+            fail_discovery: Mutex::new(None),
+        })
+    }
+
+    fn failing(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            prs: Mutex::new(Vec::new()),
+            fail_discovery: Mutex::new(Some(message.to_owned())),
         })
     }
 }
@@ -95,6 +104,9 @@ impl ForgePrDriver for MockPrDriver {
         _cwd: &Path,
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        if let Some(err) = self.fail_discovery.lock().unwrap().clone() {
+            return Err(GitActionError::ForgeFailed(err));
+        }
         Ok(self
             .prs
             .lock()
@@ -109,6 +121,9 @@ impl ForgePrDriver for MockPrDriver {
         _cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        if let Some(err) = self.fail_discovery.lock().unwrap().clone() {
+            return Err(GitActionError::ForgeFailed(err));
+        }
         Ok(self
             .prs
             .lock()
@@ -664,4 +679,197 @@ async fn pr_watch_progress_wake_sets_background_wake_and_human_turn_clears_it() 
 
     server.abort();
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn unlink_surfaces_watch_persistence_error_without_tombstoning() {
+    let (_repo, work) = init_branch_repo("feat/unlink-err");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(88, "feat/unlink-err", "pending");
+    let backend = MockBackend::new(detail.clone(), empty_activity());
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, driver, None).await;
+
+    let tid = create_thread(&host, "unlink-err-create", &work).await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "w-88",
+            "clientRequestId": "w-88",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 88 },
+            "watching": true
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "w-88").await["ok"],
+        json!(true)
+    );
+
+    // Corrupt pr-watches.json path by replacing it with a directory so watch persistence fails.
+    let watches_path = data.path().join("pr-watches.json");
+    std::fs::remove_file(&watches_path).unwrap();
+    std::fs::create_dir(&watches_path).unwrap();
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "unlink_thread_pull_request",
+            "reqId": "unlink-fail",
+            "clientRequestId": "unlink-fail",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 88 }
+        }),
+    )
+    .await;
+    let res = recv_until(&mut ws, |v| v["reqId"] == "unlink-fail").await;
+    assert_eq!(
+        res["ok"],
+        json!(false),
+        "unlink must surface watch persistence failure rather than silently succeeding: {res}"
+    );
+    // Link must remain visible (not tombstoned) so retry is clean and no hidden watch exists.
+    assert_eq!(host.forge().linked_thread_prs(&tid).len(), 1);
+
+    std::fs::remove_dir(&watches_path).unwrap();
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn pr_sync_refreshes_and_settles_linked_pr_even_when_branch_discovery_fails() {
+    let (_repo, work) = init_branch_repo("feat/discovery-err");
+    let data = tempfile::tempdir().unwrap();
+
+    let open = open_detail(99, "feat/discovery-err", "success");
+    let backend = MockBackend::new(open.clone(), empty_activity());
+    let driver = MockPrDriver::failing("simulated forge discovery failure");
+    let (host, _ws, server) = start_ws_host(data.path(), backend.clone(), driver, None).await;
+
+    let tid = create_thread(&host, "discovery-err-create", &work).await;
+    host.forge()
+        .try_link_thread_pr(tid.clone(), work.clone(), open.summary.clone())
+        .unwrap();
+
+    // PR #99 merges on the forge while branch discovery returns an error!
+    let merged_at = chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::seconds(5))
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    {
+        let mut d = backend.detail.lock().unwrap();
+        d.summary.state = PullRequestState::Merged;
+        d.summary.merged_at = Some(merged_at.clone());
+        d.summary.closed_at = Some(merged_at);
+    }
+
+    let _ = host.sync_thread_prs(&tid, false).await;
+
+    let served = host.serve_card(host.store().card(&tid).unwrap());
+    let prs = served
+        .pull_requests
+        .as_ref()
+        .expect("linked PR still projected");
+    assert_eq!(
+        prs[0].state,
+        PullRequestState::Merged,
+        "branch discovery error must not suppress refreshing already-linked PRs"
+    );
+    assert!(
+        host.store().card(&tid).unwrap().settled_at.is_some(),
+        "linked PR refreshed to merged must still trigger auto-settlement despite discovery error"
+    );
+
+    server.abort();
+    let _ = server.await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn progress_wake_preserves_background_wake_flag_across_host_restart_before_run_start() {
+    let (_repo, work) = init_branch_repo("feat/restart-bg");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(55, "feat/restart-bg", "success");
+    let backend = MockBackend::new(detail.clone(), empty_activity());
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+
+    // Phase 1: open host, create thread, accept a durable pr-watch:progress: input directly into
+    // the log WITHOUT starting a run yet (simulating a crash right after durable InputAccepted).
+    let tid = {
+        let (host, ws, server) =
+            start_ws_host(data.path(), backend.clone(), driver.clone(), None).await;
+        let tid = create_thread(&host, "restart-bg-create", &work).await;
+        let input_id = goat2_contracts::InputId::new("in_restart_progress_wake");
+        let accepted = goat2_contracts::InputAccepted {
+            input_id,
+            text: "Update on pull request #55".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            from: goat2_contracts::InputSource::System,
+            kind: None,
+            source: None,
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            client_request_id: "pr-watch:progress:wake_restart_55".into(),
+            request_hash: None,
+            starts_run: true,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        };
+        host.store()
+            .append(
+                &tid,
+                vec![goat2_contracts::LogEvent::InputAccepted(accepted)],
+            )
+            .unwrap();
+        drop(ws);
+        server.abort();
+        let _ = server.await;
+        host.shutdown().await;
+        tid
+    };
+
+    // Phase 2: reopen fresh Host on the same data_dir — in-memory progress_wake_inputs is empty!
+    // Letting the fresh host start the restored queued input must still classify the run as
+    // background_wake = true from the durable InputAccepted log line.
+    let (host2, mut ws2, server2) = start_ws_host(data.path(), backend, driver, None).await;
+    send_json(
+        &mut ws2,
+        json!({ "type": "subscribe_cards", "subId": "cards-restart" }),
+    )
+    .await;
+    let _ = recv_until(&mut ws2, |v| v["type"] == "cards_caught_up").await;
+
+    // Wait for the fresh host to start and finish the restored progress-wake run.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut saw_finished = false;
+    while std::time::Instant::now() < deadline {
+        if host2
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(l.event, goat2_contracts::LogEvent::RunFinished(_)))
+        {
+            saw_finished = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        saw_finished,
+        "restored queued progress wake must run after host restart"
+    );
+    assert!(
+        host2
+            .serve_card(host2.store().card(&tid).unwrap())
+            .background_wake,
+        "restarted host must reconstruct backgroundWake=true from durable pr-watch:progress: InputAccepted"
+    );
+
+    server2.abort();
+    let _ = server2.await;
+    host2.shutdown().await;
 }

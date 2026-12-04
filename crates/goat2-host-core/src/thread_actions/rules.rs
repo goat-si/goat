@@ -141,9 +141,7 @@ fn link_terminal_at_ms(link: &ThreadCardPullRequest) -> Option<i64> {
 
 /// Exclude non-open PR links attached *after* merge/close: they record completed work rather than
 /// outcomes this thread awaits (v1 `settlementPullRequestLinks`, `ThreadSettlementService.ts:92-100`).
-fn settlement_pull_request_links<'a>(
-    links: &'a [ThreadCardPullRequest],
-) -> Vec<&'a ThreadCardPullRequest> {
+fn settlement_pull_request_links(links: &[ThreadCardPullRequest]) -> Vec<&ThreadCardPullRequest> {
     links
         .iter()
         .filter(|link| {
@@ -190,8 +188,14 @@ fn pull_request_settles(
     terminal_ms >= user_anchor_ms
 }
 
-/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields.
-pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
+/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields, taking
+/// an authoritative `has_active_watch` flag so watches beyond the 32-item wire cap still block.
+pub fn is_auto_settlement_candidate_with_watches(
+    card: &ThreadCard,
+    times: &CardTimes,
+    now_ms: i64,
+    has_active_watch: bool,
+) -> bool {
     if card.archived_at.is_some() || card.settled_override.is_some() {
         return false;
     }
@@ -213,10 +217,11 @@ pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms
     }
     // v1 ThreadSettlementService.ts:163: settling ends an active PR watch, which would silently
     // drop a reviewer's later comments or check results.
-    if card
-        .pull_requests
-        .as_deref()
-        .is_some_and(|prs| prs.iter().any(|pr| pr.watching))
+    if has_active_watch
+        || card
+            .pull_requests
+            .as_deref()
+            .is_some_and(|prs| prs.iter().any(|pr| pr.watching))
     {
         return false;
     }
@@ -227,22 +232,38 @@ pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms
     !is_snoozed(card, times, now_ms)
 }
 
+/// v1 `isAutoSettlementCandidate` (ThreadSettlementService.ts:162-179) over card fields.
+pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
+    let has_watch = card
+        .pull_requests
+        .as_deref()
+        .is_some_and(|prs| prs.iter().any(|pr| pr.watching));
+    is_auto_settlement_candidate_with_watches(card, times, now_ms, has_watch)
+}
+
 /// v1 `resolveAutoSettlementAt` (ThreadSettlementService.ts:215-271 @ `064e2b2814d`): when the
-/// thread settles by PR merge/close or inactivity, or `None`.
-pub fn resolve_auto_settlement_at_with_policy(
+/// thread settles by PR merge/close or inactivity, or `None`, evaluated against an authoritative
+/// (untruncated) list of linked PRs and active-watch status.
+pub fn resolve_auto_settlement_at_with_prs(
     card: &ThreadCard,
     times: &CardTimes,
     now_ms: i64,
     policy: AutoSettlePolicy,
+    all_prs: &[ThreadCardPullRequest],
+    has_active_watch: bool,
 ) -> Option<i64> {
-    if !is_auto_settlement_candidate(card, times, now_ms) {
+    if !is_auto_settlement_candidate_with_watches(
+        card,
+        times,
+        now_ms,
+        has_active_watch || all_prs.iter().any(|pr| pr.watching),
+    ) {
         return None;
     }
     let activity = times
         .last_activity_at
         .or_else(|| parse_ms(&card.updated_at))?;
 
-    let all_prs = card.pull_requests.as_deref().unwrap_or(&[]);
     let links = settlement_pull_request_links(all_prs);
     let has_open_link = links
         .iter()
@@ -276,6 +297,19 @@ pub fn resolve_auto_settlement_at_with_policy(
         .max()
         .unwrap_or(activity);
     (inactivity < now_ms - after_ms).then_some(inactivity)
+}
+
+/// v1 `resolveAutoSettlementAt` (ThreadSettlementService.ts:215-271 @ `064e2b2814d`): when the
+/// thread settles by PR merge/close or inactivity, or `None`.
+pub fn resolve_auto_settlement_at_with_policy(
+    card: &ThreadCard,
+    times: &CardTimes,
+    now_ms: i64,
+    policy: AutoSettlePolicy,
+) -> Option<i64> {
+    let all_prs = card.pull_requests.as_deref().unwrap_or(&[]);
+    let has_watch = all_prs.iter().any(|pr| pr.watching);
+    resolve_auto_settlement_at_with_prs(card, times, now_ms, policy, all_prs, has_watch)
 }
 
 /// Convenience wrapper for [resolve_auto_settlement_at_with_policy] using the default PR policy
