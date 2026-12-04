@@ -1,26 +1,118 @@
 //! [SearchingStore]: the thread store with search indexing on every write, and the host's search
 //! entry points.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadCreated, ThreadId};
 
 use super::{
     Delivered, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults,
-    delivered_texts,
+    delivered_texts, lock,
 };
 use crate::store::{Appended, CardsAfter, StoreResult, ThreadStore};
 
+/// Index writes waiting for the indexer. A full queue never makes a store write wait: the
+/// indexer reads that thread's missed lines from its log instead.
+pub(super) const INDEX_QUEUE_CAPACITY: usize = 128;
+/// The pauses before each retry of a thread whose index write failed. After the last one the
+/// thread is left behind; the next start's catch-up reads it (as the backfill gives up after one
+/// retry).
+#[cfg(not(test))]
+pub(super) const INDEX_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
+#[cfg(test)]
+pub(super) const INDEX_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+];
+/// The longest the indexer sleeps without looking at missed writes and the stop flag.
+const INDEXER_TICK: Duration = Duration::from_millis(200);
+
+/// One write for the indexer thread.
+struct IndexJob {
+    /// The write's handoff ticket ([SearchIndex::wait_indexed]).
+    ticket: u64,
+    id: ThreadId,
+    /// The seq after which this write's lines start: where a retry reads from.
+    after: u64,
+    work: Work,
+}
+
+enum Work {
+    /// Lines a write put in the log, with the waiting inputs' texts read before it.
+    Written {
+        card: Box<ThreadCard>,
+        lines: Vec<LogLine>,
+        delivered: Delivered,
+    },
+    /// The thread was deleted: its rows go unless it was made again since.
+    Deleted,
+}
+
+/// Writes of one thread that did not fit in the queue: its lines after `after` are read from
+/// the log.
+struct Missed {
+    after: u64,
+    tickets: Vec<u64>,
+}
+
+/// What the store and its indexer thread share.
+#[derive(Default)]
+struct Shared {
+    missed: Mutex<HashMap<ThreadId, Missed>>,
+    /// Set when the store is dropped: the indexer stops without finishing queued work.
+    stop: AtomicBool,
+    /// A write found the indexer gone (logged once).
+    gone_reported: AtomicBool,
+}
+
 /// The thread store with search indexing on every write (see the module docs). Reads pass
-/// through unchanged.
+/// through unchanged. A write hands its lines to the indexer thread and returns: it never waits
+/// for the index lock, which searches' maintenance, a rebuild and the backfill also take.
 pub struct SearchingStore {
     inner: Arc<dyn ThreadStore>,
     index: Arc<SearchIndex>,
+    jobs: Option<mpsc::SyncSender<IndexJob>>,
+    shared: Arc<Shared>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SearchingStore {
     pub fn new(inner: Arc<dyn ThreadStore>, index: Arc<SearchIndex>) -> Self {
-        Self { inner, index }
+        let (jobs, queue) = mpsc::sync_channel(INDEX_QUEUE_CAPACITY);
+        let shared = Arc::new(Shared::default());
+        index.handoff_open();
+        let worker = {
+            let store = inner.clone();
+            let index = index.clone();
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("search-indexer".into())
+                .spawn(move || run_indexer(&queue, &*store, &index, &shared))
+        };
+        let worker = match worker {
+            Ok(worker) => Some(worker),
+            Err(why) => {
+                // Writes still succeed; the next start's catch-up indexes what they wrote.
+                tracing::error!(%why, "search indexer did not start");
+                index.handoff_close();
+                None
+            }
+        };
+        Self {
+            inner,
+            index,
+            jobs: worker.as_ref().map(|_| jobs),
+            shared,
+            worker,
+        }
     }
 
     pub fn index(&self) -> &Arc<SearchIndex> {
@@ -29,6 +121,39 @@ impl SearchingStore {
 
     pub fn inner(&self) -> &Arc<dyn ThreadStore> {
         &self.inner
+    }
+
+    fn queue(&self, id: &ThreadId, after: u64, work: Work) {
+        let Some(jobs) = &self.jobs else {
+            return;
+        };
+        // The ticket comes first: a search that starts after this write returns waits for it.
+        let ticket = self.index.handoff_ticket();
+        let job = IndexJob {
+            ticket,
+            id: id.clone(),
+            after,
+            work,
+        };
+        match jobs.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(job)) => {
+                let mut missed = lock(&self.shared.missed);
+                let entry = missed.entry(job.id).or_insert(Missed {
+                    after: job.after,
+                    tickets: Vec::new(),
+                });
+                entry.after = entry.after.min(job.after);
+                entry.tickets.push(ticket);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                // The log stays the source: the next start's catch-up indexes this write.
+                if !self.shared.gone_reported.swap(true, Ordering::SeqCst) {
+                    tracing::error!("search indexer stopped; writes are indexed at the next start");
+                }
+                self.index.handoff_done([ticket]);
+            }
+        }
     }
 
     /// The waiting inputs' texts before an append that may deliver some (read from the fold the
@@ -56,7 +181,7 @@ impl SearchingStore {
         appended: StoreResult<Appended>,
     ) -> StoreResult<Appended> {
         if let Ok(appended) = &appended {
-            self.index.appended(&*self.inner, id, appended, delivered);
+            self.queue_written(id, appended.card.clone(), appended.lines.clone(), delivered);
         }
         appended
     }
@@ -68,9 +193,174 @@ impl SearchingStore {
         appended: StoreResult<Option<Appended>>,
     ) -> StoreResult<Option<Appended>> {
         if let Ok(Some(appended)) = &appended {
-            self.index.appended(&*self.inner, id, appended, delivered);
+            self.queue_written(id, appended.card.clone(), appended.lines.clone(), delivered);
         }
         appended
+    }
+
+    fn queue_written(
+        &self,
+        id: &ThreadId,
+        card: ThreadCard,
+        lines: Vec<LogLine>,
+        delivered: &Delivered,
+    ) {
+        let after = lines.first().map_or(0, |line| line.seq.saturating_sub(1));
+        self.queue(
+            id,
+            after,
+            Work::Written {
+                card: Box::new(card),
+                lines,
+                delivered: delivered.clone(),
+            },
+        );
+    }
+}
+
+impl Drop for SearchingStore {
+    /// Stops the indexer: the write it is applying finishes, queued and missed writes and pending
+    /// retries are left to the next start's catch-up, so the store is released with the host.
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        drop(self.jobs.take());
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            tracing::error!("search indexer panicked");
+        }
+    }
+}
+
+/// Closes the handoff when the indexer ends for any reason (a stop, a panic): searches stop
+/// waiting for writes nothing will index live.
+struct CloseHandoff<'a>(&'a SearchIndex);
+
+impl Drop for CloseHandoff<'_> {
+    fn drop(&mut self) {
+        self.0.handoff_close();
+    }
+}
+
+/// A thread whose index write failed, retried after a pause.
+struct Retry {
+    after: u64,
+    /// Retries already made.
+    made: usize,
+    due: Instant,
+}
+
+/// The indexer thread: applies queued writes in order, reads the lines of writes that did not
+/// fit in the queue from their threads' logs, and retries a thread whose write failed a few
+/// times. Ends when the store is dropped.
+fn run_indexer(
+    queue: &mpsc::Receiver<IndexJob>,
+    store: &dyn ThreadStore,
+    index: &SearchIndex,
+    shared: &Shared,
+) {
+    let _close = CloseHandoff(index);
+    let mut retries: HashMap<ThreadId, Retry> = HashMap::new();
+    let stopped = || shared.stop.load(Ordering::SeqCst);
+    while !stopped() {
+        // Missed writes first: their tickets are older than anything queued after them.
+        let missed = std::mem::take(&mut *lock(&shared.missed));
+        for (id, missed) in missed {
+            if stopped() {
+                return;
+            }
+            let result = index.reconcile_thread(store, &id, missed.after);
+            index.handoff_done(missed.tickets);
+            settle(&mut retries, id, missed.after, result);
+        }
+        let now = Instant::now();
+        let due: Vec<ThreadId> = retries
+            .iter()
+            .filter(|(_, retry)| retry.due <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            if stopped() {
+                return;
+            }
+            let Some(retry) = retries.remove(&id) else {
+                continue;
+            };
+            if let Err(why) = index.reconcile_thread(store, &id, retry.after) {
+                let made = retry.made + 1;
+                match INDEX_RETRY_DELAYS.get(made) {
+                    Some(delay) => {
+                        tracing::debug!(thread = %id, %why, made, "search index retry failed");
+                        retries.insert(
+                            id,
+                            Retry {
+                                after: retry.after,
+                                made,
+                                due: Instant::now() + *delay,
+                            },
+                        );
+                    }
+                    None => tracing::warn!(
+                        thread = %id, %why,
+                        "search index retries failed; the thread is indexed at the next start"
+                    ),
+                }
+            }
+        }
+        let wait = retries
+            .values()
+            .map(|retry| retry.due.saturating_duration_since(Instant::now()))
+            .min()
+            .map_or(INDEXER_TICK, |wait| wait.min(INDEXER_TICK));
+        let job = match queue.recv_timeout(wait) {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        if stopped() {
+            return;
+        }
+        let result = match job.work {
+            Work::Written {
+                card,
+                lines,
+                delivered,
+            } => index
+                .apply(store, &job.id, &card, Some(&lines), &delivered)
+                .map(|_| ()),
+            Work::Deleted => index.remove_if_gone(store, &job.id).map(|_| ()),
+        };
+        index.handoff_done([job.ticket]);
+        settle(&mut retries, job.id, job.after, result);
+    }
+}
+
+/// After a live write or a missed one: a success brings the thread up to its log (a gap is read),
+/// so a pending retry goes; a failure schedules the first retry unless one is pending.
+fn settle(
+    retries: &mut HashMap<ThreadId, Retry>,
+    id: ThreadId,
+    after: u64,
+    result: SearchResult<()>,
+) {
+    match result {
+        Ok(()) => {
+            retries.remove(&id);
+        }
+        Err(why) => match retries.get_mut(&id) {
+            Some(retry) => retry.after = retry.after.min(after),
+            None => {
+                tracing::warn!(thread = %id, %why, "search index write failed; retrying");
+                retries.insert(
+                    id,
+                    Retry {
+                        after,
+                        made: 0,
+                        due: Instant::now() + INDEX_RETRY_DELAYS[0],
+                    },
+                );
+            }
+        },
     }
 }
 
@@ -127,17 +417,8 @@ impl ThreadStore for SearchingStore {
         staged_dir: &std::path::Path,
     ) -> StoreResult<ThreadCard> {
         let card = self.inner.restore_from_staged_dir(id, staged_dir)?;
-        if let (Ok(lines), Some(fold)) = (self.inner.read_after(id, 0), self.inner.fold(id)) {
-            self.index.appended(
-                &*self.inner,
-                id,
-                &Appended {
-                    card: card.clone(),
-                    fold,
-                    lines,
-                },
-                &Delivered::new(),
-            );
+        if let Ok(lines) = self.inner.read_after(id, 0) {
+            self.queue_written(id, card.clone(), lines, &Delivered::new());
         }
         Ok(card)
     }
@@ -221,14 +502,14 @@ impl ThreadStore for SearchingStore {
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)?;
-        self.index.remove(id);
+        self.queue(id, 0, Work::Deleted);
         Ok(())
     }
 
     fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let (seq, result) = self.inner.delete_seq(id);
         if seq.is_some() {
-            self.index.remove(id);
+            self.queue(id, 0, Work::Deleted);
         }
         (seq, result)
     }

@@ -5,8 +5,11 @@
 //!   engine (`run.started` / accepted `input.delivered`; a queued input is not yet a message and a
 //!   cancelled one never is) and assistant messages that finished streaming. Tool output never.
 //! - **When it is indexed:** [SearchingStore] wraps the thread store; every create / append /
-//!   delete indexes its own lines right after they are written, in the same call, and never fails
-//!   the write. At start [SearchIndex::catch_up] compares each card's `appliedSeq` with the index
+//!   delete hands its own lines (and the waiting inputs' texts read before it) to one indexer
+//!   thread right after they are written, and never waits for the index or fails the write. A
+//!   write that did not fit in the queue is read from its thread's log; a thread whose index
+//!   write failed is retried a few times, then left behind. At start [SearchIndex::catch_up]
+//!   compares each card's `appliedSeq` with the index
 //!   and reads only the threads it is behind (lines the store wrote itself at open, a failed
 //!   index write, a new epoch).
 //! - **A new or emptied index** (first start, a deleted or unreadable file, [SearchIndex::rebuild])
@@ -236,6 +239,31 @@ pub struct SearchIndex {
     /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
     /// a one-time background migration attempt recorded in `meta`.
     needs_auto_vacuum_migration: AtomicBool,
+    /// Index writes [SearchingStore] handed to its indexer, and how many it finished: a search
+    /// waits (bounded) for the writes made before it.
+    handoff: Handoff,
+}
+
+/// How long a search waits for index writes handed off before it (a held index lock, a burst).
+const SEARCH_WAITS_FOR_WRITES: Duration = Duration::from_secs(2);
+
+/// Tickets of the index writes handed to the indexer thread.
+#[derive(Default)]
+struct Handoff {
+    /// The last ticket taken: every write takes one before its job is queued.
+    issued: AtomicU64,
+    tickets: Mutex<Tickets>,
+    finished: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Tickets {
+    /// Every ticket up to here is done (applied, or tried and left to a retry or the next start).
+    done_to: u64,
+    /// Done tickets above a gap (one still being indexed).
+    done_above: std::collections::BTreeSet<u64>,
+    /// No indexer runs: nothing to wait for.
+    closed: bool,
 }
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
@@ -493,6 +521,7 @@ impl SearchIndex {
             pass: Mutex::new(()),
             writes_since_maintenance: AtomicU64::new(0),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
+            handoff: Handoff::default(),
             peer_search: std::sync::OnceLock::new(),
         })
     }
@@ -614,6 +643,68 @@ impl SearchIndex {
     /// Whether every thread is in the index.
     pub fn is_complete(&self) -> bool {
         self.complete.load(Ordering::SeqCst)
+    }
+
+    /// A write's ticket, taken before its job is queued.
+    pub(crate) fn handoff_ticket(&self) -> u64 {
+        self.handoff.issued.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// These handed-off writes are done: in the index, or tried and left to a retry.
+    pub(crate) fn handoff_done(&self, tickets: impl IntoIterator<Item = u64>) {
+        let mut guard = lock(&self.handoff.tickets);
+        let state = &mut *guard;
+        for ticket in tickets {
+            if ticket > state.done_to {
+                state.done_above.insert(ticket);
+            }
+        }
+        while state.done_above.remove(&(state.done_to + 1)) {
+            state.done_to += 1;
+        }
+        drop(guard);
+        self.handoff.finished.notify_all();
+    }
+
+    /// An indexer started: tickets from before it are not waited for.
+    pub(crate) fn handoff_open(&self) {
+        let mut guard = lock(&self.handoff.tickets);
+        let state = &mut *guard;
+        state.done_to = state
+            .done_to
+            .max(self.handoff.issued.load(Ordering::SeqCst));
+        state.done_above.retain(|ticket| *ticket > state.done_to);
+        state.closed = false;
+    }
+
+    /// The indexer ended (a stop or a panic): searches stop waiting for writes it will not index.
+    pub(crate) fn handoff_close(&self) {
+        let mut guard = lock(&self.handoff.tickets);
+        let state = &mut *guard;
+        state.closed = true;
+        state.done_to = state
+            .done_to
+            .max(self.handoff.issued.load(Ordering::SeqCst));
+        state.done_above.clear();
+        drop(guard);
+        self.handoff.finished.notify_all();
+    }
+
+    /// Waits up to `timeout` until every index write handed off before this call is done (in
+    /// order: a later write finishing first does not count for an earlier one); false when it
+    /// timed out or no indexer runs. Store writes never wait for the index; a search does,
+    /// briefly.
+    pub fn wait_indexed(&self, timeout: Duration) -> bool {
+        let target = self.handoff.issued.load(Ordering::SeqCst);
+        let state = lock(&self.handoff.tickets);
+        let (state, _) = self
+            .handoff
+            .finished
+            .wait_timeout_while(state, timeout, |state| {
+                !state.closed && state.done_to < target
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.closed && state.done_to >= target
     }
 
     fn mark_complete(&self, conn: &Connection, complete: bool) -> SearchResult<()> {
@@ -743,6 +834,42 @@ impl SearchIndex {
         }
     }
 
+    /// Drop a deleted thread's rows unless the thread exists again: checked under the index lock,
+    /// so a late delete never removes the rows of a thread made again under the same id. True
+    /// when the rows went.
+    pub(crate) fn remove_if_gone(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+    ) -> SearchResult<bool> {
+        let conn = lock(&self.write);
+        if store.card_checked(id).map_err(store_err)?.is_some() {
+            return Ok(false);
+        }
+        delete_thread_rows(&conn, id.as_str())?;
+        self.maybe_maintain_locked(&conn);
+        Ok(true)
+    }
+
+    /// Bring one thread's rows up to its log from the lines after `after` (a write the indexer
+    /// did not get, or a retry): only this thread is read, from there on (a gap before it is read
+    /// as on the append path; a thread an incomplete index lacks keeps the lines before it for
+    /// the backfill). A thread that is gone loses its rows.
+    pub(crate) fn reconcile_thread(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+        after: u64,
+    ) -> SearchResult<()> {
+        let Some(card) = store.card_checked(id).map_err(store_err)? else {
+            self.remove_if_gone(store, id)?;
+            return Ok(());
+        };
+        let lines = store.read_after(id, after).map_err(store_err)?;
+        self.apply(store, id, &card, Some(&lines), &Delivered::new())
+            .map(|_| ())
+    }
+
     /// Start-up catch-up: compare each card's `appliedSeq` with the index and read only threads
     /// the index is behind; rows of threads that are gone are removed. Reads no thread an
     /// up-to-date index holds, and none the index lacks while it is incomplete (the backfill's).
@@ -778,8 +905,14 @@ impl SearchIndex {
         let complete = self.is_complete();
         let live: HashSet<&str> = cards.iter().map(|c| c.id.as_str()).collect();
         for gone in rows.keys().filter(|id| !live.contains(id.as_str())) {
-            self.remove(&ThreadId::from(gone.as_str()));
-            report.removed += 1;
+            match self.remove_if_gone(store, &ThreadId::from(gone.as_str())) {
+                Ok(true) => report.removed += 1,
+                Ok(false) => {}
+                Err(why) => {
+                    report.failed += 1;
+                    tracing::warn!(thread = %gone, %why, "search index delete failed");
+                }
+            }
         }
         for card in &cards {
             let row = rows.get(card.id.as_str());
