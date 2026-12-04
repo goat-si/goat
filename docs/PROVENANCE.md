@@ -3938,3 +3938,8 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 ## PR detail header, reviewers row and actions menu (lane goat2_pr_detail, 2026-12-04)
 
 `apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailHeader.tsx` adapts GOAT 1 `apps/web/src/components/pullRequest/PullRequestDetailLayout.tsx:9-57` (header body), `PullRequestCopyableCode.tsx` (verbatim apart from imports), `pullRequestPresentation.tsx` `PullRequestActorAvatar` / `PullRequestActorLabel` (no profile link: GOAT 2 has no profile URL), `apps/web/src/components/RelativeTime.tsx`, `PullRequestSummarySection.tsx:83-101` `MetaRow` with the Reviewers row of `PullRequestSummaryTab.tsx:716-765` (no verdict rings: they need `pull_request_activity` over WS), and `PullRequestActionsMenu.tsx:401-420` with the copy toasts of `PullRequestDetailPanel.tsx:395-404` (Open on host, Copy link, Copy PR number). Read from the GOAT 1 dev source copy at `~/Developer/goat_v1_ref` (no git metadata on that host). Merge, state, review and checkout controls are left out until the host has the methods (docs/backlog/P1.md "PR detail parity").
+
+## Git status base resolution (lane goat2_git_sync)
+
+- `crates/goat2-host-worktree/src/worktree/default_branch.rs`: ported to Rust from GOAT 1 `apps/server/src/vcs/primaryDefaultBranch.ts:6-66` and `GitVcsDriverCore.ts:1060-1067` @ `064e2b2814d`.
+- `crates/goat2-host-forge/src/forge/git_actions/upstream.rs` and `git_actions.rs`: ported to Rust from GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:1155-1325,1678-1710`, `gitPushDestinationChecks.ts:50-56`, and `gitBranchBaseKeys.ts:1-7` @ `064e2b2814d`.

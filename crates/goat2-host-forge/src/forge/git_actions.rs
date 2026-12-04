@@ -28,6 +28,10 @@ use goat2_contracts::{
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
+mod upstream;
+#[cfg(test)]
+mod upstream_tests;
+
 /// v1 `COMMIT_TIMEOUT_MS` / push network bound: generous timeout for hooks and network pushes.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(180);
@@ -448,54 +452,11 @@ fn parse_numstat_z(stdout: &str) -> BTreeMap<String, (u32, u32)> {
 }
 
 async fn resolve_default_branch(git: &Git, cwd: &Path) -> Option<String> {
-    let sym = git
-        .run(
-            "git_actions.default_branch.origin_head",
-            cwd,
-            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
+    let remotes = list_remotes(git, cwd).await.ok()?;
+    crate::worktree::default_branch::resolve_primary_default_branch(git, cwd, &remotes)
         .await
-        .ok()?;
-    if sym.success()
-        && let Some(branch) = sym
-            .stdout
-            .trim()
-            .strip_prefix("refs/remotes/origin/")
-            .filter(|b| !b.is_empty() && *b != "HEAD")
-    {
-        return Some(branch.to_owned());
-    }
-    for candidate in ["main", "master"] {
-        for full_ref in [
-            format!("refs/remotes/origin/{candidate}"),
-            format!("refs/heads/{candidate}"),
-        ] {
-            if let Ok(check) = git
-                .run(
-                    "git_actions.default_branch.check",
-                    cwd,
-                    &["show-ref", "--verify", "--quiet", &full_ref],
-                    GitOptions {
-                        allow_non_zero_exit: true,
-                        env: non_interactive_env(),
-                        timeout: Some(QUICK_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                && check.success()
-            {
-                return Some(candidate.to_owned());
-            }
-        }
-    }
-    None
+        .ok()
+        .flatten()
 }
 
 async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionError> {
@@ -527,10 +488,7 @@ async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, GitActionErr
 
 async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>, GitActionError> {
     let remotes = list_remotes(git, cwd).await?;
-    if remotes.iter().any(|r| r == "origin") {
-        return Ok(Some("origin".to_owned()));
-    }
-    Ok(remotes.into_iter().next())
+    Ok(crate::worktree::default_branch::resolve_primary_remote(&remotes).map(str::to_owned))
 }
 
 /// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
@@ -648,6 +606,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
     let mut upstream_ref: Option<String> = None;
     let mut ahead_count: u32 = 0;
     let mut behind_count: u32 = 0;
+    let mut upstream_live = false;
     let mut has_working_tree_changes = false;
     let mut status_paths: BTreeSet<String> = BTreeSet::new();
     let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
@@ -669,10 +628,14 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
             continue;
         }
         if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            upstream_live = true;
             let (a, b) = parse_branch_ab(rest.trim());
             ahead_count = a;
             behind_count = b;
             continue;
+        }
+        if line == "# branch.oid (initial)" {
+            upstream_live = true;
         }
         if !line.is_empty() && !line.starts_with('#') {
             has_working_tree_changes = true;
@@ -795,44 +758,34 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
 
     let remotes = remotes_res?;
     let has_primary_remote = !remotes.is_empty();
-    let is_default_ref = ref_name.is_some() && default_branch == ref_name;
-
-    let ahead_of_default_count = if let (Some(branch), Some(default_name)) =
-        (ref_name.as_deref(), default_branch.as_deref())
+    // v1 gitPushDestinationChecks.ts:50-56 and GitVcsDriverCore.ts:1678-1710 @ 064e2b2814d.
+    if !upstream_live {
+        upstream_ref = None;
+    }
+    let is_default_ref = ref_name.as_deref().is_some_and(|b| {
+        default_branch.as_deref() == Some(b)
+            || (default_branch.is_none() && matches!(b, "main" | "master"))
+    });
+    let base_ahead = if let Some(branch) = ref_name
+        .as_deref()
+        .filter(|_| !is_default_ref || upstream_ref.is_none())
     {
-        if branch == default_name {
-            ahead_count
-        } else {
-            let mut count = None;
-            for base in [
-                format!("refs/remotes/origin/{default_name}"),
-                format!("refs/heads/{default_name}"),
-            ] {
-                if let Ok(out) = git
-                    .run(
-                        "git_actions.status.ahead_of_default",
-                        cwd,
-                        &["rev-list", "--count", &format!("{base}..HEAD")],
-                        GitOptions {
-                            allow_non_zero_exit: true,
-                            env: non_interactive_env(),
-                            timeout: Some(QUICK_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    && out.success()
-                    && let Ok(n) = out.stdout.trim().parse::<u32>()
-                {
-                    count = Some(n);
-                    break;
-                }
-            }
-            count.unwrap_or(ahead_count)
-        }
+        upstream::ahead_against_base(
+            git,
+            cwd,
+            branch,
+            crate::worktree::default_branch::resolve_primary_remote(&remotes),
+            default_branch.as_deref(),
+        )
+        .await
     } else {
-        ahead_count
+        0
     };
+    if upstream_ref.is_none() && ref_name.is_some() {
+        ahead_count = base_ahead;
+        behind_count = 0;
+    }
+    let ahead_of_default_count = if is_default_ref { 0 } else { base_ahead };
 
     Ok(GitStatusResult {
         is_repo: true,
