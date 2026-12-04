@@ -172,6 +172,105 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
     );
 }
 
+/// A stop after the setup shell exited, while a worker it left in its process group still holds
+/// the output pipe (the drain), kills that worker: the group id is still reserved by the unreaped
+/// shell, so the signal cannot reach an unrelated reused group.
+#[tokio::test]
+#[cfg(unix)]
+async fn cancel_during_drain_kills_same_group_worker() {
+    use super::setup_script::{SetupScriptEnvOptions, run_setup_script_cancellable};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let ready = root.join("ready");
+    let script = ProjectScriptSpec {
+        id: "test".into(),
+        name: "test".into(),
+        // The ids are written to a temp file and renamed, so a read never sees half of them.
+        command: "sleep 30 & echo \"$$ $!\" > ready.tmp; mv ready.tmp ready; exit 0".into(),
+        run_on_worktree_create: true,
+        run_async: Some(false),
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let run = tokio::spawn(async move {
+        run_setup_script_cancellable(
+            Path::new("/bin/sh"),
+            &script,
+            &root,
+            &root,
+            &SetupScriptEnvOptions::default(),
+            Arc::new(|_| {}),
+            Some(receiver),
+        )
+        .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (shell, worker) = loop {
+        if let Ok(text) = std::fs::read_to_string(&ready) {
+            let ids: Vec<i32> = text
+                .split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect();
+            if ids.len() == 2 {
+                break (ids[0], ids[1]);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // Wait for the shell's exit without reaping it (ECHILD: the runner already reaped it).
+    loop {
+        // SAFETY: waitid writes into this zeroed siginfo; WNOWAIT leaves the child waitable.
+        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                shell as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: si_pid is valid to read for a WEXITED report.
+        if (rc == 0 && unsafe { info.si_pid() } == shell)
+            || (rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "shell did not exit");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    cancel.send(true).unwrap();
+    let result = run.await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: signal 0 only checks that the pid exists.
+        let exists = unsafe { libc::kill(worker, 0) == 0 };
+        #[cfg(target_os = "linux")]
+        let zombie = std::fs::read_to_string(format!("/proc/{worker}/stat")).is_ok_and(|s| {
+            s.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        });
+        #[cfg(not(target_os = "linux"))]
+        let zombie = false;
+        if !exists || zombie {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // Never leave the worker behind, even when the fence is missing.
+            // SAFETY: kills the test's own sleep worker.
+            unsafe {
+                libc::kill(worker, libc::SIGKILL);
+            }
+            panic!("the worker survived the stop: {result:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+}
 #[test]
 fn folder_names_follow_v1() {
     assert_eq!(folder_name_for("feature/login", false), "feature-login");
