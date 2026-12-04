@@ -901,6 +901,76 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
 }
 
 #[tokio::test]
+async fn linked_pr_threads_include_store_metadata_over_websocket() {
+    let workspace = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let project = host
+        .command(ClientFrame::CreateProject {
+            req_id: "project".into(),
+            client_request_id: "project".into(),
+            title: goat2_contracts::ProjectText::parse("Project").unwrap(),
+            workspace_root: Some(
+                goat2_contracts::ProjectText::parse(&workspace.path().to_string_lossy()).unwrap(),
+            ),
+            create_workspace_root_if_missing: None,
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap()
+        .project_created
+        .unwrap()
+        .project
+        .id;
+    let thread_id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "linked-start".into(),
+            client_request_id: "linked-start".into(),
+            kind: ThreadKind::User,
+            title: Some("Linked thread".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(workspace.path().to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: Some(project.clone()),
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.forge().link_thread_pr(
+        thread_id.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links","clientRequestId":"links","cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "links").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        reply["value"]["pullRequestLinkedThreads"]["threads"],
+        json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":false}])
+    );
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn local_git_action_edge_cases_match_v1() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
     let plain = tempfile::tempdir().unwrap();
