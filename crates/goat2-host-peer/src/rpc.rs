@@ -327,10 +327,24 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "turn",
             "undo",
         ],
+        // ui_thread_control.secret_answers/1: the value stays out of every error text below.
+        Some("answer_secret_request") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "answer",
+        ],
         _ => return Err(D::Error::custom("unsupported UI command")),
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(D::Error::custom("unknown UI command field"));
+    }
+    if object.get("type").and_then(Value::as_str) == Some("answer_secret_request") {
+        // A serde type error quotes the offending value, which may be the secret itself.
+        return serde_json::from_value(value)
+            .map_err(|_| D::Error::custom("invalid answer_secret_request"));
     }
     serde_json::from_value(value).map_err(D::Error::custom)
 }
@@ -597,14 +611,43 @@ mod tests {
                 );
             }
         }
-        // Still closed: fork and a secret answer are not forwarded by this surface (delete and archive
-        // are, under ui_thread_control.delete_archive/1).
-        for kind in ["fork_thread", "answer_secret_request"] {
-            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        // Still closed: fork is not forwarded by this surface (delete and archive are, under
+        // ui_thread_control.delete_archive/1; a secret answer under ui_thread_control.secret_answers/1).
+        let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": "fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
+            "fork_thread"
+        );
+    }
+
+    #[test]
+    fn a_secret_answer_is_closed_and_its_value_never_reaches_an_error() {
+        // ui_thread_control.secret_answers/1: the sending host cleared `machine`.
+        let frame = json!({"type":"answer_secret_request", "reqId":"r", "clientRequestId":"c", "threadId":"t",
+            "requestId":"q", "answer": {"type":"save", "secret":"CANARY-SECRET-VALUE"}});
+        let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for field in ["machine", "unexpected"] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
             assert!(
-                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
-                "{kind}"
+                serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                "{field}"
             );
+        }
+        // A malformed answer (the secret where the answer object belongs, or a wrong field type)
+        // is refused without quoting it.
+        for answer in [
+            json!("CANARY-SECRET-VALUE"),
+            json!({"type":"save", "secret": ["CANARY-SECRET-VALUE"]}),
+            json!({"type":"CANARY-SECRET-VALUE"}),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["body"]["frame"]["answer"] = answer;
+            let error = serde_json::from_value::<PeerRpcRequest>(invalid)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("CANARY"), "{error}");
         }
     }
 }

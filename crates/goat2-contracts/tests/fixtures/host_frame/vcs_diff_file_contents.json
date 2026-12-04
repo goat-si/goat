@@ -1,0 +1,9 @@
+{
+  "contents": {
+    "newContents": "line 1\nline 2 changed\n",
+    "oldContents": "line 1\nline 2\n"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff_file_contents"
+}

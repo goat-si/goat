@@ -5,7 +5,8 @@
 pub use goat2_host_checkpoint::*;
 
 use goat2_contracts::{
-    CheckpointFileTotals, DiffList, DiffListState, DiffPatch, DiffScope, RunId, ThreadId,
+    CheckpointFileTotals, DiffFileChangeType, DiffFileContents, DiffList, DiffListState, DiffPatch,
+    DiffScope, RunId, ThreadId,
 };
 
 /// `vcs_diff` for the WebSocket: the thread's folder and running run from the store. `None`: no
@@ -105,4 +106,34 @@ pub async fn serve_patch(
     let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
         .map_err(|err| ("worktree_missing", err.to_string()))?;
     serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
+}
+
+/// `vcs_diff_file_contents` for the WebSocket; errors are (`error` frame code, message).
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_diff_file_contents(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    from: &str,
+    to: &str,
+    old_path: &str,
+    new_path: &str,
+    change_type: DiffFileChangeType,
+) -> Result<DiffFileContents, (&'static str, String)> {
+    let Some(card) = store.card(thread_id) else {
+        return Err(("thread_not_found", "no such thread".to_owned()));
+    };
+    let cwd = crate::worktree::wiring::resolve_existing_thread_cwd(&card)
+        .map_err(|err| ("worktree_missing", err.to_string()))?;
+    serve_diff_file_contents_in_cwd(
+        svc,
+        thread_id,
+        &cwd,
+        from,
+        to,
+        old_path,
+        new_path,
+        change_type,
+    )
+    .await
 }

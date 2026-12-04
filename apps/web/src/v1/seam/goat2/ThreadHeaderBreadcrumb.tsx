@@ -12,7 +12,8 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSepara
 import { V1Boundary } from "../V1Boundary";
 import { ProjectAvatar } from "./ProjectAvatar";
 
-export function ThreadHeaderBreadcrumb({ project, title, parent, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; onOpenThread?: (id: string) => void }) {
+export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }) {
+  const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
   return (
     <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
@@ -31,9 +32,9 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, onOpenThread }:
             </>
           ) : null}
           {/* v1 ChatHeader.tsx:373-420 @ 916b5ccc1b2: navigate back through the parent crumb. */}
-          {parent && onOpenThread ? <>
+          {effectiveParent && onOpenThread ? <>
             <WorkspaceBreadcrumbItem className="min-w-0 shrink">
-              <button type="button" title={parent.title} className="min-w-0 truncate" onClick={() => onOpenThread(parent.threadId)}><WorkspaceBreadcrumbText>{parent.title}</WorkspaceBreadcrumbText></button>
+              <button type="button" title={effectiveParent.title} className="min-w-0 truncate" onClick={() => onOpenThread(effectiveParent.threadId)}><WorkspaceBreadcrumbText>{effectiveParent.title}</WorkspaceBreadcrumbText></button>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
           </> : null}

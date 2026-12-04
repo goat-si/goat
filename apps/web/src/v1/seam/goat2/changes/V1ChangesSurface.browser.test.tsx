@@ -39,6 +39,8 @@ class VcsHost implements Transport {
   /** The commit range the next list names (a later run or new edits move it). */
   range = { from: FROM, to: TO };
   cards: ThreadCard[] = [];
+  patchOverride: ((path: string) => string | undefined) | null = null;
+  fileContentsOverride: ((frame: { oldPath: string; newPath: string; changeType: string }) => { oldContents: string; newContents: string } | undefined) | null = null;
   private frames = new Set<(frame: HostFrame) => void>();
   send(frame: ClientFrame) {
     this.sent.push(frame);
@@ -71,7 +73,12 @@ class VcsHost implements Transport {
           value: { listRefs: { refs, isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: refs.length } } } as HostFrame);
       } else if (frame.type === "vcs_patch") {
         this.emit({ type: "vcs_patch", reqId: frame.reqId, threadId: frame.threadId,
-          patch: { patch: frame.paths.map(patchFor).join(""), truncated: false } });
+          patch: { patch: frame.paths.map((p) => this.patchOverride?.(p) ?? patchFor(p)).join(""), truncated: false } });
+      } else if (frame.type === "vcs_diff_file_contents") {
+        const contents = this.fileContentsOverride?.(frame);
+        if (contents) {
+          this.emit({ type: "vcs_diff_file_contents", reqId: frame.reqId, threadId: frame.threadId, contents });
+        }
       }
     });
   }
@@ -120,9 +127,11 @@ function mount(
   threadId = "t-changes",
   connection: ConnectionState = "open",
   cardOverrides?: Partial<ThreadCard>,
+  configureHost?: (host: VcsHost) => void,
 ) {
   const host = new VcsHost();
   host.state = connection;
+  configureHost?.(host);
   const card = makeCard(threadId, cardOverrides);
   host.cards = [card];
   const client = new HostClient(host, {
@@ -315,4 +324,70 @@ it("Branch vs base reads the branch scope, names its base, and reads again with 
   await userEvent.click(release);
   await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release"))).toBe(true);
   expect(host.sent.some((f) => f.type === "list_refs")).toBe(true);
+});
+
+it("expands unchanged context lines in DiffPanel via vcs_diff_file_contents", async () => {
+  const originalLines = Array.from({ length: 40 }, (_, i) => `context-line-${i + 1}`);
+  const changedLines = originalLines.map((line, i) => (i === 29 ? "context-line-30-changed" : line));
+  const partialPatch = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -27,7 +27,7 @@",
+    " context-line-27",
+    " context-line-28",
+    " context-line-29",
+    "-context-line-30",
+    "+context-line-30-changed",
+    " context-line-31",
+    " context-line-32",
+    " context-line-33",
+    "",
+  ].join("\n");
+
+  const { host, row } = mount("t-changes-expand-context", "open", { kind: "user", parent: null }, (h) => {
+    h.patchOverride = (p) => (p === "src/a.ts" ? partialPatch : undefined);
+    h.fileContentsOverride = (f) =>
+      f.newPath === "src/a.ts"
+        ? { oldContents: `${originalLines.join("\n")}\n`, newContents: `${changedLines.join("\n")}\n` }
+        : undefined;
+  });
+
+  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
+  await expect.poll(shown).toContain("src/a.ts");
+
+  // Files start collapsed; expand src/a.ts first.
+  const toggleBtn = await expect
+    .poll(() => {
+      for (const btn of row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+        if (btn.getAttribute("aria-label")?.includes("src/a.ts")) return btn;
+      }
+      return null;
+    })
+    .not.toBeNull()
+    .then(() => {
+      for (const btn of row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+        if (btn.getAttribute("aria-label")?.includes("src/a.ts")) return btn;
+      }
+      return null;
+    });
+  await userEvent.click(toggleBtn!);
+
+  await expect.poll(shown).toContain("context-line-30-changed");
+  expect(shown()).not.toContain("context-line-20");
+
+  // Pierre renders an expand button inside diffs-container shadowRoot when loadDiffFiles is wired.
+  const findExpandBtn = () => {
+    for (const container of row.querySelectorAll("diffs-container")) {
+      const btn = container.shadowRoot?.querySelector<HTMLButtonElement>("[data-expand-button]");
+      if (btn) return btn;
+    }
+    return null;
+  };
+  await expect.poll(() => findExpandBtn() !== null, { timeout: 3_000 }).toBe(true);
+  findExpandBtn()!.click();
+
+  await expect.poll(() => host.sent.some((f) => f.type === "vcs_diff_file_contents")).toBe(true);
+  await expect.poll(shown).toContain("context-line-20");
 });

@@ -2,13 +2,15 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
+import { threadKey } from "../../../host/threadIdentity.ts";
+import type { Transport } from "../../../host/transport.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { TimelineProjectedItemsContext, TimelineThreadContext } from "../goat2/timeline/threadContext.ts";
 import {
@@ -54,6 +56,40 @@ describe("v2ItemSupport provider driver classification & memoization", () => {
     });
     container.remove();
     resetProviderSessionCacheForTests();
+  });
+
+  it("uses the inspector environment when thread ids collide", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const local = makeCard("codex", { id: "same" });
+    const remote = makeCard("cursor", { id: "same", machine });
+    const cards = { same: local, [threadKey(remote.id, machine)]: remote };
+    const transport: Transport = { state: "open", send() {}, close() {}, onState: () => () => {}, onFrame: () => () => {} };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {} }), save() {} }, demo: null });
+    let driver: string | undefined;
+    function Probe() {
+      driver = useV2ItemSupport({ environmentId: EnvironmentId.make("peer"), sourceThreadId: ThreadId.make("same"), sourceItemId: "item" }).providerSession?.driver;
+      return null;
+    }
+    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(Probe))));
+    expect(driver).toBe("cursor");
+    client.close();
+  });
+
+  it("never reads a remote card for a local inspector whose local card is absent", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const remote = makeCard("cursor", { id: "same", machine });
+    const cards = { [threadKey(remote.id, machine)]: remote };
+    const transport: Transport = { state: "open", send() {}, close() {}, onState: () => () => {}, onFrame: () => () => {} };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {} }), save() {} }, demo: null });
+    let driver: string | undefined = "unset";
+    function Probe() {
+      driver = useV2ItemSupport({ environmentId: GOAT2_ENVIRONMENT_ID, sourceThreadId: ThreadId.make("same"), sourceItemId: "item" }).providerSession?.driver;
+      return null;
+    }
+    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(Probe))));
+    // No local card: the inspector keeps its no-card default and never shows the remote card's provider.
+    expect(driver).not.toBe("cursor");
+    client.close();
   });
 
   it("classifies Antigravity, Grok, Cursor, Pi, OpenCode, Muse, ClaudeAgent, Codex, and custom slugs accurately", () => {

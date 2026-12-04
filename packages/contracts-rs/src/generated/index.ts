@@ -139,6 +139,8 @@ export type * from "./DesktopAppsUnavailableReason.ts";
 export type * from "./DevImportReport.ts";
 export type * from "./DevImportSectionStatus.ts";
 export type * from "./DevImportStatus.ts";
+export type * from "./DiffFileChangeType.ts";
+export type * from "./DiffFileContents.ts";
 export type * from "./DiffFileStat.ts";
 export type * from "./DiffList.ts";
 export type * from "./DiffListState.ts";

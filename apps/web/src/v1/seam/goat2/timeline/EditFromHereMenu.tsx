@@ -16,6 +16,9 @@ export interface EditFromHereMenuProps {
   readonly busy: boolean;
   readonly onForkAndEdit: () => void;
   readonly onRestoreFiles: () => void;
+  readonly onCopyPrompt: () => void;
+  readonly checkpointPending: "hidden" | "checking" | "error" | null;
+  readonly onRetry: () => void;
   readonly onClose: () => void;
 }
 
@@ -31,6 +34,9 @@ export function EditFromHereMenu({
   busy,
   onForkAndEdit,
   onRestoreFiles,
+  onCopyPrompt,
+  checkpointPending,
+  onRetry,
   onClose,
 }: EditFromHereMenuProps) {
   const tr = useWebT();
@@ -101,7 +107,7 @@ export function EditFromHereMenu({
     Math.min(state.anchor.y + 6, viewportHeight - MENU_HEIGHT - VIEWPORT_PADDING),
   );
 
-  const forkDisabled = busy || !canFork;
+  const forkDisabled = busy || !canFork || checkpointPending !== null;
 
   return (
     <div
@@ -132,7 +138,7 @@ export function EditFromHereMenu({
             {busy ? tr("editFromHere.forking") : tr("editFromHere.forkAndEdit")}
           </span>
           {!canFork ? (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               {tr("editFromHere.forkUnavailableFirstMessage")}
             </span>
           ) : null}
@@ -142,18 +148,20 @@ export function EditFromHereMenu({
         type="button"
         role="menuitem"
         data-edit-from-here-option="restore"
-        disabled={busy}
-        onClick={onRestoreFiles}
-        className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        aria-disabled={busy || checkpointPending !== null || undefined}
+        onClick={() => { if (!busy && checkpointPending === null) onRestoreFiles(); }}
+        className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
       >
         <RotateCcwIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-medium">{tr("editFromHere.restoreFiles")}</span>
-          <span className="text-[11px] text-muted-foreground">
-            {tr("editFromHere.restoreFilesSubtitle")}
+          <span className="text-xs text-muted-foreground">
+            {checkpointPending ? tr(checkpointPending === "error" ? "rollback.dialog.checkFailed" : "rollback.checkpoints.checking") : tr("editFromHere.restoreFilesSubtitle")}
           </span>
         </span>
       </button>
+      {checkpointPending === "error" ? <button type="button" role="menuitem" className="px-2.5 text-left text-xs text-muted-foreground underline" onClick={onRetry}>{tr("rollback.dialog.retry")}</button> : null}
+      <button type="button" role="menuitem" data-edit-from-here-option="copy" className="rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent" onClick={onCopyPrompt}>{tr("rollback.checkpoints.copyPrompt")}</button>
     </div>
   );
 }

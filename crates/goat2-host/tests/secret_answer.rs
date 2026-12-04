@@ -210,6 +210,7 @@ fn answer_frame(
         req_id: req_id.into(),
         client_request_id: client_request_id.into(),
         thread_id: thread_id.clone(),
+        machine: None,
         request_id: request_id.clone(),
         answer,
     }

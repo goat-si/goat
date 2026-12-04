@@ -14,7 +14,7 @@ import { getWebLocale } from "../i18n/index.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
@@ -150,7 +150,7 @@ export interface AgentCursorFrameEvent {
   readonly machine?: MachineRef | undefined;
 }
 
-type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
+type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -342,6 +342,10 @@ export class HostClient {
   /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
   private closedThreads: string[] = [];
   private watched = new Map<string, number>();
+  /** Watched local threads known unfenced when a card replay began; a follow-up to them need not wait for catch-up. */
+  private replayKnownUnfenced = new Set<string>();
+  /** True while reconnect resubscribes watched threads, so no input goes out ahead of their subscriptions. */
+  private resubscribingThreads = false;
   private pending = new Map<string, (r: CommandResult) => void>();
   /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame, an error naming it, or timeout. */
   private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -419,6 +423,8 @@ export class HostClient {
   private remoteDeleteArchiveSupported: boolean | null = null;
   /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
   private softDeleteReceiptsValue: boolean | null = null;
+  /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
+  private remoteSecretAnswersSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -526,7 +532,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -545,6 +551,7 @@ export class HostClient {
         event === "status" ? typed?.remoteThreadCommands === true : null;
       this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
+      this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -769,6 +776,8 @@ export class HostClient {
     this.set({ connection: s, everConnected, disconnectCount, intentionallyClosed: this.intentionallyClosed });
     if (s !== prev.connection) for (const cb of this.connectionListeners) cb();
     if (s === "open") {
+      this.resubscribingThreads = true;
+      if (prev.state.cardsCaughtUp && !prev.fromCache) this.rememberUnfencedWatched(prev.state.cards);
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
       // Resubscribe every watched thread from its cursor with a fresh subId (older frames become stale).
@@ -792,6 +801,8 @@ export class HostClient {
         if (next !== t) resubscribed = { ...resubscribed, [t.threadId]: next };
       }
       if (resubscribed !== threads) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
+      this.resubscribingThreads = false;
+      this.flushOutbox();
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
@@ -846,12 +857,9 @@ export class HostClient {
           type: "command_result",
           reqId,
           ok: false,
-          error: {
-            code: readOnly ? "unavailable" : "unknown_outcome",
-            reason: "disconnected",
-            message: "Lost the connection to the host before it answered.",
-            retryable: true,
-          },
+          error: readOnly
+            ? { code: "unavailable", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true }
+            : { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection before the host answered. The action may have completed; check its state before trying again.", retryable: false },
         });
       }
       this.pending.clear();
@@ -987,12 +995,18 @@ export class HostClient {
     }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
-      if (frame.type === "card_removed") { this.writeCard(threadKey(frame.threadId, frame.machine), null); return; }
+      if (frame.type === "card_removed") {
+        const removed = threadKey(frame.threadId, frame.machine);
+        this.replayKnownUnfenced.delete(removed);
+        this.writeCard(removed, null);
+        return;
+      }
       const key = threadKey(frame.card.id, frame.card.machine);
       const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[key];
       if (full) full.cards.add(key);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
       else if (prev && prev.cardSeq > frame.card.cardSeq) return;
+      if (frame.card.fenced) this.replayKnownUnfenced.delete(key);
       // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
       // all read it as stopped.
       this.writeCard(key, presentFenced(frame.card));
@@ -1027,7 +1041,12 @@ export class HostClient {
       for (const f of outgoing) this.send(f);
       return;
     }
-    if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
+    if (
+      frame.type === "vcs_diff" ||
+      frame.type === "vcs_patch" ||
+      frame.type === "vcs_diff_file_contents" ||
+      (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))
+    ) {
       const reqId = frame.reqId;
       if (reqId === undefined) return;
       const waiter = this.vcsPending.get(reqId);
@@ -1281,6 +1300,7 @@ export class HostClient {
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       goat2PerfHook()?.("cards_reset");
+      if (!frame.machine && !this.snapshot.fromCache) this.rememberUnfencedWatched(this.snapshot.state.cards);
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
     }
@@ -1298,6 +1318,7 @@ export class HostClient {
     }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
+      this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
       const perf = goat2PerfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
@@ -1455,13 +1476,37 @@ export class HostClient {
     return null;
   };
 
-  /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
-   * nothing for it until GOAT restarts, so the message waits in the outbox). */
+  private rememberUnfencedWatched(cards: Readonly<Record<string, ThreadCard>>) {
+    for (const key of this.watched.keys()) {
+      const card = cards[key];
+      if (card && !card.machine && !card.fenced) this.replayKnownUnfenced.add(key);
+      else this.replayKnownUnfenced.delete(key);
+    }
+  }
+
+  /** Where an outbox entry can go now: its thread, or null while it must wait. A fenced thread waits (lane C C5-3: the
+   * host takes nothing for it until GOAT restarts), as does a remote thread whose machine replays its cards. While
+   * cards replay, only a watched, subscribed local thread known unfenced before the replay takes input; others wait
+   * for catch-up, when a replayed fence or removal is known. */
   private sendTarget = (t: OutboxTarget, clientRequestId: string): string | null => {
     const threadId = this.resolveTarget(t);
-    const fenced = threadId !== null && Boolean(this.snapshot.state.cards[threadId]?.fenced);
+    if (threadId === null || this.resubscribingThreads) {
+      recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: threadId !== null, targetFenced: false });
+      return null;
+    }
+    const state = this.snapshot.state;
+    const key = t.machine ? threadKey(threadId, t.machine) : threadId;
+    const card = state.cards[key];
+    const fenced = Boolean(card?.fenced);
     recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: threadId !== null, targetFenced: fenced });
-    return fenced ? null : threadId;
+    if (fenced) return null;
+    const remote = t.machine?.nodeId ?? threadKeyParts(key)?.nodeId ?? card?.machine?.nodeId;
+    if (remote && state.machinesReplaying?.includes(remote)) return null;
+    if (!state.cardsCaughtUp) {
+      const view = state.threads[key];
+      if (remote || !this.watched.has(key) || !view?.subId || view.subscriptionError || !this.replayKnownUnfenced.has(key)) return null;
+    }
+    return threadId;
   };
 
   private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
@@ -1480,7 +1525,7 @@ export class HostClient {
     for (const entry of this.outbox.list()) {
       if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
     }
-    if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
+    if (this.snapshot.connection !== "open") return;
     this.outbox.flush(this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
   }
 
@@ -1501,8 +1546,9 @@ export class HostClient {
     // (fenced review round 2).
     const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
     const threadId = entry ? this.resolveTarget(entry.target) : null;
-    if (threadId !== null && this.snapshot.state.cards[threadId]?.fenced) return;
-    const open = this.snapshot.connection === "open" && this.snapshot.state.cardsCaughtUp;
+    const key = threadId !== null && entry?.target.machine ? threadKey(threadId, entry.target.machine) : threadId;
+    if (key !== null && this.snapshot.state.cards[key]?.fenced) return;
+    const open = this.snapshot.connection === "open";
     this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
   }
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
@@ -1538,7 +1584,7 @@ export class HostClient {
   private remoteThreadOpBlock(body: CommandBody): CommandError | null {
     const threadId = (body as { threadId?: unknown }).threadId;
     if (typeof threadId !== "string") return null;
-    const op = remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported });
+    const op = remoteThreadOp(body.type, this.remoteHostCapabilities());
     if (op?.remote !== "unsupported") return null;
     const { machine } = this.resolveThreadTarget(threadId, (body as { machine?: MachineRef }).machine);
     if (!machine) return null;
@@ -1553,7 +1599,7 @@ export class HostClient {
   private scopeRemoteThreadBody<T extends CommandBody>(body: T): T {
     const threadId = (body as { threadId?: unknown }).threadId;
     if (typeof threadId !== "string" || (body as { machine?: unknown }).machine) return body;
-    if (remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported })?.remote !== "owner") return body;
+    if (remoteThreadOp(body.type, this.remoteHostCapabilities())?.remote !== "owner") return body;
     const target = this.resolveThreadTarget(threadId);
     return target.machine ? { ...body, threadId: target.threadId, machine: target.machine } : body;
   }
@@ -1613,7 +1659,8 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: deleteArchive.error });
     }
     body = this.scopeRemoteThreadBody(deleteArchive.body);
-    const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
+    const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread" ||
+      body.type === "git_run_action" || body.type === "remove_worktree" || body.type === "delete_thread";
     // This read also goes through the generic command path in the thread details panel.
     const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
     const effectiveTimeoutMs =
@@ -1621,8 +1668,9 @@ export class HostClient {
         ? options.timeoutMs
         : this.commandTimeoutMs;
     return new Promise((resolve) => {
-      // Retained commands (fork_thread, start_thread, slow cold-start git_status) stay pending while connected;
-      // other commands time out after a bound (read-only: retryable timeout; writes: unknown_outcome).
+      // Retained commands (fork_thread, start_thread, git actions, worktree removal, thread deletion, slow cold-start
+      // git_status) stay pending while connected; other commands time out after a bound (read-only: retryable
+      // timeout; writes: unknown_outcome).
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
@@ -1825,7 +1873,27 @@ export class HostClient {
     return frame.patch;
   }
 
-  private vcsRequest(frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch">): Promise<VcsAnswer> {
+  /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
+  async vcsDiffFileContents(
+    input: Omit<FrameOf<ClientFrame, "vcs_diff_file_contents">, "type" | "reqId">,
+  ): Promise<DiffFileContents> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    const frame = await this.vcsRequest({
+      type: "vcs_diff_file_contents",
+      reqId: newId(),
+      ...input,
+      threadId: target.threadId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    });
+    if (frame.type !== "vcs_diff_file_contents") {
+      throw new Error("The host answered with the wrong frame.");
+    }
+    return frame.contents;
+  }
+
+  private vcsRequest(
+    frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents">,
+  ): Promise<VcsAnswer> {
     if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
     if (frame.machine && !this.remotePanels) {
       return Promise.reject(new Error(this.remotePanelsOutdatedError(frame.machine).message));
@@ -1922,6 +1990,11 @@ export class HostClient {
       };
     }
     return { body: { ...body, threadId: target.threadId, machine: target.machine } };
+  }
+
+  /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
+  private remoteHostCapabilities() {
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -2360,8 +2433,34 @@ export class HostClient {
     return current.pending;
   }
 
+  /** Identical pending mutations share one request; after an unknown outcome the same action is refused, because a
+   * reconnected host cannot prove whether the first request applied. */
+  private mutationAttempts = new Map<string, { id: string; pending: Promise<CommandResult> | null; uncertain: boolean }>();
+
+  private trackedMutation(body: CommandBody, requestedId?: string): Promise<CommandResult> {
+    const fingerprint = JSON.stringify(body);
+    const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
+    if (attempt.pending) return attempt.pending;
+    if (attempt.uncertain) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`, retryable: false } });
+    }
+    this.mutationAttempts.set(fingerprint, attempt);
+    const pending = this.command(body, attempt.id).then((result) => {
+      attempt.pending = null;
+      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) attempt.uncertain = true;
+      else this.mutationAttempts.delete(fingerprint);
+      return result;
+    });
+    attempt.pending = pending;
+    return pending;
+  }
+
+  deleteThread(threadId: string, machine?: { nodeId: string; name: string }): Promise<CommandResult> {
+    return this.trackedMutation({ type: "delete_thread", threadId, ...(machine ? { machine } : {}) });
+  }
+
   removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
-    return this.command({ type: "remove_worktree", ...target, ...opts });
+    return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
 
   restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> {
@@ -3285,10 +3384,10 @@ export class HostClient {
   /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
-    clientRequestId = newId(),
+    clientRequestId?: string,
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Read the pull request linked to a thread (P3-G / S12). */

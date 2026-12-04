@@ -132,13 +132,23 @@ describe("HostClient live resilience", () => {
       paths: ["README.md"],
       ignoreWhitespace: true,
     });
+    const fileContentsPromise = h.client.vcsDiffFileContents({
+      threadId: "t1",
+      from: "1".repeat(40),
+      to: "2".repeat(40),
+      oldPath: "README.md",
+      newPath: "README.md",
+      changeType: "change",
+    });
 
     const diffRejection = expect(diffPromise).rejects.toThrow(/timed out/i);
     const patchRejection = expect(patchPromise).rejects.toThrow(/timed out/i);
+    const fileContentsRejection = expect(fileContentsPromise).rejects.toThrow(/timed out/i);
 
     await vi.advanceTimersByTimeAsync(30_000);
     await diffRejection;
     await patchRejection;
+    await fileContentsRejection;
   });
 
   it("resolves vcsDiff before timeout and clears its timer cleanly", async () => {
