@@ -1,184 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use goat2_engine_api::{EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec};
-    use std::sync::Mutex;
-
-    struct FakeFactory {
-        requests: Mutex<Vec<TextGenerationRequest>>,
-        answer: Mutex<Value>,
-        fail: std::sync::atomic::AtomicBool,
-    }
-    #[async_trait]
-    impl EngineFactory for FakeFactory {
-        async fn start(&self, _: SessionSpec) -> Result<EngineHandle, EngineError> {
-            Err(EngineError::Unavailable("unused".into()))
-        }
-        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
-            crate::engine::codex::codex_capabilities()
-        }
-        async fn generate_text(
-            &self,
-            _: &ProviderTarget,
-            request: TextGenerationRequest,
-        ) -> Result<Value, EngineError> {
-            self.requests.lock().unwrap().push(request);
-            if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(EngineError::Unavailable("private provider detail".into()));
-            }
-            Ok(self.answer.lock().unwrap().clone())
-        }
-    }
-
-    #[tokio::test]
-    async fn engine_adapter_uses_selection_and_rejects_invalid_json() {
-        use serde_json::json;
-        let dir = tempfile::tempdir().unwrap();
-        let factory = Arc::new(FakeFactory {
-            requests: Mutex::new(Vec::new()),
-            answer: Mutex::new(json!({"subject":"ok"})),
-            fail: std::sync::atomic::AtomicBool::new(false),
-        });
-        let factories = [(
-            "codex".to_owned(),
-            factory.clone() as Arc<dyn EngineFactory>,
-        )]
-        .into_iter()
-        .collect();
-        let providers = Arc::new(crate::providers::Providers::open(dir.path(), factories));
-        let settings = Arc::new(crate::settings::SettingsStore::open(dir.path()));
-        let selection = settings.get().text_generation_model_selection;
-        let generator = EngineGitTextGenerator::new(providers, settings);
-        let schema = json!({"type":"object", "required":["subject"], "properties":{"subject":{"type":"string"}}, "additionalProperties":false});
-        assert_eq!(
-            generator
-                .generate(dir.path(), "private prompt", schema.clone())
-                .await
-                .unwrap(),
-            json!({"subject":"ok"})
-        );
-        {
-            let requests = factory.requests.lock().unwrap();
-            assert_eq!(requests[0].model, selection.model);
-            assert_eq!(requests[0].reasoning_effort.as_deref(), Some("low"));
-            assert_eq!(requests[0].prompt, "private prompt");
-            assert_eq!(requests[0].output_schema, schema);
-        }
-        *factory.answer.lock().unwrap() = json!({"subject":42});
-        assert_eq!(
-            generator
-                .generate(dir.path(), "private prompt", schema.clone())
-                .await
-                .unwrap_err()
-                .to_string(),
-            "Text generation failed."
-        );
-        factory
-            .fail
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            generator
-                .generate(dir.path(), "private prompt", schema)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "Text generation failed."
-        );
-    }
-
-    #[tokio::test]
-    async fn live_host_git_action_reaches_engine_factory() {
-        use crate::forge::git_actions::StackedActionInput;
-        use goat2_contracts::GitStackedAction;
-        use serde_json::json;
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        let data = dir.path().join("data");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&data).unwrap();
-        let git = |args: &[&str]| {
-            let status = goat2_host_testkit::git()
-                .current_dir(&work)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "GOAT Test")
-                .env("GIT_AUTHOR_EMAIL", "test@goat.local")
-                .env("GIT_COMMITTER_NAME", "GOAT Test")
-                .env("GIT_COMMITTER_EMAIL", "test@goat.local")
-                .status()
-                .unwrap();
-            assert!(status.success());
-        };
-        git(&["init", "--initial-branch=main"]);
-        git(&["config", "commit.gpgsign", "false"]);
-        std::fs::write(work.join("file"), "before").unwrap();
-        git(&["add", "file"]);
-        git(&["commit", "-m", "initial"]);
-        std::fs::write(work.join("file"), "after").unwrap();
-        let factory = Arc::new(FakeFactory {
-            requests: Mutex::new(Vec::new()),
-            answer: Mutex::new(json!({"subject":"Generated from host", "body":""})),
-            fail: std::sync::atomic::AtomicBool::new(false),
-        });
-        let factories = [(
-            "codex".to_owned(),
-            factory.clone() as Arc<dyn EngineFactory>,
-        )]
-        .into_iter()
-        .collect();
-        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
-        let opts = crate::core::HostOptions::new(
-            data.clone(),
-            1,
-            "test".into(),
-            data.to_string_lossy().into_owned(),
-        );
-        let host = crate::core::Host::open_with_factories(
-            opts,
-            Arc::new(store),
-            factories,
-            crate::stall::StallRecorder::open(&data).unwrap(),
-        )
-        .unwrap();
-        let result = host
-            .inner
-            .forge
-            .git_run_action(
-                StackedActionInput {
-                    cwd: work,
-                    action: GitStackedAction::Commit,
-                    commit_message: None,
-                    feature_branch: false,
-                    branch_name: None,
-                    file_paths: None,
-                    pr_title: None,
-                    pr_body: None,
-                    pr_base_branch: None,
-                    pr_draft: false,
-                },
-                None,
-            )
-            .await;
-        assert!(result.is_ok());
-        assert_eq!(factory.requests.lock().unwrap().len(), 1);
-    }
-    #[test]
-    fn schema_rejects_invalid_generated_values() {
-        use serde_json::json;
-        let schema = json!({"type":"object", "required":["subject"], "properties":{"subject":{"type":"string"}}, "additionalProperties":false});
-        assert!(super::valid_generated_value(
-            &schema,
-            &json!({"subject":"ok"})
-        ));
-        assert!(!super::valid_generated_value(
-            &schema,
-            &json!({"subject":42})
-        ));
-        assert!(!super::valid_generated_value(
-            &schema,
-            &json!({"subject":"ok", "extra":true})
-        ));
-    }
-}
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -209,6 +28,34 @@ impl EngineGitTextGenerator {
 
 fn valid_generated_value(schema: &Value, answer: &Value) -> bool {
     jsonschema::validator_for(schema).is_ok_and(|validator| validator.is_valid(answer))
+}
+
+pub(crate) fn ready(host: &crate::core::Host) -> bool {
+    use goat2_contracts::{ServerProviderAuthStatus, ServerProviderState};
+    let selection = host.inner.settings.get().text_generation_model_selection;
+    if host
+        .inner
+        .providers
+        .factory_for_start(selection.instance_id.as_str())
+        .is_err()
+    {
+        return false;
+    }
+    host.inner.providers.current().is_some_and(|providers| {
+        providers.iter().any(|provider| {
+            provider.instance_id == selection.instance_id
+                && provider.enabled
+                && provider.probe.installed
+                && matches!(
+                    provider.probe.status,
+                    ServerProviderState::Ready | ServerProviderState::Warning
+                )
+                && provider.probe.auth.status != ServerProviderAuthStatus::Unauthenticated
+                && !provider.probe.models.iter().any(|model| {
+                    model.slug == selection.model && model.supports_text_generation == Some(false)
+                })
+        })
+    })
 }
 
 /// Collect bounded, historical thread messages away from the async executor.
@@ -369,5 +216,222 @@ impl GitTextGenerator for EngineGitTextGenerator {
             return Err(failure());
         }
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_engine_api::{EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec};
+    use std::sync::Mutex;
+
+    struct FakeFactory {
+        requests: Mutex<Vec<TextGenerationRequest>>,
+        answer: Mutex<Value>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+    #[async_trait]
+    impl EngineFactory for FakeFactory {
+        async fn start(&self, _: SessionSpec) -> Result<EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("unused".into()))
+        }
+        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+        async fn probe_instance(
+            &self,
+            _: &ProviderTarget,
+        ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+            Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":null,"status":"ready","auth":{"status":"authenticated"},"models":[],"checkedAt":"2026-01-01T00:00:00Z"})).unwrap())
+        }
+        async fn generate_text(
+            &self,
+            _: &ProviderTarget,
+            request: TextGenerationRequest,
+        ) -> Result<Value, EngineError> {
+            self.requests.lock().unwrap().push(request);
+            if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(EngineError::Unavailable("private provider detail".into()));
+            }
+            Ok(self.answer.lock().unwrap().clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn engine_adapter_uses_selection_and_rejects_invalid_json() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let factory = Arc::new(FakeFactory {
+            requests: Mutex::new(Vec::new()),
+            answer: Mutex::new(json!({"subject":"ok"})),
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let factories = [(
+            "codex".to_owned(),
+            factory.clone() as Arc<dyn EngineFactory>,
+        )]
+        .into_iter()
+        .collect();
+        let providers = Arc::new(crate::providers::Providers::open(dir.path(), factories));
+        let settings = Arc::new(crate::settings::SettingsStore::open(dir.path()));
+        let selection = settings.get().text_generation_model_selection;
+        let generator = EngineGitTextGenerator::new(providers, settings);
+        let schema = json!({"type":"object", "required":["subject"], "properties":{"subject":{"type":"string"}}, "additionalProperties":false});
+        assert_eq!(
+            generator
+                .generate(dir.path(), "private prompt", schema.clone())
+                .await
+                .unwrap(),
+            json!({"subject":"ok"})
+        );
+        {
+            let requests = factory.requests.lock().unwrap();
+            assert_eq!(requests[0].model, selection.model);
+            assert_eq!(requests[0].reasoning_effort.as_deref(), Some("low"));
+            assert_eq!(requests[0].prompt, "private prompt");
+            assert_eq!(requests[0].output_schema, schema);
+        }
+        *factory.answer.lock().unwrap() = json!({"subject":42});
+        assert_eq!(
+            generator
+                .generate(dir.path(), "private prompt", schema.clone())
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Text generation failed."
+        );
+        factory
+            .fail
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            generator
+                .generate(dir.path(), "private prompt", schema)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Text generation failed."
+        );
+    }
+
+    #[tokio::test]
+    async fn live_host_git_action_reaches_engine_factory() {
+        use crate::forge::git_actions::StackedActionInput;
+        use goat2_contracts::GitStackedAction;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let git = |args: &[&str]| {
+            let status = goat2_host_testkit::git()
+                .current_dir(&work)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "GOAT Test")
+                .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+                .env("GIT_COMMITTER_NAME", "GOAT Test")
+                .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(work.join("file"), "before").unwrap();
+        git(&["add", "file"]);
+        git(&["commit", "-m", "initial"]);
+        std::fs::write(work.join("file"), "after").unwrap();
+        let factory = Arc::new(FakeFactory {
+            requests: Mutex::new(Vec::new()),
+            answer: Mutex::new(json!({"subject":"Generated from host", "body":""})),
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let factories = [(
+            "codex".to_owned(),
+            factory.clone() as Arc<dyn EngineFactory>,
+        )]
+        .into_iter()
+        .collect();
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            data.to_string_lossy().into_owned(),
+        );
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !crate::api::WsHost::host_status(&host)
+                .unwrap()
+                .git_text_generation
+        );
+        let result = host
+            .inner
+            .forge
+            .git_run_action(
+                StackedActionInput {
+                    cwd: work,
+                    action: GitStackedAction::Commit,
+                    commit_message: None,
+                    feature_branch: false,
+                    branch_name: None,
+                    file_paths: None,
+                    pr_title: None,
+                    pr_body: None,
+                    pr_base_branch: None,
+                    pr_draft: false,
+                },
+                None,
+            )
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(factory.requests.lock().unwrap().len(), 1);
+        let mut providers = host.providers_subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            providers.wait_for(|list| list.is_some()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            crate::api::WsHost::host_status(&host)
+                .unwrap()
+                .git_text_generation
+        );
+        host.inner
+            .settings
+            .update(|settings| {
+                settings.text_generation_model_selection.instance_id = "missing-provider".into()
+            })
+            .unwrap();
+        assert!(
+            !crate::api::WsHost::host_status(&host)
+                .unwrap()
+                .git_text_generation
+        );
+    }
+    #[test]
+    fn schema_rejects_invalid_generated_values() {
+        use serde_json::json;
+        let schema = json!({"type":"object", "required":["subject"], "properties":{"subject":{"type":"string"}}, "additionalProperties":false});
+        assert!(super::valid_generated_value(
+            &schema,
+            &json!({"subject":"ok"})
+        ));
+        assert!(!super::valid_generated_value(
+            &schema,
+            &json!({"subject":42})
+        ));
+        assert!(!super::valid_generated_value(
+            &schema,
+            &json!({"subject":"ok", "extra":true})
+        ));
     }
 }

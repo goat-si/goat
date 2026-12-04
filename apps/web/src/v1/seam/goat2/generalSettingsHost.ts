@@ -25,6 +25,9 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   goatBotAlerts: "needs_you",
   newWorktreesStartFromOrigin: true,
   textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
+  sourceControlWritingStyle: "repo_conventions",
+  sourceControlCustomInstructions: "",
+  followChangeRequestTemplates: true,
   threadTitleInstructions: "",
   disabledGlobalSkills: [],
   agentToolListing: "core",
@@ -49,6 +52,9 @@ export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
   | "keepAwakeWhileAgentsWork"
   | "textGenerationModelSelection"
+  | "sourceControlWritingStyle"
+  | "sourceControlCustomInstructions"
+  | "followChangeRequestTemplates"
   | "threadTitleInstructions";
 
 export type HostGeneralSettingsPatch = Pick<
@@ -199,6 +205,9 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
             ...(patch.textGenerationModelSelection !== undefined
               ? { textGenerationModelSelection: patch.textGenerationModelSelection }
               : {}),
+            ...(patch.sourceControlWritingStyle !== undefined ? { sourceControlWritingStyle: patch.sourceControlWritingStyle } : {}),
+            ...(patch.sourceControlCustomInstructions !== undefined ? { sourceControlCustomInstructions: patch.sourceControlCustomInstructions } : {}),
+            ...(patch.followChangeRequestTemplates !== undefined ? { followChangeRequestTemplates: patch.followChangeRequestTemplates } : {}),
             ...(patch.threadTitleInstructions !== undefined
               ? { threadTitleInstructions: patch.threadTitleInstructions.trim() }
               : {}),

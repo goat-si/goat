@@ -6180,6 +6180,10 @@ pub enum HostFrame {
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
+        /// True when the selected source-control text generator is ready.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_text_generation: bool,
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,

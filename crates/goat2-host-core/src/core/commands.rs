@@ -8184,6 +8184,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            git_text_generation: crate::git_text::ready(self),
         })
     }
 

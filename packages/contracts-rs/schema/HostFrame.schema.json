@@ -20854,6 +20854,10 @@
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
           "type": "boolean"
         },
+        "gitTextGeneration": {
+          "description": "True when the selected source-control text generator is ready.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"

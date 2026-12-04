@@ -671,6 +671,13 @@ pub(super) fn read_bounded_agents(reader: &mut impl Read) -> Option<String> {
 fn read_instruction_file(cwd: &Path, name: &str) -> Option<String> {
     let root = std::fs::canonicalize(cwd).ok()?;
     let candidate = root.join(name);
+    // v1 resolves repository-internal symlinks for either instruction file.
+    // Open the canonical target without following a final symlink and verify
+    // the opened inode against the canonical path before reading.
+    let candidate = std::fs::canonicalize(candidate).ok()?;
+    if candidate == root || !candidate.starts_with(&root) {
+        return None;
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

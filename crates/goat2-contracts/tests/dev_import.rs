@@ -78,6 +78,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         computer_use_permission_guide: false,
         screen_relay: false,
         screen_relay_ready: false,
+        git_text_generation: false,
         forge: false,
         secrets: false,
         remote_thread_context: false,

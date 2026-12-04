@@ -214,6 +214,9 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     goatBotAlerts: "needs_you",
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
+    sourceControlWritingStyle: "repo_conventions",
+    sourceControlCustomInstructions: "",
+    followChangeRequestTemplates: true,
     threadTitleInstructions: "",
     disabledGlobalSkills: [],
     agentToolListing: "core",
@@ -2322,6 +2325,9 @@ export class FakeHost implements Transport {
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
+        if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
+        if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
+        if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };

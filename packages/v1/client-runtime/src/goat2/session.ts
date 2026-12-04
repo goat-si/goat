@@ -55,6 +55,7 @@ import {
 } from "../connection/model.ts";
 import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
+import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
@@ -765,12 +766,19 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
-      yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
-        Effect.catch(() => Effect.void),
-        Effect.forkIn(sessionScope),
-      );
     }
+    const gitTextOwner = {};
+    yield* getHello.pipe(
+      Effect.flatMap((hello) => Effect.scoped(Effect.gen(function* () {
+        yield* Effect.sync(() => beginGitTextGeneration(hello.environmentId, gitTextOwner));
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(hello.environmentId, gitTextOwner)));
+        yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runForEach((frame) => Effect.sync(() => {
+          if (frame.type === "host_status") setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
+        })));
+      }))),
+      Effect.catch(() => Effect.void),
+      Effect.forkIn(sessionScope),
+    );
     const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;

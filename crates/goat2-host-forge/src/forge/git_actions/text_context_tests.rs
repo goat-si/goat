@@ -90,6 +90,28 @@ async fn claude_instructions_only_apply_to_claude_and_are_deduplicated() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_symlink_must_resolve_inside_repository() {
+    let (dir, cwd) = repo();
+    std::fs::write(cwd.join("guidance.md"), "inside claude").unwrap();
+    std::os::unix::fs::symlink("guidance.md", cwd.join("CLAUDE.md")).unwrap();
+    assert!(
+        read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("inside claude")
+    );
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, "outside claude").unwrap();
+    std::fs::remove_file(cwd.join("CLAUDE.md")).unwrap();
+    std::os::unix::fs::symlink(outside, cwd.join("CLAUDE.md")).unwrap();
+    assert!(
+        !read_style_examples_for_writer(&Git::default(), &cwd, true)
+            .await
+            .contains("outside claude")
+    );
+}
+
 #[tokio::test]
 async fn failed_clean_filter_does_not_leak_stderr_or_cwd() {
     let (_dir, cwd) = repo();
@@ -129,12 +151,12 @@ async fn outside_agents_symlink_is_not_read() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn agents_final_symlink_is_not_followed_even_inside_repo() {
+async fn agents_internal_symlink_is_followed() {
     let (_dir, cwd) = repo();
     std::fs::write(cwd.join("other.md"), "inside-sentinel").unwrap();
     std::os::unix::fs::symlink("other.md", cwd.join("AGENTS.md")).unwrap();
     assert!(
-        !read_style_examples(&Git::default(), &cwd)
+        read_style_examples(&Git::default(), &cwd)
             .await
             .contains("inside-sentinel")
     );
