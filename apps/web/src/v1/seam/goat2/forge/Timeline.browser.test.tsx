@@ -21,11 +21,16 @@ function mount(port: ReturnType<typeof createTestForgePort>) {
 it("renders activity and review replies", async () => {
   const getPullRequestTimeline = vi.fn(async () => activity);
   mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByRole("button", { name: /1 comment.*1 author/i })).toBeVisible();
+  expect(document.querySelector("span.absolute.left-0")).not.toBeNull();
+  await page.getByRole("button", { name: /1 comment.*1 author/i }).click();
+  await expect.element(page.getByRole("heading", { name: "reviewer commented" }).first()).toBeVisible();
   await expect.element(page.getByText("Discussion message")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /src\/a.ts:7/ })).toBeVisible();
   await expect.element(page.getByText("Thread root")).toBeVisible();
   await expect.element(page.getByText("Thread reply")).toBeVisible();
-  await expect.element(page.getByText(/abcdef1.*Add feature/)).toBeVisible();
-  await expect.element(page.getByText("approved", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Add feature")).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "reviewer Approved" })).toBeVisible();
   expect(getPullRequestTimeline).toHaveBeenCalled();
 });
 it("keeps summary when capability is absent", async () => {
@@ -39,5 +44,5 @@ it("shows a retryable error", async () => {
   mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline } as ReturnType<typeof createTestForgePort>);
   await expect.element(page.getByText("Timeline unavailable")).toBeVisible();
   await page.getByRole("button", { name: "Retry" }).click();
-  await expect.element(page.getByText("Discussion message")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /1 comment.*1 author/i })).toBeVisible();
 });
