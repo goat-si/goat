@@ -6510,11 +6510,28 @@ impl Actor {
                             {
                                 pending.withhold_notes(&mut first.text);
                             }
-                            match &continuation {
+                            let resent = match &continuation {
                                 Some(key) => {
                                     session.start_continuation(key, inputs, &settings).await
                                 }
                                 None => session.start_turn(inputs, &settings).await,
+                            };
+                            match resent {
+                                // ACP review R1 P3: the resend has no gate of ours, yet an engine
+                                // passes a turn that carries the session's own memory through the
+                                // gate it was started with (ACP's first prompt with the preamble,
+                                // the SDK helper's and Pi's turn starts). Refused there, the
+                                // session's memory was withdrawn meanwhile: like the arm above,
+                                // the inputs go to a fresh session, never the declined-resend
+                                // hold.
+                                TurnStartResult::Declined { reason }
+                                    if crate::engine::is_send_refused(&reason)
+                                        && self.session_memory_withdrawn() =>
+                                {
+                                    withdraw_session = true;
+                                    TurnStartResult::Declined { reason }
+                                }
+                                resent => resent,
                             }
                         }
                         first => first,

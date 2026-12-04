@@ -13,7 +13,13 @@
 //! across the write and its flush only, never across a queue or a reply. A refused line is never
 //! written ([Sent::Refused]); a line whose caller stopped waiting (its deadline passed or it was
 //! dropped) is never written either, even once permitted. The library's `$/cancel_request` for a
-//! gated request that was never written is dropped too: the agent never saw that id.
+//! gated request that was never written is dropped too: the agent never saw that id. Once the
+//! writer begins a gated line the agent may read it, so a cancel for it goes out from then on.
+//!
+//! A permitted gated line is written before the next plain one (the acquiring branch is polled
+//! first): tokio's `RwLock` hands a read permit to a queued waiter when the lock frees, so a
+//! gated line whose permit was granted while plain lines were being drained would otherwise hold
+//! the memory send fence across those writes.
 //!
 //! Order invariant: an ungated line queued after a gated one can be written before it. No ungated
 //! line refers to an unwritten gated request: the turn id of a prompt is only handed out once its
@@ -123,7 +129,8 @@ impl GatedRequests {
         }
     }
 
-    fn written(&self, id: &str) {
+    /// The writer begins writing gated request `id`: from now on the agent may read it.
+    fn writing(&self, id: &str) {
         self.lock().unwritten.remove(id);
     }
 }
@@ -210,21 +217,6 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
         }
         tokio::select! {
             biased;
-            out = lines.recv() => match out {
-                Some(Out::Plain { line, ack }) => {
-                    let result = write_line(&mut stdin, &line).await;
-                    if result.is_ok() && let Some(hook) = &hook {
-                        hook(&line);
-                    }
-                    let failed = result.is_err();
-                    let _ = ack.send(result);
-                    if failed {
-                        break;
-                    }
-                }
-                Some(Out::Gated { id, line, waiting: next }) => waiting.push_back((id, line, next)),
-                None => break,
-            },
             (id, line, next, permit) = async {
                 match acquiring.as_mut() {
                     Some(acquire) => acquire.await,
@@ -244,6 +236,8 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                             drop(permit);
                             continue;
                         }
+                        // The agent may read it from the first byte: a cancel for it goes out.
+                        gated.writing(&id);
                         let result = write_line(&mut stdin, &line).await;
                         if result.is_ok() && let Some(hook) = &hook {
                             hook(&line);
@@ -252,7 +246,6 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                         // caller, never under the permit.
                         drop(permit);
                         if result.is_ok() {
-                            gated.written(&id);
                             let _ = next.verdict.send(Sent::Written);
                         } else {
                             let _ = next.verdict.send(Sent::WriteFailed);
@@ -261,6 +254,21 @@ pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
                     }
                 }
             }
+            out = lines.recv() => match out {
+                Some(Out::Plain { line, ack }) => {
+                    let result = write_line(&mut stdin, &line).await;
+                    if result.is_ok() && let Some(hook) = &hook {
+                        hook(&line);
+                    }
+                    let failed = result.is_err();
+                    let _ = ack.send(result);
+                    if failed {
+                        break;
+                    }
+                }
+                Some(Out::Gated { id, line, waiting: next }) => waiting.push_back((id, line, next)),
+                None => break,
+            },
         }
     }
     drop(acquiring);
