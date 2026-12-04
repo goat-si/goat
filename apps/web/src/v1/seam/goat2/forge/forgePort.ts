@@ -449,6 +449,29 @@ function unavailableError(): Error {
   return new Error("Forge integration is not enabled on this host.");
 }
 
+// Bound the potentially large patch and full-file caches; reads update recency and each write
+// drops expired entries before enforcing the limit.
+function readFreshLru<T>(cache: Map<string, CacheEntry<T>>, key: string): T | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) { cache.delete(key); return undefined; }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
+}
+
+function writeLru<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, limit: number): void {
+  const now = Date.now();
+  for (const [entryKey, entry] of cache) if (entry.expiresAt <= now) cache.delete(entryKey);
+  cache.delete(key);
+  cache.set(key, { value, expiresAt: now + PR_DETAIL_CACHE_TTL_MS });
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
@@ -707,8 +730,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
       const key = JSON.stringify([scope, input.cwd, input.cursor ?? null, input.commit ?? null, input.path ?? null, input.revision?.baseSha ?? null, input.revision?.headSha ?? null]);
-      const cached = diffCache.get(key);
-      if (!input.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
+      if (!input.refresh) {
+        const cached = readFreshLru(diffCache, key);
+        if (cached !== undefined) return cached;
+      }
       const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
       return coalesced(`pull_request_diff:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
         const { refresh: _refresh, ...request } = input;
@@ -716,7 +741,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request diff.");
         const value = result.value?.pullRequestDiff;
         if (!value) throw new Error("Invalid pull_request_diff response from host.");
-        if (diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) diffCache.set(key, { value, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        if (diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(diffCache, key, value, 64);
         return value;
       });
     },
@@ -725,8 +750,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const scope = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
       const key = JSON.stringify([scope, input.cwd, input.commit ?? null, input.changeType, input.oldPath, input.newPath, input.cacheRevision?.baseSha ?? null, input.cacheRevision?.headSha ?? null]);
-      const cached = contentsCache.get(key);
-      if (!input.refresh && (input.commit || input.cacheRevision) && cached && cached.expiresAt > Date.now()) return cached.value;
+      if (!input.refresh && (input.commit || input.cacheRevision)) {
+        const cached = readFreshLru(contentsCache, key);
+        if (cached !== undefined) return cached;
+      }
       const generation = timelineGeneration.get(scope) ?? 0, epoch = diffEpoch;
       return coalesced(`pull_request_diff_file_contents:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
         const { refresh: _refresh, cacheRevision: _cacheRevision, ...request } = input;
@@ -734,7 +761,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request file contents.");
         const value = result.value?.pullRequestDiffFileContents;
         if (!value) throw new Error("Invalid pull_request_diff_file_contents response from host.");
-        if ((input.commit || input.cacheRevision) && diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) contentsCache.set(key, { value, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        if ((input.commit || input.cacheRevision) && diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(contentsCache, key, value, 256);
         return value;
       });
     },

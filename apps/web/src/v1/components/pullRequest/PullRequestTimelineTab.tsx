@@ -12,7 +12,7 @@ import { RelativeTime } from "../RelativeTime";
 import { GOAT2_ENVIRONMENT_ID } from "../../seam/goat2/environment";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
-import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestTimeline.logic";
+import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 const REVIEW_OUTCOME_PRESENTATION = {
   approved: {

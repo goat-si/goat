@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ClientFrame,
   GitActionResult,
@@ -92,6 +92,49 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("bounds diff and file-content caches and keeps recently used entries", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing status");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, pullRequestMethods: ["pull_request_diff", "pull_request_diff_file_contents"] } as HostFrame);
+    const base = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1" };
+    const diff = async (path: string, answer: boolean) => {
+      const before = h.sent.length;
+      const pending = port.getPullRequestDiff?.({ ...base, pullRequest: { ...base.pullRequest, number: 1000 + Number(path.slice(5)) }, path });
+      const frame = h.sent.at(-1);
+      expect(h.sent.length > before).toBe(answer);
+      if (answer && frame?.type === "pull_request_diff") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiff: { patch: path, truncated: false, nextCursor: null } } });
+      await expect(pending).resolves.toMatchObject({ patch: path });
+    };
+    for (let i = 0; i < 64; i++) await diff(`file-${i}`, true);
+    await diff("file-0", false);
+    await diff("file-64", true);
+    await diff("file-0", false);
+    await diff("file-1", true);
+    const contents = async (path: string, answer: boolean) => {
+      const before = h.sent.length;
+      const pending = port.getPullRequestDiffFileContents?.({ ...base, pullRequest: { ...base.pullRequest, number: 1000 + Number(path.slice(5)) }, commit: "abc", changeType: "change", oldPath: path, newPath: path });
+      const frame = h.sent.at(-1);
+      expect(h.sent.length > before).toBe(answer);
+      if (answer && frame?.type === "pull_request_diff_file_contents") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDiffFileContents: { oldContents: path, newContents: path } } });
+      await expect(pending).resolves.toMatchObject({ oldContents: path });
+    };
+    for (let i = 0; i < 256; i++) await contents(`file-${i}`, true);
+    await contents("file-0", false);
+    await contents("file-256", true);
+    await contents("file-0", false);
+    await contents("file-1", true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
+    try {
+      await diff("file-65", true);
+      await diff("file-0", true);
+      await contents("file-257", true);
+      await contents("file-0", true);
+    } finally { clock.mockRestore(); stop(); }
+  });
   it("does not send diff frames without the advertised capability", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

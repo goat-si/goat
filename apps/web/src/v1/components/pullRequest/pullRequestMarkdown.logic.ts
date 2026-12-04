@@ -2,7 +2,7 @@ import {
   changeRequestReferenceAutolinker,
   expandGithubEmojiAliases,
   resolveChangeRequestMediaUrl,
-} from "../../packages/client-runtime/src/pullRequestMarkdown.ts";
+} from "@goat/client-runtime/pull-request-markdown";
 import {
   sourceControlClients,
   type ReferenceAutolink,
@@ -19,7 +19,7 @@ import { unified, type PluggableList } from "unified";
 export {
   splitPullRequestBody,
   type PullRequestBodySegment,
-} from "../../packages/client-runtime/src/pullRequestMarkdown.ts";
+} from "@goat/client-runtime/pull-request-markdown";
 
 type MarkdownNode = {
   type: string;

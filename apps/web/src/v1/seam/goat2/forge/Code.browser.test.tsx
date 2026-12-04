@@ -27,11 +27,10 @@ it("renders paged PR diffs and switches to a commit", async () => {
   mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline, supportsPullRequestDiff: () => true, getPullRequestDiff } as ReturnType<typeof createTestForgePort>);
   await expect.element(page.getByText("a.ts").first()).toBeVisible();
   await expect.element(page.getByText("first change")).toBeVisible();
+  await page.getByRole("button", { name: "Hide file tree" }).click();
   await page.getByRole("button", { name: "Load more files" }).click();
-  await expect.element(page.getByText("b.ts").first()).toBeVisible();
   await expect.element(page.getByText("second change")).toBeVisible();
   expect(getPullRequestDiff).toHaveBeenCalledWith(expect.objectContaining({ cursor: "page2", revision }));
-  await page.getByRole("button", { name: "Hide file tree" }).click();
   await expect.element(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
   await page.getByRole("button", { name: "Show file tree" }).click();
   await expect.element(page.getByRole("treeitem", { name: "b.ts" })).toBeVisible();
@@ -94,13 +93,17 @@ it("expands unchanged context using PR file contents", async () => {
   const partialPatch = ["diff --git a/src/a.ts b/src/a.ts", "index 1111111..2222222 100644", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -27,7 +27,7 @@", " context-line-27", " context-line-28", " context-line-29", "-context-line-30", "+context-line-30-changed", " context-line-31", " context-line-32", " context-line-33", ""].join("\n");
   const getPullRequestDiff = vi.fn(async () => ({ patch: partialPatch, truncated: false, nextCursor: null, revision }));
   const getPullRequestDiffFileContents = vi.fn(async () => ({ oldContents: `${lines.join("\n")}\n`, newContents: `${changed.join("\n")}\n` }));
-  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestDiff: () => true, supportsPullRequestDiffFileContents: () => true, getPullRequestDiff, getPullRequestDiffFileContents } as ReturnType<typeof createTestForgePort>);
+  const getPullRequestTimeline = vi.fn(async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [{ oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", messageHeadline: "One commit", committedDate: "2026-01-01T00:00:00Z" }] }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline, supportsPullRequestDiff: () => true, supportsPullRequestDiffFileContents: () => true, getPullRequestDiff, getPullRequestDiffFileContents } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
+  await page.getByRole("menuitemradio", { name: /One commit/ }).click();
   const shown = () => [...document.querySelectorAll("diffs-container")].map((container) => container.shadowRoot?.textContent ?? "").join(" ");
   await expect.poll(shown).toContain("context-line-30-changed");
   const expand = () => [...document.querySelectorAll("diffs-container")].map((container) => container.shadowRoot?.querySelector<HTMLButtonElement>("[data-expand-button]")).find(Boolean);
   await expect.poll(() => Boolean(expand())).toBe(true);
   expand()?.click();
   await expect.poll(() => getPullRequestDiffFileContents.mock.calls.length).toBeGreaterThan(0);
+  expect(getPullRequestDiffFileContents).toHaveBeenCalledWith(expect.objectContaining({ commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }));
   await expect.poll(shown).toContain("context-line-20");
 });
 it("does not mix aggregate pages when the host omits the revision", async () => {
@@ -109,4 +112,27 @@ it("does not mix aggregate pages when the host omits the revision", async () => 
   await expect.element(page.getByText(/The host did not provide a diff revision; remaining files cannot be loaded safely\./)).toBeVisible();
   expect(getPullRequestDiff).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).not.toContain("Load more files");
+});
+
+it("never expands aggregate context from a later revision with identical hunk and line count", async () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `context-line-${i + 1}`);
+  const laterOld = lines.map((line, i) => i === 19 ? "context-line-20-newer" : line);
+  const laterNew = laterOld.map((line, i) => i === 29 ? "context-line-30-changed" : line);
+  const partialPatch = ["diff --git a/src/a.ts b/src/a.ts", "index 1111111..2222222 100644", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -27,7 +27,7 @@", " context-line-27", " context-line-28", " context-line-29", "-context-line-30", "+context-line-30-changed", " context-line-31", " context-line-32", " context-line-33", ""].join("\n");
+  const getPullRequestDiff = vi.fn(async () => ({ patch: partialPatch, truncated: false, nextCursor: null, revision }));
+  const getPullRequestDiffFileContents = vi.fn(async () => ({ oldContents: `${laterOld.join("\n")}\n`, newContents: `${laterNew.join("\n")}\n` }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestDiff: () => true, supportsPullRequestDiffFileContents: () => true, getPullRequestDiff, getPullRequestDiffFileContents } as ReturnType<typeof createTestForgePort>);
+  const shown = () => [...document.querySelectorAll("diffs-container")].map((node) => node.shadowRoot?.textContent ?? "").join(" ");
+  const expand = () => [...document.querySelectorAll("diffs-container")].map((node) => node.shadowRoot?.querySelector<HTMLButtonElement>("[data-expand-button]")).find(Boolean);
+  await expect.poll(shown).toContain("context-line-30-changed");
+  const unsafe = expand();
+  if (unsafe) {
+    unsafe.click();
+    await expect.poll(() => getPullRequestDiffFileContents.mock.calls.length).toBeGreaterThan(0);
+    await expect.poll(shown).toContain("context-line-20-newer");
+  }
+  expect(unsafe).toBeUndefined();
+  expect(shown()).not.toContain("context-line-20-newer");
+  expect(getPullRequestDiffFileContents).not.toHaveBeenCalled();
+  await expect.element(page.getByText("Unchanged context is unavailable for the complete pull request diff.")).toBeVisible();
 });

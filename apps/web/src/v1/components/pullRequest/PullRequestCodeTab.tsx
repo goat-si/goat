@@ -1,6 +1,6 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
 import { useState } from "react";
-import { hasCutLines } from "../../packages/shared/src/diffCutLines";
+import { hasCutLines } from "@goat/shared/diffCutLines";
 import type { PullRequestCommit, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { createDiffFileContentsLoader } from "../../lib/diffFileContents";
@@ -52,7 +52,10 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
     return { id, type: "diff" as const, fileDiff, collapsed: isFileDiffCollapsed(id, foldOverride, foldChoices) };
   });
   const allFilesCollapsed = items.length > 0 && items.every((item) => item.collapsed);
-  const loadDiffFiles = port.supportsPullRequestDiffFileContents?.() && port.getPullRequestDiffFileContents
+  // Aggregate PR comparisons have no revision-pinned contents frame: hunk matching alone cannot
+  // detect changes outside the hunk. Only immutable single-commit reads may expand context.
+  const immutableCommit = commit !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit);
+  const loadDiffFiles = immutableCommit && port.supportsPullRequestDiffFileContents?.() && port.getPullRequestDiffFileContents
     ? createDiffFileContentsLoader(async (file) => {
         if (!port.getPullRequestDiffFileContents) throw new Error("File contents unavailable.");
         return port.getPullRequestDiffFileContents({ ...input, ...(commit ? { commit } : {}), ...(pages[0]?.revision ? { cacheRevision: pages[0].revision } : {}), ...file });
@@ -82,6 +85,7 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
         const readable = pages[0]?.withheldFilesReadable === true && (commit !== null || pages[0]?.revision !== undefined);
         return <div key={file.path} className="flex items-center gap-2 py-1"><span>{file.path} +{file.additions} −{file.deletions}</span><span role="status">{status === "loading" ? "Loading diff…" : status === "error" ? "This file’s diff could not be loaded." : status === "empty" ? "No text diff is available for this file." : status === "loaded" ? "File diff loaded" : "This file’s diff is too large to display."}</span>{readable && (status === "idle" || status === "error") ? <Button size="xs" variant="outline" onClick={() => onLoadWithheld(file.path)}>{status === "error" ? "Retry" : "Load file diff"}</Button> : null}</div>;
       })}</div> : null}
+      {commit === null && items.length > 0 ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Unchanged context is unavailable for the complete pull request diff.</p> : null}
       {error ? <div className="px-4 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button></div> : null}
       {loading && !pages.length ? <p role="status" className="px-4 py-5 text-xs">Loading diff...</p> : null}
       {!loading && pages.length > 0 && !items.length && !nextCursor ? <p className="px-4 py-5 text-sm text-muted-foreground">{commit === null ? "This pull request has no file changes." : "This commit has no file changes."}</p> : null}
@@ -98,8 +102,9 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
             }
           }
         }}><StyledDiffCodeView className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} /></div>
-        {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={`Pull request #${input.pullRequest.number} files`} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} footer={nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{error ? "Retry" : loading ? "Loading more files..." : "Load more files"}</Button></div> : undefined} /></aside> : null}
+        {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={`Pull request #${input.pullRequest.number} files`} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
+      {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{error ? "Retry" : loading ? "Loading more files..." : "Load more files"}</Button></div> : null}
       {parsedSlices.map((parsed, index) => parsed?.kind === "raw" ? <pre key={index} className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-xs">{parsed.reason}{"\n"}{parsed.text}</pre> : null)}
     </div>
   );

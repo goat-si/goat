@@ -1,0 +1,18 @@
+# PR panel lifts from v1 @ 916b5ccc1b2; adaptations described in docs/PROVENANCE.md.
+pkg:@goat/client-runtime/pull-request-markdown
+pkg:@goat/shared/diffCutLines
+apps/web/src/components/RelativeTime.tsx
+apps/web/src/components/pullRequest/PullRequestMarkdown.tsx
+apps/web/src/components/pullRequest/pullRequestMarkdown.logic.ts
+apps/web/src/components/pullRequest/PullRequestDiffCommitMenu.tsx
+apps/web/src/components/pullRequest/pullRequestDiffModel.ts
+packages/shared/src/diffCutLines.ts
+packages/client-runtime/src/pullRequestMarkdown.ts
+packages/client-runtime/src/githubEmojiAliases.ts
+packages/client-runtime/src/githubEmojiAliases1.ts
+packages/client-runtime/src/githubEmojiAliases2.ts
+packages/client-runtime/src/githubEmojiAliases3.ts
+adapted:apps/web/src/components/pullRequest/PullRequestMoreReplies.tsx bd151d871e697c76d99eb72a0d67efdb86be8c77cdd10b6f432016592f48d482
+adapted:apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx 09d82b8bdd37f91d965652eebba341b287ac7b1081bc0c0e63d2ef4062e4c5a2
+adapted:apps/web/src/components/pullRequest/pullRequestDetail.logic.ts 45fe6218e19307fb2f9a1a01c852b5e63e1e2c83e8cf5dceb1a52d2fd993201b
+adapted:apps/web/src/components/pullRequest/PullRequestCodeTab.tsx 07f27a4c27b71b1f964510edbba9f10a84143ab7356b3e35ae03b0b269b8a17a

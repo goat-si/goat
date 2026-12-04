@@ -1,5 +1,5 @@
 // Lifted from GOAT 1 PullRequestMoreReplies.tsx @ 916b5ccc1b2; host links use ordinary anchors.
-import type { PullRequestTimelineThread } from "./pullRequestTimeline.logic";
+import type { PullRequestTimelineThread } from "./pullRequestDetail.logic";
 
 export function PullRequestMoreReplies({
   moreReplies,
