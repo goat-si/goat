@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+// v1 packages/contracts/src/pullRequest.ts:870-875 narrows comment updates to these two kinds.
 fn update_comment_kind<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<PullRequestCommentKind, D::Error> {
