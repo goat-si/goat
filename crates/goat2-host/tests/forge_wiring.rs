@@ -564,6 +564,62 @@ async fn checkout_updates_only_the_requested_thread_workspace_once() {
 }
 
 #[tokio::test]
+async fn checkout_resolves_descendant_and_rejects_nested_repository_for_card() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "feature"]);
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let nested = sub.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    run_git(&nested, &["init", "-b", "main"]);
+    run_git(
+        &nested,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    run_git(&nested, &["branch", "nested-feature"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    for (req, cwd, branch) in [
+        ("descendant", &sub, "feature"),
+        ("nested", &nested, "nested-feature"),
+    ] {
+        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "threadId":thread, "branch":branch})).await;
+        let res = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(
+            host.store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn git_init_initializes_thread_workspace_and_requires_intent() {
     let frame = json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":"/work", "threadId":"thread"});
     assert!(

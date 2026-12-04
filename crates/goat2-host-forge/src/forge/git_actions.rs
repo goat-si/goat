@@ -1894,7 +1894,7 @@ pub async fn run_stacked_action_with_text(
 // Git Branch Operations (create / checkout / delete with worktree safety)
 // =========================================================================
 
-async fn ensure_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionError> {
+pub(crate) async fn ensure_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionError> {
     if !cwd.is_absolute() {
         return Err(GitActionError::InvalidRequest(
             "cwd must be an absolute path.".to_owned(),

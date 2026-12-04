@@ -33,7 +33,7 @@ use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
     GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
-    init_repository, read_git_status, resolve_common_dir, run_stacked_action,
+    ensure_repo_root, init_repository, read_git_status, resolve_common_dir, run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -923,6 +923,11 @@ impl ForgeHost {
             }
         }
         Ok(status)
+    }
+
+    /// Resolve the actual checkout containing a Git command's working directory.
+    pub async fn git_worktree_root(&self, cwd: &Path) -> Result<PathBuf, ForgeHostError> {
+        Ok(ensure_repo_root(&self.git, cwd).await?)
     }
 
     /// Create a local Git branch, serialized per repository.
