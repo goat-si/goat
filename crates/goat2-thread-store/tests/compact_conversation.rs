@@ -249,7 +249,9 @@ fn projection_survives_checkpoint_and_compacted_log_restart() {
 }
 
 #[test]
-fn older_cached_card_is_backfilled_once_from_a_small_retained_log() {
+fn an_older_cached_card_stays_unknown_and_readable() {
+    // No backfill (review r2 P1: a read must never write or sync the log); the composer falls
+    // back to an echoed user message for these cards.
     let dir = tempfile::tempdir().unwrap();
     let id = tid("t");
     {
@@ -277,24 +279,16 @@ fn older_cached_card_is_backfilled_once_from_a_small_retained_log() {
     .unwrap();
     drop(db);
     let (store, _) = open(dir.path());
-    let (snapshot, updates) = store.subscribe_cards(None);
-    assert_eq!(snapshot.cards[0].has_delivered_conversation, None);
-    assert_eq!(
-        store.card(&id).unwrap().unwrap().has_delivered_conversation,
-        Some(true)
-    );
-    assert!(
-        matches!(updates.try_recv(), Ok(goat2_thread_store::CardUpdate::Changed(card)) if card.has_delivered_conversation == Some(true))
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            store.card(&id).unwrap().unwrap().has_delivered_conversation,
+            None
+        );
+        assert!(store.fold(&id).unwrap().is_some());
+    }
     let persisted: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(persisted["card"]["hasDeliveredConversation"], true);
-    drop(store);
-    let (store, _) = open(dir.path());
-    assert_eq!(
-        store.card(&id).unwrap().unwrap().has_delivered_conversation,
-        Some(true)
-    );
+    assert!(persisted["card"].get("hasDeliveredConversation").is_none());
 }
 
 /// A compacted thread (checkpoints plus retained segments) whose card, checkpoints and index row
@@ -354,20 +348,21 @@ fn older_compacted_thread(dir: &std::path::Path) -> (ThreadId, StoreOptions) {
 }
 
 #[test]
-fn older_compacted_checkpoint_backfills_from_retained_segments() {
+fn an_older_compacted_checkpoint_stays_unknown_and_readable() {
     let dir = tempfile::tempdir().unwrap();
     let (id, options) = older_compacted_thread(dir.path());
     let (store, _) = Store::open(dir.path(), options).unwrap();
     assert_eq!(
         store.card(&id).unwrap().unwrap().has_delivered_conversation,
-        Some(true)
+        None
     );
+    assert!(store.fold(&id).unwrap().is_some());
 }
 
 #[test]
 fn unreadable_retained_segments_leave_the_projection_unknown_and_reads_working() {
-    // Review P1: the probe is optional; a corrupt segment must not fail a card read that the
-    // valid checkpoint served before the projection existed.
+    // Review P1: a corrupt retained segment must not fail a card read that the valid
+    // checkpoint served before the projection existed.
     let dir = tempfile::tempdir().unwrap();
     let (id, options) = older_compacted_thread(dir.path());
     let thread_dir = dir.path().join("threads/t");

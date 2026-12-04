@@ -34,8 +34,9 @@ import type { TitleSource } from "./TitleSource.ts";
 export type ThreadCard = {
 /**
  * Whether a non-compaction user input is known to have reached the engine. `false` means
- * the known history has none; absent means it predates this projection, exceeds the bounded
- * recovery probe, or cannot be reconstructed. Absence is not an empty conversation.
+ * the known history has none; absent means the card predates this projection (it is not
+ * backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is
+ * not an empty conversation.
  */
 hasDeliveredConversation?: boolean,
 /**
