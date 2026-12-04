@@ -91,11 +91,40 @@ impl HelperLaunch {
     /// as lane G's app bundle sets them. `GOAT2_ENGINE_HELPER_RUN_AS_NODE=1` (the Dev app uses its
     /// Electron binary as Node) sets `ELECTRON_RUN_AS_NODE=1` on the helper child only; the host's
     /// own env never carries it, so Electron apps that agents launch keep working.
+    /// Without `GOAT2_ENGINE_HELPER_ENTRY` (a headless install: nothing sets it), the helper and Node the
+    /// server archive ships beside the host are used (`engine-helper/dist/main.js`, `node/bin/node`).
     pub fn from_env() -> Option<Self> {
-        let entry = std::env::var_os("GOAT2_ENGINE_HELPER_ENTRY")?;
-        let node = std::env::var_os("GOAT2_ENGINE_HELPER_NODE").unwrap_or_else(|| "node".into());
+        Self::from_parts(
+            std::env::var_os("GOAT2_ENGINE_HELPER_ENTRY"),
+            std::env::var_os("GOAT2_ENGINE_HELPER_NODE"),
+            std::env::var_os("GOAT2_ENGINE_HELPER_RUN_AS_NODE"),
+            goat2_engine_api::process::current_exe_dir().as_deref(),
+        )
+    }
+
+    /// [Self::from_env] over explicit values; `exe_dir` is the host's own folder.
+    fn from_parts(
+        entry: Option<OsString>,
+        node: Option<OsString>,
+        run_as_node: Option<OsString>,
+        exe_dir: Option<&Path>,
+    ) -> Option<Self> {
+        let node = node.filter(|value| !value.is_empty());
+        let (entry, node) = match entry {
+            Some(entry) => (entry, node.unwrap_or_else(|| "node".into())),
+            None => {
+                let dir = exe_dir?;
+                let entry = goat2_engine_api::process::bundled_helper_entry(dir, "engine-helper")?;
+                let node = node
+                    .or_else(|| {
+                        goat2_engine_api::process::bundled_node(dir).map(PathBuf::into_os_string)
+                    })
+                    .unwrap_or_else(|| "node".into());
+                (entry.into_os_string(), node)
+            }
+        };
         let mut launch = Self::new(node, entry);
-        if std::env::var_os("GOAT2_ENGINE_HELPER_RUN_AS_NODE").is_some_and(|value| value == "1") {
+        if run_as_node.is_some_and(|value| value == "1") {
             launch = launch.with_env("ELECTRON_RUN_AS_NODE", "1");
         }
         Some(launch)
@@ -1988,6 +2017,74 @@ mod auth_tests {
         assert!(opencode.supports_plan_mode(&probe));
         probe.version = None;
         assert!(!opencode.supports_plan_mode(&probe));
+    }
+
+    #[test]
+    fn a_headless_install_runs_the_helper_and_node_shipped_beside_the_host() {
+        struct Dir(PathBuf);
+        impl Dir {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(std::env::temp_dir().join(format!(
+            "goat2-engine-helper-bundled-{}",
+            std::process::id()
+        )));
+        let _ = std::fs::remove_dir_all(dir.path());
+        let entry = dir
+            .path()
+            .join("engine-helper")
+            .join("dist")
+            .join("main.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "// helper").unwrap();
+        // No helper beside the host and no variable: no helper engines.
+        assert!(
+            HelperLaunch::from_parts(None, None, None, Some(Path::new("/nonexistent"))).is_none()
+        );
+        assert!(HelperLaunch::from_parts(None, None, None, None).is_none());
+        // The shipped helper without a shipped Node runs on the machine's node.
+        let launch = HelperLaunch::from_parts(None, None, None, Some(dir.path())).unwrap();
+        assert_eq!(
+            (launch.entry.as_path(), launch.node.as_path()),
+            (entry.as_path(), Path::new("node"))
+        );
+        let node = if cfg!(windows) {
+            dir.path().join("node").join("node.exe")
+        } else {
+            dir.path().join("node").join("bin").join("node")
+        };
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, "node").unwrap();
+        let launch = HelperLaunch::from_parts(None, None, None, Some(dir.path())).unwrap();
+        assert_eq!(
+            (launch.entry.as_path(), launch.node.as_path()),
+            (entry.as_path(), node.as_path())
+        );
+        assert!(launch.env.is_empty());
+        // The desktop app's variables win over anything beside the host.
+        let launch = HelperLaunch::from_parts(
+            Some("/app/engine-helper/dist/main.js".into()),
+            Some("/app/GOAT 2".into()),
+            Some("1".into()),
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            launch.entry,
+            PathBuf::from("/app/engine-helper/dist/main.js")
+        );
+        assert_eq!(launch.node, PathBuf::from("/app/GOAT 2"));
+        assert_eq!(
+            launch.env,
+            vec![("ELECTRON_RUN_AS_NODE".into(), "1".into())]
+        );
     }
 
     #[test]

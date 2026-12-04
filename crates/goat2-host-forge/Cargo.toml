@@ -16,6 +16,8 @@ layer = 3
 
 [dependencies]
 goat2-contracts.workspace = true
+# process::{current_exe_dir, bundled_helper_entry, bundled_node}: helpers and Node beside a headless install.
+goat2-engine-api.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true

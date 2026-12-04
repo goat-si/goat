@@ -13,6 +13,8 @@
 #  5. drop what no runtime reads: *.map (both dist/ and node_modules/), *.d.ts/.d.mts/.d.cts,
 #     READMEs/changelogs/agent notes. Licences and notices stay.
 #  6. verify zero *.map files remain and enforce the size budget (GOAT2_BROWSER_HELPER_MAX_MB, default 40).
+# GOAT2_HELPER_NODE_LINKER=hoisted deploys a link-free node_modules (only .bin shims stay links), as the server core
+# archive and the Windows packages need (scripts/release/package-platform-release.ts copyLinkFreeHelperTree).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +25,12 @@ cd "$REPO"
 rm -rf apps/browser-helper/dist
 pnpm --filter @goat2/browser-helper build
 rm -rf "$OUT"
-pnpm --filter @goat2/browser-helper deploy --prod "$OUT"
+NODE_LINKER="${GOAT2_HELPER_NODE_LINKER:-}"
+if [[ "$NODE_LINKER" == "hoisted" ]]; then
+  pnpm_config_node_linker=hoisted pnpm --filter @goat2/browser-helper deploy --prod "$OUT"
+else
+  pnpm --filter @goat2/browser-helper deploy --prod "$OUT"
+fi
 [[ -f "$OUT/dist/main.js" ]] || { echo "browser helper build has no dist/main.js" >&2; exit 1; }
 [[ -f "$OUT/dist/node_modules/@goat2/secret-redaction/rules.json" ]] || {
   echo "browser helper build has no dist/node_modules/@goat2/secret-redaction/rules.json" >&2
@@ -33,6 +40,15 @@ pnpm --filter @goat2/browser-helper deploy --prod "$OUT"
 NM="$OUT/node_modules"
 kb() { du -sk "$1" | cut -f1; }
 BEFORE="$(kb "$OUT")"
+
+if [[ "$NODE_LINKER" == "hoisted" ]]; then
+  rm -rf "$NM/.pnpm"
+  if [[ -n "$(find "$NM" -path '*/.bin/*' -prune -o -type l -print | head -1)" ]]; then
+    echo "browser helper (hoisted): unexpected package symlink in node_modules:" >&2
+    find "$NM" -path '*/.bin/*' -prune -o -type l -print >&2
+    exit 1
+  fi
+fi
 
 if [[ -e "$NM/@goat2/secret-redaction" || -L "$NM/@goat2/secret-redaction" ]]; then
   rm -rf "$NM/@goat2/secret-redaction"

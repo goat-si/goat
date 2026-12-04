@@ -32,7 +32,25 @@ case $1 in
 esac
 STUB
 chmod +x "$scratch/fixture/goat2-host"
-tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" goat2-host
+# Stubs for every piece a Linux server archive must hold beside goat2-host (the installer refuses one without them).
+add_server_pieces() {
+ for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+  printf '#!/bin/sh\necho %s\n' "$bin_name" > "$1/$bin_name"; chmod +x "$1/$bin_name"
+ done
+ printf 'MIT\n' > "$1/LICENSE"; printf 'Notice\n' > "$1/NOTICE"; printf '{}\n' > "$1/runtime-manifest.json"
+ mkdir -p "$1/node/bin" "$1/herdr-core"
+ printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
+ for helper in engine-helper forge-helper browser-helper; do
+  mkdir -p "$1/$helper/dist" "$1/$helper/node_modules/dep"
+  printf '{}\n' > "$1/$helper/package.json"; printf '// %s\n' "$helper" > "$1/$helper/dist/main.js"
+  printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
+ done
+ printf '#!/bin/sh\n' > "$1/hc"; chmod +x "$1/hc"
+ printf 'Apache-2.0\n' > "$1/herdr-core/LICENSE"; printf 'notices\n' > "$1/herdr-core/THIRD-PARTY-NOTICES"
+}
+add_server_pieces "$scratch/fixture"
+tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" .
+sum_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d ' ' -f 1; else shasum -a 256 < "$1" | cut -d ' ' -f 1; fi; }
 if command -v sha256sum >/dev/null 2>&1; then (cd "$scratch" && sha256sum host.tar.gz > SHA256SUMS)
 else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
 install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
@@ -312,5 +330,35 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$host_only_sha" --version 
  echo 'inventory mismatch accepted on same version' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
+# 8. Linux: a complete server archive puts every piece beside goat2-host; one that lacks a piece is refused.
+FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
+rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
+install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
+for piece in engine-helper/dist/main.js forge-helper/dist/main.js browser-helper/dist/main.js engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell; do
+ [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
+done
+[ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ]
+# Reinstalling the same version with a piece removed there is not the same install.
+rm "$HOME/.local/share/goat2-host/versions/linux-full/forge-helper/dist/main.js"
+if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service; then
+ echo 'same version without forge-helper accepted' >&2; exit 1
+fi
+grep -q 'already exists with different contents' "$scratch/out"
+# A changed dependency file inside a helper is not the same install either (terra P2).
+install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service
+printf '{"changed":true}\n' > "$HOME/.local/share/goat2-host/versions/linux-dep/engine-helper/node_modules/dep/package.json"
+if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service; then
+ echo 'same version with a changed helper dependency accepted' >&2; exit 1
+fi
+grep -q 'already exists with different contents' "$scratch/out"
+for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engine-helper/node_modules; do
+ rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
+ tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
+ if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then
+  echo "server archive without $missing accepted" >&2; exit 1
+ fi
+ grep -q "archive lacks $missing" "$scratch/out" || { echo "no refusal naming $missing" >&2; exit 1; }
+ [ ! -e "$HOME/.local/share/goat2-host/versions/partial" ]
+done
 unset FAKE_OS FAKE_ARCH GOAT2_RELEASE_FEED_BASE_URL GOAT2_GITHUB_API_BASE
 echo 'installer tests passed'

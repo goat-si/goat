@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
+# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the engine, forge and
+# browser helpers, the pinned Node they run on and herdr-core hc), writes SHA256SUMS beside it and verifies it.
+# For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
+# only, so those hosts had no sidecars, helpers or hc. Install the result with:
+#   scripts/install-goat2-server.sh --archive <out-dir>/goat2-host-linux-<arch>.tar.gz --version <version>
+#
+#   usage: scripts/build-goat2-server-archive.sh <out-dir> [--version <nightly version>] [--channel nightly|stable]
+# The host reports 0.0.0+<sha12> unless GOAT2_BUILD_VERSION is set (as the release sets it to the tag).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="${1:?usage: build-goat2-server-archive.sh <out-dir> [--version V] [--channel nightly|stable]}"
+shift
+VERSION="0.0.0-nightly.$(date -u +%Y%m%d).0"
+CHANNEL=nightly
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
+    --channel) CHANNEL="${2:?--channel needs a value}"; shift 2 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[[ "$(uname -s)" == Linux ]] || { echo "build-goat2-server-archive: Linux only (macOS builds come from the release)" >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=x64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+cd "$REPO"
+SHA="$(git rev-parse HEAD)"
+OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
+# Fixed folders (AGENTS.md "Where builds may live"): the runtime is overwritten per run, downloads are reused.
+RUNTIME="${HOME}/.cache/goat2/scratch/server-archive/runtime-linux-$ARCH"
+DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
+
+[[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
+
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (release, ${SHA:0:12})"
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+
+echo "==> helpers (hoisted, link-free)"
+pnpm install --frozen-lockfile
+GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
+GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
+
+echo "==> pinned Node and herdr-core"
+node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --out "$RUNTIME" --cache-dir "$DOWNLOADS"
+
+echo "==> server core archive"
+node scripts/release/package-platform-release.ts --host-only \
+  --platform linux --arch "$ARCH" --channel "$CHANNEL" --version "$VERSION" --sha "$SHA" \
+  --bin-dir target/release --output-dir "$OUT" --server-runtime-dir "$RUNTIME"
+ARCHIVE="goat2-host-linux-$ARCH.tar.gz"
+(cd "$OUT" && sha256sum "$ARCHIVE" > SHA256SUMS)
+
+echo "==> verify"
+node scripts/release/verify-release-artifacts.ts platform --host-only \
+  --platform linux --arch "$ARCH" --dir "$OUT" --version "$VERSION" --channel "$CHANNEL" --sha "$SHA" \
+  --report "$OUT/verify-linux-$ARCH.json"
+echo "server archive: $OUT/$ARCHIVE ($(du -h "$OUT/$ARCHIVE" | cut -f1)); install it with"
+echo "  scripts/install-goat2-server.sh --archive $OUT/$ARCHIVE --version <version>"
