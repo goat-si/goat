@@ -701,6 +701,67 @@ impl Projects {
         )?)
     }
 
+    /// The live project that holds `path`: the innermost project whose workspace root is `path` or one
+    /// of its folders, else, for a linked git worktree outside every root, the project that holds
+    /// its main checkout. None when `path` is not an existing folder or nothing holds it. A thread
+    /// launched with an explicit cwd is filed under this project (docs/lanes/MCP-T3.md S6).
+    pub fn containing(&self, path: &str) -> Option<Project> {
+        let real = self.normalize(path.trim(), false).ok()?;
+        let projects = self.list(false);
+        let held = |dir: &Path| {
+            let dir = dir.to_str()?;
+            (projects.iter()).find(|p| paths::same_folder(p.workspace_root.as_str(), dir))
+        };
+        if let Some(project) = Path::new(&real).ancestors().find_map(held) {
+            return Some(project.clone());
+        }
+        // A linked worktree's `.git` file names `<main>/.git/worktrees/<name>` (relative to the
+        // file's folder if relative), and that folder's `gitdir` file names this `.git` file back.
+        let git_file = Path::new(&real)
+            .ancestors()
+            .map(|d| d.join(".git"))
+            .find(|g| g.is_file())?;
+        let pointer = fs::read_to_string(&git_file).ok()?;
+        let git_dir = git_file
+            .parent()?
+            .join(pointer.trim().strip_prefix("gitdir:")?.trim());
+        let git_dir = fs::canonicalize(git_dir).ok()?;
+        let back = fs::read_to_string(git_dir.join("gitdir")).ok()?;
+        let linked = git_dir.parent()?.file_name()? == "worktrees"
+            && git_dir.parent()?.parent()?.file_name()? == ".git"
+            && fs::canonicalize(git_dir.join(back.trim())).ok()?
+                == fs::canonicalize(&git_file).ok()?;
+        let main = git_dir.parent()?.parent()?.parent()?;
+        linked
+            .then(|| main.ancestors().find_map(held).cloned())
+            .flatten()
+    }
+
+    /// The project a new thread is filed under (docs/lanes/MCP-T3.md S6): an explicit project, else the
+    /// one that holds `cwd` ([Self::containing]); `Err` names both when the explicit project is not the
+    /// one that holds `cwd`. `Ok(None)`: no project chosen, so the caller decides (no cwd) or none.
+    pub fn place(
+        &self,
+        explicit: Option<ProjectId>,
+        cwd: Option<&str>,
+    ) -> Result<Option<ProjectId>, String> {
+        let holder = cwd.and_then(|cwd| self.containing(cwd));
+        match (explicit, holder) {
+            (Some(pid), holder) if cwd.is_some() && holder.as_ref().is_none_or(|h| h.id != pid) => {
+                let owner = holder.map_or("no registered project".to_owned(), |h| {
+                    format!("project {} ({})", h.id.as_str(), h.title.as_str())
+                });
+                Err(format!(
+                    "projectId {} does not hold cwd {}: that folder belongs to {owner}. Pass a cwd inside the project, the projectId that holds it, or only one of them.",
+                    pid.as_str(),
+                    cwd.unwrap_or_default(),
+                ))
+            }
+            (Some(pid), _) => Ok(Some(pid)),
+            (None, holder) => Ok(holder.map(|p| p.id)),
+        }
+    }
+
     /// ProjectService.getByWorkspaceRoot (ProjectService.ts:392-410): the root is normalized as v1 does
     /// (it must exist, so this stats it and resolves its real path) and matched as the same folder.
     pub fn get_by_workspace_root(

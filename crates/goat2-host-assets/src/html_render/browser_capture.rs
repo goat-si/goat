@@ -1,13 +1,19 @@
 //! One isolated CDP capture, adapted from v1's htmlRender/headlessChrome.ts.
 //! The caller owns the profile directory and must supply a public-only SOCKS5 proxy.
+//!
+//! The browser is started with `posix_spawn` called directly, never `Command::pre_exec`: any
+//! pre_exec hook makes std fork and exec, and on macOS a fork while another host thread is inside a
+//! libSystem once-initializer (libnotify, reached through `getpwuid_r` and name lookups) aborts the
+//! forked child in `_notify_fork_child` (SIGKILL) before exec (same note as
+//! `goat2-engine-acp/src/process.rs`). Chrome's `--remote-debugging-pipe` fixes the CDP pipe at
+//! fds 3 (Chrome reads) and 4 (Chrome writes), which std cannot place without a hook, so
+//! [spawn_browser] does it with `posix_spawn_file_actions_adddup2`.
 
-use std::{collections::HashMap, path::Path, process::Stdio, time::Duration};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::{Value, json};
-#[cfg(unix)]
-use tokio::process::Command;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
@@ -93,8 +99,7 @@ pub async fn capture_html_screenshot(
             "the browser profile must be empty".into(),
         ));
     }
-    let mut command = Command::new(executable);
-    command.args([
+    let mut args: Vec<std::ffi::OsString> = [
         "--headless=new",
         "--remote-debugging-pipe",
         "--no-first-run",
@@ -105,60 +110,46 @@ pub async fn capture_html_screenshot(
         "--block-new-web-contents",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-    ]);
-    command.arg(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"));
-    command.arg(format!("--user-data-dir={}", profile_directory.display()));
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    args.push(format!("--proxy-server=socks5://127.0.0.1:{proxy_port}").into());
+    let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
+    user_data_dir.push(profile_directory.as_os_str());
+    args.push(user_data_dir);
     if no_sandbox {
-        command.arg("--no-sandbox");
+        args.push("--no-sandbox".into());
     }
-    // Duplicate the child ends above fd 4 before pre_exec: pipe creation may have
-    // allocated fd 3 or 4, and dup2 must never overwrite the other source.
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    args.push("about:blank".into());
+    // Duplicate the child ends above fd 4: pipe creation may have allocated fd 2, 3 or 4, and a
+    // spawn dup2 must never overwrite another source (see [spawn_browser]).
+    use std::os::fd::{AsFd, AsRawFd};
     let pipe_error = || BrowserCaptureError("could not create the browser pipes".into());
     let (input, child_input) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
     let (child_output, output) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
-    fn child_fd(fd: i32) -> std::io::Result<OwnedFd> {
-        // SAFETY: fcntl duplicates a valid pipe fd; ownership of the new fd is unique.
-        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 5) };
-        if copy < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let owned = unsafe { OwnedFd::from_raw_fd(copy) };
-        // Chrome expects blocking pipe endpoints. The parent ends remain nonblocking.
-        let flags = unsafe { libc::fcntl(copy, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(copy, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(owned)
-    }
+    let (child_stderr, mut stderr) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
     let child_input_fd = child_fd(child_input.as_raw_fd()).map_err(|_| pipe_error())?;
     let child_output_fd = child_fd(child_output.as_raw_fd()).map_err(|_| pipe_error())?;
+    let child_stderr_fd = child_fd(child_stderr.as_raw_fd()).map_err(|_| pipe_error())?;
     drop(child_input);
     drop(child_output);
-    // SAFETY: the closure uses only async-signal-safe dup2 and error construction.
-    // Both captured fds stay owned through spawn and are CLOEXEC in the child.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::dup2(child_input_fd.as_raw_fd(), 3) < 0
-                || libc::dup2(child_output_fd.as_raw_fd(), 4) < 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| BrowserCaptureError("the browser could not be started".into()))?;
-
-    // The pre_exec closure owns the child ends; release the parent's copies now.
-    drop(command);
-    let mut stderr = child.stderr.take().expect("stderr was piped");
+    drop(child_stderr);
+    let spawned = spawn_browser(
+        executable,
+        &args,
+        ChildFds {
+            cdp_input: child_input_fd.as_fd(),
+            cdp_output: child_output_fd.as_fd(),
+            stderr: child_stderr_fd.as_fd(),
+        },
+    );
+    // The child holds its own copies now; release the parent's so EOF reaches both sides.
+    drop(child_input_fd);
+    drop(child_output_fd);
+    drop(child_stderr_fd);
+    let mut child =
+        spawned.map_err(|_| BrowserCaptureError("the browser could not be started".into()))?;
     let stderr_task = tokio::spawn(async move {
         let mut tail = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -175,9 +166,9 @@ pub async fn capture_html_screenshot(
     });
     let mut cdp = Cdp::new(output, input, html);
     let result = capture_with_deadline(&mut cdp, width, appearance, Duration::from_secs(20)).await;
-    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+    if !child.wait_for_exit(Duration::from_secs(2)).await {
+        child.kill();
+        child.wait_for_exit(Duration::from_secs(2)).await;
     }
     let mut stderr_task = stderr_task;
     let stderr = match timeout(Duration::from_millis(200), &mut stderr_task).await {
@@ -189,6 +180,300 @@ pub async fn capture_html_screenshot(
     };
     result
         .map_err(|error| diagnose_stderr(&stderr, unsafe { libc::geteuid() == 0 }).unwrap_or(error))
+}
+
+/// Lowest fd a spawn source may use: 0-4 are the child's targets.
+#[cfg(unix)]
+const FIRST_FREE_FD: libc::c_int = 5;
+
+/// A CLOEXEC copy of a pipe end at or above [FIRST_FREE_FD], switched to blocking: Chrome expects
+/// blocking pipe endpoints (std's piped stderr is blocking too). The parent ends are separate
+/// open files and remain nonblocking.
+#[cfg(unix)]
+fn child_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: fcntl duplicates a valid pipe fd; ownership of the new fd is unique.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FIRST_FREE_FD) };
+    if copy < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) };
+    let flags = unsafe { libc::fcntl(copy, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(copy, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(owned)
+}
+
+/// The parent-side copies placed into the child. Each must be at or above [FIRST_FREE_FD] (so no
+/// dup2 onto 2-4 overwrites a later source) and CLOEXEC (so only the copy at its target number
+/// survives exec: dup2 clears CLOEXEC on the new fd, the source keeps it).
+#[cfg(unix)]
+struct ChildFds<'a> {
+    /// Becomes fd 3: Chrome reads CDP from it.
+    cdp_input: std::os::fd::BorrowedFd<'a>,
+    /// Becomes fd 4: Chrome writes CDP to it.
+    cdp_output: std::os::fd::BorrowedFd<'a>,
+    /// Becomes fd 2.
+    stderr: std::os::fd::BorrowedFd<'a>,
+}
+
+/// Starts `program` with `posix_spawnp` (a bare name is searched on PATH, as `Command` does):
+/// stdin and stdout on /dev/null, [ChildFds] on 2, 3 and 4, the host's environment, the calling
+/// thread's signal mask and SIGPIPE back at its default (as std's spawn in Rust 1.95; the host
+/// ignores SIGPIPE). On macOS `POSIX_SPAWN_CLOEXEC_DEFAULT` also closes every other inherited fd;
+/// elsewhere the host's fds are CLOEXEC (Rust opens them so). No fork: glibc uses
+/// `clone(CLONE_VFORK)` and runs no atfork handlers, macOS has a posix_spawn system call.
+///
+/// The executable must be a binary or a script with a `#!` line: `posix_spawnp` returns ENOEXEC
+/// for a shebang-less script, which `execvp` would have run with /bin/sh. Chrome, Chromium,
+/// chrome-headless-shell and their distribution wrappers (shebang scripts) all qualify.
+#[cfg(unix)]
+fn spawn_browser(
+    program: &Path,
+    args: &[std::ffi::OsString],
+    fds: ChildFds<'_>,
+) -> std::io::Result<BrowserProcess> {
+    use std::{
+        ffi::{CString, OsStr},
+        io::{Error, ErrorKind},
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+        ptr,
+    };
+    let sources = [
+        (fds.stderr.as_raw_fd(), 2),
+        (fds.cdp_input.as_raw_fd(), 3),
+        (fds.cdp_output.as_raw_fd(), 4),
+    ];
+    if sources.iter().any(|(source, _)| *source < FIRST_FREE_FD) {
+        return Err(Error::new(ErrorKind::InvalidInput, "spawn fd below 5"));
+    }
+    // Reserved before the browser exists, so a dropped handle always has a thread to reap on.
+    let reaper = reaper()?;
+    let c_string = |value: &OsStr| {
+        CString::new(value.as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "nul byte in spawn argument"))
+    };
+    let program = c_string(program.as_os_str())?;
+    let mut argv_owned = vec![program.clone()];
+    for arg in args {
+        argv_owned.push(c_string(arg)?);
+    }
+    // vars_os copies under std's environment lock, so a concurrent set_var cannot race the read.
+    let envp_owned = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let mut pair = key;
+            pair.push("=");
+            pair.push(value);
+            CString::new(pair.as_bytes()).ok()
+        })
+        .collect::<Vec<_>>();
+    let mut argv: Vec<*mut libc::c_char> = argv_owned
+        .iter()
+        .map(|arg| arg.as_ptr().cast_mut())
+        .collect();
+    argv.push(ptr::null_mut());
+    let mut envp: Vec<*mut libc::c_char> = envp_owned
+        .iter()
+        .map(|pair| pair.as_ptr().cast_mut())
+        .collect();
+    envp.push(ptr::null_mut());
+    let check = |code: libc::c_int| {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(Error::from_raw_os_error(code))
+        }
+    };
+
+    struct Actions(libc::posix_spawn_file_actions_t);
+    impl Drop for Actions {
+        fn drop(&mut self) {
+            // SAFETY: initialised in spawn_browser before the guard was built.
+            unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
+        }
+    }
+    struct Attributes(libc::posix_spawnattr_t);
+    impl Drop for Attributes {
+        fn drop(&mut self) {
+            // SAFETY: initialised in spawn_browser before the guard was built.
+            unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
+        }
+    }
+
+    // SAFETY: every pointer passed below outlives the call: the action and attribute objects are
+    // initialised before their guards exist and destroyed once by them; argv/envp point into
+    // CStrings held until after posix_spawnp returns, and both arrays end with a null pointer.
+    unsafe {
+        let mut actions = std::mem::MaybeUninit::uninit();
+        check(libc::posix_spawn_file_actions_init(actions.as_mut_ptr()))?;
+        let mut actions = Actions(actions.assume_init());
+        let mut attributes = std::mem::MaybeUninit::uninit();
+        check(libc::posix_spawnattr_init(attributes.as_mut_ptr()))?;
+        let mut attributes = Attributes(attributes.assume_init());
+
+        let null = c"/dev/null";
+        check(libc::posix_spawn_file_actions_addopen(
+            &mut actions.0,
+            0,
+            null.as_ptr(),
+            libc::O_RDONLY,
+            0,
+        ))?;
+        check(libc::posix_spawn_file_actions_addopen(
+            &mut actions.0,
+            1,
+            null.as_ptr(),
+            libc::O_WRONLY,
+            0,
+        ))?;
+        for (source, target) in sources {
+            check(libc::posix_spawn_file_actions_adddup2(
+                &mut actions.0,
+                source,
+                target,
+            ))?;
+        }
+
+        let mut defaults = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+        check(libc::sigemptyset(defaults.as_mut_ptr()))?;
+        check(libc::sigaddset(defaults.as_mut_ptr(), libc::SIGPIPE))?;
+        check(libc::posix_spawnattr_setsigdefault(
+            &mut attributes.0,
+            defaults.as_ptr(),
+        ))?;
+        #[allow(unused_mut)]
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF;
+        #[cfg(target_vendor = "apple")]
+        {
+            flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        }
+        check(libc::posix_spawnattr_setflags(
+            &mut attributes.0,
+            flags as libc::c_short,
+        ))?;
+
+        let mut pid: libc::pid_t = 0;
+        check(libc::posix_spawnp(
+            &mut pid,
+            program.as_ptr(),
+            &actions.0,
+            &attributes.0,
+            argv.as_ptr(),
+            envp.as_ptr(),
+        ))?;
+        Ok(BrowserProcess {
+            pid,
+            reaped: false,
+            reaper,
+        })
+    }
+}
+
+/// The one thread that reaps browsers whose handle was dropped before they exited, started on
+/// first use (and again if starting it failed before). Pids it receives were SIGKILLed.
+#[cfg(unix)]
+fn reaper() -> std::io::Result<std::sync::mpsc::Sender<libc::pid_t>> {
+    static REAPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<libc::pid_t>>> =
+        std::sync::Mutex::new(None);
+    let mut reaper = REAPER.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(sender) = reaper.as_ref() {
+        return Ok(sender.clone());
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("browser-reaper".into())
+        .spawn(move || {
+            for pid in receiver {
+                wait_blocking(pid);
+            }
+        })?;
+    *reaper = Some(sender.clone());
+    Ok(sender)
+}
+
+/// Blocking waitpid on our own child, retried only on EINTR.
+#[cfg(unix)]
+fn wait_blocking(pid: libc::pid_t) {
+    let mut status = 0;
+    // SAFETY: plain waitpid on a child this process started and has not reaped.
+    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+    {}
+}
+
+/// A child started by [spawn_browser]. Only this handle reaps it, so the pid cannot be reused
+/// while `reaped` is false and signalling it is safe. Dropping it kills an unreaped child and reaps
+/// it (on the [reaper] thread if it is not gone at once), like `kill_on_drop`.
+#[cfg(unix)]
+#[derive(Debug)]
+struct BrowserProcess {
+    pid: libc::pid_t,
+    reaped: bool,
+    reaper: std::sync::mpsc::Sender<libc::pid_t>,
+}
+
+#[cfg(unix)]
+impl BrowserProcess {
+    /// Reaps the child if it has exited. An error other than ECHILD leaves it unreaped.
+    fn try_reap(&mut self) -> std::io::Result<bool> {
+        while !self.reaped {
+            let mut status = 0;
+            // SAFETY: plain waitpid on our own child; WNOHANG never blocks.
+            let result = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+            if result == self.pid {
+                self.reaped = true;
+            } else if result == 0 {
+                return Ok(false);
+            } else {
+                let error = std::io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::EINTR) => {}
+                    // Reaped elsewhere (SIGCHLD ignored, or a waitpid(-1)): never signal it again.
+                    Some(libc::ECHILD) => self.reaped = true,
+                    _ => return Err(error),
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Polls until the child has exited and is reaped, at most `limit`. Returns whether it was.
+    async fn wait_for_exit(&mut self, limit: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            match self.try_reap() {
+                Ok(true) => return true,
+                Ok(false) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        if !self.reaped {
+            // SAFETY: the child is unreaped (at worst a zombie), so its pid is still ours.
+            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        self.kill();
+        if matches!(self.try_reap(), Ok(true)) {
+            return;
+        }
+        // A SIGKILLed child exits promptly; wait for it off the async runtime. The reaper thread
+        // never ends while REAPER holds a sender, so a failed send means it panicked: then wait
+        // here rather than leave a zombie.
+        if self.reaper.send(self.pid).is_err() {
+            wait_blocking(self.pid);
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -625,333 +910,5 @@ fn console_message(method: &str, params: &Value) -> Option<ConsoleMessage> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorded_chrome_sandbox_failures_are_actionable() {
-        let root = b"[1123/040735.447156:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is not supported. See https://crbug.com/638180.\n";
-        let sandbox = b"[ERROR:zygote_host_impl_linux.cc:128] No usable sandbox! Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md";
-        assert!(diagnose_stderr(root, false).unwrap().0.contains("nonroot"));
-        assert!(
-            diagnose_stderr(sandbox, true)
-                .unwrap()
-                .0
-                .contains("nonroot")
-        );
-        let error = diagnose_stderr(sandbox, false).unwrap();
-        assert!(error.is_setup_error());
-        assert!(error.0.contains("apparmor_parser"));
-        assert!(diagnose_stderr(b"unrelated launch failure", false).is_none());
-    }
-
-    #[tokio::test]
-    async fn timeout_sends_browser_close_to_started_fake_browser() {
-        let (client, server) = tokio::io::duplex(1024);
-        let (reader, writer) = tokio::io::split(client);
-        let (ready, started) = tokio::sync::oneshot::channel();
-        let fake = tokio::spawn(async move {
-            let (reader, _writer) = tokio::io::split(server);
-            let mut reader = BufReader::new(reader);
-            ready.send(()).unwrap();
-            let mut request = Vec::new();
-            reader.read_until(0, &mut request).await.unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&request[..request.len() - 1]).unwrap()["method"],
-                "Target.createBrowserContext"
-            );
-            request.clear();
-            reader.read_until(0, &mut request).await.unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&request[..request.len() - 1]).unwrap()["method"],
-                "Browser.close"
-            );
-        });
-        timeout(Duration::from_secs(10), started)
-            .await
-            .unwrap()
-            .unwrap();
-        let mut cdp = Cdp::new(reader, writer, "");
-        assert!(
-            capture_with_deadline(&mut cdp, 320, Appearance::Light, Duration::from_millis(50))
-                .await
-                .is_err()
-        );
-        timeout(Duration::from_secs(10), fake)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[test]
-    fn pins_main_frame_and_blocks_files() {
-        assert_eq!(
-            request_action(
-                &format!("{PAGE_URL}#anchor"),
-                Some("Document"),
-                Some("main"),
-                "main"
-            ),
-            RequestAction::Fulfill
-        );
-        assert_eq!(
-            request_action(
-                "https://example.com/",
-                Some("Document"),
-                Some("main"),
-                "main"
-            ),
-            RequestAction::Deny
-        );
-        assert_eq!(
-            request_action(
-                "https://example.com/",
-                Some("Document"),
-                Some("child"),
-                "main"
-            ),
-            RequestAction::Continue
-        );
-        assert_eq!(
-            request_action(
-                "file:///etc/passwd",
-                Some("Document"),
-                Some("child"),
-                "main"
-            ),
-            RequestAction::Deny
-        );
-        assert_eq!(
-            request_action("file:///etc/passwd", Some("Image"), Some("main"), "main"),
-            RequestAction::Deny
-        );
-        assert_eq!(
-            request_action(
-                "http://t3-page.localhost/secret",
-                Some("Document"),
-                Some("child"),
-                "main"
-            ),
-            RequestAction::Deny
-        );
-        assert_eq!(
-            request_action("https://example.com/", Some("Document"), None, "main"),
-            RequestAction::Deny
-        );
-    }
-
-    #[test]
-    fn captures_and_clips_console_text_without_splitting_surrogates() {
-        let event = json!({"type":"warning", "args":[{"type":"string","value":format!("{PAGE_URL} {}", "😀".repeat(300))},{"type":"number","value":42}]});
-        let message = console_message("Runtime.consoleAPICalled", &event).unwrap();
-        assert_eq!(message.level, "warning");
-        assert!(message.text.starts_with("page.html "));
-        assert!(message.text.ends_with('…'));
-        assert!(
-            message.text.trim_end_matches('…').encode_utf16().count() <= MAX_CONSOLE_TEXT_UNITS
-        );
-        let error = console_message(
-            "Runtime.exceptionThrown",
-            &json!({"exceptionDetails":{"text":"fallback","exception":{"description":"boom"}}}),
-        )
-        .unwrap();
-        assert_eq!(error.text, "boom");
-        assert!(
-            console_message(
-                "Log.entryAdded",
-                &json!({"entry":{"level":"info","text":"quiet"}})
-            )
-            .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn refuses_nonempty_profile_before_launch() {
-        let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        std::fs::create_dir_all(&scratch).unwrap();
-        let profile = tempfile::tempdir_in(scratch).unwrap();
-        std::fs::write(
-            profile.path().join("DevToolsActivePort"),
-            "1234\n/devtools/browser/stale",
-        )
-        .unwrap();
-        let error = capture_html_screenshot(
-            Path::new("/not-a-browser"),
-            "",
-            320,
-            Appearance::Light,
-            9,
-            profile.path(),
-            false,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("profile must be empty"));
-    }
-
-    #[tokio::test]
-    async fn cdp_delivers_page_and_captures_after_loading() {
-        let (client, server_stream) = tokio::io::duplex(65536);
-        let (client_reader, client_writer) = tokio::io::split(client);
-        let server = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(server_stream);
-            let mut reader = BufReader::new(reader);
-            async fn read(
-                reader: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-            ) -> Value {
-                let mut bytes = Vec::new();
-                reader.read_until(0, &mut bytes).await.unwrap();
-                assert_eq!(bytes.pop(), Some(0));
-                serde_json::from_slice(&bytes).unwrap()
-            }
-            async fn send(
-                writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
-                value: Value,
-            ) {
-                let mut bytes = value.to_string().into_bytes();
-                bytes.push(0);
-                writer.write_all(&bytes).await.unwrap();
-            }
-            loop {
-                let command = read(&mut reader).await;
-                let method = command["method"].as_str().unwrap();
-                let id = command["id"].as_u64().unwrap();
-                if method == "Browser.close" {
-                    break;
-                }
-                if method == "Page.navigate" {
-                    send(&mut writer, json!({"sessionId":"session","method":"Fetch.requestPaused","params":{"requestId":"request","frameId":"target","resourceType":"Document","request":{"url":PAGE_URL}}})).await;
-                    let fulfill = read(&mut reader).await;
-                    assert_eq!(fulfill["method"], "Fetch.fulfillRequest");
-                    assert_eq!(
-                        STANDARD
-                            .decode(fulfill["params"]["body"].as_str().unwrap())
-                            .unwrap(),
-                        b"<p>hello</p>"
-                    );
-                    send(&mut writer, json!({"id":fulfill["id"],"result":{}})).await;
-                    send(&mut writer, json!({"id":id,"result":{"frameId":"target"}})).await;
-                    send(
-                        &mut writer,
-                        json!({"sessionId":"session","method":"Page.loadEventFired","params":{}}),
-                    )
-                    .await;
-                    continue;
-                }
-                let result = match method {
-                    "Target.createBrowserContext" => json!({"browserContextId":"context"}),
-                    "Target.createTarget" => json!({"targetId":"target"}),
-                    "Target.attachToTarget" => json!({"sessionId":"session"}),
-                    "Emulation.setEmulatedMedia" => {
-                        assert_eq!(command["params"]["features"][0]["value"], "light");
-                        json!({})
-                    }
-                    "Runtime.evaluate" if command["params"]["expression"] == MEASURE => {
-                        json!({"result":{"value":5000.2}})
-                    }
-                    "Page.captureScreenshot" => {
-                        assert_eq!(command["params"]["clip"]["height"], 4000);
-                        json!({"data":"png-base64"})
-                    }
-                    _ => json!({}),
-                };
-                send(&mut writer, json!({"id":id,"result":result})).await;
-            }
-        });
-        let mut cdp = Cdp::new(client_reader, client_writer, "<p>hello</p>");
-        let result = timeout(
-            Duration::from_secs(5),
-            capture_with_deadline(&mut cdp, 320, Appearance::Light, Duration::from_secs(5)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(result.png, "png-base64");
-        assert_eq!(result.content_height, 5001);
-        assert_eq!(result.captured_height, 4000);
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn pipe_frames_handle_fragmentation_and_disconnect() {
-        let (client, mut server) = tokio::io::duplex(128);
-        let (reader, writer) = tokio::io::split(client);
-        let mut cdp = Cdp::new(reader, writer, "");
-        server.write_all(b"{\"id\":1,").await.unwrap();
-        server
-            .write_all(b"\"result\":{}}\0{\"id\":2,\"result\":{}}\0partial")
-            .await
-            .unwrap();
-        drop(server);
-        assert_eq!(cdp.receive().await.unwrap().unwrap().0, 1);
-        assert_eq!(cdp.receive().await.unwrap().unwrap().0, 2);
-        assert!(
-            cdp.receive()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("disconnected")
-        );
-    }
-
-    /// Set GOAT2_TEST_CHROME to run this against a real Chrome/Chromium executable.
-    #[tokio::test]
-    async fn real_browser_capture_when_configured() {
-        let chrome = std::env::var_os("GOAT2_TEST_CHROME")
-            .map(std::path::PathBuf::from)
-            .or_else(super::super::browser_install::system_browser);
-        let Some(chrome) = chrome else {
-            eprintln!("skipping real preview: no Chrome found and GOAT2_TEST_CHROME is unset");
-            return;
-        };
-        let scratch = std::env::var_os("GOAT2_TEST_PREVIEW_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target")
-            });
-        std::fs::create_dir_all(&scratch).unwrap();
-        let profile = tempfile::tempdir_in(scratch).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let proxy = super::super::public_proxy::PublicProxy::start()
-            .await
-            .unwrap();
-        let html = format!(
-            r#"<!doctype html><style>html,body{{margin:0;height:1234px;background:#181818;color:#ececec;font:16px sans-serif}}main{{padding:32px}}img{{width:1px;height:1px}}</style><main><h1>HTML preview</h1><p>Browser capture and network isolation test.</p></main><img src="http://127.0.0.1:{port}/secret"><script>console.log('rendered',matchMedia('(prefers-color-scheme: dark)').matches,typeof RTCPeerConnection)</script>"#
-        );
-        let capture = capture_html_screenshot(
-            &chrome,
-            &html,
-            320,
-            Appearance::Dark,
-            proxy.port,
-            profile.path(),
-            std::env::var_os("GOAT_SERVER_BROWSER_SANDBOX").is_some_and(|v| v == "0"),
-        )
-        .await
-        .unwrap();
-        assert!(!profile.path().join("DevToolsActivePort").exists());
-        assert_eq!(capture.content_height, 1234);
-        assert_eq!(capture.captured_height, 1234);
-        let png = STANDARD.decode(capture.png).unwrap();
-        if let Some(path) = std::env::var_os("GOAT2_TEST_PREVIEW_OUT") {
-            std::fs::write(path, &png).unwrap();
-        }
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 320);
-        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 1234);
-        assert!(
-            capture
-                .console_messages
-                .iter()
-                .any(|m| m.text == "rendered true undefined")
-        );
-        assert!(
-            timeout(Duration::from_millis(300), listener.accept())
-                .await
-                .is_err(),
-            "private server received a request"
-        );
-        proxy.shutdown().await;
-    }
-}
+#[path = "browser_capture_tests.rs"]
+mod tests;

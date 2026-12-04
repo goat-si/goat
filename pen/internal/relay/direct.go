@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,16 +25,49 @@ const DirectLabel = "direct"
 // member machine may hold every session (terminals, GOAT, ssh), so one address may hold all of them plus the pending
 // ones; the rest stays for other addresses.
 const (
-	DirectMaxPending     = 8
-	DirectMaxSessions    = 32
-	DirectMaxConns       = 64
-	DirectMaxPerAddr     = DirectMaxSessions + DirectMaxPending
-	DirectPendingTimeout = 10 * time.Second
-	DirectIdleTimeout    = 90 * time.Second
-	DirectWriteTimeout   = 10 * time.Second
-	DirectCloseWait      = 2 * time.Second
-	DirectFirstMessage   = 4096
+	DirectMaxPending = 8
+	// DirectMaxPendingPerAddr keeps one address from holding every pending slot.
+	DirectMaxPendingPerAddr = DirectMaxPending / 2
+	DirectMaxSessions       = 32
+	DirectMaxConns          = 64
+	DirectMaxPerAddr        = DirectMaxSessions + DirectMaxPending
+	DirectPendingTimeout    = 10 * time.Second
+	// DirectFirstMessageTimeout bounds how long an upgraded socket may stay silent before the client's first message
+	// (its Noise message 1, which a dialer sends at once): a silent socket gives its pending slot back after it.
+	DirectFirstMessageTimeout = 3 * time.Second
+	DirectIdleTimeout         = 90 * time.Second
+	DirectWriteTimeout        = 10 * time.Second
+	DirectCloseWait           = 2 * time.Second
+	DirectFirstMessage        = 4096
 )
+
+// Handshakes are rate limited (owner decision 2026-12-04, default listener): each upgrade takes a token from its
+// address's bucket (an IPv4 address, an IPv6 /64) and from the listener's, before any Noise work, and only a confirmed
+// session whose key the node admits on its own terms gives both back (Authenticated; an account session, which any key
+// may open, does not). So a peer that keeps handshaking without such a key gets HTTP 429 once its bucket is empty,
+// while a paired client opening many sessions is never held back.
+const (
+	DirectHandshakeBurst       = 16
+	DirectHandshakeRate        = 4 // tokens per second, per address
+	DirectGlobalHandshakeBurst = 64
+	DirectGlobalHandshakeRate  = 32 // tokens per second, in all
+	// directMaxBuckets bounds the per-address buckets; past it a full (idle) bucket is forgotten for a new address,
+	// and with none full the new address is refused.
+	directMaxBuckets = 1024
+)
+
+// tokenBucket refills rate tokens per second up to burst.
+type tokenBucket struct {
+	tokens float64
+	at     time.Time
+}
+
+func (b *tokenBucket) refill(now time.Time, burst, rate float64) {
+	if d := now.Sub(b.at).Seconds(); d > 0 {
+		b.tokens = min(burst, b.tokens+d*rate)
+	}
+	b.at = now
+}
 
 // DirectServer serves a node's direct listener: the client path of a relay (/v1/client/<nodeId>) for this node only,
 // each WebSocket one session, so a client dials it exactly as it dials a relay where the node is online. Sessions go to
@@ -45,6 +79,9 @@ type DirectServer struct {
 	Ctx context.Context
 	// Logf, when set, logs refused sockets.
 	Logf func(format string, args ...any)
+	// PrivatePeersOnly closes, at accept and before any request is read, every TCP connection from a peer outside
+	// the private networks (PrivatePeer).
+	PrivatePeersOnly bool
 
 	mu      sync.Mutex
 	pending int
@@ -56,6 +93,72 @@ type DirectServer struct {
 	stopping bool
 	// upgraded, when set, runs right after a socket's upgrade, before it is registered (tests).
 	upgraded func()
+	// Now, when set, replaces time.Now for the handshake buckets (tests).
+	Now func() time.Time
+
+	// pendingByAddr counts pending sockets per address key (under mu).
+	pendingByAddr map[string]int
+	// buckets and global rate limit unanswered handshakes (under mu).
+	buckets map[string]*tokenBucket
+	global  *tokenBucket
+}
+
+func (s *DirectServer) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// takeHandshake takes one token from key's bucket and the listener's; false (nothing taken) when either is empty.
+func (s *DirectServer) takeHandshake(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if s.global == nil {
+		s.global = &tokenBucket{tokens: DirectGlobalHandshakeBurst, at: now}
+		s.buckets = map[string]*tokenBucket{}
+	}
+	s.global.refill(now, DirectGlobalHandshakeBurst, DirectGlobalHandshakeRate)
+	b := s.buckets[key]
+	if b == nil {
+		if len(s.buckets) >= directMaxBuckets && !s.forgetFullBucketLocked(now) {
+			return false
+		}
+		b = &tokenBucket{tokens: DirectHandshakeBurst, at: now}
+		s.buckets[key] = b
+	}
+	b.refill(now, DirectHandshakeBurst, DirectHandshakeRate)
+	if b.tokens < 1 || s.global.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	s.global.tokens--
+	return true
+}
+
+// giveBackHandshake returns the token of a socket whose session the node authenticated (directConn.Authenticated).
+func (s *DirectServer) giveBackHandshake(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.global != nil {
+		s.global.tokens = min(DirectGlobalHandshakeBurst, s.global.tokens+1)
+	}
+	if b := s.buckets[key]; b != nil {
+		b.tokens = min(DirectHandshakeBurst, b.tokens+1)
+	}
+}
+
+// forgetFullBucketLocked drops one bucket that has refilled to its burst (an address that is idle); false if none has.
+func (s *DirectServer) forgetFullBucketLocked(now time.Time) bool {
+	for k, b := range s.buckets {
+		b.refill(now, DirectHandshakeBurst, DirectHandshakeRate)
+		if b.tokens >= DirectHandshakeBurst {
+			delete(s.buckets, k)
+			return true
+		}
+	}
+	return false
 }
 
 // enter counts one request's upgrade as live from before the upgrade until leave, so Wait also waits for a socket
@@ -120,7 +223,22 @@ func (s *DirectServer) Wait() {
 // Listen caps the TCP connections ln hands out (DirectMaxConns in all, DirectMaxPerAddr per address), counted from
 // accept until the connection closes, hijacked WebSockets included.
 func (s *DirectServer) Listen(ln net.Listener) net.Listener {
-	return &directListener{Listener: ln, perAddr: map[string]int{}}
+	return &directListener{Listener: ln, perAddr: map[string]int{}, privateOnly: s.PrivatePeersOnly}
+}
+
+var (
+	carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+// PrivatePeer reports a peer address on a private network: loopback, RFC 1918 and fc00::/7 (Tailscale's
+// fd7a:115c:a1e0::/48 included), link-local, and 100.64.0.0/10 (Tailscale's IPv4 range).
+func PrivatePeer(remote string) bool {
+	ap, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return false
+	}
+	ip := ap.Addr().WithZone("").Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || carrierGradeNAT.Contains(ip)
 }
 
 // Server is the HTTP server for a listener from Listen: bounded headers and request reads and writes, no keep-alive
@@ -160,11 +278,17 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "websocket only", http.StatusUpgradeRequired)
 		return
 	}
+	key := addrKey(r.RemoteAddr)
+	if !s.takeHandshake(key) {
+		s.logf("direct: refused a socket from %s (handshake rate)", key)
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
 	if !s.enter() {
 		http.Error(w, "stopping", http.StatusServiceUnavailable)
 		return
 	}
-	if !s.reserve() {
+	if !s.reserve(key) {
 		// Not counted while it logs and answers: a slow log or client never holds up Wait.
 		s.leave()
 		s.logf("direct: refused a socket from %s (busy)", addrKey(r.RemoteAddr))
@@ -179,7 +303,7 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		s.mu.Lock()
-		s.pending--
+		s.unpendLocked(key)
 		s.mu.Unlock()
 		return
 	}
@@ -194,9 +318,14 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(base)
 	raw, _ := r.Context().Value(rawConnKey{}).(net.Conn)
-	c := &directConn{s: s, ws: ws, raw: raw, in: newInbox(), ctx: ctx, cancel: cancel, done: make(chan struct{}), state: directPending}
+	c := &directConn{s: s, ws: ws, raw: raw, key: key, in: newInbox(), ctx: ctx, cancel: cancel, done: make(chan struct{}), state: directPending}
 	c.idle.Store(time.AfterFunc(DirectIdleTimeout, func() { c.Close(wire.CodeTimeout) }))
 	c.wait.Store(time.AfterFunc(DirectPendingTimeout, func() {
+		if c.isPending() {
+			c.Close(wire.CodeTimeout)
+		}
+	}))
+	c.first.Store(time.AfterFunc(DirectFirstMessageTimeout, func() {
 		if c.isPending() {
 			c.Close(wire.CodeTimeout)
 		}
@@ -227,14 +356,26 @@ func (s *DirectServer) logf(format string, args ...any) {
 }
 
 // reserve takes a pending slot for one new socket.
-func (s *DirectServer) reserve() bool {
+func (s *DirectServer) reserve(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending >= DirectMaxPending {
+	if s.pending >= DirectMaxPending || s.pendingByAddr[key] >= DirectMaxPendingPerAddr {
 		return false
 	}
+	if s.pendingByAddr == nil {
+		s.pendingByAddr = map[string]int{}
+	}
 	s.pending++
+	s.pendingByAddr[key]++
 	return true
+}
+
+// unpendLocked gives back one pending slot of key's (the caller holds s.mu).
+func (s *DirectServer) unpendLocked(key string) {
+	s.pending--
+	if s.pendingByAddr[key]--; s.pendingByAddr[key] <= 0 {
+		delete(s.pendingByAddr, key)
+	}
 }
 
 // Counts reports the pending and answered sockets (tests).
@@ -265,9 +406,10 @@ func addrKey(remote string) string {
 
 type directListener struct {
 	net.Listener
-	mu      sync.Mutex
-	total   int
-	perAddr map[string]int
+	mu          sync.Mutex
+	total       int
+	perAddr     map[string]int
+	privateOnly bool
 }
 
 func (l *directListener) Accept() (net.Conn, error) {
@@ -275,6 +417,10 @@ func (l *directListener) Accept() (net.Conn, error) {
 		c, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
+		}
+		if l.privateOnly && !PrivatePeer(c.RemoteAddr().String()) {
+			c.Close()
+			continue
 		}
 		key := addrKey(c.RemoteAddr().String())
 		l.mu.Lock()
@@ -325,19 +471,31 @@ type directConn struct {
 	s  *DirectServer
 	ws *websocket.Conn
 	// raw is the TCP connection under ws (nil only when the server was not made by Server).
-	raw    net.Conn
+	raw net.Conn
+	// key is the client's address key (addrKey), whose handshake token the node's answer gives back.
+	key    string
 	in     *inbox
 	ctx    context.Context
 	cancel context.CancelFunc
 	// done closes when the read loop has ended.
 	done chan struct{}
-	// idle and wait are set before the timers can fire and read from their own callbacks too, hence atomic.
+	// idle, wait and first are set before the timers can fire and read from their own callbacks too, hence atomic.
 	idle atomic.Pointer[time.Timer]
 	wait atomic.Pointer[time.Timer]
+	// first closes a socket whose client sent nothing within DirectFirstMessageTimeout; its first message stops it.
+	first atomic.Pointer[time.Timer]
 
 	state     directState // under s.mu
 	got       int         // the client's messages before the node answered; read loop only
 	closeOnce sync.Once
+	authOnce  sync.Once
+}
+
+// Authenticated gives the socket's handshake token back, once: the node calls it for a confirmed session whose key it
+// admitted on its own terms (a member, a listed client, a pairing or join with its invite's psk). An account session,
+// which any key may open, keeps its token spent, so a peer cannot win tokens back by finishing handshakes.
+func (c *directConn) Authenticated() {
+	c.authOnce.Do(func() { c.s.giveBackHandshake(c.key) })
 }
 
 func (c *directConn) isPending() bool {
@@ -360,7 +518,7 @@ func (c *directConn) answer() (ok, first bool) {
 		return false, true
 	}
 	c.state = directActive
-	c.s.pending--
+	c.s.unpendLocked(c.key)
 	c.s.active++
 	return true, true
 }
@@ -371,7 +529,7 @@ func (c *directConn) release() {
 	defer c.s.mu.Unlock()
 	switch c.state {
 	case directPending:
-		c.s.pending--
+		c.s.unpendLocked(c.key)
 	case directActive:
 		c.s.active--
 	default:
@@ -421,6 +579,7 @@ func (c *directConn) readLoop() {
 				c.Close(wire.CodeTimeout)
 				return
 			}
+			c.first.Load().Stop()
 		}
 		if !c.in.push(p) {
 			c.in.drop(&CloseError{Code: wire.CodeTimeout})
@@ -469,6 +628,9 @@ func (c *directConn) stopTimers() {
 		t.Stop()
 	}
 	if t := c.wait.Load(); t != nil {
+		t.Stop()
+	}
+	if t := c.first.Load(); t != nil {
 		t.Stop()
 	}
 }

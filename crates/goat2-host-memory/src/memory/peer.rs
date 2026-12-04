@@ -649,8 +649,17 @@ mod tests {
         .await;
         assert_eq!(outcome_2, super::super::links::PeerSyncOutcome::Synced);
 
-        // Give the server task a brief tick to finish processing the final Ack frame.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The client's round returns once it has sent the final Ack; the server records it a moment
+        // later. Wait (bounded) for that instead of a fixed tick, which lost the race under load.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && srv
+                .tombstone_purge_progress()
+                .iter()
+                .any(|p| p.tombstone_id == forget_res.tombstone_id && p.acked_devices.len() < 2)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         server_task.abort();
 
         assert!(

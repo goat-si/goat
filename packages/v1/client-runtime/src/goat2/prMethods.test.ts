@@ -364,3 +364,91 @@ describe("GOAT 2 pull request lookup error classification", () => {
     expect(result.failedThread.message).toContain("Forge lookup timed out");
   });
 });
+
+it("refreshes an invalidated reference once without sending an invalidation frame", async () => {
+  const { registerGoat2PrMethods } = await import("./prMethods.ts");
+  const { WS_METHODS } = await import("@goat/contracts");
+  const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_get"
+    ? { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }
+    : undefined });
+  await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 };
+    yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, { reference: ref });
+    yield* getGoat2PullRequestSummary(wire, ref);
+    yield* getGoat2PullRequestSummary(wire, ref);
+  })));
+  expect(host.sent.map((frame) => frame.type)).toEqual(["pull_request_get", "pull_request_get"]);
+  expect(host.sent[0]).toMatchObject({ refresh: true });
+  expect(host.sent[1]).not.toHaveProperty("refresh");
+});
+
+it("classifies the host's unconfigured forge service as unsupported", async () => {
+  const error = await run(Effect.scoped(Effect.gen(function* () {
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: false, error: {
+      code: "unavailable", reason: "not_available", message: "forge service is not configured on this host", retryable: false,
+    } }) });
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    return yield* Effect.flip(getGoat2PullRequestSummary(wire, { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 }));
+  })));
+  expect(error).toMatchObject({ _tag: "PullRequestUnavailableError", reason: "provider-unsupported" });
+});
+
+it("handles global and files-viewed invalidations per wire and reference", async () => {
+  const { registerGoat2PrMethods } = await import("./prMethods.ts");
+  const { WS_METHODS } = await import("@goat/contracts");
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+  await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 };
+    const invalidate = registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate];
+    yield* invalidate(wire, { reference: ref, filesViewedOnly: true });
+    yield* getGoat2PullRequestSummary(wire, ref);
+    yield* invalidate(wire, {});
+    yield* getGoat2PullRequestSummary(wire, ref);
+    yield* getGoat2PullRequestSummary(wire, ref);
+    yield* getGoat2PullRequestSummary(wire, { ...ref, number: 43 });
+    yield* invalidate(wire, { reference: ref });
+    yield* getGoat2PullRequestSummary(wire, ref);
+  })));
+  expect(host.sent.map((frame) => "refresh" in frame ? frame.refresh : undefined)).toEqual([undefined, true, undefined, true, true]);
+});
+
+it("matches an invalidation with the default host to an explicit default-host read", async () => {
+  const { registerGoat2PrMethods } = await import("./prMethods.ts");
+  const { WS_METHODS } = await import("@goat/contracts");
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+  await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 };
+    yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, { reference: ref });
+    yield* getGoat2PullRequestSummary(wire, { ...ref, host: "github.com" });
+  })));
+  expect(host.sent[0]).toMatchObject({ refresh: true });
+});
+
+it("ends a refresh-everything request once its memory is full instead of refreshing again", async () => {
+  const { registerGoat2PrMethods } = await import("./prMethods.ts");
+  const { WS_METHODS } = await import("@goat/contracts");
+  const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+  await run(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+    const ref = (number: number) => ({ projectId: ProjectId.make("proj-1"), repository: "acme/app", number });
+    yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, {});
+    for (let number = 1; number <= 513; number += 1) yield* getGoat2PullRequestSummary(wire, ref(number));
+    yield* getGoat2PullRequestSummary(wire, ref(1));
+  })));
+  const refreshed = host.sent.map((frame) => "refresh" in frame && frame.refresh === true);
+  expect(refreshed.slice(0, 513).every(Boolean)).toBe(true);
+  expect(refreshed[513]).toBe(false);
+});

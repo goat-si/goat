@@ -169,6 +169,68 @@ impl Drop for GroupGuard {
     }
 }
 
+/// The folder a child is about to start in, checked before the spawn. A spawn whose chdir fails
+/// reports ENOENT under the program's name ("spawn codex: No such file or directory"), which reads
+/// as a missing program; v1 names the folder instead (`spawnFailureMessage` CwdInaccessible,
+/// spawnFailure.ts:130-144). None (the parent's folder) is never checked.
+pub fn check_working_folder(cwd: Option<&std::path::Path>) -> std::io::Result<()> {
+    let Some(cwd) = cwd else {
+        return Ok(());
+    };
+    let unusable = |kind, detail: String| {
+        let folder = cwd.display();
+        let message =
+            format!("the working folder {folder} cannot be used on this machine: {detail}");
+        Err(std::io::Error::new(kind, message))
+    };
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => unusable(
+            std::io::ErrorKind::NotADirectory,
+            "it is not a folder".into(),
+        ),
+        Err(error) => unusable(error.kind(), error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod working_folder_tests {
+    use super::check_working_folder;
+
+    // goat2_engine_spawn_path: a missing working folder is named, never blamed on the program.
+    #[test]
+    fn a_missing_or_non_folder_working_folder_is_named() {
+        struct RemoveOnDrop(std::path::PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("goat2-working-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = RemoveOnDrop(dir);
+        let dir = guard.0.as_path();
+        assert!(check_working_folder(None).is_ok());
+        assert!(check_working_folder(Some(dir)).is_ok());
+        let gone = dir.join("gone");
+        let error = check_working_folder(Some(&gone)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        let expected = format!(
+            "the working folder {} cannot be used on this machine:",
+            gone.display()
+        );
+        assert!(error.to_string().starts_with(&expected), "{error}");
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let error = check_working_folder(Some(&file)).unwrap_err();
+        assert!(error.to_string().ends_with("it is not a folder"), "{error}");
+        assert!(
+            error.raw_os_error().is_none(),
+            "a described error, never a bare OS error"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

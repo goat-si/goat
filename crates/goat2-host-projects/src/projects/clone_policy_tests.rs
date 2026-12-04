@@ -854,7 +854,7 @@ fn init_real_bare_repo(root: &Path, name: &str) -> PathBuf {
         ][..],
     ] {
         assert!(
-            std::process::Command::new("git")
+            goat2_host_testkit::git()
                 .args(args)
                 .current_dir(&seed)
                 .status()
@@ -863,7 +863,7 @@ fn init_real_bare_repo(root: &Path, name: &str) -> PathBuf {
         );
     }
     assert!(
-        std::process::Command::new("git")
+        goat2_host_testkit::git()
             .args([
                 "clone",
                 "--bare",

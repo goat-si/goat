@@ -602,6 +602,17 @@ jobs:
       run:
         shell: bash
     steps:
+      # A lidge slot keeps _work between jobs (GOAT 1 dev checkouts with .repos/ included) and checkout cannot always
+      # switch such a tree cleanly (ci.yml, CI run 47241826743); a release build must not package leftovers, so the
+      # self-hosted Linux x64 build starts from an empty workspace and a temp root of its own in the unit's /tmp.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+
       - name: Checkout tagged commit
         uses: actions/checkout@v4
         with:

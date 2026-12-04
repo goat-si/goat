@@ -1,6 +1,9 @@
 //! End to end through the real server: UI WebSocket (token, command, subscription, streamed
 //! text) and agent MCP over HTTP with the thread's per-process token.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

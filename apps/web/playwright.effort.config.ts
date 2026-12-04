@@ -1,3 +1,4 @@
+import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 const port = 5749;
 export default defineConfig({

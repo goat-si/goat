@@ -15,7 +15,7 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = goat2_host_testkit::git()
         .current_dir(repo)
         .args(args)
         .status()

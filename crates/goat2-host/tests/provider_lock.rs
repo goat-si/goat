@@ -1,6 +1,9 @@
 //! Gap G9 (owner decision following v1 deriveLockedProvider): a thread keeps its provider; a
 //! model on another provider instance is refused instead of running on the old driver.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

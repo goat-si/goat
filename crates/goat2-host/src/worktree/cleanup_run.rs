@@ -1163,7 +1163,7 @@ mod tests {
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let run_git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = goat2_host_testkit::git()
                 .args([
                     "-c",
                     "user.name=Test",

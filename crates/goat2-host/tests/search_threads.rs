@@ -1,5 +1,8 @@
 //! The `search_threads` frame on a real host (P5-S): its clientRequestId is a reserved read.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, HostFrame, ModelSelection, ThreadKind};

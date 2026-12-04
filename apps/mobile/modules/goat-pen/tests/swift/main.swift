@@ -1,0 +1,208 @@
+import Foundation
+import Network
+
+// Standalone tests for InboundBatcher and PenLANDiscovery (compiled with swiftc by run.sh; no Expo, no device).
+
+var failures = 0
+func check(_ cond: @autoclosure () -> Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
+  if !cond() {
+    failures += 1
+    print("FAIL \(line): \(message)")
+  }
+}
+
+/// A fake clock and a manual scheduler: nothing runs until the test fires it.
+final class Manual {
+  var now: UInt64 = 1_000_000_000
+  var scheduled: [(delay: UInt64, work: () -> Void, cancelled: Bool)] = []
+  var delivered: [(key: String, frames: [String])] = []
+  lazy var batcher = InboundBatcher<String, String>(
+    now: { [unowned self] in self.now },
+    schedule: { [unowned self] delay, work in
+      self.scheduled.append((delay, work, false))
+      let i = self.scheduled.count - 1
+      return { [unowned self] in self.scheduled[i].cancelled = true }
+    },
+    deliver: { [unowned self] key, frames in self.delivered.append((key, frames)) }
+  )
+  func fire() {
+    let due = scheduled.enumerated().filter { !$0.element.cancelled }
+    scheduled = scheduled.map { ($0.delay, $0.work, true) }
+    for (_, s) in due { s.work() }
+  }
+  func pendingTimers() -> [UInt64] { scheduled.filter { !$0.cancelled }.map { $0.delay } }
+  var flat: [String] { delivered.flatMap { $0.frames } }
+}
+
+func testDefaults() {
+  let m = Manual()
+  check(m.batcher.windowNs == 2_000_000, "window is 2 ms, got \(m.batcher.windowNs)")
+  check(m.batcher.maxFrames == 64, "frame cap 64")
+  check(m.batcher.maxBytes == 256 * 1024, "byte cap 256 KiB")
+}
+
+func testIdleFrameGoesAtOnce() {
+  let m = Manual()
+  m.batcher.enqueue("s", "a", bytes: 1)
+  check(m.delivered.count == 1 && m.delivered[0].frames == ["a"], "first frame delivered at once")
+  check(m.pendingTimers().isEmpty, "no timer for an idle frame")
+  m.now += 2_000_000
+  m.batcher.enqueue("s", "b", bytes: 1)
+  check(m.delivered.count == 2 && m.delivered[1].frames == ["b"], "a frame after a full idle window goes at once")
+}
+
+func testBurstWaitsTheWindowAndKeepsOrder() {
+  let m = Manual()
+  m.batcher.enqueue("s", "a", bytes: 1)
+  m.now += 500_000
+  m.batcher.enqueue("s", "b", bytes: 1)
+  m.now += 500_000
+  m.batcher.enqueue("s", "c", bytes: 1)
+  check(m.delivered.count == 1, "burst frames are held")
+  check(m.pendingTimers() == [2_000_000], "one 2 ms timer for the burst, got \(m.pendingTimers())")
+  m.fire()
+  check(m.delivered.count == 2 && m.delivered[1].frames == ["b", "c"], "burst delivered together in order")
+  // Within the window of that delivery, the next frame is held again.
+  m.now += 100_000
+  m.batcher.enqueue("s", "d", bytes: 1)
+  check(m.delivered.count == 2, "a frame right after a burst delivery is held")
+  m.fire()
+  check(m.flat == ["a", "b", "c", "d"], "order kept across deliveries: \(m.flat)")
+}
+
+func testCaps() {
+  let m = Manual()
+  m.batcher.enqueue("s", "first", bytes: 1)
+  for i in 0..<64 { m.batcher.enqueue("s", "f\(i)", bytes: 1) }
+  check(m.delivered.count == 2 && m.delivered[1].frames.count == 64, "64 held frames go at once")
+  check(m.pendingTimers().isEmpty, "the cap flush cancels the timer")
+  let n = Manual()
+  n.batcher.enqueue("s", "first", bytes: 1)
+  n.batcher.enqueue("s", "big1", bytes: 200 * 1024)
+  check(n.delivered.count == 1, "under 256 KiB is held")
+  n.batcher.enqueue("s", "big2", bytes: 56 * 1024)
+  check(n.delivered.count == 2 && n.delivered[1].frames == ["big1", "big2"], "256 KiB held goes at once")
+  // A long burst: no delivery exceeds the frame cap and the order holds.
+  let o = Manual()
+  var sent: [String] = []
+  for i in 0..<300 {
+    let f = "x\(i)"
+    sent.append(f)
+    o.batcher.enqueue("s", f, bytes: 10)
+    o.now += 1_000
+  }
+  o.fire()
+  check(o.flat == sent, "300-frame burst keeps order")
+  check(o.delivered.allSatisfy { $0.frames.count <= 64 }, "no delivery over 64 frames")
+}
+
+func testStreamsAreSeparate() {
+  let m = Manual()
+  m.batcher.enqueue("a", "a1", bytes: 1)
+  m.batcher.enqueue("b", "b1", bytes: 1)
+  check(m.delivered.count == 2, "each stream's first frame goes at once")
+  m.batcher.enqueue("a", "a2", bytes: 1)
+  m.batcher.enqueue("b", "b2", bytes: 1)
+  check(m.pendingTimers().count == 2, "one timer per stream")
+  m.fire()
+  check(m.delivered.map { $0.frames }.contains(["a2"]) && m.delivered.map { $0.frames }.contains(["b2"]), "streams flush separately")
+}
+
+func testFinishDropReset() {
+  let m = Manual()
+  m.batcher.enqueue("s", "a", bytes: 1)
+  m.batcher.enqueue("s", "b", bytes: 1)
+  m.batcher.finish("s")
+  check(m.flat == ["a", "b"], "finish delivers what is held")
+  check(m.pendingTimers().isEmpty, "finish cancels the timer")
+  m.batcher.enqueue("s", "c", bytes: 1)
+  check(m.flat == ["a", "b", "c"], "after finish the stream starts idle")
+  m.batcher.enqueue("s", "d", bytes: 1)
+  m.batcher.drop("s")
+  check(m.flat == ["a", "b", "c"] && m.pendingTimers().isEmpty, "drop discards and cancels")
+  m.batcher.enqueue("t", "e", bytes: 1)
+  m.batcher.enqueue("t", "f", bytes: 1)
+  m.batcher.reset()
+  m.fire()
+  check(m.flat == ["a", "b", "c", "e"], "reset discards every stream: \(m.flat)")
+}
+
+func testDiscoveryHelpers() {
+  let node = "abcdefghijklmnopqrstuvwxyz"
+  check(PenLANDiscovery.directNode(serviceName: node, txt: ["node": node, "caps": "direct,relay"]) == node, "direct node accepted")
+  check(PenLANDiscovery.directNode(serviceName: node, txt: ["node": node, "caps": "relay"]) == nil, "relay-only node ignored")
+  check(PenLANDiscovery.directNode(serviceName: node, txt: ["node": "other", "caps": "direct"]) == nil, "mismatched node ignored")
+  check(PenLANDiscovery.directNode(serviceName: node, txt: [:]) == nil, "no TXT ignored")
+  let v4 = NWEndpoint.hostPort(host: .ipv4(IPv4Address("192.168.1.20")!), port: 47021)
+  check(PenLANDiscovery.hostPort(v4) == "192.168.1.20:47021", "IPv4 endpoint: \(PenLANDiscovery.hostPort(v4) ?? "nil")")
+  let v6 = NWEndpoint.hostPort(host: .ipv6(IPv6Address("fd7a:115c:a1e0::1")!), port: 47022)
+  check(PenLANDiscovery.hostPort(v6) == "[fd7a:115c:a1e0::1]:47022", "IPv6 endpoint: \(PenLANDiscovery.hostPort(v6) ?? "nil")")
+  check(PenLANDiscovery.hostPort(.hostPort(host: .name("mac.local", nil), port: 1)) == nil, "a name is not an address")
+  check(PenLANDiscovery.hostPort(nil) == nil, "no endpoint")
+}
+
+/// Real dispatch queue, real clock: how long a burst's second frame waits for JS with an 8 ms and a 2 ms window.
+func measureBurstLatency(windowNs: UInt64) -> (idle: Double, burstMax: Double) {
+  let queue = DispatchQueue(label: "measure")
+  var sentAt: [String: UInt64] = [:]
+  var lat: [String: Double] = [:]
+  let done = DispatchSemaphore(value: 0)
+  var batcher: InboundBatcher<String, String>!
+  queue.sync {
+    batcher = InboundBatcher<String, String>(windowNs: windowNs, schedule: InboundBatcher<String, String>.dispatch(on: queue)) { _, frames in
+      let t = DispatchTime.now().uptimeNanoseconds
+      for f in frames { lat[f] = Double(t - sentAt[f]!) / 1e6 }
+      if lat.count == 3 { done.signal() }
+    }
+  }
+  for f in ["idle", "burst1", "burst2"] {
+    queue.sync {
+      sentAt[f] = DispatchTime.now().uptimeNanoseconds
+      batcher.enqueue("s", f, bytes: 10)
+    }
+  }
+  _ = done.wait(timeout: .now() + 5)
+  return queue.sync { (lat["idle"] ?? -1, max(lat["burst1"] ?? -1, lat["burst2"] ?? -1)) }
+}
+
+func liveBrowse(node: String) {
+  let discovery = PenLANDiscovery(defaults: UserDefaults(suiteName: "pen-lan-test")!)
+  discovery.start()
+  let deadline = Date().addingTimeInterval(8)
+  var found = ""
+  while Date() < deadline {
+    found = discovery.candidates(for: node)
+    if !found.isEmpty { break }
+    Thread.sleep(forTimeInterval: 0.05)
+  }
+  check(!found.isEmpty, "live browse found no address for \(node)")
+  print("live browse: \(node) -> \(found.isEmpty ? "(none)" : found)")
+  discovery.stop()
+}
+
+testDefaults()
+testIdleFrameGoesAtOnce()
+testBurstWaitsTheWindowAndKeepsOrder()
+testCaps()
+testStreamsAreSeparate()
+testFinishDropReset()
+testDiscoveryHelpers()
+if ProcessInfo.processInfo.environment["PEN_MEASURE"] == "1" {
+  for window: UInt64 in [8_000_000, 2_000_000] {
+    var idle: [Double] = [], burst: [Double] = []
+    for _ in 0..<50 {
+      let r = measureBurstLatency(windowNs: window)
+      idle.append(r.idle)
+      burst.append(r.burstMax)
+    }
+    idle.sort(); burst.sort()
+    print(String(format: "window %.0f ms: idle frame median %.3f ms; burst frame median %.3f ms, p90 %.3f ms",
+      Double(window) / 1e6, idle[25], burst[25], burst[45]))
+  }
+}
+if let node = ProcessInfo.processInfo.environment["PEN_LIVE_NODE"] { liveBrowse(node: node) }
+if failures > 0 {
+  print("\(failures) failure(s)")
+  exit(1)
+}
+print("ok")

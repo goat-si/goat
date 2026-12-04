@@ -2,6 +2,9 @@
 //! run asks on the needs-you card, only a person's answer counts, Approve holds for that run, and
 //! the run's end closes an unanswered request.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

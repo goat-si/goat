@@ -24,6 +24,11 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
+  V1PullRequestDetailMenu,
+  V1PullRequestDetailMeta,
+  V1PullRequestReviewersRow,
+} from "./V1PullRequestDetailHeader.tsx";
+import {
   deriveChecksState,
   formatShortRelativeTime,
   PullRequestChecksList,
@@ -200,6 +205,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -233,12 +239,6 @@ export function V1PullRequestDetailSurface({
               <Badge variant="secondary" size="sm">
                 {statePresentation.label}
               </Badge>
-              <span className="font-mono">
-                {summary.headBranch} → {summary.baseBranch}
-              </span>
-              {summary.additions !== undefined && summary.deletions !== undefined ? (
-                <PullRequestDiffStat additions={summary.additions} deletions={summary.deletions} />
-              ) : null}
               {summary.reviewDecision ? (
                 <PullRequestReviewDecisionGlyph decision={summary.reviewDecision} />
               ) : null}
@@ -249,6 +249,8 @@ export function V1PullRequestDetailSurface({
                 baseBranch={summary.baseBranch}
               />
             </div>
+
+            <V1PullRequestDetailMeta summary={summary} />
 
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
               <a
@@ -343,17 +345,8 @@ export function V1PullRequestDetailSurface({
                 <PullRequestChecksList checks={activeDetail.checks ?? []} />
               </section>
 
-              {activeDetail.reviewers && activeDetail.reviewers.length > 0 ? (
-                <section className="space-y-1.5">
-                  <h4 className="font-medium text-xs text-muted-foreground">Reviewers</h4>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeDetail.reviewers.map((reviewer) => (
-                      <Badge key={reviewer.login} variant="secondary" size="sm">
-                        @{reviewer.login}
-                      </Badge>
-                    ))}
-                  </div>
-                </section>
+              {activeDetail.reviewers ? (
+                <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} />
               ) : null}
 
               <section className="space-y-1.5">

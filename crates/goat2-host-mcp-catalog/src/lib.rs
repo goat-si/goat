@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 pub mod catalog;
+pub mod shapes;
 
 pub use catalog::SOURCES;
 

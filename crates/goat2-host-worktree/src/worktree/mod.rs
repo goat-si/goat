@@ -21,6 +21,7 @@ pub mod create;
 pub mod directory;
 pub mod git;
 pub mod handles;
+pub mod home_path;
 pub mod include;
 pub mod lease;
 pub mod list;

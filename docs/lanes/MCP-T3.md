@@ -38,6 +38,7 @@ GOAT 1 decides per operation, not by parentage:
 | `thread.send` | allowed with the write gates above | `not_your_child` (`core/mcp_ops.rs:4556`) | allowed with the same gates (S2) |
 | `thread.interrupt` | allowed with the write gates | `not_your_child` (`core/mcp_ops.rs:5432`) | unchanged in S1/S2; GOAT 1 parity row in P2 backlog |
 | `thread.stop`, `thread.organize`, `queue.*`, `thread.fork`, `task.cancel` | per-operation rules | child only | unchanged (not asked; each is its own decision) |
+| `task.read`, `thread.diff`, `workspace.*`, `worktree.list` (reads that are not the thread itself) | per-operation rules | owner only (`core/mcp_ops.rs` `task_read`, `mcp/part5_ops.rs:912`, `core/mcp_ops.rs` `workspace_root`) | unchanged: file and task access are separate decisions |
 | outside MCP client (no thread) | read any; write within its token ceiling | ownership bypassed, ceiling enforced (`core/mcp_ops.rs:791-813`, `:4556-4568`) | unchanged |
 | remote target (`host`) | read/status/wait/send through the remote host's own checks | read: origin binding or `RemoteThreads` grant (`mcp/remote_dispatch.rs:5499-5541`); status: origin binding only (`:5544-5554`); wait: `not_supported` (`core/mcp_ops.rs:5320-5326`) | unchanged; remote status and wait are P2 backlog rows |
 
@@ -53,6 +54,52 @@ nor registers a child round (those stay for the caller's own children, `core/mcp
 caller keeps GOAT 2's stricter rule: every `thread.send` from Plan mode is refused (`mcp/mod.rs:1130-1140`,
 `:2729-2731`); GOAT 1 lets a Plan caller send to a Plan target (`resolveInteractionMode`). Widened reads keep the
 client-token redaction every MCP result gets (`mcp/mod.rs:1774`).
+
+How S1 waits on a thread the caller does not own: `thread.wait` only watches it (`Host::wait_run_end` in
+`core/mcp_ops.rs`). It subscribes to the thread's live lines and returns at its next `run.finished`; it never registers
+a waiter keyed by the caller's run, because such a waiter takes the result in place of the parent's wake
+(`core/actor.rs` `child_result`) and is stopped with the caller's run (`stop_wait_children`). The caller's own
+children and launches keep the old waiter path. A thread cannot wait on itself (`invalid_params`).
+
+S2 (this slice) admits a send to a thread that is not the caller's child or launch in `thread_send` (`core/mcp_ops.rs`):
+the target's actor checks the caller's runtime mode and that the target is not archived under the card's write lock
+(`core/actor.rs` `write_on_card`; the archived check applies to every agent admission with a ceiling, outside clients
+and peer sends included, as GOAT 1 refuses agent sends to archived threads for every sender), a missing caller card
+fails closed, a thread cannot send to itself (`not_allowed`), and such a send skips the child budget, the child round
+and the scheduled-task mark. The caller's ceiling is checked against the target card and against the mode the running
+turn started with (a card change applies from the next run), for every ceiling admission. Only the target's parent or
+launcher (or a person) undoes a person's Stop: another thread's message to a held or stopping thread is refused
+(`thread_not_sendable`, GOAT 1 `ThreadManagementService.ts:1261`). With no `mode`, another thread's message steers
+(GOAT 1 `ThreadSendMode.ts:13`). Not done, on purpose: GOAT 1 refuses an agent's send to a finished review child
+(`ThreadManagementService.ts:1347`); GOAT 2 keeps no task role on a thread (the role only prefixes the task prompt,
+`task_with_role_prefix` in `core/mcp_ops.rs`), so that rule needs the role persisted first (backlog P3). GOAT 1 also
+claims a permission-profile admission for a target with no runs (`OrchestratorMcpService.ts:3463-3489`); GOAT 2 has
+no profiles, so foreign sends have no admission cap beyond the run scheduler (backlog P2).
+
+S6 (owner item 2026-12-04) is in: `Projects::place` and `Projects::containing` (`crates/goat2-host-projects/src/projects/service.rs`)
+choose the project from an explicit `projectId`, else from the registered project whose root holds `cwd` (innermost;
+a linked Git worktree counts as its main checkout), else, only when no `cwd` was given, the caller's project. A
+`projectId` whose project does not hold `cwd` while another registered project does is `invalid_params` naming
+both. Local `thread.launch` (`mcp/remote_dispatch.rs` `thread_launch`), the target host of a remote launch
+(`execute_remote_launch`) and `task.create` (`core/mcp_ops.rs` `thread_start`) all use it. A remote worktree launch
+with neither `cwd` nor `projectId` is refused when the target host's default folder is not a Git repository. The
+local launch result carries `cwd`, the folder the new thread works in (its worktree once prepared). GOAT 1 has no
+`cwd` on `thread.launch` (project = `projectId` or the caller's, `apps/server/src/mcp/ThreadLaunchMcpService.ts:377-389`)
+and no MCP path to move a thread to another project (`thread.update`: "Workspace and branch changes are unsupported",
+`packages/contracts/src/agentSurface/entries/thread.ts:219`), so a `thread.move_project` path is not GOAT 1 parity:
+decided not to build it in this lane (backlog P3 proposal). The sidebar groups a project-less thread by the folder of
+`engine.cwd` (`apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx:145-149`), which is why a remote thread with
+no project there showed as "lidgeai".
+
+S3 (describe accuracy) is in: `goat2_host_mcp_catalog::shapes` (`crates/goat2-host-mcp-catalog/src/shapes.rs`) renders
+each structured argument's shape (`{instanceId?, model, options?: [{id, value}], providerInstanceId?}`, enums as
+`"a"|"b"`, unions with `|`), which path detail returns as `argumentShapes` beside the unchanged one-line signature;
+an argument error from `goat_call` adds `details.argument` (a dotted path such as `modelSelection.options`) and
+`details.expectedShape`, except for `screen.run` and `code.run`, which never echo what was sent. An unknown
+`detail` names `names, summary or full`. `thread.read`'s schema lists every argument its decoder takes (`view`,
+`tail`, `afterPosition`, `runLimit`, `maxCharsPerItem`; `beforePosition` as an alias of `before`), `thread.send`
+says `message` is accepted as `text`, and `task.create`'s guide states the `continueFrom` rule and the
+`thread.send` path for any other follow-up. A catalog test checks that every example fits its own schema.
 
 Deliberate differences from GOAT 1, kept: GOAT 2 has no per-profile `threads.launch` permission store yet (the
 catalog's `capability` gate and the outside-client token ceiling cover it); Plan-mode callers cannot send at all;
@@ -135,6 +182,9 @@ focused `cargo test -p goat2-host <filter>`, clippy, fmt, ratchets, then READY t
 | S3 | describe (C3) | accurate schemas for `thread.read` and `thread.send`; nested signature on path detail; allowed `detail` values; cross-field and follow-up guide text; decode errors name the argument and its expected shape; a test that every catalog example passes the router's validation | light check |
 | S4 | describe/call recovery (C3) | unknown describe path searches; unknown call path answers `not_found/unknown_path` naming it; `limit` above 50 and unknown `resource` refused; outside clients get full path detail by default | light check |
 | S5 | docs | `docs/structure/30_wire.md` MCP section and the built-in MCP guide text match the code | light check, self-landed |
+| S6 | launch placement (C3) | owner item 2026-12-04: `thread.launch` files a thread with an explicit `cwd` under the caller's project (`mcp/remote_dispatch.rs:1927-1933` at `e2b0bef5809`; thread `thr_6d85b0c8c2504844ab312ebaa41e5ec3`). Without `projectId`, use the registered project whose root holds `cwd` (longest match), the caller's project only when `cwd` is absent, and refuse a `projectId` that disagrees with `cwd`; same for `task.create` if it inherits the same way; remote launch resolves on the target host and refuses early when a worktree is asked for but neither `cwd` nor `projectId` names a repository; guide text says how project and `cwd` are chosen; check what the card and the launch result show for the worktree path; decide (not build) whether a move-to-project path belongs here, with GOAT 1 `file:line` | full terra review (decides where work runs) |
+
+Status 2026-12-04: S1, S2, S3 and S6 land together in one squash after their reviews (S1 two rounds, S2 two rounds plus a confirmation round on the last fixes, S6 two rounds, S3 light check plus confirmation; all APPROVE or fixed). The `30_wire.md` part of S5 lands with them; S4 and the guide-text part of S5 follow.
 
 Wave 2 (`docs/lanes/PART_HOT_W2.md`): W2-catalog moves `mcp/catalog/`, `mcp/registry.json` and `mcp/catalog.rs`;
 W2-ports and W2-mcp later split `mcp/mod.rs`, `mcp/describe.rs`, `mcp/extra_dispatch.rs` and `mcp/remote_dispatch.rs`.

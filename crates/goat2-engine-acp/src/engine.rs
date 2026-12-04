@@ -5173,14 +5173,8 @@ impl AcpEngineFactory {
         let mut child =
             ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
                 .map_err(|e| {
-                    // Home folders as ~ (final review 7-1 finding 2; the D2 rule for probe errors).
-                    EngineError::Unavailable(format!(
-                        "{}: {e}",
-                        crate::probe::support::redact_home(
-                            &launch.program.display().to_string(),
-                            &crate::stderr::home_directories(),
-                        )
-                    ))
+                    let homes = crate::stderr::home_directories();
+                    EngineError::Unavailable(launch.spawn_error_message(&e, &homes))
                 })?;
         if let Ok(pgid) = i32::try_from(child.pid()) {
             let _ = shared.pgid.set(pgid);

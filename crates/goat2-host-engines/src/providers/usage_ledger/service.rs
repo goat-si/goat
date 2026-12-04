@@ -58,7 +58,8 @@ struct Inner {
     tx: watch::Sender<WireSnapshot>,
     has_scanned: AtomicBool,
     last_scan_at: Mutex<Option<Instant>>,
-    in_flight: Mutex<bool>,
+    in_flight: Mutex<ScanSlot>,
+    /// Number of scans that have finished; bumped once per started scan after it publishes.
     scan_done_tx: watch::Sender<u64>,
     wake: Notify,
     explicit_wake: AtomicBool,
@@ -66,6 +67,16 @@ struct Inner {
     bg_pricing_task: Mutex<Option<tokio::task::AbortHandle>>,
     pricing_in_flight: AtomicBool,
     last_pricing_attempt: Mutex<Option<Instant>>,
+    /// Test hook run once by the next scan after it has read the disk, before it publishes.
+    #[cfg(test)]
+    scan_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// Single-flight scan state: whether a scan runs and how many scans have started.
+#[derive(Default)]
+struct ScanSlot {
+    busy: bool,
+    started: u64,
 }
 
 impl UsageLedgerService {
@@ -113,7 +124,7 @@ impl UsageLedgerService {
                 tx,
                 has_scanned: AtomicBool::new(false),
                 last_scan_at: Mutex::new(None),
-                in_flight: Mutex::new(false),
+                in_flight: Mutex::new(ScanSlot::default()),
                 scan_done_tx,
                 wake: Notify::new(),
                 explicit_wake: AtomicBool::new(false),
@@ -121,6 +132,8 @@ impl UsageLedgerService {
                 bg_pricing_task: Mutex::new(None),
                 pricing_in_flight: AtomicBool::new(false),
                 last_pricing_attempt: Mutex::new(None),
+                #[cfg(test)]
+                scan_gate: Mutex::new(None),
             }),
         }
     }
@@ -244,19 +257,23 @@ impl UsageLedgerService {
         rx
     }
 
-    /// Trigger a non-blocking background refresh (coalesced with any in-flight scan).
+    /// Trigger a non-blocking background refresh: the background loop runs a scan that starts
+    /// after this call (coalesced with other fresh requests).
     pub fn trigger_refresh(&self) {
         self.start_background();
         self.inner.explicit_wake.store(true, Ordering::Release);
         self.inner.wake.notify_one();
     }
 
-    /// Return the multi-window usage snapshot. Runs a coalesced single-flight `spawn_blocking`
-    /// scan when `refresh` is `true` or when no initial scan has completed yet; otherwise returns
-    /// the cached snapshot immediately.
+    /// Return the multi-window usage snapshot. With `refresh` it returns the result of a scan that
+    /// started after the call, so it includes every session written before it (coalesced with other
+    /// fresh callers). Before the first scan it joins any in-flight scan; otherwise it returns the
+    /// cached snapshot immediately.
     pub async fn query(&self, refresh: bool) -> WireSnapshot {
-        if refresh || !self.has_scanned() {
-            self.run_single_flight_scan().await
+        if refresh {
+            self.run_single_flight_scan(true).await
+        } else if !self.has_scanned() {
+            self.run_single_flight_scan(false).await
         } else {
             self.snapshot()
         }
@@ -271,7 +288,7 @@ impl UsageLedgerService {
         if !refresh {
             return self.snapshot_or_trigger_refresh();
         }
-        match tokio::time::timeout(timeout, self.run_single_flight_scan()).await {
+        match tokio::time::timeout(timeout, self.run_single_flight_scan(true)).await {
             Ok(fresh) => fresh,
             Err(_) => {
                 self.trigger_refresh();
@@ -460,8 +477,9 @@ impl UsageLedgerService {
     async fn background_loop(self) {
         loop {
             if self.inner.tx.receiver_count() > 0 {
-                if !self.has_scanned() || self.inner.explicit_wake.swap(false, Ordering::AcqRel) {
-                    let _ = self.run_single_flight_scan().await;
+                let explicit = self.inner.explicit_wake.swap(false, Ordering::AcqRel);
+                if explicit || !self.has_scanned() {
+                    let _ = self.run_single_flight_scan(explicit).await;
                 }
                 loop {
                     if self.inner.tx.receiver_count() == 0 {
@@ -469,15 +487,16 @@ impl UsageLedgerService {
                     }
                     tokio::select! {
                         _ = self.inner.wake.notified() => {
-                            if self.inner.explicit_wake.swap(false, Ordering::AcqRel)
+                            let explicit = self.inner.explicit_wake.swap(false, Ordering::AcqRel);
+                            if explicit
                                 || (self.inner.tx.receiver_count() > 0 && !self.has_scanned())
                             {
-                                let _ = self.run_single_flight_scan().await;
+                                let _ = self.run_single_flight_scan(explicit).await;
                             }
                         }
                         _ = tokio::time::sleep(self.inner.refresh_interval) => {
                             if self.inner.tx.receiver_count() > 0 {
-                                let _ = self.run_single_flight_scan().await;
+                                let _ = self.run_single_flight_scan(false).await;
                             }
                         }
                     }
@@ -487,33 +506,46 @@ impl UsageLedgerService {
                 if self.inner.tx.receiver_count() == 0
                     && self.inner.explicit_wake.swap(false, Ordering::AcqRel)
                 {
-                    let _ = self.run_single_flight_scan().await;
+                    let _ = self.run_single_flight_scan(true).await;
                 }
             }
         }
     }
 
     /// Coalesced single-flight scan: concurrent callers share one `spawn_blocking` scan.
-    async fn run_single_flight_scan(&self) -> WireSnapshot {
-        let waiter = {
-            let mut busy = self
-                .inner
-                .in_flight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if *busy {
-                let mut rx = self.inner.scan_done_tx.subscribe();
-                let _ = rx.borrow_and_update();
-                Some(rx)
-            } else {
-                *busy = true;
-                None
+    ///
+    /// A `fresh` caller needs a scan that starts after its call, so a scan already in flight may
+    /// have read the disk before the caller's writes: it waits for that scan to finish, then runs
+    /// or joins the next one. Other callers (background loop, first load) join the in-flight scan.
+    async fn run_single_flight_scan(&self, fresh: bool) -> WireSnapshot {
+        // Number of finished scans after which this caller's snapshot is good enough.
+        let mut needed: Option<u64> = None;
+        loop {
+            let mut rx = {
+                let mut slot = self
+                    .inner
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let rx = self.inner.scan_done_tx.subscribe();
+                if needed.is_some_and(|n| *rx.borrow() >= n) {
+                    return self.snapshot();
+                }
+                if !slot.busy {
+                    slot.busy = true;
+                    slot.started += 1;
+                    break;
+                }
+                needed.get_or_insert(if fresh {
+                    slot.started + 1
+                } else {
+                    slot.started
+                });
+                rx
+            };
+            if rx.changed().await.is_err() {
+                return self.snapshot();
             }
-        };
-
-        if let Some(mut rx) = waiter {
-            let _ = rx.changed().await;
-            return self.snapshot();
         }
 
         struct BusyGuard {
@@ -524,11 +556,11 @@ impl UsageLedgerService {
             fn complete(&mut self) {
                 if self.active {
                     self.active = false;
-                    *self
-                        .inner
+                    self.inner
                         .in_flight
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = false;
+                        .unwrap_or_else(|e| e.into_inner())
+                        .busy = false;
                 }
             }
         }
@@ -536,11 +568,11 @@ impl UsageLedgerService {
             fn drop(&mut self) {
                 if self.active {
                     self.active = false;
-                    *self
-                        .inner
+                    self.inner
                         .in_flight
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = false;
+                        .unwrap_or_else(|e| e.into_inner())
+                        .busy = false;
                     self.inner
                         .scan_done_tx
                         .send_modify(|g| *g = g.wrapping_add(1));
@@ -558,6 +590,15 @@ impl UsageLedgerService {
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
             if let Err(err) = ledger.scan() {
                 tracing::debug!(error = %err, "usage ledger cursor save skipped");
+            }
+            #[cfg(test)]
+            if let Some(gate) = inner
+                .scan_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                gate();
             }
             let snap = ledger.snapshot_local();
             let wire = to_wire_snapshot(&snap);
@@ -765,144 +806,5 @@ pub fn snapshot_in_local_tz(ledger: &UsageLedger) -> UsageLedgerSnapshot {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    fn write_codex_session(home: &Path, name: &str, ts: &str, input: u64, output: u64) {
-        let dir = home.join(".codex").join("sessions").join("2026").join("12");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{name}.jsonl"));
-        let lines = format!(
-            "{{\"type\":\"turn_context\",\"timestamp\":\"{ts}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n\
-             {{\"type\":\"event_msg\",\"timestamp\":\"{ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":{input},\"cached_input_tokens\":0,\"output_tokens\":{output},\"reasoning_output_tokens\":0,\"total_tokens\":{}}}}}}}}}\n",
-            input + output
-        );
-        std::fs::write(path, lines).unwrap();
-    }
-
-    #[tokio::test]
-    async fn service_zero_startup_stall_and_background_subscribe_and_query() {
-        let home = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
-
-        let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
-        let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
-        // Before any scan, snapshot is immediately empty and cursor file has NOT been touched.
-        assert!(!svc.has_scanned());
-        assert_eq!(svc.snapshot().all.totals.event_count, 0);
-        assert!(!data.path().join("usage-ledger-cursor.json").exists());
-
-        // Subscribe wakes the background task and publishes the populated snapshot.
-        let mut rx = svc.subscribe();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if rx.borrow_and_update().all.totals.event_count == 1 {
-                    break;
-                }
-                rx.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("initial background scan published");
-        assert!(svc.has_scanned());
-        assert_eq!(rx.borrow().all.totals.total_tokens, 500);
-        assert_eq!(rx.borrow().today.by_day.len(), 1);
-
-        // Concurrent refresh queries coalesce and pick up newly appended sessions.
-        write_codex_session(home.path(), "sess-b", &now_ts, 200, 50);
-        let (q1, q2) = tokio::join!(svc.query(true), svc.query(true));
-        assert_eq!(q1.all.totals.event_count, 2);
-        assert_eq!(q2.all.totals.event_count, 2);
-        assert_eq!(q1.all.totals.total_tokens, 750);
-
-        svc.shutdown();
-    }
-
-    #[tokio::test]
-    async fn service_resumes_refresh_after_all_subscribers_leave_and_resubscribe() {
-        let home = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        write_codex_session(home.path(), "sess-1", &now_ts, 300, 100);
-
-        let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
-        let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_millis(100));
-
-        // 1. First subscriber sees initial scan (1 event).
-        let mut rx1 = svc.subscribe();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if rx1.borrow_and_update().all.totals.event_count == 1 {
-                    break;
-                }
-                rx1.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("initial scan published");
-
-        // 2. Drop the only subscriber and allow the background loop to park with 0 receivers.
-        drop(rx1);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-
-        // 3. Append a new session while parked, then subscribe again: must wake and scan automatically.
-        write_codex_session(home.path(), "sess-2", &now_ts, 500, 200);
-        let mut rx2 = svc.subscribe();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if rx2.borrow_and_update().all.totals.event_count == 2 {
-                    break;
-                }
-                rx2.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("resubscribe woke parked background loop and scanned new session");
-        assert_eq!(rx2.borrow().all.totals.total_tokens, 1100);
-
-        // 4. Periodic refresh must also continue firing while rx2 stays subscribed.
-        write_codex_session(home.path(), "sess-3", &now_ts, 150, 50);
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if rx2.borrow_and_update().all.totals.event_count == 3 {
-                    break;
-                }
-                rx2.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("periodic refresh continued after resubscribe");
-        assert_eq!(rx2.borrow().all.totals.total_tokens, 1300);
-
-        svc.shutdown();
-    }
-
-    #[test]
-    fn to_wire_snapshot_caps_sessions_at_fifty() {
-        let now = Utc::now();
-        let mut events = Vec::new();
-        for idx in 0..75u64 {
-            events.push(super::super::types::UsageEvent {
-                provider: UsageProvider::Codex,
-                model: "gpt-5.4".to_owned(),
-                session_id: format!("sess-{idx:03}"),
-                dedup_key: None,
-                timestamp: Some(now),
-                tokens: super::super::types::TokenCounts {
-                    input_tokens: 10 + idx,
-                    output_tokens: 5,
-                    ..Default::default()
-                },
-                reported_cost_usd: None,
-            });
-        }
-        let internal = super::super::aggregate::build_snapshot(&events, now);
-        assert_eq!(internal.all.by_session.len(), 75);
-        let wire = to_wire_snapshot(&internal);
-        assert_eq!(wire.all.by_session.len(), MAX_WIRE_SESSIONS);
-        assert_eq!(wire.all.totals.event_count, 75);
-    }
-}
+#[path = "service_tests.rs"]
+mod tests;

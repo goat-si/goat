@@ -409,6 +409,10 @@ func TestMobilePathRaceZeroGoroutineLeaks(t *testing.T) {
 
 	for i := range 10 {
 		if i%2 == 0 {
+			// The previous round's relay win would start the relay together with the live direct path (pathrace's
+			// relay-winner rule), and on loopback either may answer first; this test is about leaks, so each live
+			// round starts from no remembered relay win and the direct path keeps its head start.
+			pathrace.ForgetRelayWinners()
 			if err := node.SetDirectAddrs(directAddr); err != nil {
 				t.Fatal(err)
 			}

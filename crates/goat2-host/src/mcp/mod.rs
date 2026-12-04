@@ -43,7 +43,7 @@ pub(crate) use goat2_host_ports::mcp::workspace_path;
 
 use describe::describe;
 // `invalid` and `signature` live in goat2-host-ports (the router and the host halves both answer with them).
-use goat2_host_ports::mcp::{invalid, signature};
+use goat2_host_ports::mcp::{invalid, invalid_args, signature};
 #[cfg(test)]
 use outbound::{
     ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
@@ -933,7 +933,7 @@ macro_rules! decode {
     ($args:expr,$entry:expr,$ty:ty) => {
         match serde_json::from_value::<$ty>($args.clone()) {
             Ok(v) => v,
-            Err(e) => return invalid($entry, e.to_string()),
+            Err(e) => return invalid_args($entry, &$args, e.to_string()),
         }
     };
 }
@@ -1911,7 +1911,7 @@ impl Service {
             }
             _ if part5_ops::is_part5_path(path) => {
                 if let Err(message) = part5_ops::validate(path, &args) {
-                    return invalid(e, message);
+                    return invalid_args(e, &args, message);
                 }
                 Ok(())
             }
@@ -1927,7 +1927,7 @@ impl Service {
             } else {
                 api::with_model_shape_hint(path, &args, err.to_string())
             };
-            return invalid(e, message);
+            return invalid_args(e, &args, message);
         }
         if path == "provider.diagnose"
             && ["instanceId", "driver", "cwd", "host"].iter().any(|key| {

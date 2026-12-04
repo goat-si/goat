@@ -2,7 +2,6 @@
 //! `Command::GetThreadWorkspaceStatus` and `Command::RestoreThreadWorkspace`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +61,7 @@ async fn open_host_with(data: &Path, script: FakeScript) -> TestHost {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=GOAT Test",

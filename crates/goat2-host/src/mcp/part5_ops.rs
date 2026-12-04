@@ -3298,11 +3298,10 @@ mod tests {
     use crate::stall::StallRecorder;
     use crate::store::LaneAStore;
     use goat2_contracts::{ClientFrame, ModelSelection};
-    use std::process::Command as StdCommand;
     use std::time::{Duration, Instant};
 
     fn run_git(dir: &Path, args: &[&str]) {
-        let out = StdCommand::new("git")
+        let out = goat2_host_testkit::git()
             .current_dir(dir)
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

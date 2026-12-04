@@ -2,6 +2,9 @@
 //! uploads.rs): create_attachment_upload_url, PUT/POST /api/attachments/upload/{token}, send_input
 //! resolving the host's own record, the 24 h sweep and the upload bound.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

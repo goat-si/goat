@@ -1,7 +1,6 @@
 //! Checkpoints against real git repositories in temporary folders.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use goat2_contracts::{DiffListState, DiffScope, RunId, ThreadId};
 
@@ -9,7 +8,7 @@ use super::diff::{CHECKPOINT_DIFF_TRUNCATED_MARKER, capped_patch, checkpoint_ref
 use super::*;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = goat2_host_testkit::git()
         .args([
             "-c",
             "user.name=T",
@@ -428,7 +427,7 @@ async fn index_scopes_keep_conflicted_paths_out_of_staged_deletions() {
     git(&fx.repo, &["commit", "-qam", "main"]);
     // The merge needs a committer identity like every other command here: without one (a CI
     // runner has no global git identity) git refuses before merging and leaves no conflict.
-    let status = Command::new("git")
+    let status = goat2_host_testkit::git()
         .current_dir(&fx.repo)
         .args([
             "-c",

@@ -1,6 +1,6 @@
-//! The WebSocket half of `vcs_refs` (PART_HOT Wave 2 W2-mesh split it; W2-ports moved it here). The `list_refs` reader moved to
-//! goat2-host-mesh and is re-exported here, so `crate::vcs_refs::...` keeps resolving; only
-//! [reply_for_host], which takes a `WsHost`, stays in the facade (W2-ports moves it to goat2-host-ports).
+//! The WebSocket half of `vcs_refs` (moved from goat2-host `vcs_refs/mod.rs`, PART_HOT Wave 2 W2-ports):
+//! [reply_for_host] takes a `WsHost`. The `list_refs` reader lives in goat2-host-mesh and is re-exported
+//! here, so `crate::vcs_refs::...` keeps resolving through goat2-host.
 
 pub use goat2_host_mesh::vcs_refs::*;
 

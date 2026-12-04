@@ -164,6 +164,30 @@ func parseLines(raw string) []string {
 	return out
 }
 
+// NodeFromHints describes a node with its relays (newline-separated, at least one, as NewNode) and
+// newline-separated direct candidates that are hints, such as addresses the phone found by LAN discovery: a hint
+// that is not a dialable LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a
+// bad hint never costs the relays. Every candidate still has to complete the Noise handshake with noisePub.
+//
+// It is not named NewNode...: gomobile binds a New<Type> function as a Java constructor of Type, and this one's
+// signature would collide with NewNodeWithDirect's.
+func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
+	n, err := NewNode(nodeID, noisePub, relays)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, line := range parseLines(directHints) {
+		canon, err := parseDirectCandidate(line)
+		if err != nil || seen[canon] || len(n.direct) >= maxDirectCandidates {
+			continue
+		}
+		seen[canon] = true
+		n.direct = append(n.direct, canon)
+	}
+	return n, nil
+}
+
 func isDialableDirectIP(ip netip.Addr) bool {
 	if ip.IsLoopback() {
 		return allowLoopbackDirect.Load()
@@ -269,6 +293,9 @@ func (n *Node) paths() (direct, relayURLs []string) {
 // NodeID is the node's id.
 func (n *Node) NodeID() string { return n.nodeID }
 
+// NoisePub is the node's Noise public key, base64url without padding: the key a Dial checks the node against.
+func (n *Node) NoisePub() string { return ident.B64.EncodeToString(n.noisePub) }
+
 // Pair runs a service-pair handshake with node for service, with the service invite's secret (the 32 bytes the
 // program put in the QR code), over all the node's relays at once (contract "Service invites"). The returned stream
 // is the pairing session; show its Code beside the program's before trusting it.
@@ -296,12 +323,21 @@ func Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, err
 	return open(id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service}, timeoutMs)
 }
 
+// phoneTunnels carries the phone's relay sessions on multiplexed tunnels where a relay offers them (contract
+// "Multiplexed tunnel (v2)"); elsewhere each session has a client socket of its own.
+var phoneTunnels = relay.NewTunnels()
+
+// RetireTunnels stops the open relay tunnels from taking new sessions; each closes once its sessions have ended. Call
+// it after a network path change or a long background stay: a tunnel on the old path may be dead without knowing it.
+func RetireTunnels() { phoneTunnels.Retire() }
+
 func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, timeoutMs int) (*Stream, error) {
 	if timeoutMs <= 0 {
 		timeoutMs = 15000
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
+	ctx = relay.WithTunnels(ctx, phoneTunnels)
 	if pathrace.ControlStream(p) {
 		ctx = relay.WithControl(ctx)
 	}
@@ -523,6 +559,20 @@ func (s *Stream) endOut(fin bool) {
 
 // Path returns "direct" when a direct LAN/overlay candidate won the race, or the winning relay URL.
 func (s *Stream) Path() string { return s.path }
+
+// Ended reports whether the program's output has ended: its FIN arrived, or the session closed or broke. A caller that
+// keeps an idle stream for another request checks it first; bytes queued before the end may still be unread.
+func (s *Stream) Ended() bool {
+	select {
+	case <-s.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Unread reports whether the program sent bytes that Recv has not returned yet.
+func (s *Stream) Unread() bool { return len(s.out) > 0 }
 
 // Code is a pairing's six-digit code ("" for a Dial).
 func (s *Stream) Code() string { return s.code }

@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", home)
 	os.Setenv("USERPROFILE", home)
 	os.Setenv("GOAT2_PEN_HOME", filepath.Join(home, ".pen"))
+	// The direct listener is on by default; test nodes (and the up children they start) bind no fixed port.
+	os.Setenv("GOAT2_PEN_DIRECT", "off")
+	os.Setenv("GOAT2_DEV_PEN_DIRECT", "off")
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)

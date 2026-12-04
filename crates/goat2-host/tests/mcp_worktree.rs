@@ -14,10 +14,10 @@ use goat2_host::{
     store::{LaneAStore, ThreadStore},
 };
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 fn git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = goat2_host_testkit::git()
         .current_dir(dir)
         .args(args)
         .output()
@@ -819,7 +819,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert_eq!(removed["branchDeleted"], true);
     assert!(removed["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished still points at this path; the removed worktree's branch was deleted")));
     assert!(
-        !Command::new("git")
+        !goat2_host_testkit::git()
             .current_dir(&root)
             .args(["show-ref", "--verify", "--quiet", "refs/heads/clean"])
             .status()
@@ -1090,7 +1090,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     assert!(!sweep.exists() && locked.exists() && root.exists());
     assert!(scratch.join("keep").exists());
     assert!(
-        Command::new("git")
+        goat2_host_testkit::git()
             .current_dir(&root)
             .args(["show-ref", "--verify", "--quiet", "refs/heads/sweep"])
             .status()

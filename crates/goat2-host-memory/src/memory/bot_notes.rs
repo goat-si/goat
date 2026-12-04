@@ -1794,25 +1794,63 @@ mod tests {
         blocker
             .execute_batch("BEGIN IMMEDIATE;")
             .expect("begin write lock");
+        // Prove the write lock is held before timing anything: a second writer fails at once.
+        let probe = Connection::open(&db_path).expect("open probe");
+        probe
+            .busy_timeout(Duration::ZERO)
+            .expect("probe busy timeout");
+        let probe_err = probe
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect_err("the blocker must hold the write lock");
+        assert!(
+            matches!(
+                &probe_err,
+                rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseBusy
+            ),
+            "probe writer must see the blocker's lock: {probe_err}"
+        );
+        drop(probe);
 
+        // Time only the guarded section: the first VACUUM attempt for this path, on a connection set
+        // up as open_and_init_db sets it up. Waiting on the lock would take the whole busy timeout;
+        // skipping it takes a few pragmas. (Timing the whole store open also timed schema setup and
+        // disk syncs, which lost the race on a loaded machine.)
+        let conn = Connection::open(&db_path).expect("open conn");
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
+            .expect("set busy timeout");
         let started = Instant::now();
-        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
-        let listed = store.list_bot_notes("locked-bot").expect("list notes");
+        configure_auto_vacuum(&conn, &db_path).expect("configure under write lock");
         let elapsed = started.elapsed();
-        assert!(listed.notes.is_empty());
         assert!(
             elapsed < Duration::from_millis(500),
-            "opening/reading legacy DB under lock must not block for 5s (took {elapsed:?})"
+            "VACUUM under a write lock must be skipped at once, not wait out the busy timeout (took {elapsed:?})"
+        );
+        let restored_timeout: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .expect("query busy_timeout");
+        assert_eq!(restored_timeout, SQLITE_BUSY_TIMEOUT_MS as i64);
+        drop(conn);
+
+        // The store still opens and reads under the lock. Its open finds the path already attempted
+        // and does not try VACUUM again; it must not wait out the busy timeout on anything else.
+        let started_open = Instant::now();
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let listed = store.list_bot_notes("locked-bot").expect("list notes");
+        let elapsed_open = started_open.elapsed();
+        assert!(listed.notes.is_empty());
+        assert!(
+            elapsed_open < Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS),
+            "opening/reading legacy DB under lock must not block for 5s (took {elapsed_open:?})"
         );
 
         blocker.execute_batch("ROLLBACK;").expect("end write lock");
         drop(blocker);
 
-        // Subsequent operations in the same store/process must not retry VACUUM.
-        let started_after = Instant::now();
+        // Subsequent operations in the same store/process must not retry VACUUM: with the lock gone a
+        // retry would succeed and switch auto_vacuum to INCREMENTAL (2), so the mode staying 0 below
+        // is the proof.
         let listed_again = store.list_bot_notes("locked-bot").expect("list again");
         assert!(listed_again.notes.is_empty());
-        assert!(started_after.elapsed() < Duration::from_millis(500));
 
         let raw = Connection::open(&db_path).expect("reopen raw");
         let mode: i64 = raw

@@ -1,6 +1,9 @@
 //! Regression tests for the 10-second `goat2-host` memory sampler event-loop stall
 //! (`crates/goat2-host/src/core/mod.rs` `spawn_memory_sampler` / `sample_memory`).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};

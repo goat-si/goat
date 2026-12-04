@@ -591,6 +591,8 @@ describe("PenSocket resume race", () => {
     const oldId = governor.getSnapshot().homeSocket?.socketId;
     const racer = new PenSocket({ ...options, racing: true });
     await vi.waitFor(() => expect(racer.readyState).toBe(1));
+    expect(native.openSocket.mock.calls[0]![0]).not.toHaveProperty("racer");
+    expect(native.openSocket.mock.calls[1]![0]).toMatchObject({ racer: true });
     expect(old.readyState).toBe(1);
     expect(native.closeSocket).not.toHaveBeenCalled();
     expect(governor.getActiveSocketCount()).toBe(2);

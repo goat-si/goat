@@ -24,7 +24,11 @@ export interface NodeOptions {
   timeoutMs: number;
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
-export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose }
+/**
+ * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
+ * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
+ */
+export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose; racer?: boolean }
 export type HttpFetchMethod = "GET" | "HEAD";
 export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
 export interface FetchToSinkOptions extends NodeOptions {
@@ -225,6 +229,7 @@ interface NativePen {
   upload(options: UploadOptions): Promise<UploadResult>;
   registerMediaProxyRoute?(options: MediaProxyRouteOptions): Promise<string>;
   unregisterMediaProxyRoute?(routeUrl: string): Promise<void>;
+  evictPenTunnelSessions?(): Promise<number>;
   subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string>;
   publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
@@ -548,6 +553,17 @@ export function isMediaProxyAvailable(): boolean {
   return typeof native.registerMediaProxyRoute === "function";
 }
 
+/**
+ * Drops every idle pooled HTTP tunnel session (fetchToSink, upload) so the next request dials fresh, and keeps the
+ * sessions busy right now from going back to the pool. Call it after a long background stay or a network path change:
+ * the OS may have killed the sockets without the sessions noticing yet. Resolves to the number of idle sessions closed,
+ * 0 on a native binary without the pool.
+ */
+export function evictPenTunnelSessions(): Promise<number> {
+  if (typeof native.evictPenTunnelSessions !== "function") return Promise.resolve(0);
+  return native.evictPenTunnelSessions();
+}
+
 export function registerMediaProxyRoute(options: MediaProxyRouteOptions): Promise<string> {
   checkNode(options);
   checkHttpPath(options.path);
@@ -567,10 +583,12 @@ export function unregisterMediaProxyRoute(routeUrl: string): Promise<void> {
 export function openSocket(options: SocketOptions) {
   checkNode(options);
   if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path");
-  const { purpose = "machine", ...nativeOptions } = options;
+  const { purpose = "machine", racer = false, ...nativeOptions } = options;
   const inFlightPool = purpose === "pairing" ? inFlightPairingSocketOpens : inFlightSocketOpens;
   const activePool = purpose === "pairing" ? activePairingSockets : activeSockets;
-  const limit = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
+  const cap = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
+  // One racer may stand beside a full machine pool (cap + 1 in all); a pairing socket never races.
+  const limit = racer && purpose === "machine" ? cap + 1 : cap;
   const shouldEnforceLimit = purpose === "pairing" || enforceMachineSocketCap;
   if (shouldEnforceLimit && activePool.size + inFlightPool.size >= limit) {
     throw new RangeError(

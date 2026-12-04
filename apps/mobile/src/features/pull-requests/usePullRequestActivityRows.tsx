@@ -1,7 +1,9 @@
 import { byTimestamp } from "../../lib/time";
+import { isUnknownRequestTagError } from "@goat/client-runtime/hub-nodes";
 import { useNavigation } from "@react-navigation/native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useEnvironmentQuery } from "../../state/query";
+import { useSafeGT } from "../../i18n/safeGT";
 import { composerPullRequests } from "../../state/pull-requests";
 import { filterPullRequestActivity, type ActivityFilter } from "./pullRequestActivityFilter";
 import { activityLinkTarget } from "./pullRequestLinkNavigation";
@@ -10,9 +12,12 @@ import { pullRequestTarget as requestTarget, type PullRequestParams } from "./us
 import { usePullRequestPermissions } from "./usePullRequestPermissions";
 
 export function usePullRequestActivityRows(params: PullRequestParams, filter: ActivityFilter) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const result = useEnvironmentQuery(composerPullRequests.activity(requestTarget(params)));
   const detail = useEnvironmentQuery(composerPullRequests.detail(requestTarget(params)));
+  // A host without this read (GOAT 2) answers with an unknown method; nothing will load.
+  const unavailable = isUnknownRequestTagError(result.cause, "pullRequests.activity");
   const permissions = usePullRequestPermissions(params, detail.data);
   const filtered = result.data ? filterPullRequestActivity(result.data, filter) : null;
   const rows = (() => {
@@ -42,7 +47,8 @@ export function usePullRequestActivityRows(params: PullRequestParams, filter: Ac
     rows,
     ...activityLinkTarget(params.navigationUrl, result.data),
     hiddenCount: filtered?.hiddenCount ?? 0,
-    pending: result.isPending && !result.data,
-    error: result.error,
+    pending: !unavailable && result.isPending && !result.data,
+    error: unavailable ? null : result.error,
+    unavailable: unavailable ? gt("Activity isn't available on this host.") : null,
   };
 }

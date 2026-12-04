@@ -43,3 +43,21 @@ pub fn invalid(e: &Value, message: String) -> SurfaceResult {
     err.details = Some(json!({"expectedSignature":signature(e)}));
     err.into()
 }
+
+/// [invalid] naming the first argument that does not fit the entry's schema and the shape it needs
+/// (`details.argument`, `details.expectedShape`; docs/lanes/MCP-T3.md S3).
+pub fn invalid_args(e: &Value, args: &Value, message: String) -> SurfaceResult {
+    let mut result = invalid(e, message);
+    // Screen and code cells never echo what the caller sent (their arguments may hold secrets).
+    if matches!(e["path"].as_str(), Some("screen.run" | "code.run")) {
+        return result;
+    }
+    let misfit = goat2_host_mcp_catalog::shapes::misfit(&e["inputSchema"], args);
+    if let (SurfaceResult::Error { error }, Some((arg, want))) = (&mut result, misfit)
+        && let Some(details) = error.details.as_mut()
+    {
+        details["argument"] = json!(arg);
+        details["expectedShape"] = json!(want);
+    }
+    result
+}
