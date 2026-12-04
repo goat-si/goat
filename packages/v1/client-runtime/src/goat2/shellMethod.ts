@@ -35,6 +35,7 @@ import {
   indexActiveBackgroundChildren,
   projectThreadShell,
   realProjectShells,
+  type Goat2ThreadVisitAck,
 } from "./shellProjection.ts";
 import {
   getGoat2ThreadProjection,
@@ -45,6 +46,8 @@ import {
 } from "./threadMethod.ts";
 import {
   clearGoat2ThreadCards,
+  getGoat2ThreadVisit,
+  onGoat2ThreadVisitChange,
   recordGoat2ProjectRoot,
   recordGoat2ThreadCard,
   recordGoat2ThreadCardMeta,
@@ -57,7 +60,10 @@ import { Goat2SubscriptionError, Goat2WireClosedError, type makeGoat2Wire } from
 export const CARD_UPDATE_BATCH_MS = 250;
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
-type Signal = { source: "cards" | "projects" | "inbox"; frame: HostFrame } | { source: "projects-refused" | "inbox-refused" | "timeout" };
+type Signal =
+  | { source: "cards" | "projects" | "inbox"; frame: HostFrame }
+  | { source: "projects-refused" | "inbox-refused" | "timeout" }
+  | { source: "visit"; cardKey: string };
 
 export interface Goat2ShellCursorEntry {
   cursor: CardCursor | null;
@@ -196,8 +202,9 @@ const projectCard = (
   envId: string,
   hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
+  visitAck?: Goat2ThreadVisitAck,
 ): OrchestrationV2ThreadShell | null => {
-  if (!card.machine) return projectThreadShell(card, byKey, inbox, localActiveChildren);
+  if (!card.machine) return projectThreadShell(card, byKey, inbox, localActiveChildren, visitAck);
   const { machine, ...localView } = card;
   const scopedById = new Map<string, ThreadCard>();
   for (const candidate of byKey.values()) {
@@ -213,7 +220,7 @@ const projectCard = (
       scopedInbox.push(itemLocal);
     }
   }
-  const projected = projectThreadShell(localView, scopedById, scopedInbox);
+  const projected = projectThreadShell(localView, scopedById, scopedInbox, undefined, visitAck);
   if (projected === null) return null;
   const scopedThreadId = ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, projected.id));
   const remoteFolderId = remoteFolderProjectIdOf(card);
@@ -568,7 +575,12 @@ export function subscribeGoat2Shell(
         ) => {
           const card = cards.get(key);
           const before = shells.get(key);
-          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox, envId, wire.hostNodeId) : null;
+          const shell =
+            computed !== undefined
+              ? computed
+              : card
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, undefined, getGoat2ThreadVisit(wire, key))
+                : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
           if (!shouldEmit) return;
@@ -605,7 +617,15 @@ export function subscribeGoat2Shell(
           folderShells.clear();
           const localActiveChildren = indexActiveBackgroundChildren(cards.values());
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren);
+            const shell = projectCard(
+              card,
+              cards,
+              inbox,
+              envId,
+              wire.hostNodeId,
+              localActiveChildren,
+              getGoat2ThreadVisit(wire, key),
+            );
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -628,7 +648,17 @@ export function subscribeGoat2Shell(
             const oldFolder = removeFromFolder(key);
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
-            const shell = card ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren) : null;
+            const shell = card
+              ? projectCard(
+                  card,
+                  cards,
+                  inbox,
+                  envId,
+                  wire.hostNodeId,
+                  localActiveChildren,
+                  getGoat2ThreadVisit(wire, key),
+                )
+              : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
               const newFolder = joinFolder(key, card);
@@ -709,6 +739,17 @@ export function subscribeGoat2Shell(
               ),
             );
 
+        const visitSignals = Stream.callback<Signal>((visitQueue) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              onGoat2ThreadVisitChange(wire, (cardKey) => {
+                Queue.offerUnsafe(visitQueue, { source: "visit", cardKey });
+              }),
+            ),
+            (unsubscribe) => Effect.sync(unsubscribe),
+          ),
+        );
+
         const signals = Stream.mergeAll(
           [
             wire
@@ -716,6 +757,7 @@ export function subscribeGoat2Shell(
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             optional("projects"),
             optional("inbox"),
+            visitSignals,
             Stream.fromEffect(Effect.sleep("3 seconds").pipe(Effect.as({ source: "timeout" as const }))),
           ],
           { concurrency: "unbounded" },
@@ -726,6 +768,16 @@ export function subscribeGoat2Shell(
             if (closed) return;
             const out: Array<OrchestrationV2ShellStreamItem> = [];
 
+            if (signal.source === "visit") {
+              if (!cards.has(signal.cardKey)) return;
+              if (live) {
+                dirtyCardIds.add(signal.cardKey);
+                flushPendingCards();
+              } else if (exactResume && !wasReset) {
+                catchupDirtyCards.add(signal.cardKey);
+              }
+              return;
+            }
             if (signal.source === "timeout") {
               timedOut = true;
             } else if (signal.source === "projects-refused") {

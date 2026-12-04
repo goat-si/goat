@@ -13,6 +13,110 @@ import * as Option from "effect/Option";
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
 
+export interface Goat2ThreadVisitAck {
+  readonly seq: number;
+  readonly visitedAt: string | null;
+  readonly wokeAt: string | null;
+  readonly suppressCurrentWake?: {
+    readonly afterSeq: number;
+    readonly previousWakeAt: string | null;
+  };
+}
+
+const parseTimestampMs = (value: string | null | undefined): number | null => {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+function isSuppressedManualUnsnooze(
+  card: ThreadCard,
+  visitAck?: Goat2ThreadVisitAck,
+): boolean {
+  const suppress = visitAck?.suppressCurrentWake;
+  return (
+    card.snoozedUntil == null &&
+    suppress !== undefined &&
+    card.appliedSeq > suppress.afterSeq &&
+    card.lastSnoozeWakeAt != null &&
+    card.lastSnoozeWakeAt !== suppress.previousWakeAt
+  );
+}
+
+function resolveActiveTimerWakeMs(
+  card: ThreadCard,
+  latestUserMessageAt: string | null | undefined,
+  visitAck?: Goat2ThreadVisitAck,
+): number | null {
+  if (card.snoozedUntil != null) return null;
+  if (isSuppressedManualUnsnooze(card, visitAck)) return null;
+  const lastWakeMs = parseTimestampMs(card.lastSnoozeWakeAt);
+  if (lastWakeMs === null) return null;
+  const pinnedMs = parseTimestampMs(card.pinnedAt);
+  if (pinnedMs !== null && pinnedMs >= lastWakeMs) return null;
+  if (!card.unread) {
+    for (const candidate of [
+      card.lastActivityAt,
+      card.latestRunCompletedAt,
+      latestUserMessageAt,
+      card.settledAt,
+      card.unsettledAt,
+    ]) {
+      const candidateMs = parseTimestampMs(candidate);
+      if (candidateMs !== null && candidateMs > lastWakeMs) {
+        return null;
+      }
+    }
+  }
+  return lastWakeMs;
+}
+
+function resolveCardVisitedAt(
+  card: ThreadCard,
+  latestUserMessageAt: string | null | undefined,
+  visitAck?: Goat2ThreadVisitAck,
+): string {
+  const updatedAtMs = Date.parse(card.updatedAt);
+  const activeTimerWakeMs = resolveActiveTimerWakeMs(card, latestUserMessageAt, visitAck);
+  let baseVisitMs = updatedAtMs;
+  const suppressedUnsnooze = isSuppressedManualUnsnooze(card, visitAck);
+  if (card.unread) {
+    let earliestMs = updatedAtMs;
+    for (const candidate of [
+      card.snoozedUntil,
+      suppressedUnsnooze ? null : card.lastSnoozeWakeAt,
+      card.needsYouAt,
+      card.latestRunCompletedAt,
+    ]) {
+      const candidateMs = parseTimestampMs(candidate);
+      if (candidateMs !== null && candidateMs < earliestMs) {
+        earliestMs = candidateMs;
+      }
+    }
+    baseVisitMs = earliestMs - 1;
+  } else if (activeTimerWakeMs !== null) {
+    baseVisitMs = Math.min(updatedAtMs, activeTimerWakeMs) - 1;
+  }
+  if (visitAck && visitAck.visitedAt !== null && !(card.unread && card.appliedSeq > visitAck.seq)) {
+    const ackMs = parseTimestampMs(visitAck.visitedAt);
+    const currentWake =
+      card.snoozedUntil != null
+        ? card.snoozedUntil
+        : activeTimerWakeMs !== null
+          ? (card.lastSnoozeWakeAt ?? null)
+          : null;
+    const staleForNewWake =
+      card.appliedSeq > visitAck.seq &&
+      visitAck.wokeAt !== null &&
+      currentWake !== null &&
+      currentWake !== visitAck.wokeAt;
+    if (ackMs !== null && !staleForNewWake) {
+      return new Date(Math.max(baseVisitMs, ackMs)).toISOString();
+    }
+  }
+  return new Date(baseVisitMs).toISOString();
+}
+
 export function projectLaunchLineage(
   lineage: LaunchLineage | null | undefined,
 ): OrchestrationV2ThreadLauncher | undefined {
@@ -186,6 +290,7 @@ function shell(
   byId: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  visitAck?: Goat2ThreadVisitAck,
 ) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
@@ -205,7 +310,8 @@ function shell(
     next = parentCard ? parentId(parentCard) : null;
   }
   // M-B map G: v1 needs both marker and an earlier visit for the unread dot.
-  const visit = card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt;
+  const latestUserMessageAt = timing.latestUserMessageAt === undefined ? card.lastActivityAt : timing.latestUserMessageAt;
+  const visit = resolveCardVisitedAt(card, latestUserMessageAt, visitAck);
   const fork = card.forkedFrom?.runId ? { type: "run", threadId: card.forkedFrom.threadId, runId: card.forkedFrom.runId } : null;
   const launchedBy = projectLaunchLineage(card.launchedBy);
   const attribution = deriveThreadAttribution({
@@ -255,6 +361,7 @@ function shell(
     createdAt: date(timing.createdAt ?? card.updatedAt), updatedAt: date(card.updatedAt), archivedAt: date(card.archivedAt),
     settledOverride: card.settledOverride ?? null, settledAt: date(card.settledAt),
     unsettledAt: date(card.unsettledAt), snoozedUntil: date(card.snoozedUntil), snoozedAt: date(card.snoozedAt),
+    lastSnoozeWakeAt: isSuppressedManualUnsnooze(card, visitAck) ? null : date(card.lastSnoozeWakeAt),
     pinnedAt: date(card.pinnedAt), pinOrderKey: card.pinOrderKey ?? null,
     autoSettleDisabledAt: date(card.autoSettleDisabledAt),
     notificationCompletedAt: null, markedUnreadCompletionAt: card.unread ? date(card.updatedAt) : null, lastVisitedAt: date(visit), deletedAt: null,
@@ -313,9 +420,10 @@ export function projectThreadShell(
   byId: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  visitAck?: Goat2ThreadVisitAck,
 ): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox, activeChildrenByParent); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent, visitAck); } catch { reportSkipped(card); return null; }
 }
 export const folderProjectIdOf = (card: ThreadCard): string | null => card.projectId === null ? folderId(card) : null;
 export function folderProjectShell(id: string, members: Iterable<ThreadCard>): OrchestrationProjectShell | null {

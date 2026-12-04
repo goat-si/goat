@@ -71,6 +71,8 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
   readonly snoozedUntil?: string | null;
   readonly snoozedAt?: string | null;
+  readonly lastSnoozeWakeAt?: string | null | undefined;
+  readonly pinnedAt?: string | null | undefined;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   readonly pendingUserInputAt?: string | null;
@@ -168,7 +170,16 @@ export function threadWokeAt(
   shell: ThreadSnoozeShell,
   options: { readonly now: string },
 ): string | null {
-  if (shell.snoozedUntil == null) return null;
+  if (shell.snoozedUntil == null) {
+    if (shell.lastSnoozeWakeAt == null) return null;
+    const lastWakeMs = Date.parse(shell.lastSnoozeWakeAt);
+    if (Number.isNaN(lastWakeMs)) return null;
+    // Pinning a snoozed thread stamps pinnedAt === lastSnoozeWakeAt (v1 Orchestrator.ts:3138)
+    // and wakes synchronously without showing Woke.
+    const pinnedAtMs = shell.pinnedAt != null ? Date.parse(shell.pinnedAt) : NaN;
+    if (!Number.isNaN(pinnedAtMs) && pinnedAtMs >= lastWakeMs) return null;
+    return shell.lastSnoozeWakeAt;
+  }
   const wakeAtMs = Date.parse(shell.snoozedUntil);
   if (Number.isNaN(wakeAtMs)) return null;
   // An early hand-raise wake stays authoritative even after the scheduled

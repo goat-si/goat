@@ -48,12 +48,15 @@ import {
   projectTurnItem,
 } from "./threadProjection.ts";
 import {
+  captureGoat2UnsnoozeBaseline,
   getGoat2CheckpointTurn,
   getGoat2ChildCards,
   getGoat2Subagent,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
   getGoat2ThreadSeq,
+  recordGoat2ThreadUnsnooze,
+  recordGoat2ThreadVisit,
 } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
@@ -834,6 +837,12 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
   return dispatchError(input, error instanceof Goat2WireError ? error.message : String(error), undefined, error);
 }
 
+function visitIsoString(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (DateTime.isDateTime(value)) return DateTime.formatIso(value);
+  return null;
+}
+
 export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
@@ -874,12 +883,22 @@ export function dispatchGoat2Command(
           ),
         );
       }
+      const visitedAt = input.visitedAt;
       return wire
         .command(
           { type: "mark_read", ...wireThread(threadId, wire), seq: observedSeq },
           { clientRequestId: input.commandId },
         )
         .pipe(
+          Effect.tap(() =>
+            Effect.sync(() =>
+              recordGoat2ThreadVisit(wire, {
+                threadId: input.threadId,
+                seq: observedSeq,
+                visitedAt: visitIsoString(visitedAt),
+              }),
+            ),
+          ),
           Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
           Effect.mapError((error) => mapDispatchError(input, error)),
         );
@@ -954,11 +973,28 @@ export function dispatchGoat2Command(
       Effect.mapError((error) => mapDispatchError(input, error)),
     );
   }
+  const unsnoozeBaseline =
+    input.type === "thread.unsnooze" ? captureGoat2UnsnoozeBaseline(wire, input.threadId) : null;
+  const localVisitSeq =
+    input.type === "thread.visit" ? getGoat2ThreadSeq(wire, input.threadId) : undefined;
   return buildCommandBody(wire, input).pipe(
     Effect.flatMap((body) =>
       wire.command(body, { clientRequestId: input.commandId }).pipe(
         Effect.mapError((error) => mapDispatchError(input, error)),
         Effect.flatMap((value) => {
+          if (input.type === "thread.visit") {
+            recordGoat2ThreadVisit(wire, {
+              threadId: input.threadId,
+              seq: localVisitSeq,
+              visitedAt: visitIsoString(input.visitedAt),
+            });
+          } else if (input.type === "thread.unsnooze" && unsnoozeBaseline !== null) {
+            recordGoat2ThreadUnsnooze(wire, {
+              threadId: input.threadId,
+              afterSeq: unsnoozeBaseline.afterSeq,
+              previousWakeAt: unsnoozeBaseline.previousWakeAt,
+            });
+          }
           if (input.type === "thread.create" && input.sideChatOf !== undefined && !value?.threadId) {
             return Effect.fail(dispatchError(input, "Host did not return a created threadId"));
           }

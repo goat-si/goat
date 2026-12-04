@@ -1,10 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
-import { OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
+import { OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem, OrchestrationV2ThreadShellJson } from "@goat/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
+import { presentThreadShell } from "../state/models.ts";
 import { hasUnseenCompletion } from "../state/threadListPriority.ts";
-import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
+import { threadWokeAt } from "../state/threadSettled.ts";
+import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, projectThreadShell, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const at = "2026-11-01T00:00:00Z";
 const later = "2026-11-02T00:00:00Z";
@@ -96,5 +98,134 @@ describe("GOAT 2 shell projection", () => {
     // An off-contract null (C5-34 makes the field absent-only) is still tolerated.
     const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null } as unknown as ThreadCard;
     expect(projectShellSnapshot([absent], [], "host").threads[0]?.latestUserMessageAt).toBeNull();
+  });
+
+  it("preserves snooze wakes across unread updates and host timer retirement", () => {
+    const snoozedAt = "2026-12-03T11:30:00.000Z";
+    const wokeAt = "2026-12-03T12:00:00.000Z";
+    const afterWake = "2026-12-03T12:02:00.000Z";
+    const now = "2026-12-03T12:05:00.000Z";
+
+    // 1. Expired snoozedUntil before timer runs, updatedAt < snoozedUntil.
+    const expiredCard = card("expired-read", {
+      snoozedAt,
+      snoozedUntil: wokeAt,
+      updatedAt: "2026-12-03T11:45:00.000Z",
+      lastActivityAt: "2026-12-03T11:45:00.000Z",
+      unread: false,
+    });
+    const expiredShell = presentThreadShell("host" as never, projectThreadShell(expiredCard, new Map(), [])!);
+    expect(threadWokeAt(expiredShell, { now })).toBe(wokeAt);
+    expect(Date.parse(expiredShell.lastVisitedAt!)).toBeLessThan(Date.parse(wokeAt));
+
+    // 2. Expired snoozedUntil with unread: true and updatedAt >= snoozedUntil keeps visit < wokeAt.
+    const unreadAfterWakeCard = card("expired-unread", {
+      snoozedAt,
+      snoozedUntil: wokeAt,
+      updatedAt: afterWake,
+      lastActivityAt: afterWake,
+      unread: true,
+    });
+    const unreadAfterWakeShell = presentThreadShell(
+      "host" as never,
+      projectThreadShell(unreadAfterWakeCard, new Map(), [])!,
+    );
+    expect(threadWokeAt(unreadAfterWakeShell, { now })).toBe(wokeAt);
+    expect(Date.parse(unreadAfterWakeShell.lastVisitedAt!)).toBeLessThan(Date.parse(wokeAt));
+    expect(Date.parse(unreadAfterWakeShell.lastVisitedAt!)).toBeLessThan(Date.parse(afterWake));
+
+    // 3. Host timer retired snooze: snoozedUntil=null, lastSnoozeWakeAt=wokeAt, updatedAt>=wokeAt, unread=false.
+    const timerWokenWire = projectThreadShell(
+      card("timer-woken", {
+        snoozedAt: null,
+        snoozedUntil: null,
+        lastSnoozeWakeAt: wokeAt,
+        updatedAt: "2026-12-03T12:00:00.050Z",
+        lastActivityAt: "2026-12-03T11:45:00.000Z",
+        unread: false,
+      }),
+      new Map(),
+      [],
+    )!;
+    const roundTripped = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson)(
+      Schema.encodeSync(OrchestrationV2ThreadShellJson)(timerWokenWire),
+    );
+    expect(iso(roundTripped.lastSnoozeWakeAt)).toBe(wokeAt);
+    const timerWokenShell = presentThreadShell("host" as never, roundTripped);
+    expect(timerWokenShell.lastSnoozeWakeAt).toBe(wokeAt);
+    expect(threadWokeAt(timerWokenShell, { now })).toBe(wokeAt);
+    expect(Date.parse(timerWokenShell.lastVisitedAt!)).toBeLessThan(Date.parse(wokeAt));
+
+    // 4. Pin waking a snooze, post-wake read activity, and re-snoozing do not surface a stale wake.
+    const pinnedWakeShell = presentThreadShell(
+      "host" as never,
+      projectThreadShell(
+        card("pin-wake", {
+          pinnedAt: afterWake,
+          lastSnoozeWakeAt: afterWake,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        new Map(),
+        [],
+      )!,
+    );
+    expect(threadWokeAt(pinnedWakeShell, { now })).toBeNull();
+
+    const postWakeActivityShell = presentThreadShell(
+      "host" as never,
+      projectThreadShell(
+        card("post-wake-read", {
+          lastSnoozeWakeAt: wokeAt,
+          lastActivityAt: afterWake,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        new Map(),
+        [],
+      )!,
+    );
+    expect(Date.parse(postWakeActivityShell.lastVisitedAt!)).toBeGreaterThanOrEqual(Date.parse(wokeAt));
+
+    const resnoozedShell = presentThreadShell(
+      "host" as never,
+      projectThreadShell(
+        card("resnoozed", {
+          lastSnoozeWakeAt: wokeAt,
+          snoozedAt: afterWake,
+          snoozedUntil: "2026-12-03T12:30:00.000Z",
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        new Map(),
+        [],
+      )!,
+    );
+    expect(threadWokeAt(resnoozedShell, { now })).toBeNull();
+
+    // 5. Manual unsnooze of an already-unread thread keeps unread completion without surfacing Woke.
+    const manualUnsnoozeUnread = presentThreadShell(
+      "host" as never,
+      projectThreadShell(
+        card("manual-unsnooze-unread", {
+          appliedSeq: 4,
+          lastSnoozeWakeAt: afterWake,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+        new Map(),
+        [],
+        undefined,
+        {
+          seq: 3,
+          visitedAt: null,
+          wokeAt: null,
+          suppressCurrentWake: { afterSeq: 3, previousWakeAt: null },
+        },
+      )!,
+    );
+    expect(manualUnsnoozeUnread.lastSnoozeWakeAt).toBeNull();
+    expect(threadWokeAt(manualUnsnoozeUnread, { now })).toBeNull();
+    expect(manualUnsnoozeUnread.markedUnreadCompletionAt).toBe(afterWake);
   });
 });

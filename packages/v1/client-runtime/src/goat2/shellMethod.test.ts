@@ -35,6 +35,7 @@ import * as Persistence from "../platform/persistence.ts";
 import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
 import { presentThreadShell } from "../state/models.ts";
+import { threadWokeAt } from "../state/threadSettled.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import {
@@ -1157,6 +1158,394 @@ describe("GOAT 2 shell stream", () => {
         machine: cc02,
         seq: 42,
       }),
+    );
+  });
+
+  it("projects remote snooze wakes, clears Woke on acknowledged thread.visit, and keeps Woke on host refusal", async () => {
+    const cc02 = { nodeId: "cc-02", name: "cc-02" };
+    const snoozedAt = "2026-12-03T11:30:00.000Z";
+    const wokeAt = "2026-12-03T12:04:00.000Z";
+    const afterWake = "2026-12-03T12:04:00.050Z";
+    const laterWokeAt = "2026-12-03T12:10:00.000Z";
+    const timerWokenRemote = {
+      ...card("thr-remote-woke"),
+      machine: cc02,
+      title: "Remote timer woke",
+      snoozedAt: null,
+      snoozedUntil: null,
+      lastSnoozeWakeAt: wokeAt,
+      lastActivityAt: "2026-12-03T11:25:00.000Z",
+      updatedAt: afterWake,
+      unread: false,
+      appliedSeq: 42,
+      cardSeq: 7,
+    } as ThreadCard;
+    const unreadExpiredRemote = {
+      ...card("thr-remote-unread-woke"),
+      machine: cc02,
+      title: "Remote unread expired snooze",
+      snoozedAt,
+      snoozedUntil: wokeAt,
+      lastActivityAt: "2026-12-03T12:04:30.000Z",
+      updatedAt: "2026-12-03T12:04:30.000Z",
+      unread: true,
+      appliedSeq: 19,
+      cardSeq: 8,
+    } as ThreadCard;
+    let hostStatusDelivered!: () => void;
+    const hostStatusReady = new Promise<void>((resolve) => {
+      hostStatusDelivered = resolve;
+    });
+    let allowMarkRead = false;
+    let cardsSubId = "";
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: timerWokenRemote },
+          { type: "card_changed", card: unreadExpiredRemote },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => {
+        if (frame.type === "mark_read" && !allowMarkRead) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "unavailable",
+              reason: "not_allowed",
+              message: "remote host offline",
+              retryable: false,
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_cards") {
+          cardsSubId = frame.subId;
+        }
+        if (frame.type === "subscribe_host_status") {
+          push({ type: "host_status", subId: frame.subId, remoteMarkRead: true });
+          hostStatusDelivered();
+        }
+      },
+    });
+    const target = new Goat2PenConnectionTarget({
+      environmentId: EnvironmentId.make("machine"),
+      label: "Machine",
+      connectionId: "pen",
+      nodeId: "pen-node-mac",
+      noisePub: "key",
+      relays: [],
+      phoneKeyRef: "ref",
+    });
+
+    const remoteWokeId = encodeRemoteMachineThreadId("cc-02", "thr-remote-woke");
+    const remoteUnreadWokeId = encodeRemoteMachineThreadId("cc-02", "thr-remote-unread-woke");
+    const isResolvedWoke = (shell: ReturnType<typeof presentThreadShell>, now: string) => {
+      const resolved = threadWokeAt(shell, { now });
+      if (resolved == null || shell.lastVisitedAt == null) return resolved;
+      return Date.parse(shell.lastVisitedAt) < Date.parse(resolved) ? resolved : null;
+    };
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            host.socket,
+            { subscribeProvidersOnConnect: false },
+          );
+          yield* session.ready;
+          yield* Effect.promise(() => hostStatusReady);
+          const streamQueue = yield* Queue.unbounded<unknown>();
+          const fiber = yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.runForEach((item) => Queue.offer(streamQueue, item)),
+            Effect.forkChild,
+          );
+          const nextMatching = <T,>(pred: (item: any) => item is T) =>
+            Effect.gen(function* () {
+              while (true) {
+                const item = yield* Queue.take(streamQueue);
+                if (pred(item)) return item;
+              }
+            });
+
+          const snapItem = yield* nextMatching(
+            (item: any): item is { kind: "snapshot"; snapshot: { threads: Array<any> } } =>
+              item?.kind === "snapshot",
+          );
+          const remoteWokeWire = snapItem.snapshot.threads.find((t) => t.id === remoteWokeId);
+          const remoteUnreadWire = snapItem.snapshot.threads.find(
+            (t) => t.id === remoteUnreadWokeId,
+          );
+          expect(remoteWokeWire).toBeDefined();
+          expect(remoteUnreadWire).toBeDefined();
+
+          const remoteWokeShell = presentThreadShell(target.environmentId, remoteWokeWire);
+          const remoteUnreadShell = presentThreadShell(target.environmentId, remoteUnreadWire);
+          expect(isResolvedWoke(remoteWokeShell, "2026-12-03T12:05:00.000Z")).toBe(wokeAt);
+          expect(isResolvedWoke(remoteUnreadShell, "2026-12-03T12:05:00.000Z")).toBe(wokeAt);
+
+          // 1. Host refusal: dispatch fails and Woke stays intact on shell.
+          const refusedExit = yield* Effect.exit(
+            session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+              type: "thread.visit",
+              commandId: "cmd-remote-woke-refused" as never,
+              threadId: remoteWokeId as never,
+              visitedAt: wokeAt,
+            }),
+          );
+          expect(refusedExit._tag).toBe("Failure");
+          yield* Effect.sync(() =>
+            host.push({
+              type: "card_changed",
+              subId: cardsSubId,
+              card: { ...timerWokenRemote, cardSeq: 9 },
+            }),
+          );
+          const unchangedUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" && item?.thread?.id === remoteWokeId,
+          );
+          expect(
+            isResolvedWoke(
+              presentThreadShell(target.environmentId, unchangedUpdate.thread),
+              "2026-12-03T12:05:00.000Z",
+            ),
+          ).toBe(wokeAt);
+
+          // 2. Host acks mark_read: shell immediately emits thread.updated clearing Woke even though card.unread was false.
+          allowMarkRead = true;
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.visit",
+            commandId: "cmd-remote-woke-ack" as never,
+            threadId: remoteWokeId as never,
+            visitedAt: wokeAt,
+          });
+          const dismissedUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" && item?.thread?.id === remoteWokeId,
+          );
+          expect(
+            isResolvedWoke(
+              presentThreadShell(target.environmentId, dismissedUpdate.thread),
+              "2026-12-03T12:05:00.000Z",
+            ),
+          ).toBeNull();
+
+          // 3. Re-snooze and a later wake after visitedAt shows Woke again.
+          host.push({
+            type: "card_changed",
+            subId: cardsSubId,
+            card: {
+              ...timerWokenRemote,
+              snoozedAt: "2026-12-03T12:06:00.000Z",
+              snoozedUntil: null,
+              lastSnoozeWakeAt: laterWokeAt,
+              updatedAt: "2026-12-03T12:10:00.050Z",
+              appliedSeq: 45,
+              cardSeq: 10,
+            },
+          });
+          const laterWokeUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" && item?.thread?.id === remoteWokeId,
+          );
+          expect(
+            isResolvedWoke(
+              presentThreadShell(target.environmentId, laterWokeUpdate.thread),
+              "2026-12-03T12:11:00.000Z",
+            ),
+          ).toBe(laterWokeAt);
+
+          // 4. Swipe Read / Mark all as read clears Woke even if phone clock lags behind host lastSnoozeWakeAt.
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.visit",
+            commandId: "cmd-remote-woke-skew" as never,
+            threadId: remoteWokeId as never,
+            visitedAt: "2026-12-03T12:09:50.000Z",
+          });
+          const skewDismissedUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" && item?.thread?.id === remoteWokeId,
+          );
+          expect(
+            isResolvedWoke(
+              presentThreadShell(target.environmentId, skewDismissedUpdate.thread),
+              "2026-12-03T12:11:00.000Z",
+            ),
+          ).toBeNull();
+
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
+    );
+  });
+
+  it("keeps manual thread.unsnooze awake without showing Woke, while waking a subsequent timer snooze", async () => {
+    const snoozedLocal = {
+      ...card("thr-local-unsnooze"),
+      snoozedAt: "2026-12-03T11:30:00.000Z",
+      snoozedUntil: "2026-12-03T12:30:00.000Z",
+      lastActivityAt: "2026-12-03T11:25:00.000Z",
+      updatedAt: "2026-12-03T11:30:00.000Z",
+      unread: false,
+      appliedSeq: 10,
+      cardSeq: 1,
+    } as ThreadCard;
+    let cardsSubId = "";
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: snoozedLocal },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_cards") cardsSubId = frame.subId;
+        if (frame.type === "subscribe_host_status") {
+          push({ type: "host_status", subId: frame.subId, remoteMarkRead: true });
+        }
+      },
+    });
+    const target = new Goat2PenConnectionTarget({
+      environmentId: EnvironmentId.make("machine"),
+      label: "Machine",
+      connectionId: "pen",
+      nodeId: "pen-node-mac",
+      noisePub: "key",
+      relays: [],
+      phoneKeyRef: "ref",
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(
+            {
+              environmentId: target.environmentId,
+              label: target.label,
+              target,
+              httpBaseUrl: "http://pen.invalid",
+              socketUrl: "ws://pen.invalid/ws",
+              httpAuthorization: null,
+            },
+            host.socket,
+            { subscribeProvidersOnConnect: false },
+          );
+          yield* session.ready;
+          const streamQueue = yield* Queue.unbounded<unknown>();
+          const fiber = yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+            Stream.runForEach((item) => Queue.offer(streamQueue, item)),
+            Effect.forkChild,
+          );
+          const nextMatching = <T,>(pred: (item: any) => item is T) =>
+            Effect.gen(function* () {
+              while (true) {
+                const item = yield* Queue.take(streamQueue);
+                if (pred(item)) return item;
+              }
+            });
+          yield* nextMatching((item: any): item is { kind: "snapshot" } => item?.kind === "snapshot");
+
+          // Host stamps lastSnoozeWakeAt when manual unsnooze commits.
+          yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+            type: "thread.unsnooze",
+            commandId: "cmd-unsnooze" as never,
+            threadId: "thr-local-unsnooze" as never,
+            reason: "user",
+          });
+          yield* nextMatching(
+            (item: any): item is { kind: "thread.updated" } =>
+              item?.kind === "thread.updated" && item?.thread?.id === "thr-local-unsnooze",
+          );
+          host.push({
+            type: "card_changed",
+            subId: cardsSubId,
+            card: {
+              ...snoozedLocal,
+              snoozedAt: null,
+              snoozedUntil: null,
+              lastSnoozeWakeAt: "2026-12-03T11:35:00.000Z",
+              updatedAt: "2026-12-03T11:35:00.005Z",
+              appliedSeq: 11,
+              cardSeq: 2,
+            },
+          });
+          const unsnoozedUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" &&
+              item?.thread?.id === "thr-local-unsnooze" &&
+              item?.thread?.snoozedUntil === null,
+          );
+          const unsnoozeShell = presentThreadShell(target.environmentId, unsnoozedUpdate.thread);
+          expect(
+            threadWokeAt(unsnoozeShell, {
+              now: "2026-12-03T11:36:00.000Z",
+            }),
+          ).toBeNull();
+          expect(Date.parse(unsnoozeShell.lastVisitedAt!)).toBeGreaterThanOrEqual(
+            Date.parse("2026-12-03T11:35:00.000Z"),
+          );
+
+          // Re-snooze then wake on host timer -> Woke surfaces again.
+          host.push({
+            type: "card_changed",
+            subId: cardsSubId,
+            card: {
+              ...snoozedLocal,
+              snoozedAt: "2026-12-03T11:40:00.000Z",
+              snoozedUntil: "2026-12-03T12:00:00.000Z",
+              lastSnoozeWakeAt: "2026-12-03T11:35:00.000Z",
+              updatedAt: "2026-12-03T11:40:00.000Z",
+              appliedSeq: 12,
+              cardSeq: 3,
+            },
+          });
+          yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" && item?.thread?.snoozedUntil != null,
+          );
+          host.push({
+            type: "card_changed",
+            subId: cardsSubId,
+            card: {
+              ...snoozedLocal,
+              snoozedAt: null,
+              snoozedUntil: null,
+              lastSnoozeWakeAt: "2026-12-03T12:00:00.000Z",
+              updatedAt: "2026-12-03T12:00:00.050Z",
+              appliedSeq: 13,
+              cardSeq: 4,
+            },
+          });
+          const timerWakeUpdate = yield* nextMatching(
+            (item: any): item is { kind: "thread.updated"; thread: any } =>
+              item?.kind === "thread.updated" &&
+              item?.thread?.snoozedUntil === null &&
+              item?.thread?.itemCount === 13,
+          );
+          const timerShell = presentThreadShell(target.environmentId, timerWakeUpdate.thread);
+          const resolvedWoke = threadWokeAt(timerShell, { now: "2026-12-03T12:01:00.000Z" });
+          expect(resolvedWoke).toBe("2026-12-03T12:00:00.000Z");
+          expect(Date.parse(timerShell.lastVisitedAt!)).toBeLessThan(Date.parse(resolvedWoke!));
+
+          yield* Fiber.interrupt(fiber);
+        }),
+      ),
     );
   });
 });
