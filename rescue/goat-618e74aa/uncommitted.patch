@@ -1,0 +1,24 @@
+diff --git a/crates/goat2-contracts/src/limits.rs b/crates/goat2-contracts/src/limits.rs
+index 481b25456b5..64808c7b623 100644
+--- a/crates/goat2-contracts/src/limits.rs
++++ b/crates/goat2-contracts/src/limits.rs
+@@ -9,6 +9,8 @@
+ 
+ /// Format version written on every `goat.jsonl` line (`v`). Readers understand older versions;
+ /// the log is never migrated.
++/// New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are
++/// additive under the no-downgrade rule: an older build must not read data written by a newer one.
+ pub const LOG_FORMAT_VERSION: u32 = 1;
+ 
+ /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
+diff --git a/packages/contracts-rs/README.md b/packages/contracts-rs/README.md
+index 0751c142135..dad206a2b30 100644
+--- a/packages/contracts-rs/README.md
++++ b/packages/contracts-rs/README.md
+@@ -33,3 +33,6 @@ first writes these files; `cards.sqlite` is a cache and may change freely. Befor
+ need no legacy readers. After it, persisted shapes change only additively (new optional fields, new event
+ types that readers skip; Rust readers use `parse_log_line`) or bump `v` with a reader for the old version.
+ `crates/goat2-contracts/tests/frozen_v1.rs` pins a sample log and card file, so a breaking change fails CI.
++
++New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are additive
++under the no-downgrade rule: an older build must not read data written by a newer build.
