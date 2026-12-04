@@ -11,7 +11,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { composerAttachmentUploadKey as uploadKey } from "../lib/composerAttachmentUploadQueue";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
+import { decodeQueuedThreadMessage, threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
   cleanups: [] as Array<() => void>,
@@ -766,6 +766,24 @@ describe("queued task whose launch reply is lost", () => {
       },
     });
 
+  it.each([false, undefined])("holds an edited Plan task with support %s and launches it when support returns", async (support) => {
+    setOperateGrant("secondary", true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: support } as typeof state.config.providers[0];
+    const queued = { ...queuedTask(), text: "Edited Plan", interactionMode: "plan" as const };
+    await state.manager.enqueue(queued);
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([queued]);
+    expect(appAtomRegistry.get(queuedMessageWaitReasonsAtom)[queued.messageId]).toEqual({ type: "plan-unavailable", environmentId: "secondary" });
+    state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+    await vi.advanceTimersByTimeAsync(threadOutboxRetryDelayMs(1));
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input.interactionMode).toBe("plan");
+    expect(remaining()).toEqual([]);
+  });
+
   /** The server creates the thread, but the launch reply is lost; the thread then shows up. */
   async function loseLaunchReply(queued: QueuedThreadMessage, edit?: string): Promise<void> {
     setOperateGrant("secondary", true);
@@ -1081,8 +1099,19 @@ it("reconnect resets the upload attempt limit", async () => {
 it("does not force Build on a Plan thread when the provider omits the mode toggle", async () => {
   setOperateGrant("secondary", true);
   appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
-  await state.manager.enqueue(message({ interactionMode: "default" }));
+  await state.manager.enqueue(decodeQueuedThreadMessage({ schemaVersion: 2, ...message({ interactionMode: "default" }) }));
   await runDrain();
   expect(state.start).toHaveBeenCalledOnce();
   expect(state.interaction).not.toHaveBeenCalled();
+});
+
+it("does not switch a host Plan thread to Default for a legacy queued Default entry", async () => {
+  setOperateGrant("secondary", true);
+  state.config.providers[0] = { ...state.config.providers[0]!, showInteractionModeToggle: true } as typeof state.config.providers[0];
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  await state.manager.enqueue(decodeQueuedThreadMessage({ schemaVersion: 2, ...message({ interactionMode: "default" }) }));
+  await runDrain();
+  expect(state.interaction).not.toHaveBeenCalled();
+  expect(state.start).toHaveBeenCalledOnce();
+  expect(state.start.mock.calls[0]?.[0].input.interactionMode).toBe("plan");
 });

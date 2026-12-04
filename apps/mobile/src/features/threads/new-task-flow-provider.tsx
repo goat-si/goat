@@ -395,7 +395,9 @@ export function NewTaskFlowProvider(
     ) ?? null;
   const planModeEnabled =
     selectedProviderStatus?.showInteractionModeToggle === true;
-  const interactionMode = planModeEnabled
+  const interactionMode = editingPendingTask
+    ? (selectedProjectDraft.interactionMode ?? editingPendingTask.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+    : planModeEnabled
     ? (selectedProjectDraft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
     : DEFAULT_PROVIDER_INTERACTION_MODE;
   const setSelectedModelKey = (
@@ -705,12 +707,14 @@ export function NewTaskFlowProvider(
       context: draft.context,
       modelSelection: draftModelSelection,
       runtimeMode: draft.runtimeMode ?? defaultRuntimeMode,
-      interactionMode: resolveProviderInteractionMode(
-        selectedEnvironmentServerConfig?.providers.find(
-          (candidate) => candidate.instanceId === draftModelSelection.instanceId,
-        ),
-        draft.interactionMode,
-      ),
+      interactionMode: editingPendingTask
+        ? (draft.interactionMode ?? editingPendingTask.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+        : resolveProviderInteractionMode(
+            selectedEnvironmentServerConfig?.providers.find(
+              (candidate) => candidate.instanceId === draftModelSelection.instanceId,
+            ),
+            draft.interactionMode,
+          ),
       creation: {
         projectId: selectedProject.id,
         ...(projectTitle !== undefined ? { projectTitle } : {}),
