@@ -311,7 +311,7 @@ export function V1ThreadComposer(props: {
             uploads.add(files);
             focusEditor();
           } else if (uploads !== null) {
-            notifyFileAttachmentsUnavailable(uploads.unavailableReason);
+            notifyFileAttachmentsUnavailable();
           }
         },
         addFolders: (folders) => {
@@ -502,11 +502,6 @@ export function V1ThreadComposer(props: {
                                 addComposerAttachments={addComposerAttachments}
                                 focusComposer={focusEditor}
                               />
-                            ) : uploads?.unavailableReason ? (
-                              // A thread on another machine: the button stays clickable and says why it cannot attach.
-                              <span data-attach-unavailable="" title={uploads.unavailableReason} className="inline-flex">
-                                <ComposerAttachButton onOpenPicker={() => notifyFileAttachmentsUnavailable(uploads.unavailableReason)} />
-                              </span>
                             ) : (
                               <span inert className="inline-flex">
                                 <ComposerAttachButton onOpenPicker={noop} />

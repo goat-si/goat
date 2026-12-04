@@ -214,16 +214,18 @@ describe("GOAT 2 command methods", () => {
     expect(result.unsupported).toMatchObject({ detail: "unsupported", message: "This action is unavailable on a remote thread." });
   });
 
-  it("refuses a remote send with attachments before sending, saying why", async () => {
-    // The uploads live on the paired host; forwarding their ids would make the thread's machine refuse or drop them.
+  it("sends a remote message with its attachments to the paired host, naming the thread's machine", async () => {
+    // The attachments are draft uploads on the paired host, which carries their bytes to the thread's machine before the
+    // send (crates/goat2-host-core/src/mcp/remote_attachments.rs).
     const remoteId = tid("goat2-remote:peer-1:thread-1");
+    const attachments = [{ type: "image" as const, id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
     const result = await run(scoped((host, wire) => Effect.gen(function* () {
-      const attachments = [{ type: "image" as const, id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
-      const refused = yield* Effect.flip(dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send-file"), attachments })));
-      return { sent: host.sent, refused };
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: remoteId, commandId: cid("remote-send-file"), attachments }));
+      return { sent: host.sent };
     })));
-    expect(result.sent).toEqual([]);
-    expect(result.refused).toMatchObject({ detail: "unsupported", message: "Attachments can't be sent to a thread on another machine yet. Send the message without them." });
+    expect(result.sent).toMatchObject([
+      { type: "send_input", threadId: "thread-1", machine: { nodeId: "peer-1" }, attachments: [{ type: "image", id: "att_img", name: "shot.png", mimeType: "image/png", sizeBytes: 128 }] },
+    ]);
   });
 
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {
@@ -1343,3 +1345,37 @@ describe("GOAT 2 command methods", () => {
     }
   });
 });
+
+describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("forwards PR read frames to the owning machine", async () => {
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      for (const type of ["pull_request_timeline", "pull_request_diff", "pull_request_diff_file_contents", "pull_request_linked_threads"]) {
+        const extra = type === "pull_request_diff_file_contents" ? { changeType: "change", oldPath: "a", newPath: "a" } : {};
+        yield* wire.command({ type, cwd: "/repo", threadId: "goat2-remote:peer-1:thread-1", pullRequest: { host: "github.com", repository: "a/b", number: 1 }, ...extra } as Parameters<typeof wire.command>[0]);
+      }
+      return host.sent;
+    })));
+    for (const type of ["pull_request_timeline", "pull_request_diff", "pull_request_diff_file_contents", "pull_request_linked_threads"]) {
+      expect(sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+    }
+  });
+  it("sends a forwarded frame with the thread's own id and machine, whatever method built it", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.command({ type: "terminal_list", threadId: remoteId } as Parameters<typeof wire.command>[0]);
+      return host.sent;
+    })));
+    expect(sent.find((f) => f.type === "terminal_list")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+
+  it("refuses a secret answer for a remote thread before it reaches the paired host", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const refused = yield* Effect.flip(wire.command({ type: "answer_secret_request", threadId: remoteId, requestId: "req-1" } as unknown as Parameters<typeof wire.command>[0]));
+      return { sent: host.sent, refused };
+    })));
+    expect(result.sent.some((f) => f.type === "answer_secret_request")).toBe(false);
+    expect(result.refused).toMatchObject({ reason: "remote_unsupported", message: "Answering a secret request of a thread on peer-1 isn't available from here yet." });
+  });
+});
+

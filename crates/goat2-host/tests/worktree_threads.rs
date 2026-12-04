@@ -852,6 +852,7 @@ async fn a_parent_stopping_a_child_while_its_worktree_is_prepared_keeps_the_chil
             &caller,
             goat2_host::api::ThreadStopArgs {
                 thread_id: child.clone(),
+                host: None,
             },
         )
         .await;

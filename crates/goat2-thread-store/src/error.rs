@@ -45,3 +45,14 @@ pub enum StoreError {
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+impl StoreError {
+    /// The store refused a write before it touched the thread: an event broke a rule (a value
+    /// this build does not know, a line over the size limit, a transition the fold forbids).
+    /// Nothing was written, the thread's health is unchanged and the next valid write succeeds.
+    /// Every other error from a write may leave its outcome unknown (I/O, index, a poisoned or
+    /// quarantined log).
+    pub fn is_refused_write(&self) -> bool {
+        matches!(self, Self::InvalidEvent(_) | Self::PayloadTooLarge(_))
+    }
+}

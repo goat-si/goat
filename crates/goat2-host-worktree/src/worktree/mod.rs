@@ -18,6 +18,7 @@ pub mod admin;
 pub mod attach;
 pub mod carry;
 pub mod create;
+pub mod default_branch;
 pub mod directory;
 pub mod git;
 pub mod handles;

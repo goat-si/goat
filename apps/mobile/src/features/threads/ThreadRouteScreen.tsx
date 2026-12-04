@@ -407,8 +407,10 @@ function ThreadRouteContent(
       })
     : null;
   const composer = useThreadComposerState();
-  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled });
-  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled });
+  // Git reads and actions take only the thread's folder: on the paired host that is ITS repo at the same path, so a
+  // remote thread gets none of them (status would show the wrong repo; pull/actions would change it).
+  const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled && !remoteThread });
+  const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled && !remoteThread });
   const requests = useSelectedThreadRequests();
   useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
@@ -564,7 +566,7 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    auxiliaryQueriesEnabled && selectedThread !== null && selectedThreadCwd !== null
+    auxiliaryQueriesEnabled && !remoteThread && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadCwd },
@@ -891,8 +893,8 @@ function ThreadRouteContent(
           }
         : undefined,
     onOpenFilesInspector:
-      fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
-    onOpenGitInspector: fileInspector.supported ? handleOpenGitInspector : undefined,
+      !remoteThread && fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
+    onOpenGitInspector: !remoteThread && fileInspector.supported ? handleOpenGitInspector : undefined,
     onMergeBack:
       !remoteThread && mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()

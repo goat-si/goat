@@ -72,6 +72,7 @@
 //!   appended to `log` and echoed as `<method>: <answer>` in a message chunk;
 //!   `{"appendFile": "<file>", "lines": [..]}` append JSON lines to a file (an agent's own log);
 //!   `{"error": {"code", "message", "data"?}}` answer the prompt with this error and stop;
+//!   `{"exit": <code>}` exit the process;
 //!   `{"hang": true}` stop and answer only `session/cancel`.
 //!
 //! Provider probe scenarios (GOAT 2, for `src/probe*.rs`):
@@ -453,7 +454,7 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             let mut result = json!({
                 "protocolVersion": answered,
                 "agentCapabilities": caps,
-                "agentInfo": {"name": "t3-acp-mock-agent", "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
+                "agentInfo": {"name": env("GOAT_ACP_AGENT_NAME").unwrap_or_else(|| "t3-acp-mock-agent".into()), "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
                 "authMethods": []
             });
             if let Some(method_id) = env("GOAT_ACP_AUTH_METHOD_ID") {
@@ -1172,11 +1173,15 @@ fn play_script(
     // `requestAsync` steps run on their own thread so later steps go on while the client holds
     // the request open; `join` waits for them (P2-B approval identity tests).
     let mut pending_requests = Vec::new();
+    let mut answered = false;
     for line in script.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(step) = serde_json::from_str::<Value>(&line.replace("$SESSION", session)) else {
             continue;
         };
-        if let Some(update) = step.get("update") {
+        if let Some(response) = step.get("respond") {
+            agent.respond(id, response.clone());
+            answered = true;
+        } else if let Some(update) = step.get("update") {
             let target = step
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -1230,6 +1235,8 @@ fn play_script(
                     let _ = writeln!(out, "{entry}");
                 }
             }
+        } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
+            std::process::exit(code as i32);
         } else if let Some(error) = step.get("error") {
             agent.cancelled.lock().unwrap().remove(session);
             agent.write(json!({"jsonrpc": "2.0", "id": id, "error": error}));
@@ -1241,7 +1248,7 @@ fn play_script(
             return false;
         }
     }
-    true
+    !answered
 }
 
 fn main() {

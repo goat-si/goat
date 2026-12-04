@@ -113,10 +113,11 @@ Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds f
 Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag:
 
 1. **Ancestry on `goat2`**: `<sha>` resolves to a 40-character commit on `origin/goat2` (`compare/goat2...<sha>` is `behind` or `identical` with `ahead_by == 0`, plus local `git merge-base --is-ancestor` in `scripts/goat2-release.ts`).
-2. **Exact-commit green GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 5 required jobs passed (`status == "completed"` and `conclusion == "success"`):
+2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 6 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
    - `Rust`
    - `Pen (Go)`
    - `Web & Desktop`
+   - `Web browser`
    - `Mobile`
    - `Repo Hygiene`
 3. **Additional local gates on a clean checkout at `<sha>`** (`scripts/goat2-release.ts`, `HEAD == <sha>`, clean working tree):
@@ -166,6 +167,26 @@ macOS Developer ID signing and Apple notarization run exclusively on the self-ho
 ## Step-by-Step Release Commands
 
 Always run from a clean checkout at the exact commit you are releasing (`git fetch origin && git checkout <sha>`).
+
+### 0. Full CI before a release
+
+A push to `goat2` runs only the fast CI checks (Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck` and `pnpm check:ratchets`, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+
+```bash
+scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there
+gh run list -R goat-si/goat --workflow ci.yml --branch ci/full-<sha12> --event workflow_dispatch -L 1
+gh run watch <run-id> -R goat-si/goat --exit-status
+git push origin --delete ci/full-<sha12>    # once the run has finished
+```
+
+The script does exactly this (a dispatch runs a ref's head, never a bare SHA, and `goat2`'s head moves every few minutes):
+
+```bash
+git push origin <sha>:refs/heads/ci/full-<sha12>
+gh workflow run ci.yml -R goat-si/goat --ref ci/full-<sha12> -f lane=full
+```
+
+A dispatched run is a concurrency group of its own (keyed on its run id), so a later push to `goat2` never cancels it. Narrower lanes (`--lane rust|web|mobile|pen`) check one area on demand; they never satisfy the release gate. Then validate the gates with step 1.
 
 ### 1. Validate Gates Without Tagging (`--check-only`)
 

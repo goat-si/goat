@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 225] = [
+pub const ROOTS: [&str; 227] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -254,6 +254,8 @@ pub const ROOTS: [&str; 225] = [
     "DevImportStatus",
     "DevImportSectionStatus",
     "DevImportReport",
+    "GitPullRequest",
+    "GitPullResult",
 ];
 
 const HEADER: &str =
@@ -578,6 +580,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
+        export::<GitPullRequest>(&cfg)?;
+        export::<GitPullResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -1022,6 +1026,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
     schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
+    schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
+    schema_file::<GitPullResult>(&mut files, "GitPullResult");
     files
 }
 
@@ -1293,6 +1299,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_status",
         "dev_import_section_status",
         "dev_import_report",
+        "git_pull_request",
+        "git_pull_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

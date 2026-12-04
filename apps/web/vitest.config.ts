@@ -32,6 +32,8 @@ export default defineConfig({
           include: ["src/**/*.test.{ts,tsx}"],
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
           environment: "node",
+          // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts"],
         },
       },
       {
@@ -55,6 +57,8 @@ export default defineConfig({
           name: "browser",
           include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
+          // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
+          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },
@@ -67,6 +71,7 @@ export default defineConfig({
           name: "browser-perf",
           include: ["src/v1/seam/**/*.performance.browser.test.tsx"],
           fileParallelism: false,
+          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },

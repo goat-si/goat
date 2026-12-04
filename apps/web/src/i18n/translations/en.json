@@ -1320,7 +1320,6 @@
   "settings.voice.transcribeAfterStopDescription": "Send recorded audio for transcription as soon as dictation stops.",
   "settings.voice.toggleOn": "On",
   "settings.voice.toggleOff": "Off",
-  "composer.attachments.remoteUnavailable": "Attachments can't be sent to a thread on {machine} yet.",
   "composer.voice.ariaLabel": "Voice dictation",
   "composer.voice.readyTooltip": "Start voice dictation",
   "composer.voice.unavailableTooltip": "No local speech engine installed yet. Configure in Settings › Voice.",

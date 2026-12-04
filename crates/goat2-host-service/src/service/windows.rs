@@ -841,6 +841,8 @@ mod tests {
         scheduler_running: bool,
         loaded_exe: Option<PathBuf>,
         absence_results: VecDeque<Result<(), String>>,
+        /// Replaces the scheduler state query's answer (exit code, stdout) when set.
+        state_reply: Option<(Option<i32>, String)>,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -874,6 +876,15 @@ mod tests {
                 .push(if verb == "state" { "/Query" } else { verb }.to_owned());
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
                 return Err("scripted inspection failure".into());
+            }
+            if verb == "state"
+                && let Some((code, stdout)) = state.state_reply.clone()
+            {
+                return Ok(task::CommandOutput {
+                    code,
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                });
             }
             let text = match verb {
                 "/Query" if args.contains(&"/XML") => match &state.xml {
@@ -1099,6 +1110,33 @@ mod tests {
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
         assert_eq!(mutations(&fake), ["/Create", "/Run", "/Create", "/Run"]);
+    }
+    #[test]
+    fn a_failed_or_unknown_state_query_fails_closed_without_mutating() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        fake.0.borrow_mut().xml = Some(super::super::render_task(&ctx.spec, &ctx.account).unwrap());
+        for (code, stdout) in [
+            (Some(1), ""),
+            (Some(0), "2 True\r\n"),
+            (Some(0), ""),
+            (Some(0), "4 True\r\n3 True\r\n"),
+        ] {
+            fake.0.borrow_mut().state_reply = Some((code, stdout.to_owned()));
+            for command in [
+                ServiceCommand::Status,
+                ServiceCommand::Restart,
+                ServiceCommand::Uninstall,
+                install(),
+            ] {
+                assert!(
+                    ctx.execute(command).is_err(),
+                    "a state answer {code:?} {stdout:?} must fail the command"
+                );
+            }
+            assert!(mutations(&fake).is_empty(), "{stdout:?}");
+        }
     }
     #[test]
     fn install_no_start_does_not_run_task() {

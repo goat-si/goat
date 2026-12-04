@@ -6,7 +6,10 @@
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
 #   scripts/install-goat2-server.sh --archive <out-dir>/goat2-host-linux-<arch>.tar.gz --version <version>
 #
-#   usage: scripts/build-goat2-server-archive.sh <out-dir> [--version <nightly version>] [--channel nightly|stable]
+#   usage: scripts/build-goat2-server-archive.sh <out-dir> --public-key-file <pem> [--version <nightly version>]
+#          [--channel nightly|stable]
+# The release public key (repository variable GOAT2_RELEASE_PUBLIC_KEY, the desktop bundle's key) ships beside goat2-host
+# for the host's updater; GOAT2_RELEASE_PUBLIC_KEY_FILE may name it instead of --public-key-file.
 # The host reports 0.0.0+<sha12> unless GOAT2_BUILD_VERSION is set (as the release sets it to the tag).
 set -euo pipefail
 
@@ -15,13 +18,17 @@ OUT="${1:?usage: build-goat2-server-archive.sh <out-dir> [--version V] [--channe
 shift
 VERSION="0.0.0-nightly.$(date -u +%Y%m%d).0"
 CHANNEL=nightly
+PUBLIC_KEY_FILE="${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
     --channel) CHANNEL="${2:?--channel needs a value}"; shift 2 ;;
+    --public-key-file) PUBLIC_KEY_FILE="${2:?--public-key-file needs a value}"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+[[ -f "$PUBLIC_KEY_FILE" ]] || { echo "build-goat2-server-archive: --public-key-file <pem> (or GOAT2_RELEASE_PUBLIC_KEY_FILE) is required" >&2; exit 2; }
+PUBLIC_KEY_FILE="$(cd "$(dirname "$PUBLIC_KEY_FILE")" && pwd)/$(basename "$PUBLIC_KEY_FILE")"
 [[ "$(uname -s)" == Linux ]] || { echo "build-goat2-server-archive: Linux only (macOS builds come from the release)" >&2; exit 1; }
 case "$(uname -m)" in
   x86_64|amd64) ARCH=x64 ;;
@@ -52,13 +59,13 @@ node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --o
 echo "==> server core archive"
 node scripts/release/package-platform-release.ts --host-only \
   --platform linux --arch "$ARCH" --channel "$CHANNEL" --version "$VERSION" --sha "$SHA" \
-  --bin-dir target/release --output-dir "$OUT" --server-runtime-dir "$RUNTIME"
+  --bin-dir target/release --output-dir "$OUT" --server-runtime-dir "$RUNTIME" --public-key-file "$PUBLIC_KEY_FILE"
 ARCHIVE="goat2-host-linux-$ARCH.tar.gz"
 (cd "$OUT" && sha256sum "$ARCHIVE" > SHA256SUMS)
 
 echo "==> verify"
 node scripts/release/verify-release-artifacts.ts platform --host-only \
   --platform linux --arch "$ARCH" --dir "$OUT" --version "$VERSION" --channel "$CHANNEL" --sha "$SHA" \
-  --report "$OUT/verify-linux-$ARCH.json"
+  --expect-public-key-file "$PUBLIC_KEY_FILE" --report "$OUT/verify-linux-$ARCH.json"
 echo "server archive: $OUT/$ARCHIVE ($(du -h "$OUT/$ARCHIVE" | cut -f1)); install it with"
 echo "  scripts/install-goat2-server.sh --archive $OUT/$ARCHIVE --version <version>"

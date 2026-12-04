@@ -110,6 +110,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     .unwrap();
     let args = |thread_id: ThreadId, run_id| ThreadInterruptArgs {
         thread_id,
+        host: None,
         run_id,
         reason: Some("test".into()),
         stop_cascade: false,

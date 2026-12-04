@@ -248,6 +248,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "dev_import_status" => roundtrip::<DevImportStatus>(value),
         "dev_import_section_status" => roundtrip::<DevImportSectionStatus>(value),
         "dev_import_report" => roundtrip::<DevImportReport>(value),
+        "git_pull_request" => roundtrip::<GitPullRequest>(value),
+        "git_pull_result" => roundtrip::<GitPullResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -485,6 +487,8 @@ fn schema(root: &str) -> Value {
         "dev_import_status" => s!(DevImportStatus),
         "dev_import_section_status" => s!(DevImportSectionStatus),
         "dev_import_report" => s!(DevImportReport),
+        "git_pull_request" => s!(GitPullRequest),
+        "git_pull_result" => s!(GitPullResult),
         _ => panic!("unknown root {root}"),
     }
 }

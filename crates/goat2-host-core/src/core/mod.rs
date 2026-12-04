@@ -1139,9 +1139,9 @@ impl Host {
                 })
                 .collect()
         });
-        let release_base_url = std::env::var("GOAT2_RELEASE_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
+        // GOAT2_RELEASE_BASE_URL, else this build's channel default (nightly host feed or the
+        // stable releases/latest base), as `goat2 update` resolves it.
+        let release_base_url = goat2_host_service::update::release_source::release_base_here(None);
         let fleet_backend = crate::service::fleet_updater::LiveFleetBackend::new(
             "This machine",
             goat2_host_kit::build_info::version(),

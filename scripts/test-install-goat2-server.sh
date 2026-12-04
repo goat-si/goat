@@ -38,6 +38,7 @@ add_server_pieces() {
   printf '#!/bin/sh\necho %s\n' "$bin_name" > "$1/$bin_name"; chmod +x "$1/$bin_name"
  done
  printf 'MIT\n' > "$1/LICENSE"; printf 'Notice\n' > "$1/NOTICE"; printf '{}\n' > "$1/runtime-manifest.json"
+ printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=' '-----END PUBLIC KEY-----' > "$1/release-public-key.pem"
  mkdir -p "$1/node/bin" "$1/herdr-core"
  printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
  for helper in engine-helper forge-helper browser-helper; do
@@ -351,7 +352,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engine-helper/node_modules; do
+for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engine-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

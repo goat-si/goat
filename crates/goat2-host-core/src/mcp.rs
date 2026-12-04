@@ -21,5 +21,6 @@ pub mod extra_dispatch;
 pub mod host_status;
 pub mod keys;
 pub mod part5_ops;
+pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod schedule;

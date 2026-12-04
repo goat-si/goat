@@ -844,6 +844,10 @@ async fn start_launched(
         // lists turns before sending (v1 CodexTurnStartGuard.ts:58-73,113-116).
         thread_active: opened_active,
         goal_active: false,
+        goal_activating: false,
+        goal_activation_stopped: false,
+        goal_activation_generation: 0,
+        stopped_goal_activations: HashSet::new(),
         goal_pausing: 0,
         turn_aliases: VecDeque::new(),
         allowance_epoch: 0,
@@ -1524,6 +1528,15 @@ async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>,
 }
 
 enum Internal {
+    GoalActivated {
+        generation: u64,
+        result: Result<Value, CallError>,
+    },
+    GoalControlAnswer {
+        attempt: u64,
+        mutation: bool,
+        result: Result<Value, CallError>,
+    },
     /// `status_gen` when the list was asked for: a status change since then makes it stale.
     TurnsListed {
         status_gen: u64,
@@ -1606,6 +1619,12 @@ struct Owned {
 }
 
 enum DispatchPhase {
+    GoalRead {
+        command: GoalControl,
+    },
+    GoalMutation {
+        command: GoalControl,
+    },
     /// Deciding whether the thread is free (may be listing turns or waiting for a stopped turn).
     Guarding {
         listed: bool,
@@ -1623,19 +1642,37 @@ enum DispatchPhase {
     },
     /// turn/steer sent into a running turn GOAT did not start; the start adopts that turn when
     /// Codex takes the input (v1 CodexTurnStartGuard.ts:163-213).
-    Adopting { turn: String },
+    Adopting {
+        turn: String,
+    },
     /// The thread is free; reading the reasoning-summary setting. Nothing sent yet.
     Configuring,
     /// turn/start sent.
     Sending,
     /// Compaction was accepted but its turn id arrives only in turn/started.
-    CompactWaiting { ticket: u64, deadline: Instant },
+    CompactWaiting {
+        ticket: u64,
+        deadline: Instant,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum GoalControl {
+    Show,
+    Pause,
+    Clear,
+    Resume,
+    SetClear,
+    SetPaused,
 }
 
 struct Dispatch {
     attempt: u64,
     inputs: Vec<EngineInput>,
     compact: bool,
+    /// A goal mutation has been scheduled: subsequent failure cannot imply no side effect.
+    goal_mutated: bool,
+    activate_goal: bool,
     /// Codex input items, built before anything is sent.
     input: Vec<UserInput>,
     settings: TurnSettings,
@@ -1714,6 +1751,10 @@ struct Actor {
     /// Codex reported this thread's goal active (thread/goal/updated): it starts the next turn
     /// by itself whenever a turn completes, also right after a resume.
     goal_active: bool,
+    goal_activating: bool,
+    goal_activation_stopped: bool,
+    goal_activation_generation: u64,
+    stopped_goal_activations: HashSet<u64>,
     /// thread/goal/set paused requests GOAT sent that have not answered yet: a turn that starts
     /// meanwhile still continues the goal.
     goal_pausing: u32,
@@ -2006,9 +2047,48 @@ impl Actor {
             });
             return;
         }
+        let goal_control = if inputs.len() == 1 && inputs[0].attachments.is_empty() {
+            match goat2_engine_api::codex_goal_command(&inputs[0].text) {
+                Some(goat2_engine_api::CodexGoalCommand::Show) => Some(GoalControl::Show),
+                Some(goat2_engine_api::CodexGoalCommand::Pause) => Some(GoalControl::Pause),
+                Some(goat2_engine_api::CodexGoalCommand::Clear) => Some(GoalControl::Clear),
+                Some(goat2_engine_api::CodexGoalCommand::Resume) => Some(GoalControl::Resume),
+                Some(goat2_engine_api::CodexGoalCommand::Set(objective)) => {
+                    let length = objective.chars().count();
+                    if length > 4000 {
+                        let _ = reply.send(TurnStartResult::Declined { reason: format!("The goal objective is {length} characters; Codex supports at most 4000. Shorten it and send /goal again. The current goal was not changed.") });
+                        return;
+                    }
+                    Some(GoalControl::SetPaused)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if goal_control.is_some_and(|command| !matches!(command, GoalControl::Show))
+            && (self.goal_activating || self.goal_pausing > 0)
+        {
+            let _ = reply.send(TurnStartResult::Declined {
+                reason: "The previous goal is still settling; send /goal again when it finishes."
+                    .into(),
+            });
+            return;
+        }
+        let mut codex_inputs = inputs.clone();
+        if matches!(goal_control, Some(GoalControl::SetPaused)) {
+            let Some(goat2_engine_api::CodexGoalCommand::Set(objective)) =
+                goat2_engine_api::codex_goal_command(&inputs[0].text)
+            else {
+                unreachable!()
+            };
+            codex_inputs[0].text = format!(
+                "This thread's goal is already set. Do not call create_goal. Start working on it now: {objective}"
+            );
+        }
         let input = match attachments::codex_input(
             &self.spec_thread,
-            &inputs,
+            &codex_inputs,
             self.options.attachment_resolver.as_ref(),
         ) {
             Ok(input) => input,
@@ -2016,6 +2096,11 @@ impl Actor {
                 let _ = reply.send(TurnStartResult::Declined { reason });
                 return;
             }
+        };
+        let input = if matches!(goal_control, Some(GoalControl::Resume)) {
+            Vec::new()
+        } else {
+            input
         };
         // v1 endSessionApprovalsOnModeChange (CodexAdapterV2.ts:1150-1158): a mode change ends
         // every session allowance, so A -> B -> A does not bring A's allowances back.
@@ -2040,18 +2125,179 @@ impl Actor {
             attempt: self.next_attempt,
             inputs,
             compact,
+            goal_mutated: false,
+            activate_goal: matches!(
+                goal_control,
+                Some(GoalControl::SetPaused | GoalControl::Resume)
+            ),
             input,
             settings,
             reply: Some(reply),
-            phase: DispatchPhase::Guarding {
-                listed: false,
-                quiet_wait: None,
-                refused_steer: None,
-                recheck: None,
-                failed_reads: 0,
+            phase: if let Some(command) = goal_control {
+                DispatchPhase::GoalRead { command }
+            } else {
+                DispatchPhase::Guarding {
+                    listed: false,
+                    quiet_wait: None,
+                    refused_steer: None,
+                    recheck: None,
+                    failed_reads: 0,
+                }
             },
         });
+        if goal_control.is_some() {
+            self.spawn_goal_control(false);
+            return;
+        }
         self.advance_dispatch().await;
+    }
+
+    fn spawn_goal_control(&mut self, mutation: bool) {
+        let Some(dispatch) = &mut self.dispatch else {
+            return;
+        };
+        if mutation {
+            dispatch.goal_mutated = true;
+        }
+        let command = match dispatch.phase {
+            DispatchPhase::GoalRead { command } | DispatchPhase::GoalMutation { command } => {
+                command
+            }
+            _ => return,
+        };
+        let attempt = dispatch.attempt;
+        let conn = self.conn.clone();
+        let internal = self.internal.clone();
+        let thread = self.codex_thread.clone();
+        let objective = dispatch.inputs.first().and_then(|input| {
+            match goat2_engine_api::codex_goal_command(&input.text) {
+                Some(goat2_engine_api::CodexGoalCommand::Set(text)) => Some(text.to_owned()),
+                _ => None,
+            }
+        });
+        tokio::spawn(async move {
+            let (method, params) = if !mutation {
+                ("thread/goal/get", json!({"threadId": thread}))
+            } else {
+                match command {
+                    GoalControl::Clear => ("thread/goal/clear", json!({"threadId": thread})),
+                    GoalControl::Pause => (
+                        "thread/goal/set",
+                        json!({"threadId": thread, "status": "paused"}),
+                    ),
+                    GoalControl::SetClear => ("thread/goal/clear", json!({"threadId": thread})),
+                    GoalControl::SetPaused => (
+                        "thread/goal/set",
+                        json!({"threadId": thread, "objective": objective, "status": "paused"}),
+                    ),
+                    GoalControl::Resume => return,
+                    GoalControl::Show => return,
+                }
+            };
+            let result = conn.request_value(method, &params).await;
+            let _ = internal.send(Internal::GoalControlAnswer {
+                attempt,
+                mutation,
+                result,
+            });
+        });
+    }
+
+    fn complete_goal_control(&mut self, text: String) {
+        let Some(dispatch) = self.dispatch.as_ref() else {
+            return;
+        };
+        let settings = dispatch.settings.clone();
+        let input_id = &dispatch
+            .inputs
+            .first()
+            .expect("goal command input")
+            .input_id;
+        let turn = format!("goal:{input_id}");
+        if let Some(run_id) = settings.run_id.clone() {
+            self.emit(EngineEvent::TurnStarted {
+                run_id,
+                turn: EngineTurnRef {
+                    driver: EngineDriver::Codex,
+                    id: turn.clone(),
+                },
+            });
+        }
+        let now = goat2_engine_api::now_rfc3339();
+        let item_id = format!("goal-message:{input_id}");
+        self.emit(EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            locator: None,
+            item: Box::new(TurnItem {
+                id: ItemId::new(&item_id),
+                thread_id: self.spec_thread.clone(),
+                run_id: settings.run_id,
+                provider_thread_id: Some(self.codex_thread.clone()),
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 0,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: Some(now.clone()),
+                completed_at: Some(now.clone()),
+                updated_at: now,
+                body: TurnItemBody::AssistantMessage {
+                    phase: None,
+                    delivery: None,
+                    message_id: goat2_contracts::MessageId::new(&item_id),
+                    text,
+                    attachments: None,
+                    streaming: false,
+                },
+            }),
+        });
+        self.emit(EngineEvent::TurnFinished {
+            turn_id: turn.clone(),
+            outcome: TurnOutcome::Done,
+        });
+        self.finish_dispatch(TurnStartResult::Accepted { turn_id: turn });
+    }
+
+    /// v1 CodexAdapterV2.ts:6716-6741 releases the hold when activation fails; make the failure
+    /// visible in the run as well.
+    fn goal_activation_failure_notice(&self) {
+        let Some(owned) = &self.owned else { return };
+        if owned.interrupting {
+            return;
+        }
+        let turn = owned.host_turn.clone();
+        let item_id = format!("{turn}-goal-activation-failed");
+        let now = goat2_engine_api::now_rfc3339();
+        self.emit(EngineEvent::ItemCompleted {
+            turn_id: turn,
+            locator: None,
+            item: Box::new(TurnItem {
+                id: ItemId::new(&item_id),
+                thread_id: self.spec_thread.clone(),
+                run_id: owned.run_id.clone(),
+                provider_thread_id: Some(self.codex_thread.clone()),
+                provider_turn_id: Some(owned.turn_id.clone()),
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: owned.ordinal,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: Some(now.clone()),
+                completed_at: Some(now.clone()),
+                updated_at: now,
+                body: TurnItemBody::AssistantMessage {
+                    phase: None,
+                    delivery: None,
+                    message_id: goat2_contracts::MessageId::new(&item_id),
+                    text:
+                        "Could not activate the goal. Its status may need checking before resuming."
+                            .into(),
+                    attachments: None,
+                    streaming: false,
+                },
+            }),
+        });
     }
 
     /// v1 CodexTurnStartGuard.ts:77-105 classify + 113-172 dispatch, for a start (not a steer).
@@ -2101,6 +2347,11 @@ impl Actor {
                 *refused_steer = Some(turn);
                 recheck.get_or_insert_with(|| Instant::now() + self.options.foreign_turn_recheck);
             }
+            Some(_) if dispatch.activate_goal => {
+                self.finish_dispatch(TurnStartResult::RefusedUnowned {
+                    reason: "Codex is still running a turn; send /goal again when it ends.".into(),
+                });
+            }
             // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
             // sent into it as a steer, and the run adopts that turn.
             Some(turn) => {
@@ -2119,6 +2370,17 @@ impl Actor {
     }
 
     fn finish_dispatch(&mut self, result: TurnStartResult) {
+        let result = if self.dispatch.as_ref().is_some_and(|d| d.goal_mutated) {
+            match result {
+                TurnStartResult::Declined { reason }
+                | TurnStartResult::RefusedUnowned { reason } => TurnStartResult::Unknown {
+                    reason: format!("{reason} (the goal may already have changed)"),
+                },
+                other => other,
+            }
+        } else {
+            result
+        };
         // A start that ran nothing (refused or declined) leaves no turn for a pending stop.
         if std::mem::take(&mut self.interrupt_pending)
             && self.owned.is_none()
@@ -2383,6 +2645,11 @@ impl Actor {
             .as_ref()
             .is_some_and(|o| o.hold.is_some() && (o.host_turn == turn_id || o.turn_id == turn_id))
         {
+            if self.goal_activating {
+                self.goal_activation_stopped = true;
+                self.stopped_goal_activations
+                    .insert(self.goal_activation_generation);
+            }
             if self.goal_active {
                 self.spawn_goal_pause(Vec::new());
             }
@@ -2392,6 +2659,11 @@ impl Actor {
         if let Some(owned) = self.owned.as_mut()
             && (owned.turn_id == turn_id || owned.host_turn == turn_id)
         {
+            if self.goal_activating {
+                self.goal_activation_stopped = true;
+                self.stopped_goal_activations
+                    .insert(self.goal_activation_generation);
+            }
             owned.interrupting = true;
             let turn = owned.turn_id.clone();
             self.stopped_turns.insert(turn.clone());
@@ -2428,9 +2700,18 @@ impl Actor {
         }
         match self.dispatch.as_ref().map(|d| &d.phase) {
             // Nothing was sent yet: the stop cancels the start; there is nothing to kill.
-            Some(DispatchPhase::Guarding { .. } | DispatchPhase::Configuring) => {
+            Some(
+                DispatchPhase::Guarding { .. }
+                | DispatchPhase::Configuring
+                | DispatchPhase::GoalRead { .. },
+            ) => {
                 self.finish_dispatch(TurnStartResult::Declined {
                     reason: "GOAT stopped this before it was sent to Codex".into(),
+                });
+            }
+            Some(DispatchPhase::GoalMutation { .. }) => {
+                self.finish_dispatch(TurnStartResult::Unknown {
+                    reason: "Goal change was sent before Stop; its result is unknown".into(),
                 });
             }
             // turn/start (or the adopting steer) is out: stop the turn once Codex answers, or end
@@ -2667,17 +2948,22 @@ impl Actor {
     async fn on_notification(&mut self, notification: Notification) {
         match &notification {
             Notification::GoalUpdated { thread_id, status } if *thread_id == self.codex_thread => {
+                if self.goal_activating && self.goal_activation_stopped {
+                    return;
+                }
                 self.goal_active = status == "active";
                 // A goal that is no longer active ends a run held for its next turn (v1
                 // releaseGoalHold, CodexAdapterV2.ts:4106-4118).
-                if !self.goal_active {
+                if !self.goal_active && !self.goal_activating {
                     self.release_hold();
                 }
                 return;
             }
             Notification::GoalCleared { thread_id } if *thread_id == self.codex_thread => {
                 self.goal_active = false;
-                self.release_hold();
+                if !self.goal_activating {
+                    self.release_hold();
+                }
                 return;
             }
             // A native subagent's goal is its own.
@@ -2818,7 +3104,8 @@ impl Actor {
                     // With the goal active Codex starts the next turn by itself: the run stays
                     // open for it (v1 holdsForGoal, CodexAdapterV2.ts:5955-5965, 5531-5575).
                     let holds = matches!(outcome, TurnOutcome::Done)
-                        && self.goal_active
+                        && (self.goal_active
+                            || (self.goal_activating && !self.goal_activation_stopped))
                         && !owned.interrupting;
                     self.stopped_turns.remove(&turn);
                     self.remember_settled(turn.clone());
@@ -2832,7 +3119,11 @@ impl Actor {
                         owned.started = false;
                         owned.hold = Some((
                             outcome,
-                            Instant::now() + self.options.goal_continuation_grace,
+                            if self.goal_activating {
+                                far_future()
+                            } else {
+                                Instant::now() + self.options.goal_continuation_grace
+                            },
                         ));
                         self.owned = Some(owned);
                     } else {
@@ -3870,6 +4161,244 @@ impl Actor {
 
     async fn on_internal(&mut self, internal: Internal) {
         match internal {
+            Internal::GoalActivated { generation, result } => {
+                // As with TurnsListed and ConfigRead, apply queued notifications first so the
+                // RPC answer wins over frames read before it. A notification read after the
+                // answer but already queued can also be drained here (the same ordering limit).
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    Box::pin(self.on_inbound_event(Some(inbound))).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                let stopped = self.stopped_goal_activations.remove(&generation);
+                if generation != self.goal_activation_generation {
+                    if stopped && !matches!(result, Err(CallError::Rpc(_))) {
+                        self.spawn_goal_pause(Vec::new());
+                    }
+                    return;
+                }
+                self.goal_activating = false;
+                if stopped {
+                    if matches!(result, Err(CallError::Rpc(_))) {
+                        self.note("goal_activation", "Goal activation failed after Stop");
+                    } else {
+                        self.spawn_goal_pause(Vec::new());
+                    }
+                    return;
+                }
+                match result {
+                    Ok(value)
+                        if value.pointer("/goal/status").and_then(Value::as_str)
+                            == Some("active") =>
+                    {
+                        self.goal_active = true;
+                        if self.goal_activation_stopped && self.goal_active {
+                            self.spawn_goal_pause(Vec::new());
+                        }
+                        if !self.goal_active {
+                            self.release_hold();
+                        }
+                        if self.goal_active
+                            && let Some(owned) = self.owned.as_mut()
+                            && let Some((_, until)) = &mut owned.hold
+                        {
+                            *until = Instant::now() + self.options.goal_continuation_grace;
+                        }
+                    }
+                    _ => {
+                        self.goal_active = false;
+                        self.goal_activation_failure_notice();
+                        self.release_hold();
+                        self.note(
+                            "goal_activation",
+                            "Goal activation failed or returned a malformed response",
+                        );
+                    }
+                }
+            }
+            Internal::GoalControlAnswer {
+                attempt,
+                mutation,
+                result,
+            } => {
+                // Match the other RPC answer handlers: queued frames are applied before the
+                // answer, including the same possible post-answer frames described above.
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    Box::pin(self.on_inbound_event(Some(inbound))).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                let command = match self.dispatch.as_ref() {
+                    Some(Dispatch {
+                        attempt: current,
+                        phase: DispatchPhase::GoalRead { command },
+                        ..
+                    }) if *current == attempt && !mutation => *command,
+                    Some(Dispatch {
+                        attempt: current,
+                        phase: DispatchPhase::GoalMutation { command },
+                        ..
+                    }) if *current == attempt && mutation => *command,
+                    _ => return,
+                };
+                let value = match result {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let reason = format!("Goal command failed: {error}");
+                        let result = if mutation && !matches!(error, CallError::Rpc(_)) {
+                            TurnStartResult::Unknown { reason }
+                        } else {
+                            TurnStartResult::Declined { reason }
+                        };
+                        self.finish_dispatch(result);
+                        return;
+                    }
+                };
+                if !mutation {
+                    let Some(goal) = value.get("goal") else {
+                        self.finish_dispatch(TurnStartResult::Declined {
+                            reason: "Malformed goal read".into(),
+                        });
+                        return;
+                    };
+                    if !goal.is_null()
+                        && (!matches!(
+                            goal.get("status").and_then(Value::as_str),
+                            Some(
+                                "active"
+                                    | "paused"
+                                    | "blocked"
+                                    | "usageLimited"
+                                    | "budgetLimited"
+                                    | "complete"
+                            )
+                        ) || goal.get("objective").and_then(Value::as_str).is_none())
+                    {
+                        self.finish_dispatch(TurnStartResult::Declined {
+                            reason: "Malformed goal read".into(),
+                        });
+                        return;
+                    }
+                    // v1 CodexTurnStartGuard.ts:113-137 classifies unknown turns and waits for
+                    // stopped turns. Goal commands conservatively refuse both until the thread
+                    // is quiet, avoiding a goal mutation while that classification is uncertain.
+                    if matches!(command, GoalControl::SetPaused | GoalControl::Resume)
+                        && (self.thread_active || self.native_running.is_some() || self.resume_busy)
+                    {
+                        self.finish_dispatch(TurnStartResult::RefusedUnowned {
+                            reason: "Codex is still running a turn; send /goal again when it ends."
+                                .into(),
+                        });
+                        return;
+                    }
+                    if matches!(command, GoalControl::Show) {
+                        let text = if goal.is_null() {
+                            "No goal is set.".into()
+                        } else {
+                            format!(
+                                "Goal {}: {}",
+                                match goal["status"].as_str().expect("validated") {
+                                    "usageLimited" => "usage limited",
+                                    "budgetLimited" => "budget limited",
+                                    status => status,
+                                },
+                                goal["objective"].as_str().expect("validated")
+                            )
+                        };
+                        self.complete_goal_control(text);
+                    } else if goal.is_null()
+                        && matches!(command, GoalControl::Pause | GoalControl::Resume)
+                    {
+                        self.complete_goal_control("No goal is set.".into());
+                    } else if matches!(command, GoalControl::Resume) {
+                        if let Some(dispatch) = self.dispatch.as_mut() {
+                            dispatch.phase = DispatchPhase::Guarding {
+                                listed: false,
+                                quiet_wait: None,
+                                refused_steer: None,
+                                recheck: None,
+                                failed_reads: 0,
+                            };
+                        }
+                        self.advance_dispatch().await;
+                    } else {
+                        if let Some(dispatch) = self.dispatch.as_mut() {
+                            let command =
+                                if matches!(command, GoalControl::SetPaused) && !goal.is_null() {
+                                    GoalControl::SetClear
+                                } else {
+                                    command
+                                };
+                            dispatch.phase = DispatchPhase::GoalMutation { command };
+                        }
+                        self.spawn_goal_control(true);
+                    }
+                } else {
+                    if matches!(command, GoalControl::SetClear) {
+                        if value.get("cleared").and_then(Value::as_bool).is_none() {
+                            self.finish_dispatch(TurnStartResult::Unknown {
+                                reason: "Malformed goal clear response".into(),
+                            });
+                            return;
+                        }
+                        if let Some(dispatch) = self.dispatch.as_mut() {
+                            dispatch.phase = DispatchPhase::GoalMutation {
+                                command: GoalControl::SetPaused,
+                            };
+                        }
+                        self.spawn_goal_control(true);
+                        return;
+                    }
+                    if matches!(command, GoalControl::SetPaused) {
+                        if value.pointer("/goal/status").and_then(Value::as_str) != Some("paused") {
+                            self.finish_dispatch(TurnStartResult::Unknown {
+                                reason: "Malformed goal set response".into(),
+                            });
+                            return;
+                        }
+                        self.goal_active = false;
+                        if let Some(dispatch) = self.dispatch.as_mut() {
+                            dispatch.phase = DispatchPhase::Guarding {
+                                listed: false,
+                                quiet_wait: None,
+                                refused_steer: None,
+                                recheck: None,
+                                failed_reads: 0,
+                            };
+                        }
+                        self.advance_dispatch().await;
+                        return;
+                    }
+                    let text = match command {
+                        GoalControl::Clear => match value.get("cleared").and_then(Value::as_bool) {
+                            Some(true) => "Goal cleared.",
+                            Some(false) => "No goal is set.",
+                            None => {
+                                self.finish_dispatch(TurnStartResult::Unknown {
+                                    reason: "Malformed goal clear response".into(),
+                                });
+                                return;
+                            }
+                        },
+                        GoalControl::Pause
+                            if value.pointer("/goal/status").and_then(Value::as_str)
+                                == Some("paused") =>
+                        {
+                            "Goal paused."
+                        }
+                        _ => {
+                            self.finish_dispatch(TurnStartResult::Unknown {
+                                reason: "Malformed goal pause response".into(),
+                            });
+                            return;
+                        }
+                    };
+                    self.goal_active = false;
+                    self.complete_goal_control(text.into());
+                }
+            }
             Internal::TurnsListed { status_gen, result } => {
                 // Notifications Codex sent before answering the list are queued: apply them
                 // first, so the list is judged against the state at its answer (v1 re-checks
@@ -4157,6 +4686,7 @@ impl Actor {
                         .dispatch
                         .as_ref()
                         .and_then(|d| d.settings.run_id.clone());
+                    let activate_goal = self.dispatch.as_ref().is_some_and(|d| d.activate_goal);
                     // GOAT stopped this start before Codex answered: the turn is stopping from
                     // the moment it is known, so it is never announced (review r1 P1).
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
@@ -4176,6 +4706,24 @@ impl Actor {
                     });
                     if started {
                         self.announce();
+                    }
+                    if activate_goal && !interrupt {
+                        self.goal_activating = true;
+                        self.goal_activation_stopped = false;
+                        self.goal_activation_generation += 1;
+                        let generation = self.goal_activation_generation;
+                        let conn = self.conn.clone();
+                        let internal = self.internal.clone();
+                        let thread = self.codex_thread.clone();
+                        tokio::spawn(async move {
+                            let result = conn
+                                .request_value(
+                                    "thread/goal/set",
+                                    &json!({"threadId": thread, "status": "active"}),
+                                )
+                                .await;
+                            let _ = internal.send(Internal::GoalActivated { generation, result });
+                        });
                     }
                     self.finish_dispatch(TurnStartResult::Accepted {
                         turn_id: turn.to_string(),
@@ -4319,14 +4867,15 @@ impl Actor {
         }
         // Only a start that wrote turn/start may have reached Codex; one still guarding or
         // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
-        let sent = matches!(
-            self.dispatch.as_ref().map(|d| &d.phase),
-            Some(
-                DispatchPhase::Sending
-                    | DispatchPhase::CompactWaiting { .. }
-                    | DispatchPhase::Adopting { .. }
-            )
-        );
+        let sent = self.dispatch.as_ref().is_some_and(|d| d.goal_mutated)
+            || matches!(
+                self.dispatch.as_ref().map(|d| &d.phase),
+                Some(
+                    DispatchPhase::Sending
+                        | DispatchPhase::CompactWaiting { .. }
+                        | DispatchPhase::Adopting { .. }
+                )
+            );
         self.finish_dispatch(if sent {
             TurnStartResult::Unknown {
                 reason: reason.to_string(),

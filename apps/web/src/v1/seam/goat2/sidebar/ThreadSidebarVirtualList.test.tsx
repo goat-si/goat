@@ -6,6 +6,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
@@ -724,3 +725,22 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(view.container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
   });
 });
+
+describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
+  it("a remote row's Mark done never settles the local thread with the same id; it says why", () => {
+    const machine = { nodeId: "mbp-hub", name: "jun's MacBook Pro" };
+    const local = makeCard("same-id", "Local thread", 0, { settledOverride: "active" });
+    const remote = makeCard("same-id", "Remote thread", 1, { settledOverride: "active", machine } as Partial<Goat2SidebarCard>);
+    const settled: string[] = [];
+    const view = renderList({ cards: { "same-id": local, [threadKey("same-id", machine)]: remote }, foldOpen: true, onSettle: (id) => { settled.push(id); } });
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-sidebar-row]")];
+    const remoteRow = rows.find((row) => row.textContent?.includes("Remote thread"));
+    const localRow = rows.find((row) => row.textContent?.includes("Local thread"));
+    expect(remoteRow).toBeDefined();
+    act(() => remoteRow?.querySelector<HTMLButtonElement>('button[aria-label="Mark done"]')?.click());
+    expect(settled).toEqual([]);
+    act(() => localRow?.querySelector<HTMLButtonElement>('button[aria-label="Mark done"]')?.click());
+    expect(settled).toEqual(["same-id"]);
+  });
+});
+
