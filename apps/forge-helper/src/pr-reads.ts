@@ -2,6 +2,7 @@
 import type { PullRequestActivity, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
 import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protocol.ts";
 import { parsePullRequestRequest } from "./validation.ts";
+import { resumeCursor } from "./diff-frame.ts";
 
 type RecordValue = Record<string, unknown>;
 const str = (v: unknown): v is string => typeof v === "string";
@@ -36,5 +37,9 @@ export function parseRead(value: unknown, method: "pr.timeline" | "pr.diff" | "p
   if (method === "pr.diff_file_contents" && (!["change", "rename-pure", "rename-changed", "new", "deleted"].includes(value.changeType as string) || !id(value.oldPath) || !id(value.newPath))) throw new ForgeError("bad_request");
   const options: RecordValue = {};
   for (const k of extra) if (Object.hasOwn(value, k)) options[k] = value[k];
+  if (method === "pr.diff") {
+    const resume = resumeCursor(value);
+    if (resume) { if (resume.source === null) delete options.cursor; else options.cursor = resume.source; }
+  }
   return { key: { ...parsed.key, ...options }, context: parsed.context };
 }

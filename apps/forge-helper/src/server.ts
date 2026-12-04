@@ -7,6 +7,7 @@ import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFa
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
 import { isContents, isDiff, isTimeline, parseRead, type DiffKey, type ContentsKey } from "./pr-reads.ts";
+import { frameDiff, resumeCursor } from "./diff-frame.ts";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -232,6 +233,10 @@ export function createServer(options: ServerOptions) {
             } while (!fits());
           }
           complete({ id, result: page, ...extra });
+        } else if (cause === undefined && method === "pr.diff" && result !== undefined && isDiff(result) && isObject(params) && !credentialFence.contains(result)) {
+          const resume = resumeCursor(params);
+          if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
+          complete({ id, result: frameDiff(params, result, id, extra), ...extra });
         } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }

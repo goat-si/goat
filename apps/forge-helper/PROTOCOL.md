@@ -103,8 +103,11 @@ v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty s
 1–4096 UTF-16 code units, `revision` is `{baseSha, headSha}`, and `changeType` is `change`,
 `rename-pure`, `rename-changed`, `new`, or `deleted`; both file paths are trimmed nonempty strings.
 The helper verifies that a requested commit uniquely matches a commit in this PR and that file
-contents refer to a path pair in its diff. Oversized read results are refused with
-`payload_too_large`. All three reads support `cancel` and the same credential fence as `pr.list`.
+contents refer to a path pair in its diff. Multi-file diff pages that exceed the frame limit are
+split at file boundaries and resumed with a helper cursor; the helper rereads the provider page
+and refuses a continuation if the page or request scope changed. A single oversized file and
+other oversized results are refused with `payload_too_large`. All three reads support `cancel`
+and the same credential fence as `pr.list`.
 
 ### CredentialSnapshot
 

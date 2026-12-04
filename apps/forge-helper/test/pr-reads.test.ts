@@ -38,6 +38,8 @@ test("read results refuse secrets and oversized frames", async () => {
   assert.equal(((await send(2, "pr.diff", { ...key, credential }))?.error as { code: string }).code, "transport");
   patch = "x".repeat(1_048_576);
   assert.equal(((await send(3, "pr.diff", key))?.error as { code: string }).code, "payload_too_large");
+  patch = `diff --git a/a b/a\n+${"x".repeat(600_000)}\ndiff --git a/b b/b\n+${"x".repeat(600_000)}\n`;
+  assert.equal(((await send(4, "pr.diff", { ...key, credential, cursor: credential.value }))?.error as { code: string }).code, "transport");
   await server.close();
 });
 
@@ -61,5 +63,27 @@ test("all PR reads can be cancelled after driver admission", async () => {
     assert.equal((replies.find((r) => r.id === n)?.error as { code: string }).code, "cancelled");
     assert.deepEqual(replies.find((r) => r.id === n + 1)?.result, {});
   }
+  await server.close();
+});
+
+test("large multi-file diff pages continue at a file boundary", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const part = (name: string) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n+${"x".repeat(600_000)}\n`;
+  let patch = part("a") + part("b");
+  const seen: unknown[] = [];
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getPullRequestDiff: async (input: { cursor?: string }) => { seen.push(input.cursor); return { patch, truncated: false, nextCursor: null }; } } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await tick(); return replies.find((r) => r.id === id); };
+  await send(1, "initialize", { protocol: 1, driver: "fake" });
+  const first = (await send(2, "pr.diff", key))?.result as { patch: string; nextCursor: string };
+  assert.equal(first.patch, part("a")); assert.ok(first.nextCursor);
+  const second = (await send(3, "pr.diff", { ...key, cursor: first.nextCursor }))?.result as { patch: string; nextCursor: string | null };
+  assert.equal(second.patch, part("b")); assert.equal(second.nextCursor, null);
+  assert.deepEqual(seen, [undefined, undefined]);
+  const wrongScope = await send(4, "pr.diff", { ...key, number: 8, cursor: first.nextCursor });
+  assert.equal((wrongScope?.error as { code: string }).code, "bad_request");
+  patch += "changed";
+  const changedPage = await send(5, "pr.diff", { ...key, cursor: first.nextCursor });
+  assert.equal((changedPage?.error as { code: string }).code, "transport");
   await server.close();
 });
