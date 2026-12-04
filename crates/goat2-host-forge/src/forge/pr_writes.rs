@@ -3,7 +3,7 @@
 use super::super::credentials::{CredentialIdentity, CredentialSnapshot};
 use super::super::{
     AdmittedValue, Backend, DispatchFence, ExecutionContext, ForgeError, ForgeOperation, ForgeRead,
-    ForgeService, PullRequestRef, RequestKey, State, invalidate_matching, map_backend_error,
+    ForgeService, PullRequestRef, RequestKey, State, invalidate_locked, map_backend_error,
     map_credential_error, request_matches_origin, valid_repository,
 };
 use super::{ForgeHost, ForgeHostError, LOCAL_EXECUTION_CONTEXT};
@@ -123,7 +123,7 @@ impl Drop for InvalidateAfterDispatch<'_> {
                     && repository.eq_ignore_ascii_case(&self.request.repository)
             };
             {
-                let state = service.state.lock().expect("forge state poisoned");
+                let mut state = service.state.lock().expect("forge state poisoned");
                 let references = state
                     .surfaces
                     .values()
@@ -140,16 +140,16 @@ impl Drop for InvalidateAfterDispatch<'_> {
                         requests.push(candidate.clone());
                     }
                 }
+                invalidate_locked(&mut state, |key| match &key.request {
+                    RequestKey::Single(pr) => {
+                        pr.number == self.request.number && same(&pr.host, &pr.repository)
+                    }
+                    RequestKey::List(list) => same(&list.host, &list.repository),
+                });
             }
-            invalidate_matching(&service.state, |key| match &key.request {
-                RequestKey::Single(pr) => {
-                    pr.number == self.request.number && same(&pr.host, &pr.repository)
-                }
-                RequestKey::List(list) => same(&list.host, &list.repository),
-            });
         }
         for request in requests {
-            self.host.invalidate_pr(&request);
+            let _ = self.host.pr_invalidated.send(request);
         }
     }
 }
