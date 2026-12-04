@@ -842,11 +842,13 @@ function buildCommandBody(
         },
       });
     case "thread.pull-request.watch":
-      if (wire.threadPrTracking() === false) {
+      if (wire.threadPrTracking() !== true) {
         return Effect.fail(
           dispatchError(
             input,
-            "Pull request watching is not supported by this host.",
+            wire.threadPrTracking() === false
+              ? "Pull request watching is not supported by this host."
+              : "This host has not confirmed pull request watch support yet.",
             "unsupported",
           ),
         );

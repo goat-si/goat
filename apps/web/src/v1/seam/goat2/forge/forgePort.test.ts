@@ -554,4 +554,69 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
 
     unsub();
   });
+
+  it("fences in-flight thread_pull_request and pull_request_get reads across a pull_request_refreshes epoch advance", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true, threadPrTracking: true } as HostFrame);
+    }
+    const refreshSub = h.sent.find((f) => f.type === "subscribe_pull_request_refreshes");
+    expect(refreshSub).toBeDefined();
+    if (refreshSub?.type === "subscribe_pull_request_refreshes") {
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 0 });
+    }
+
+    // Start both reads before refresh epoch 1 arrives.
+    const prRef = { host: SAMPLE_PR.host, repository: SAMPLE_PR.repository, number: SAMPLE_PR.number };
+    const staleThreadRead = port.getThreadPullRequest({ threadId: "t-race" });
+    const stalePrRead = port.getPullRequest({ cwd: "/repo", pullRequest: prRef });
+    expect(h.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(1);
+    expect(h.sent.filter((f) => f.type === "pull_request_get")).toHaveLength(1);
+
+    // Refresh epoch advances while both reads are still in flight.
+    if (refreshSub?.type === "subscribe_pull_request_refreshes") {
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 1 });
+    }
+
+    // Post-refresh reads must NOT coalesce onto the pre-refresh in-flight promises.
+    const freshThreadRead = port.getThreadPullRequest({ threadId: "t-race" });
+    const freshPrRead = port.getPullRequest({ cwd: "/repo", pullRequest: prRef });
+    const tprFrames = h.sent.filter((f) => f.type === "thread_pull_request");
+    const prFrames = h.sent.filter((f) => f.type === "pull_request_get");
+    expect(tprFrames).toHaveLength(2);
+    expect(prFrames).toHaveLength(2);
+
+    // Fresh reads resolve first with merged state; stale pre-refresh reads arrive late with open state.
+    const mergedPr: PullRequestSummary = { ...SAMPLE_PR, state: "merged" };
+    if (tprFrames[1]?.type === "thread_pull_request") {
+      h.emit({ type: "command_result", reqId: tprFrames[1].reqId, ok: true, value: { threadPullRequest: { pullRequest: mergedPr } } });
+    }
+    if (prFrames[1]?.type === "pull_request_get") {
+      h.emit({ type: "command_result", reqId: prFrames[1].reqId, ok: true, value: { pullRequest: mergedPr } });
+    }
+    if (tprFrames[0]?.type === "thread_pull_request") {
+      h.emit({ type: "command_result", reqId: tprFrames[0].reqId, ok: true, value: { threadPullRequest: { pullRequest: SAMPLE_PR } } });
+    }
+    if (prFrames[0]?.type === "pull_request_get") {
+      h.emit({ type: "command_result", reqId: prFrames[0].reqId, ok: true, value: { pullRequest: SAMPLE_PR } });
+    }
+
+    expect((await freshThreadRead).pullRequest?.state).toBe("merged");
+    expect((await freshPrRead).summary.state).toBe("merged");
+    expect((await staleThreadRead).pullRequest?.state).toBe("open");
+    expect((await stalePrRead).summary.state).toBe("open");
+
+    // Late stale answers must NOT have overwritten the fresh merged cache entries!
+    expect((await port.getThreadPullRequest({ threadId: "t-race" })).pullRequest?.state).toBe("merged");
+    expect((await port.getPullRequest({ cwd: "/repo", pullRequest: prRef })).summary.state).toBe("merged");
+    expect(h.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(2);
+    expect(h.sent.filter((f) => f.type === "pull_request_get")).toHaveLength(2);
+
+    unsub();
+  });
 });

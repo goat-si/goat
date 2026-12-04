@@ -8,6 +8,7 @@ import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { installForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_OPEN } from "./forgeUi.fixtures.ts";
+import { resetThreadPrDiscoveryHoldForTests } from "./threadPrDiscoveryHold.ts";
 import { resetThreadPrDiscoveryForTest, V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
 
 const host = vi.hoisted(() => ({ client: null as HostClient | null }));
@@ -20,6 +21,7 @@ let root: Root;
 
 beforeEach(() => {
   resetThreadPrDiscoveryForTest();
+  resetThreadPrDiscoveryHoldForTests();
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
       writable: true,
@@ -123,6 +125,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     const calls: Array<boolean | undefined> = [];
     installForgePort({
       ...createTestForgePort({ enabled: true }),
+      supportsThreadPrTracking: () => true,
       getVersion: () => version,
       subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       getThreadPullRequest: async (input) => {
@@ -149,13 +152,65 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     ]);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
 
-    // The person comes back to the thread after the discovery throttle: host tombstone keeps it unlinked without localStorage holds.
+    // Modern host with threadPrTracking=true does not set localStorage holds: reopen still runs discovery,
+    // host tombstone keeps the dismissed PR hidden, and a later PR on the branch can still be discovered.
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     now += 120_000;
     await act(async () => { root.render(chip); });
     await flush();
     expect(calls.filter(Boolean)).toHaveLength(2);
+    expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+  });
+
+  it("retains the local discovery hold after unlink on older hosts without threadPrTracking", async () => {
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    // Older host model: no host tombstones, so any refresh=true relinks PR_OPEN whenever linked is empty.
+    let linked: PullRequestSummary[] = [];
+    host.client = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+      unlinkThreadPullRequest: async () => {
+        linked = [];
+        return { ok: true, value: {} };
+      },
+    } as unknown as HostClient;
+    let version = 1;
+    const listeners = new Set<() => void>();
+    const calls: Array<boolean | undefined> = [];
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      supportsThreadPrTracking: () => false,
+      getVersion: () => version,
+      subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getThreadPullRequest: async (input) => {
+        calls.push(input.refresh);
+        if (input.refresh && linked.length === 0) linked = [PR_OPEN];
+        return { pullRequest: linked[0] ?? null, ...(linked.length > 0 ? { pullRequests: linked } : {}) };
+      },
+      invalidateThreadPullRequest: () => { version++; for (const listener of listeners) listener(); },
+    });
+    const chip = <V1ThreadPrChip threadId="older-unlink-thread" cwd="/repo" onOpenPullRequest={() => {}} />;
+    await act(async () => { root.render(chip); });
+    await flush();
+    expect(container.textContent).toContain(`#${PR_OPEN.number}`);
+
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
+    await flush();
+    const unlink = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((el) => el.textContent === "Unlink from thread");
+    await act(async () => { unlink?.click(); });
+    await flush();
+    await flush();
+    expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+
+    // Revisit after throttle on an older host: local hold prevents rediscovery from resurrecting PR_OPEN.
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    now += 120_000;
+    await act(async () => { root.render(chip); });
+    await flush();
+    expect(calls.filter(Boolean)).toHaveLength(1);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
   });
 

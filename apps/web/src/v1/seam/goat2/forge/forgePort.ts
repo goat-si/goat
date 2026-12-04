@@ -446,6 +446,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   let enabled = false;
   let threadPrTracking = false;
   let version = 0;
+  let refreshGeneration = 0;
   let lastRefreshEpoch: number | null = null;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
@@ -490,6 +491,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       typeof client.subscribePullRequestRefreshes === "function"
         ? client.subscribePullRequestRefreshes((epoch) => {
             if (lastRefreshEpoch !== null && epoch !== lastRefreshEpoch) {
+              refreshGeneration += 1;
               threadCache.clear();
               prCache.clear();
               notify();
@@ -644,7 +646,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return cached.value;
       }
       const generation = threadGeneration.get(cacheKey) ?? 0;
-      const flightKey = `thread_pull_request:${cacheKey}:g${generation}:${input.refresh ? "1" : "0"}`;
+      const refreshGen = refreshGeneration;
+      const flightKey = `thread_pull_request:${cacheKey}:r${refreshGen}:g${generation}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
@@ -659,7 +662,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           ...(rawStatus.detail !== undefined ? { detail: rawStatus.detail } : {}),
           ...(mergedList.length > 0 ? { pullRequests: mergedList } : {}),
         };
-        if ((threadGeneration.get(cacheKey) ?? 0) !== generation) return status;
+        if (refreshGeneration !== refreshGen || (threadGeneration.get(cacheKey) ?? 0) !== generation) {
+          return status;
+        }
         threadCache.set(cacheKey, {
           value: status,
           expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
@@ -700,7 +705,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const cursor = input.cursor;
       const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
         input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
-      return coalesced(`pull_request_list:${key}`, async () => {
+      return coalesced(`pull_request_list:r${refreshGeneration}:${key}`, async () => {
         const result = await client.pullRequestList(input);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? "Could not load pull requests."), result.error);
         if (!result.value?.pullRequestList) throw new Error("Invalid pull_request_list response from host.");
@@ -721,7 +726,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       ) {
         return cached.value;
       }
-      const flightKey = `pull_request_get:${key}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
+      const refreshGen = refreshGeneration;
+      const flightKey = `pull_request_get:${key}:r${refreshGen}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(input);
         if (!result.ok) {
@@ -736,6 +742,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           summary,
           ...(detail !== undefined ? { detail } : {}),
         };
+        if (refreshGeneration !== refreshGen) return answer;
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });

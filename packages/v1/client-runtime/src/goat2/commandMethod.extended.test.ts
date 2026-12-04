@@ -384,10 +384,33 @@ describe("extended GOAT 2 command mappings", () => {
     );
   });
 
-  it("maps thread.pull-request.watch locally and routes remotely only when host_status.remoteThreadCommands is enabled", async () => {
+  it("maps thread.pull-request.watch locally and routes remotely only when host_status confirms threadPrTracking and remoteThreadCommands", async () => {
+    const unknownCap = await run(
+      withWire((host, wire) =>
+        Effect.gen(function* () {
+          // Before host_status arrives, wire.threadPrTracking() is null -> must fail closed with zero frames sent.
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "thread.pull-request.watch",
+              commandId: cid("c-pr-watch-unknown-cap"),
+              threadId: tid("t-local"),
+              host: "github.com",
+              repository: "acme/app",
+              number: 42,
+              watching: true,
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unknownCap.sent.some((f) => f.type === "watch_thread_pull_request")).toBe(false);
+    expect((unknownCap.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+
     const localSent = await run(
       withWire((host, wire) =>
         Effect.gen(function* () {
+          host.push({ type: "host_status", subId: "sub-hs", threadPrTracking: true });
           yield* dispatchGoat2Command(wire, {
             type: "thread.pull-request.watch",
             commandId: cid("c-pr-watch-local"),
