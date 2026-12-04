@@ -128,18 +128,22 @@ pub(crate) async fn mint_peer_workspace_asset(
     let canonical = ws.canonical_cwd;
     let internal = host.files_internal_dir();
     let assets = host.inner.assets.clone();
+    // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
     tokio::task::spawn_blocking(move || {
         crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
-            .map_err(|failure| failure.to_command_error())?;
+            .map_err(|failure| Box::new(failure.to_command_error()))?;
         assets
             .mint(crate::assets::AssetSource::WorkspaceFile {
                 cwd: canonical,
                 relative_path,
             })
-            .map_err(|_| crate::files::file_io::FileFailure::OperationFailed.to_command_error())
+            .map_err(|_| {
+                Box::new(crate::files::file_io::FileFailure::OperationFailed.to_command_error())
+            })
     })
     .await
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+    .map_err(|error| *error)
 }
 
 async fn execute_workspace_panel(
