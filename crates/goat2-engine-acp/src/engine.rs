@@ -6595,9 +6595,16 @@ mod protocol_v2_tests {
             "usage must not finalize"
         );
         shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+        let collected: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         assert!(
-            std::iter::from_fn(|| events.try_recv().ok())
+            collected
+                .iter()
                 .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+        );
+        assert!(
+            !collected
+                .iter()
+                .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
         );
     }
 
