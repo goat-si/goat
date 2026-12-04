@@ -5197,6 +5197,62 @@ pub enum ClientFrame {
         #[ts(optional)]
         force_upgrade: Option<bool>,
     },
+    /// The SSH hosts a person can pick in Add a machine: literal `Host` names from `~/.ssh/config` and the files it
+    /// includes (Pen's aliases among them), GOAT's own aliases and `known_hosts` entries no config names. Names
+    /// only: never a host name, user, port or identity file. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_hosts_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshHostsList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Connect a machine over SSH (Add a machine): check the host and its key, install GOAT there and join it to
+    /// this fleet. `target` is a ssh alias or an address (`user@host`, `host:port`, `[v6]:port`); `user` and
+    /// `port` are for an address only. A key nobody approved answers `needs_trust` with its fingerprint; the
+    /// person connects again with `trustFingerprint` and GOAT pins exactly that key. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_connect")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshConnect {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 64))]
+        user: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u16", range(min = 1, max = 65535))]
+        port: Option<u16>,
+        /// The `SHA256:…` fingerprint the person approved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 8, max = 128))]
+        trust_fingerprint: Option<String>,
+    },
+    /// Forget an SSH host GOAT added for an address: remove its alias and pinned key (`~/.ssh/goat2-hosts`). The
+    /// machine stays in the fleet until it is forgotten there. Local UI socket only.
+    #[serde(deserialize_with = "closed_ssh_forget")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshForget {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        alias: String,
+    },
     /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
     #[serde(deserialize_with = "closed_fleet_update_check")]
     #[schemars(extend("additionalProperties" = false))]
@@ -5731,6 +5787,15 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::SshHostPrepare {
+                client_request_id, ..
+            }
+            | Self::SshHostsList {
+                client_request_id, ..
+            }
+            | Self::SshConnect {
+                client_request_id, ..
+            }
+            | Self::SshForget {
                 client_request_id, ..
             }
             | Self::FleetUpdateCheck {
@@ -6345,6 +6410,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshHostPrepareResult")]
     pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `ssh_hosts_list`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshHostList")]
+    pub ssh_hosts: Option<Box<crate::SshHostList>>,
+    /// Result of `ssh_connect`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshConnectResult")]
+    pub ssh_connect: Option<Box<crate::SshConnectResult>>,
+    /// Result of `ssh_forget`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshForgetResult")]
+    pub ssh_forget: Option<Box<crate::SshForgetResult>>,
     /// Result of `fleet_update_check`.
     #[serde(
         default,
@@ -6739,6 +6831,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_thread_context: bool,
+        /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
+        /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        ssh_connect: bool,
         /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
         /// importable state. Absent on Dev hosts or when no Dev data dir exists.
         #[serde(
@@ -8025,6 +8122,28 @@ closed_frame!(
     },
     |r: Raw| (r.req_id, r.client_request_id, r.hosts)
 );
+closed_frame!(closed_ssh_hosts_list, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(
+    closed_ssh_connect,
+    (String, String, String, Option<String>, Option<u16>, Option<String>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        target: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] user: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] port: Option<u16>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] trust_fingerprint: Option<String>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.target, r.user, r.port, r.trust_fingerprint)
+);
+closed_frame!(closed_ssh_forget, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    alias: String,
+}, |r: Raw| (r.req_id, r.client_request_id, r.alias));
 closed_frame!(
     closed_import_from_dev,
     (String, String),

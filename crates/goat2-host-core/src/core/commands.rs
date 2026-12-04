@@ -3641,6 +3641,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteScheduledTask { .. }
         | Command::RunScheduledTask { .. } => 12,
         Command::SshHostPrepare { .. }
+        | Command::SshHostsList { .. }
+        | Command::SshConnect { .. }
+        | Command::SshForget { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -4103,6 +4106,15 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 opencodex_sync: Some(Box::new(result)),
                 ..CommandValue::default()
             })
+        }
+        // Contract-first (lane goat2_ssh_fleet_connect): the host half lands next; host_status.sshConnect stays
+        // false until then, so no client sends these.
+        Command::SshHostsList { .. } | Command::SshConnect { .. } | Command::SshForget { .. } => {
+            Err(command_error(
+                Reason::NotAvailable,
+                "Add a machine over SSH is not on this host yet.",
+            )
+            .into())
         }
         Command::ImportFromDev { .. } => {
             let host_clone = host.clone();
