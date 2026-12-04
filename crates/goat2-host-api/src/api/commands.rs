@@ -50,6 +50,9 @@ pub enum Reason {
     ChildBudget,
     PayloadTooLarge,
     InvalidRequest,
+    /// An argument outside the values this build takes (e.g. a send `mode` it does not know),
+    /// refused before anything was written (MCP's `invalid_params`).
+    InvalidParams,
     /// The bot's notes changed since the caller's revision (\`write_bot_notes\`).
     NotesChanged,
     /// A command this host build does not serve yet (Part 2 frames whose module is not in).
@@ -116,6 +119,7 @@ impl Reason {
             Self::ChildBudget => "child_budget",
             Self::PayloadTooLarge => "payload_too_large",
             Self::InvalidRequest => "invalid_request",
+            Self::InvalidParams => "invalid_params",
             Self::NotesChanged => "notes_changed",
             Self::NotAvailable => "not_available",
             Self::RestartRequired => "restart_required",
@@ -175,7 +179,9 @@ impl Reason {
             Self::ChildBudget | Self::PhonesFull | Self::SearchBusy => {
                 AgentSurfaceErrorCode::ResourceExhausted
             }
-            Self::PayloadTooLarge | Self::InvalidRequest => AgentSurfaceErrorCode::InvalidRequest,
+            Self::PayloadTooLarge | Self::InvalidRequest | Self::InvalidParams => {
+                AgentSurfaceErrorCode::InvalidRequest
+            }
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,
             Self::PhonesNotRevokedAtNode => AgentSurfaceErrorCode::Unavailable,
             Self::RestartRequired | Self::DriverUnavailable => {

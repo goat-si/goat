@@ -124,6 +124,19 @@ fn internal(e: impl std::fmt::Display) -> SurfaceResult {
     err(ErrorCode::Internal, "internal", e.to_string())
 }
 
+/// A target actor's refusal of a `thread.send` (local or from a peer): an argument it could not
+/// take is `invalid_params` / `invalid_request` / `payload_too_large` (nothing was written and the
+/// thread still takes sends); anything else is `thread_not_sendable`.
+pub(crate) fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResult {
+    use crate::api::Reason;
+    match r.code {
+        Reason::InvalidParams => err(ErrorCode::InvalidRequest, "invalid_params", r.message),
+        Reason::InvalidRequest => err(ErrorCode::InvalidRequest, "invalid_request", r.message),
+        Reason::PayloadTooLarge => err(ErrorCode::InvalidRequest, "payload_too_large", r.message),
+        _ => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
+    }
+}
+
 fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
     if caller.kind == ThreadKind::Bot {
         Ok(())
@@ -4824,7 +4837,7 @@ impl McpHost for Host {
                     false,
                 )
             }
-            Err(r) => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
+            Err(r) => thread_send_refusal(r),
         }
     }
 

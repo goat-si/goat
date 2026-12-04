@@ -1394,6 +1394,35 @@ fn fenced_refusal() -> Refusal {
     )
 }
 
+/// The refusal for a write the store refused before touching the log
+/// ([crate::store::StoreError::is_refused_write]): the command fails, the thread stays writable.
+fn refused_write(err: &crate::store::StoreError) -> Refusal {
+    let code = match err {
+        crate::store::StoreError::PayloadTooLarge(_) => Reason::PayloadTooLarge,
+        _ => Reason::InvalidRequest,
+    };
+    // Nothing was written: the command dedupe runs a repeat again (it gets the same answer), and
+    // uploads a send marked are released (commands.rs send_with_attachments).
+    Refusal::passing(code, format!("this thread's log refused the write: {err}"))
+}
+
+/// What a write does when the store refuses its line before touching the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnRefused {
+    /// Fence the thread (something outside the log may already have happened).
+    Fence,
+    /// Fail the command only (nothing outside the log happened before the write).
+    Refuse,
+}
+
+/// `invalid_params` for a send mode this build does not know (P0 2026-12-03: `mode: "queue"`).
+pub(crate) fn unknown_send_mode() -> Refusal {
+    Refusal::passing(
+        Reason::InvalidParams,
+        "mode must be one of steer, followup, collect or interrupt",
+    )
+}
+
 /// `not_allowed` while the session's terminal UI holds the thread, before anything is written.
 /// It passes when the terminal exits, so it is a [Refusal::passing] (P3-T).
 pub(crate) const TUI_HOLDS: &str =
@@ -1425,6 +1454,9 @@ fn input_mode_for(mode: FollowUpMode) -> InputMode {
 
 impl Actor {
     fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
+        // Host-built lines with no caller to answer: the actor's own state has already moved on
+        // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
+        // it, and the fence is the safe stop for that as for a failed write.
         match self.host.append(&self.id, events) {
             Ok(a) => Some(a),
             Err(err) => {
@@ -1435,24 +1467,25 @@ impl Actor {
         }
     }
 
-    /// A write a command or the run depends on: refused while the thread is fenced, and a
+    /// A write a command or the run depends on: refused while the thread is fenced, and any
     /// failure fences it (every actor write goes through [Self::append], this, or
-    /// [Self::write_durable]).
+    /// [Self::write_durable]). Many of these follow an engine side effect (a steer the engine
+    /// took, an answer it received), so even a line the store refused leaves the log disagreeing
+    /// with the engine: the fence stops the thread until a restart settles it.
     fn write(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
-        self.write_with(events, false)
+        self.write_with(events, false, OnRefused::Fence)
     }
 
     /// [Self::write] flushed to disk before it returns (the send boundary `run.started`).
     fn write_durable(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
-        self.write_with(events, true)
+        self.write_with(events, true, OnRefused::Fence)
     }
 
-    fn write_with(
-        &self,
-        events: Vec<LogEvent>,
-        durable: bool,
-    ) -> Result<crate::store::Appended, Refusal> {
-        self.write_with_inner(events, durable)
+    /// A command's own write with nothing done outside the log before it (queue edits): a line
+    /// the store refuses before touching the log ([crate::store::StoreError::is_refused_write])
+    /// fails the command and leaves the thread writable; a failed write still fences.
+    fn write_command(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
+        self.write_with(events, false, OnRefused::Refuse)
     }
 
     /// A write built from the thread's current card and committed only on that card (another
@@ -1462,6 +1495,14 @@ impl Actor {
         &self,
         build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
     ) -> Result<crate::store::Appended, Refusal> {
+        self.write_on_card_with(build, OnRefused::Fence)
+    }
+
+    fn write_on_card_with(
+        &self,
+        build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
+        on_refused: OnRefused,
+    ) -> Result<crate::store::Appended, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -1470,18 +1511,15 @@ impl Actor {
         match self.host.append_decided(&self.id, |card| build(card)) {
             Ok(Some(appended)) => Ok(appended),
             Ok(None) => Err(Refusal::new(Reason::Internal, "nothing to write")),
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                self.trip_fence();
-                Err(fenced_refusal())
-            }
+            Err(err) => Err(self.write_failed(&err, on_refused)),
         }
     }
 
-    fn write_with_inner(
+    fn write_with(
         &self,
         events: Vec<LogEvent>,
         durable: bool,
+        on_refused: OnRefused,
     ) -> Result<crate::store::Appended, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
@@ -1491,11 +1529,19 @@ impl Actor {
         } else {
             self.host.append(&self.id, events)
         };
-        written.map_err(|err| {
-            tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-            self.trip_fence();
-            fenced_refusal()
-        })
+        written.map_err(|err| self.write_failed(&err, on_refused))
+    }
+
+    /// The refusal for a failed write: the fence, unless the store refused the line before
+    /// touching the log and the caller did nothing outside the log before it.
+    fn write_failed(&self, err: &crate::store::StoreError, on_refused: OnRefused) -> Refusal {
+        if on_refused == OnRefused::Refuse && err.is_refused_write() {
+            tracing::warn!(thread = %self.id, %err, "write refused by the store");
+            return refused_write(err);
+        }
+        tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+        self.trip_fence();
+        fenced_refusal()
     }
 
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
@@ -2528,6 +2574,7 @@ impl Actor {
         automatic: bool,
         title_candidate: bool,
         runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
+        on_refused: OnRefused,
     ) -> Result<(), Refusal> {
         // No await while holding this lock. Contention leaves the persisted wake pending for a
         // later sweep; successful admission and unwatch are serialized around the log append.
@@ -2566,52 +2613,55 @@ impl Actor {
         let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
             Default::default();
         let appended = self
-            .write_on_card(|card| {
-                // This check and the input append share the card's write lock. A sweep's earlier
-                // snapshot cannot protect against an archive, settle, or runtime-mode raise racing
-                // with this admission.
-                if let Some(ceiling) = runtime_mode_ceiling
-                    && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
-                {
-                    *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
-                    return Vec::new();
-                }
-                // An agent's send (every ceiling admission) never reaches an archived thread
-                // (GOAT 1 ThreadManagementService.ts:1320, docs/lanes/MCP-T3.md section 1).
-                if runtime_mode_ceiling.is_some() && card.archived_at.is_some() {
-                    refused_archived.set(true);
-                    return Vec::new();
-                }
-                if automatic
-                    && accepted.client_request_id.starts_with("pr-watch:")
-                    && !super::pr_watch::eligible(Some(card))
-                {
-                    refused_watch.set(true);
-                    return Vec::new();
-                }
-                let mut events = pre.to_vec();
-                if let Some(change) = crate::thread_actions::on_input_accepted(
-                    card,
-                    automatic,
-                    crate::thread_actions::now_ms(),
-                ) {
-                    events.push(LogEvent::ThreadChanged(Box::new(change)));
-                }
-                events.push(LogEvent::InputAccepted(accepted.clone()));
-                *title_started.borrow_mut() = None;
-                if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
-                    && let Some(change) = crate::thread_actions::title::initial_title_request(
+            .write_on_card_with(
+                |card| {
+                    // This check and the input append share the card's write lock. A sweep's earlier
+                    // snapshot cannot protect against an archive, settle, or runtime-mode raise racing
+                    // with this admission.
+                    if let Some(ceiling) = runtime_mode_ceiling
+                        && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                    {
+                        *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
+                        return Vec::new();
+                    }
+                    // An agent's send (every ceiling admission) never reaches an archived thread
+                    // (GOAT 1 ThreadManagementService.ts:1320, docs/lanes/MCP-T3.md section 1).
+                    if runtime_mode_ceiling.is_some() && card.archived_at.is_some() {
+                        refused_archived.set(true);
+                        return Vec::new();
+                    }
+                    if automatic
+                        && accepted.client_request_id.starts_with("pr-watch:")
+                        && !super::pr_watch::eligible(Some(card))
+                    {
+                        refused_watch.set(true);
+                        return Vec::new();
+                    }
+                    let mut events = pre.to_vec();
+                    if let Some(change) = crate::thread_actions::on_input_accepted(
                         card,
-                        &accepted.text,
-                        request_id,
-                        now,
-                    )
-                {
-                    *title_started.borrow_mut() = Some(card.title.clone());
-                    events.push(LogEvent::ThreadChanged(Box::new(change)));
-                }
-                events
-            })
+                        automatic,
+                        crate::thread_actions::now_ms(),
+                    ) {
+                        events.push(LogEvent::ThreadChanged(Box::new(change)));
+                    }
+                    events.push(LogEvent::InputAccepted(accepted.clone()));
+                    *title_started.borrow_mut() = None;
+                    if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                        && let Some(change) = crate::thread_actions::title::initial_title_request(
+                            card,
+                            &accepted.text,
+                            request_id,
+                            now,
+                        )
+                    {
+                        *title_started.borrow_mut() = Some(card.title.clone());
+                        events.push(LogEvent::ThreadChanged(Box::new(change)));
+                    }
+                    events
+                },
+                on_refused,
+            )
             .map_err(|error| {
                 if let Some(actual) = refused_ceiling.into_inner() {
                     let ceiling_str = runtime_mode_ceiling.map_or("unknown", |c| c.as_str());
@@ -2672,6 +2722,10 @@ impl Actor {
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
     ) -> Result<InputAck, Refusal> {
+        // A mode this build does not know never reaches the log, from any sender.
+        if matches!(input.mode, Some(InputMode::Unknown(_))) {
+            return Err(unknown_send_mode());
+        }
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
             if input
@@ -2787,6 +2841,19 @@ impl Actor {
                 "invalid checked merge input",
             ));
         }
+        // The log takes no line over its limit: refused here, before the child registration below
+        // touches the child's report or the parent's log (the same check as the store's).
+        if serde_json::to_vec(&LogEvent::InputAccepted(accepted.clone())).map_or(true, |line| {
+            line.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
+        }) {
+            return Err(Refusal::passing(
+                Reason::PayloadTooLarge,
+                "the message with its attachments and context is larger than 64 KB",
+            ));
+        }
+        // Set once this admission changed a log before its own line (the child registration
+        // below): a refusal of that line then fences, as any write after an outside effect does.
+        let mut wrote_before = false;
         // A human can resume a completed child directly from its thread. Register the new
         // round before admitting the input so restart settlement can find the child.
         if accepted.from.is_human()
@@ -2802,6 +2869,7 @@ impl Actor {
             if let Some(parent_fold) = self.host.inner.store.fold(&parent.thread_id)
                 && !parent_fold.running_child_ids.contains(&self.id)
             {
+                wrote_before = true;
                 let child_fold = self.host.inner.store.fold(&self.id);
                 let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
                 if child_fold.is_some_and(|fold| fold.report.is_some()) {
@@ -2943,12 +3011,22 @@ impl Actor {
                     "the calling run is no longer active, so nothing was written",
                 ));
             }
+            // A plain input's line is the command's first effect: a line the store refuses fails
+            // the send and leaves the thread writable. Lines written with it (a child's report, a
+            // request's resolution) or after the child registration above may follow effects
+            // outside this log, so a refusal there still fences.
+            let on_refused = if pre.is_empty() && !wrote_before {
+                OnRefused::Refuse
+            } else {
+                OnRefused::Fence
+            };
             self.write_accepted(
                 &pre,
                 &accepted,
                 automatic,
                 title_candidate,
                 runtime_mode_ceiling.as_ref(),
+                on_refused,
             )?;
             crate::send_trace::mark("write_accepted_done");
         }
@@ -7748,6 +7826,24 @@ impl Actor {
             } else {
                 None
             };
+        let resolved = RequestResolved {
+            request_id: r.request_id.clone(),
+            outcome: r.outcome.clone(),
+            option_id: r.option_id.clone(),
+            text: r.text.clone(),
+            answers: r.answers.clone(),
+        };
+        // The log takes no line over its limit, and after the engine has the answer a refused
+        // line would fence the thread: an answer too large to record is refused before the engine
+        // sees it.
+        if serde_json::to_vec(&LogEvent::RequestResolved(resolved.clone())).map_or(true, |line| {
+            line.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
+        }) {
+            return Err(Refusal::new(
+                Reason::PayloadTooLarge,
+                "the answer is larger than 64 KB",
+            ));
+        }
         if request.kind == RequestKind::Signin
             && let Some(index) = self
                 .signin_keys
@@ -7838,13 +7934,6 @@ impl Actor {
                 "the engine that asked has stopped; the request can only be cancelled",
             ));
         }
-        let resolved = RequestResolved {
-            request_id: r.request_id.clone(),
-            outcome: r.outcome.clone(),
-            option_id: r.option_id.clone(),
-            text: r.text.clone(),
-            answers: r.answers.clone(),
-        };
         // An agent's own ask (MCP request.ask / decision.request): the answer, or that it was
         // withdrawn or expired, comes back as an input in v1's delivery format, written in the
         // same append as the resolution (one write; lane A's tail repair can still keep a
@@ -8265,7 +8354,7 @@ impl Actor {
                     cancelled: Some(true),
                     ..change(input_id.clone())
                 })];
-                self.write(events)?;
+                self.write_command(events)?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
@@ -8342,7 +8431,7 @@ impl Actor {
                 return Ok(());
             }
         };
-        self.write(events)?;
+        self.write_command(events)?;
         Ok(())
     }
 

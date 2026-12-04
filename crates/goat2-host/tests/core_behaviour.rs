@@ -8,6 +8,8 @@ use goat2_host_testkit as _;
 mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
+#[path = "core_behaviour/invalid_send.rs"]
+mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]
 mod launch_placement;
 #[path = "core_behaviour/queued_start.rs"]

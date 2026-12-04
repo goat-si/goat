@@ -5554,7 +5554,7 @@ async fn handle_remote_send(
             r.message,
             false,
         ),
-        Err(r) => SurfaceResult::err(ErrorCode::Conflict, "thread_not_sendable", r.message, false),
+        Err(r) => crate::core::mcp_ops::thread_send_refusal(r),
     }
 }
 

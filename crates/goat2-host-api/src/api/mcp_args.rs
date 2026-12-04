@@ -109,10 +109,20 @@ pub struct ThreadSendArgs {
     pub host: Option<String>,
     #[serde(alias = "message")]
     pub text: String,
-    #[serde(default)]
+    /// Only the modes this build knows: an unknown one is `invalid_params` at decode, before the
+    /// host sees the call (P0 2026-12-03: `mode: "queue"` reached the store and fenced the thread).
+    #[serde(default, deserialize_with = "known_send_mode")]
     pub mode: Option<goat2_contracts::InputMode>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+}
+
+/// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
+/// value, so the reply never quotes what the caller sent.
+fn known_send_mode<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<goat2_contracts::InputMode>, D::Error> {
+    Ok(Option::<goat2_contracts::InputModeKnown>::deserialize(d)?.map(Into::into))
 }
 
 /// `thread.turn_diff`.

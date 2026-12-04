@@ -909,6 +909,32 @@ fn overlong_worktree_path(value: &Value) -> Option<String> {
     value.get("reqId")?.as_str().map(str::to_owned)
 }
 
+/// A `send_input` whose only fault is a `mode` this build does not know (P0 2026-12-03: an
+/// unknown mode once reached the store and fenced the thread). Answered as that command's
+/// `invalid_params` refusal, since a bad_frame carries no reqId and the sender would never hear
+/// back. As [overlong_worktree_path], only when the rest of the frame decodes; the reply never
+/// quotes the mode.
+fn unknown_send_mode(value: &Value) -> Option<String> {
+    if value.get("type")?.as_str()? != "send_input" {
+        return None;
+    }
+    let mode = value.get("mode")?;
+    if serde_json::from_value::<goat2_contracts::InputModeKnown>(mode.clone()).is_ok() {
+        return None;
+    }
+    let mut checked = value.clone();
+    checked["mode"] = Value::String("followup".into());
+    let frame: ClientFrame = serde_json::from_value(checked).ok()?;
+    if !matches!(frame, ClientFrame::SendInput { .. }) {
+        return None;
+    }
+    value.get("reqId")?.as_str().map(str::to_owned)
+}
+
+/// The refusal [unknown_send_mode] answers with.
+pub(crate) const UNKNOWN_SEND_MODE: &str =
+    "mode must be one of steer, followup, collect or interrupt";
+
 fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -> String {
     if let Some(e) = parse {
         return format!(
@@ -1055,6 +1081,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => {
                             if let Some(req_id) = overlong_worktree_path(&value) {
                                 send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidRequest, "worktree path is too long")));
+                            } else if let Some(req_id) = unknown_send_mode(&value) {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidParams, UNKNOWN_SEND_MODE)));
                             } else {
                                 error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None));
                             }
@@ -5389,12 +5417,28 @@ mod tests {
                 "flowId":"f","interactionId":"i","response":{"type":"credentials","values":secret}}),
             json!({"type":"provider_auth_respond","reqId":"s","clientRequestId":"s","instanceId":"codex",
                 "flowId":"f","interactionId":"i","response":{"type":"terminal","data":secret,"size":secret}}),
-            json!({"type":"send_input","reqId":"s","clientRequestId":"s","threadId":"t","text":secret,"mode":secret}),
+            json!({"type":"send_input","reqId":"s","clientRequestId":"s","threadId":7,"text":secret,"mode":secret}),
         ] {
             write(&mut ws, frame).await;
             let reply = read(&mut ws).await;
             assert_eq!(reply["code"], "bad_frame");
             assert!(!reply.to_string().contains(secret), "{reply}");
+        }
+        // A send whose only fault is its mode is that command's invalid_params (the sender hears
+        // back on its reqId), never quoting the mode (P0 2026-12-03, mode "queue").
+        for mode in [json!(secret), json!("queue"), json!(7)] {
+            write(
+                &mut ws,
+                json!({"type":"send_input","reqId":"m","clientRequestId":"m","threadId":"t","text":secret,"mode":mode}),
+            )
+            .await;
+            let reply = read(&mut ws).await;
+            assert_eq!(reply["type"], "command_result", "{reply}");
+            assert_eq!(reply["reqId"], "m", "{reply}");
+            assert_eq!(reply["error"]["code"], "invalid_request", "{reply}");
+            assert_eq!(reply["error"]["reason"], "invalid_params", "{reply}");
+            assert!(!reply.to_string().contains(secret), "{reply}");
+            assert!(!reply.to_string().contains("queue"), "{reply}");
         }
         ws.send(ClientMessage::Text(
             format!("{{\"values\":\"{secret}").into(),
