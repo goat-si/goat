@@ -107,7 +107,10 @@ fn a_dot_dot_after_a_symlink_follows_the_link_like_the_codex_cli() {
         Some(&root.join("x/link/../instance")),
         root,
     );
-    assert_eq!(instance.codex_home(), Some(root.join("y/instance").as_path()));
+    assert_eq!(
+        instance.codex_home(),
+        Some(root.join("y/instance").as_path())
+    );
 }
 
 #[test]

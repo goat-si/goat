@@ -3793,7 +3793,10 @@ mod tests {
                 );
                 let changes = changes.as_ref().expect("changes");
                 assert_eq!(changes.len(), 1);
-                assert_eq!((changes[0].operation.as_str(), changes[0].path.as_str()), ("modify", "/w/big.ts"));
+                assert_eq!(
+                    (changes[0].operation.as_str(), changes[0].path.as_str()),
+                    ("modify", "/w/big.ts")
+                );
             }
             other => panic!("{other:?}"),
         }
