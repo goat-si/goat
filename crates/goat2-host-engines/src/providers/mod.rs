@@ -897,11 +897,16 @@ impl Providers {
                         pending.lock().expect("pending").remove(&id);
                     }
                     // A settings change or a newer refresh since this probe started wins, except
-                    // over a timed-out marker that no newer result has replaced (an older
-                    // refresh's late result still lands when the newer probe is slower; item 3
-                    // review r4 P2).
+                    // over a row that holds no result yet (the timed-out marker, or the
+                    // "Checking status…" row of an instance just turned on) and that no newer
+                    // result has replaced: an older refresh's result still lands when the newer
+                    // probe is slower (item 3 review r4 P2). Without it, provider.set_default on
+                    // a turned-off provider dropped its own refresh's models whenever the
+                    // background probe of the re-enable took the newer generation, and answered
+                    // "no discovered models". A settings change moves row_gens past every probe
+                    // started before it, so such a probe still never lands.
                     let row_gen = state.row_gens.get(&id).copied().unwrap_or(0);
-                    let marker = state.probes.get(&id).is_some_and(is_timed_out_marker);
+                    let marker = state.probes.get(&id).is_some_and(holds_no_result);
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
                     if applied {
@@ -2262,6 +2267,15 @@ fn is_timed_out_marker(probe: &ProviderProbeResult) -> bool {
     probe.status == ServerProviderState::Warning
         && probe.message.as_deref() == Some(CHECK_TIMED_OUT)
         && probe.models.is_empty()
+}
+
+/// A row that stands in for a result still to come: the timed-out marker, or the
+/// "Checking status…" row of an instance that was just turned on or added.
+fn holds_no_result(probe: &ProviderProbeResult) -> bool {
+    is_timed_out_marker(probe)
+        || (probe.status == ServerProviderState::Warning
+            && probe.message.as_deref() == Some(CHECKING)
+            && probe.models.is_empty())
 }
 
 async fn probe(

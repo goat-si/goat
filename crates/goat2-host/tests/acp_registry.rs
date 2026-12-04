@@ -900,6 +900,7 @@ async fn an_agent_method_signs_in_and_the_reprobe_is_authenticated() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_api_key_reaches_the_agent_only_through_its_environment() {
     let logs = Logs::default();
+    goat2_host_testkit::keep_tracing_callsites_live();
     let _logging = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
@@ -1470,6 +1471,7 @@ async fn waiting_or_ended(s: &Setup) -> goat2_contracts::ProviderAuthState {
 #[tokio::test(flavor = "current_thread")]
 async fn a_sign_in_link_on_stderr_becomes_the_authorization_url() {
     let logs = Logs::default();
+    goat2_host_testkit::keep_tracing_callsites_live();
     let _logging = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)

@@ -2241,3 +2241,169 @@ mod probe_full_usage_tests {
         );
     }
 }
+
+/// Two refreshes of one instance overlap right after it is turned back on (provider.set_default
+/// on a turned-off provider: the re-enable's background probe and the command's own refresh).
+/// The interleaving is driven by hand, so no timing decides it.
+#[cfg(test)]
+mod late_refresh_result_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use goat2_contracts::{
+        ProviderConfigPatch, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
+        ServerProviderModel, ServerProviderState,
+    };
+
+    use super::ProviderInstance;
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::ProbeOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    fn probe_listing(slug: &str) -> ProviderProbeResult {
+        ProviderProbeResult {
+            slash_commands: None,
+            skills: None,
+            installed: true,
+            version: Some("1.0.0".to_owned()),
+            installed_version: None,
+            cli: None,
+            binary_path: None,
+            status: ServerProviderState::Ready,
+            auth: ServerProviderAuth {
+                status: ServerProviderAuthStatus::Authenticated,
+                auth_type: None,
+                label: None,
+                email: None,
+                action: None,
+                can_logout: None,
+                subscription_sharing: None,
+                profile_id: None,
+                workspace_id: None,
+                endpoint: None,
+            },
+            models: vec![ServerProviderModel {
+                slug: slug.to_owned(),
+                name: slug.to_owned(),
+                short_name: None,
+                sub_provider: None,
+                aliases: None,
+                badge: None,
+                is_custom: false,
+                is_default: None,
+                is_legacy: None,
+                supports_text_generation: Some(true),
+                capabilities: None,
+            }],
+            checked_at: "2026-12-04T00:00:00Z".to_owned(),
+            message: None,
+        }
+    }
+
+    fn codex_row(host: &Host) -> ProviderProbeResult {
+        host.current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == "codex")
+            .unwrap()
+            .probe
+    }
+
+    fn model_slugs(probe: &ProviderProbeResult) -> Vec<&str> {
+        probe.models.iter().map(|m| m.slug.as_str()).collect()
+    }
+
+    fn set_codex(host: &Host, enabled: bool) {
+        host.inner
+            .providers
+            .set_instance(
+                host,
+                ProviderInstance {
+                    instance_id: "codex".into(),
+                    driver: "codex".into(),
+                    enabled,
+                    ..Default::default()
+                },
+                &ProviderConfigPatch::default(),
+                &[],
+            )
+            .unwrap();
+    }
+
+    /// A host whose codex row has landed its first probe, then turned off and on again: the
+    /// row is "Checking status…" with no models, as provider.set_default finds it.
+    async fn re_enabled_codex() -> (Host, FakeEngine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let codex = FakeEngine::new(FakeScript::default());
+        codex.set_probe(Ok(probe_listing("first")));
+        let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
+            [(
+                "codex".to_owned(),
+                Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
+            )]
+            .into();
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host
+            .current_providers()
+            .is_none_or(|_| model_slugs(&codex_row(&host)) != ["first"])
+        {
+            assert!(start.elapsed() < Duration::from_secs(10), "no first probe");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        set_codex(&host, false);
+        set_codex(&host, true);
+        let row = codex_row(&host);
+        assert_eq!(row.message.as_deref(), Some("Checking status…"), "{row:?}");
+        assert!(row.models.is_empty(), "{row:?}");
+        (host, codex, dir)
+    }
+
+    #[tokio::test]
+    async fn an_older_refresh_result_fills_the_checking_row_and_a_newer_one_still_wins() {
+        let (host, codex, _dir) = re_enabled_codex().await;
+        let providers = &host.inner.providers;
+        codex.set_probe(Ok(probe_listing("current")));
+        // The command's refresh takes its generation first; the background probe takes a newer
+        // one and is slower. The older result must not be dropped while the row has none.
+        let older = providers.begin_refresh(Some("codex")).unwrap();
+        let newer = providers.begin_refresh(Some("codex")).unwrap();
+        providers
+            .probe_targets(&host, older, None, ProbeOptions::default())
+            .await;
+        let row = codex_row(&host);
+        assert_eq!(model_slugs(&row), ["current"], "{row:?}");
+
+        // The newer probe still replaces it when it lands.
+        codex.set_probe(Ok(probe_listing("newest")));
+        providers
+            .probe_targets(&host, newer, None, ProbeOptions::default())
+            .await;
+        let row = codex_row(&host);
+        assert_eq!(model_slugs(&row), ["newest"], "{row:?}");
+    }
+
+    #[tokio::test]
+    async fn a_probe_started_before_a_settings_change_never_fills_the_checking_row() {
+        let (host, codex, _dir) = re_enabled_codex().await;
+        let providers = &host.inner.providers;
+        codex.set_probe(Ok(probe_listing("old-settings")));
+        let before_change = providers.begin_refresh(Some("codex")).unwrap();
+        // A settings save while that probe runs: its result describes the old settings.
+        set_codex(&host, true);
+        providers
+            .probe_targets(&host, before_change, None, ProbeOptions::default())
+            .await;
+        let row = codex_row(&host);
+        assert_eq!(row.message.as_deref(), Some("Checking status…"), "{row:?}");
+        assert!(row.models.is_empty(), "{row:?}");
+    }
+}

@@ -901,6 +901,7 @@ impl<S: tracing::Subscriber> Layer<S> for Capture {
 async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies() {
     let logs = Arc::new(Mutex::new(String::new()));
     let subscriber = tracing_subscriber::registry().with(Capture(logs.clone()));
+    goat2_host_testkit::keep_tracing_callsites_live();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let canaries = [

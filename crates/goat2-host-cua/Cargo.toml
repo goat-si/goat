@@ -50,3 +50,5 @@ tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 # Captures the audit log's tracing output in its tests.
 tracing-subscriber.workspace = true
+# keep_tracing_callsites_live: the captures see their own events beside parallel tests.
+goat2-host-testkit.workspace = true

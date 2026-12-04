@@ -1544,6 +1544,7 @@ dependencies = [
  "goat2-host-api",
  "goat2-host-kit",
  "goat2-host-screen",
+ "goat2-host-testkit",
  "libc",
  "regex",
  "rmcp",
@@ -1590,6 +1591,7 @@ dependencies = [
  "chrono",
  "goat2-contracts",
  "goat2-host-kit",
+ "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
  "serde",
@@ -2090,6 +2092,7 @@ name = "goat2-host-testkit"
 version = "0.0.0"
 dependencies = [
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
