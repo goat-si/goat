@@ -3,6 +3,81 @@ use crate::forge::host::{ForgeHost, ForgeHostConfig};
 use goat2_contracts::ThreadId;
 
 #[tokio::test]
+async fn removed_commit_is_rejected_for_diff_and_file_contents() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Backend(AtomicBool);
+    #[async_trait::async_trait]
+    impl ForgeBackend for Backend {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            params: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            if !self.0.load(Ordering::SeqCst) {
+                return Err(Box::new(ForgeError::NotFound));
+            }
+            match params {
+                PrReadParams::Diff { .. } => {
+                    Ok(ForgeRead::Diff(goat2_contracts::PullRequestDiffResult {
+                        patch: "patch".into(),
+                        truncated: false,
+                        next_cursor: None,
+                        omitted_file_stats: None,
+                        revision: None,
+                        withheld_files_readable: None,
+                    }))
+                }
+                PrReadParams::Contents { .. } => Ok(ForgeRead::DiffFileContents(
+                    goat2_contracts::PullRequestDiffFileContentsResult {
+                        old_contents: "old".into(),
+                        new_contents: "new".into(),
+                    },
+                )),
+                _ => Err(Box::new(ForgeError::Unavailable)),
+            }
+        }
+    }
+    let backend = Arc::new(Backend(AtomicBool::new(true)));
+    let service = ForgeService::new(backend.clone());
+    for params in [
+        PrReadParams::Diff {
+            cursor: None,
+            commit: Some("abc1234".into()),
+            path: None,
+            revision: None,
+        },
+        PrReadParams::Contents {
+            commit: Some("abc1234".into()),
+            change_type: "change".into(),
+            old_path: "a".into(),
+            new_path: "a".into(),
+        },
+    ] {
+        backend.0.store(true, Ordering::SeqCst);
+        assert!(
+            service
+                .read_pr_fake(request(), params.clone())
+                .await
+                .is_ok()
+        );
+        backend.0.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            service.read_pr_fake(request(), params).await,
+            Err(ForgeError::NotFound)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn aggregate_revision_is_not_cached_when_provider_ignores_it() {
     use std::sync::{Arc, Mutex};
     struct Backend(Mutex<String>);

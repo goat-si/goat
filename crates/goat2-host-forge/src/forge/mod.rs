@@ -570,9 +570,8 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
-        let fresh = matches!(&params, PrReadParams::Contents { commit: None, .. });
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
-        self.read_operation(lease.id, operation, fresh).await
+        self.read_operation(lease.id, operation, false).await
     }
     pub async fn read_pr_scoped(
         &self,
@@ -591,12 +590,11 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
-        let fresh = matches!(&params, PrReadParams::Contents { commit: None, .. });
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
         )?;
-        self.read_operation(lease.id, operation, fresh).await
+        self.read_operation(lease.id, operation, false).await
     }
     fn open_fresh(
         &self,
@@ -1055,7 +1053,7 @@ impl ForgeService {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Providers(_) => Duration::ZERO,
-                    ForgeRead::Diff(_) => Duration::ZERO,
+                    ForgeRead::Diff(_) | ForgeRead::DiffFileContents(_) => Duration::ZERO,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {
