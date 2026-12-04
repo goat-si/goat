@@ -33,6 +33,7 @@ import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } 
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
+import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -183,17 +184,18 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
 /** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-/** One card as the list shows it, or null when the list leaves it out. */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>): ThreadCard | null {
-  if (c.kind === "bot" || c.archivedAt) return null;
+/** One card as the list shows it, or null when the list leaves it out. Bot conversations stay out unless this device's
+ * "Show bot conversations in Threads" (Settings > Bots, settings/bot/botThreadsVisibility.ts) is on. */
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>, showBotConversations = false): ThreadCard | null {
+  if ((c.kind === "bot" && !showBotConversations) || c.archivedAt) return null;
   const unread = unreadOf(c, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>): Record<string, ThreadCard> {
+export function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>, showBotConversations = false): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks, manualUnread);
+    const shown = listCardOf(c, ui, marks, manualUnread, showBotConversations);
     if (shown !== null) out[threadKey(c.id, c.machine)] = shown;
   }
   return out;
@@ -435,8 +437,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
-  // The list's cards (docs/structure/72): thread cards, not bots or archived ones, with unread from readState.ts + manual unread.
-  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread]);
+  // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
+  // with unread from readState.ts + manual unread.
+  const showBotConversations = useShowBotConversationsInThreads();
+  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread, showBotConversations), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread, showBotConversations]);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -457,7 +461,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads());
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);

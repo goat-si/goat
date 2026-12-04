@@ -37,6 +37,8 @@ import { ShimmeringWorkContent } from "./thread-work-log";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
 const CONTROL_HEIGHT = 44;
+// Apple HIG minimum touch target for the capsule's buttons.
+const MIN_HIT_TARGET = 44;
 const CONTROL_GAP = 8;
 const COMPOSER_CAPSULE_INSET = 6;
 const GLASS_MERGE_SPACING = 12;
@@ -90,6 +92,7 @@ export function FloatingWorkingControl(props: {
   const [queueWidth, setQueueWidth] = useState(0);
   const [actionWidth, setActionWidth] = useState(0);
   const [extensionWidth, setExtensionWidth] = useState(0);
+  const [stopPressed, setStopPressed] = useState(false);
   const extensionStatus = props.extensionStatus ?? null;
   const action =
     props.status?.kind === "stop" || props.status?.kind === "background"
@@ -222,7 +225,6 @@ export function FloatingWorkingControl(props: {
           style={{ maxWidth: availableLabelWidth * 0.5 }}
           className="h-[44px] flex-row items-center px-3 active:opacity-70"
         >
-          {hasStatus ? <View className="absolute left-0 h-4 w-px bg-border" /> : null}
           <Text className="shrink font-goat-medium text-xs text-foreground" numberOfLines={1}>
             {extensionStatus.label}
           </Text>
@@ -233,7 +235,6 @@ export function FloatingWorkingControl(props: {
           className="h-[44px] flex-row items-center"
           onLayout={(event) => setPreviewWidth(settleWidth(event.nativeEvent.layout.width))}
         >
-          {hasStatus || extensionStatus !== null ? <View className="h-4 w-px bg-border" /> : null}
           {props.devicePreview !== null ? (
             <DevicePreviewButton {...props.devicePreview} compact={previewCompact} />
           ) : null}
@@ -243,21 +244,25 @@ export function FloatingWorkingControl(props: {
         </View>
       ) : null}
       {agents !== null ? (
+        // One count chip; its people icon is the capsule's only one (waiting uses an hourglass).
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open agents, ${agents.accessibilityLabel}`}
-          accessibilityHint="Opens this turn's subagents"
+          accessibilityLabel={agents.accessibilityLabel}
+          accessibilityHint="Opens this turn's agents"
           onPress={props.onOpenAgents}
           onLayout={(event) => setAgentsWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-[44px] flex-row items-center gap-1.5 px-3 active:opacity-70"
+          style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
+          className="h-[44px] flex-row items-center justify-center px-1 active:opacity-70"
         >
-          {hasStatus || extensionStatus !== null || hasPreview ? (
-            <View className="absolute left-0 h-4 w-px bg-border" />
-          ) : null}
-          <SymbolView name="person.2" size={13} tintColorClassName="accent-foreground-muted" />
-          <Text className="font-goat-medium text-xs tabular-nums" numberOfLines={1}>
-            {agents.label}
-          </Text>
+          <View className="h-[26px] flex-row items-center gap-1 rounded-full bg-subtle px-2">
+            <SymbolView name="person.2" size={12} tintColorClassName="accent-foreground-muted" />
+            <Text
+              className="font-goat-medium text-xs tabular-nums text-foreground"
+              numberOfLines={1}
+            >
+              {agents.label}
+            </Text>
+          </View>
         </Pressable>
       ) : null}
       {hasQueue ? (
@@ -270,9 +275,6 @@ export function FloatingWorkingControl(props: {
           style={{ maxWidth: Math.min(overlayWidth, windowWidth) * 0.45 }}
           className="h-[44px] flex-row items-center gap-2 px-3 active:opacity-70"
         >
-          {hasStatus || extensionStatus !== null || hasPreview || hasAgents ? (
-            <View className="absolute left-0 h-4 w-px bg-border" />
-          ) : null}
           <SymbolView name="list.number" size={13} tintColorClassName="accent-foreground-muted" />
           <Text className="shrink font-goat-medium text-xs tabular-nums" numberOfLines={1}>
             {props.queuedCount} queued
@@ -282,20 +284,30 @@ export function FloatingWorkingControl(props: {
       {action !== null ? (
         <View
           onLayout={(event) => setActionWidth(settleWidth(event.nativeEvent.layout.width))}
-          className="h-[44px] flex-row items-center"
+          className="h-[44px] flex-row items-center pr-1"
         >
-          <View className="h-4 w-px bg-border" />
+          {/* A neutral button in a 44pt target; it turns red only while a finger is on it. */}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={action.accessibilityLabel}
             accessibilityState={{ disabled: action.disabled }}
             disabled={action.disabled}
             onPress={action.onPress}
-            className={`h-[44px] items-center justify-center px-3 active:opacity-70 ${action.disabled ? "opacity-50" : ""}`}
+            onPressIn={() => setStopPressed(true)}
+            onPressOut={() => setStopPressed(false)}
+            style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
+            className={`items-center justify-center px-1 ${action.disabled ? "opacity-50" : ""}`}
           >
-            <Text className="font-goat-medium text-xs text-foreground" numberOfLines={1}>
-              {action.label}
-            </Text>
+            <View
+              className={`h-[30px] items-center justify-center rounded-full px-3 ${stopPressed && !action.disabled ? "bg-danger/15" : "bg-subtle"}`}
+            >
+              <Text
+                className={`font-goat-medium text-xs ${stopPressed && !action.disabled ? "text-danger-foreground" : "text-foreground"}`}
+                numberOfLines={1}
+              >
+                {action.label}
+              </Text>
+            </View>
           </Pressable>
         </View>
       ) : null}

@@ -10,6 +10,8 @@ const alertSpy = vi.hoisted(() => vi.fn());
 const commandCalls = vi.hoisted(
   () => [] as Array<{ readonly command: unknown; readonly args: unknown }>,
 );
+// What the next command answers; null answers Success.
+const nextCommandResult = vi.hoisted(() => ({ value: null as null | object }));
 
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
@@ -109,7 +111,9 @@ vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
   ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
   runAtomCommand: async (_registry: unknown, command: unknown, args: unknown) => {
     commandCalls.push({ command, args });
-    return { _tag: "Success", value: undefined };
+    const result = nextCommandResult.value ?? { _tag: "Success", value: undefined };
+    nextCommandResult.value = null;
+    return result;
   },
 }));
 // One registry for the app and the screen, so a Save reads the same connection the screen shows.
@@ -264,7 +268,11 @@ const config = {
     ],
   },
 };
-const capabilities = { goatBotProfiles: true, goatBotProfileEdit: true, goatBotMembers: true };
+const capabilities: Record<string, boolean> = {
+  goatBotProfiles: true,
+  goatBotProfileEdit: true,
+  goatBotMembers: true,
+};
 const home = (phase: string, failure?: { kind: string; reason: string }) =>
   new Map([
     ["env", { connection: { phase, failure }, serverConfig: { environment: { capabilities } } }],
@@ -288,6 +296,8 @@ async function settings(loaded: object | null = null) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   resetKeptPerComputerForTests();
   const registry = appAtomRegistry;
+  delete capabilities.goatBotMemoryIsolation;
+  nextCommandResult.value = null;
   registry.set(presentationsAtom, home("connected"));
   // Before following, so the last test's refusal does not start this computer over.
   const stop = followKeptPerComputerCatalog(registry);
@@ -331,6 +341,12 @@ async function settings(loaded: object | null = null) {
       return found
         ? { label: found.getAttribute("aria-label"), disabled: found.disabled, icon: found.getAttribute("data-icon") }
         : null;
+    },
+    /** Every settings row as a screen reader says it. */
+    get rowLabels() {
+      return [...container.querySelectorAll("[data-settings-row]")].map(
+        (found) => found.getAttribute("aria-label") ?? "",
+      );
     },
     pressRowByLabel: (label: string) =>
       act(async () => {
@@ -634,7 +650,7 @@ it("a switch or model choice pressed after a bot-list refusal or a drop reaches 
   expect(screen.saves).toBe(0);
 });
 
-it("offers Archive and Restore for member bots (never main), wired to deleteBot and restoreBot", async () => {
+it("offers Archive for active member bots (never main) and folds archived ones under Archived (N) with Restore and no delete, wired to deleteBot and restoreBot", async () => {
   const activeMember = {
     botId: "bot-ci",
     role: "member",
@@ -668,11 +684,24 @@ it("offers Archive and Restore for member bots (never main), wired to deleteBot 
     disabled: false,
     icon: "archivebox",
   });
+  // Archived bots stay folded away until asked for.
+  expect(screen.titles).toEqual(["Profile", "Member bots", "Archived bots", "Computers", "Messages", "Workers", "Model"]);
+  expect(screen.rowByLabel("Docs Helper, Restore")).toBe(null);
+  await screen.pressRowByLabel("Archived (1), Show");
   expect(screen.rowByLabel("Docs Helper, Restore")).toEqual({
     label: "Docs Helper, Restore",
     disabled: false,
     icon: "arrow.uturn.backward",
   });
+  expect(screen.rowByLabel("Archived (1), Hide")).not.toBe(null);
+  // The phone cannot delete a bot for good (the host keeps delete_bot to its own UI); it says so
+  // and offers no button for it.
+  expect(
+    screen.shown(
+      "Archived bots keep their conversation until you restore them. A phone can't delete a bot for good.",
+    ),
+  ).toHaveLength(1);
+  expect(screen.rowLabels.filter((label) => /delete/i.test(label))).toEqual([]);
 
   // Archiving an active member asks for confirmation before dispatching deleteBot.
   await screen.pressRowByLabel("CI Watcher, Archive");
@@ -705,4 +734,67 @@ it("offers Archive and Restore for member bots (never main), wired to deleteBot 
   await screen.drop();
   expect(screen.rowByLabel("CI Watcher, Offline")).toMatchObject({ disabled: true });
   expect(screen.rowByLabel("Docs Helper, Offline")).toMatchObject({ disabled: true });
+  // Folding again hides the archived rows.
+  await screen.pressRowByLabel("Archived (1), Hide");
+  expect(screen.rowByLabel("Docs Helper, Offline")).toBe(null);
+});
+
+it("Memory isolation: one switch per bot that answers, saved through updateBot's excludeSharedMemory, off offline or without permission with the reason, and put back with the error when a save fails", async () => {
+  const isolatedMember = {
+    botId: "bot-ci",
+    role: "member",
+    name: "CI Watcher",
+    avatar: null,
+    purpose: "",
+    color: null,
+    state: "active",
+    defaultModelSelection: null,
+    excludeSharedMemory: true,
+  };
+  const archivedMember = { ...isolatedMember, botId: "bot-docs", name: "Docs Helper", state: "deleted" };
+  const bots = { bots: [main, isolatedMember, archivedMember] };
+  // An older server, without goatBotMemoryIsolation, shows no switch at all.
+  {
+    await using screen = await settings(config);
+    await screen.answer(AsyncResult.success(bots));
+    expect(screen.titles).not.toContain("Memory");
+    expect(screen.toggle("Keep Scout's memory separate")).toBe(null);
+  }
+  await using screen = await settings(config);
+  capabilities.goatBotMemoryIsolation = true;
+  await screen.reconnect();
+  await screen.answer(AsyncResult.success(bots));
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: false, disabled: false });
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: false });
+  // An archived bot answers nothing, so it has no switch.
+  expect(screen.toggle("Keep Docs Helper's memory separate")).toBe(null);
+
+  await screen.flip("Keep Scout's memory separate");
+  expect(commandCalls).toEqual([
+    {
+      command: channelEnvironment.updateBot,
+      args: { environmentId: "env", input: { botId: "main", excludeSharedMemory: true } },
+    },
+  ]);
+  // Saved: the switch stays on before the bot list reports it.
+  expect(screen.toggle("Keep Scout's memory separate")).toEqual({ checked: true, disabled: false });
+
+  // A failed save puts the switch back and says why.
+  commandCalls.length = 0;
+  nextCommandResult.value = { _tag: "Failure", cause: Cause.fail(new Error("Bot not found.")) };
+  await screen.flip("Keep CI Watcher's memory separate");
+  expect(commandCalls).toHaveLength(1);
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: false });
+  expect(screen.shown("Bot not found.")).toHaveLength(1);
+
+  // Without permission, or offline, the switches keep their values, stay off and say why.
+  await screen.deny();
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: true });
+  expect(screen.shown("This device doesn't have permission to change bot memory.")).toHaveLength(1);
+  await screen.drop();
+  expect(screen.toggle("Keep CI Watcher's memory separate")).toEqual({ checked: true, disabled: true });
+  expect(screen.shown("Changing memory needs the computer connected.")).toHaveLength(1);
+  commandCalls.length = 0;
+  await screen.flip("Keep Scout's memory separate");
+  expect(commandCalls).toEqual([]);
 });

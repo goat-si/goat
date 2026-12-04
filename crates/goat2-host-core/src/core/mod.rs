@@ -639,6 +639,8 @@ pub struct Inner {
     pub screen: Arc<crate::screen::supervisor::Supervisor>,
     /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
     pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
+    /// Persistent per-origin browser site notes (`site_notes.sqlite`) for `tab.note`.
+    pub site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
     /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
     pub ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
     /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
@@ -1128,6 +1130,17 @@ impl Host {
             store.as_ref(),
             &cell_journals,
         );
+        let site_notes = match crate::screen::site_notes::SiteNotesStore::open(
+            &opts.data_dir.join("site_notes.sqlite"),
+        ) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                tracing::warn!(error = %err, "site_notes.sqlite failed to open; site notes running in read-only seed mode");
+                Arc::new(crate::screen::site_notes::SiteNotesStore::unavailable(
+                    err.to_string(),
+                ))
+            }
+        };
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
@@ -1252,9 +1265,11 @@ impl Host {
                     .with_tab_port(Some(
                         tab_port.clone() as Arc<dyn crate::screen::relay::TabPort>
                     ))
-                    .with_cursor_phases(Some(cursor_phases.clone())),
+                    .with_cursor_phases(Some(cursor_phases.clone()))
+                    .with_site_notes(Some(site_notes.clone())),
                 ),
                 cell_journals,
+                site_notes,
                 ephemeral_scripts: Arc::new(crate::screen::journal::EphemeralScriptStore::new()),
                 code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
                 sandbox_probe,
@@ -1537,6 +1552,10 @@ impl Host {
 
     pub fn store(&self) -> &Arc<dyn ThreadStore> {
         &self.inner.store
+    }
+
+    pub fn site_notes(&self) -> &Arc<crate::screen::site_notes::SiteNotesStore> {
+        &self.inner.site_notes
     }
 
     /// Threads with a run active or inputs queued: the work that stops when this host stops.

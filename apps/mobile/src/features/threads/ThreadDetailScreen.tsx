@@ -163,6 +163,11 @@ import {
   ThreadComposer,
 } from "./ThreadComposer";
 import { ComposerCards, ComposerSlot, useSettledComposerHeight } from "./ComposerSlot";
+import {
+  ComposerConnectionNotice,
+  ComposerStatusInset,
+  ComposerStatusText,
+} from "./ComposerConnectionNotice";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHandle } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
@@ -1754,16 +1759,22 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
-                      {props.cloudState.launchSourceNotice ? (
-                        <Text accessibilityLiveRegion="polite">
-                          {props.cloudState.launchSourceNotice}
-                        </Text>
+                      {props.cloudState.launchSourceNotice || offlineSnapshotAge !== null ? (
+                        <ComposerStatusInset contentMaxWidth={contentMaxWidth}>
+                          {props.cloudState.launchSourceNotice ? (
+                            <ComposerStatusText>
+                              {props.cloudState.launchSourceNotice}
+                            </ComposerStatusText>
+                          ) : null}
+                          {offlineSnapshotAge === null ? null : (
+                            <ComposerConnectionNotice
+                              machineLabel={props.environmentLabel ?? "This machine"}
+                              phase={props.connectionStateLabel}
+                              snapshotAge={offlineSnapshotAge}
+                            />
+                          )}
+                        </ComposerStatusInset>
                       ) : null}
-                      {offlineSnapshotAge === null ? null : (
-                        <Text accessibilityLiveRegion="polite">
-                          {`${props.environmentLabel ?? "This machine"} is offline · ${offlineSnapshotAge}`}
-                        </Text>
-                      )}
                       {props.cloudRun ? (
                         <CloudTaskStatus
                           card={props.cloudRun}
@@ -1771,11 +1782,11 @@ function ThreadDetailBody(
                         />
                       ) : null}
                       {props.cloudState.composerBlockReason ? (
-                        <View>
-                          <Text accessibilityLiveRegion="polite">
+                        <ComposerStatusInset contentMaxWidth={contentMaxWidth}>
+                          <ComposerStatusText>
                             {props.cloudState.composerBlockReason}
-                          </Text>
-                        </View>
+                          </ComposerStatusText>
+                        </ComposerStatusInset>
                       ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}

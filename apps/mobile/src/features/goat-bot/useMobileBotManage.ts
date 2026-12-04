@@ -111,6 +111,19 @@ export function useMobileBotManage(environmentId: EnvironmentId | null, botName 
       });
       return result._tag === "Success" ? null : botManageFailure(squashAtomCommandFailure(result));
     },
+    /**
+     * Keeps the bot apart from shared memory (USER.md, the shared MEMORY.md) or lets it share again;
+     * its session picks the change up with its next message. Needs `goatBotMemoryIsolation`.
+     * Resolves to null when saved, else the message to show.
+     */
+    setMemoryIsolation: async (bot: BotProfile, excluded: boolean) => {
+      if (environmentId === null || !goatBotComputerConnectedNow(environmentId)) return offline;
+      const result = await runAtomCommand(appAtomRegistry, channelEnvironment.updateBot, {
+        environmentId,
+        input: { botId: bot.botId, excludeSharedMemory: excluded },
+      });
+      return result._tag === "Success" ? null : botManageFailure(squashAtomCommandFailure(result));
+    },
     hide: (bot: BotProfile, hidden: boolean) =>
       change(hidden ? `Couldn't hide ${bot.name}` : `Couldn't show ${bot.name}`, (id) =>
         runAtomCommand(appAtomRegistry, channelEnvironment.setBotHidden, {

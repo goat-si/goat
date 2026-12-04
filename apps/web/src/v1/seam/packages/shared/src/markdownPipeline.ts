@@ -11,6 +11,9 @@
 //    the text between two of them; ~~double~~ still strikes.
 // 3. G25-5: Antigravity `conversation://<uuid>` links are normalized (lowercase scheme + UUID) and allowed through
 //    rehype-sanitize while non-UUID `conversation:...` links are stripped before sanitization.
+// 4. P0-03.1 (GOAT 1 #3302): `data-alert` on a blockquote survives sanitizing only with a known alert kind. v1 allowed any
+//    value (markdownPipeline.ts:245), so raw HTML `<blockquote data-alert="constructor">` reached ChatMarkdown, whose
+//    GITHUB_ALERT_PRESENTATIONS lookup returned Object.prototype.constructor and crashed the renderer.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -42,6 +45,18 @@ interface HastNodeLike {
 
 const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
 
+/** Kinds remarkGithubAlerts (GITHUB_ALERT_MARKER) and remarkAssistantInsights emit; ChatMarkdown has a presentation for each. */
+export const MARKDOWN_ALERT_KINDS = ["note", "tip", "important", "warning", "caution", "insight"] as const;
+
+type SanitizeAttributeList = ReadonlyArray<string | readonly [string, ...Array<string | number | boolean | RegExp>]>;
+
+function withAllowedAlertKinds(attributes: Record<string, SanitizeAttributeList | undefined> | undefined) {
+  const blockquote = (attributes?.blockquote ?? []).filter(
+    (attribute) => (Array.isArray(attribute) ? attribute[0] : attribute) !== "dataAlert",
+  );
+  return { ...attributes, blockquote: [...blockquote, ["dataAlert", ...MARKDOWN_ALERT_KINDS]] };
+}
+
 function rehypeNormalizeConversationLinks() {
   return (tree: HastNodeLike) => {
     const visit = (node: HastNodeLike) => {
@@ -67,6 +82,7 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
     if (Array.isArray(entry) && entry[0] === rehypeSanitize && entry[1] && typeof entry[1] === "object") {
       const schema = entry[1] as {
         readonly protocols?: { readonly href?: ReadonlyArray<string>; readonly [key: string]: unknown };
+        readonly attributes?: Record<string, SanitizeAttributeList | undefined>;
         readonly [key: string]: unknown;
       };
       const hrefProtocols = schema.protocols?.href ?? [];
@@ -75,6 +91,7 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
         rehypeSanitize,
         {
           ...schema,
+          attributes: withAllowedAlertKinds(schema.attributes),
           protocols: {
             ...schema.protocols,
             href: hrefProtocols.includes(CONVERSATION_LINK_PROTOCOL)
