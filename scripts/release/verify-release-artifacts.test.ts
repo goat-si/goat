@@ -277,11 +277,15 @@ function createMockVerifyRunner(
 }
 
 // Seeds the server pieces (helpers, Node, hc) an extracted server archive must hold, except `omit`.
+// The server archive's release key when a test gives the desktop bundle none.
+const SERVER_ONLY_KEY_PEM = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+
 async function seedServerPieces(
   rootDir: string,
   platform: CrossPlatform,
   arch: CrossArch,
   exeBytes: Buffer,
+  keyPem: string,
   omit: readonly string[] = [],
 ): Promise<void> {
   const seeded = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
@@ -292,7 +296,7 @@ async function seedServerPieces(
     } else {
       await mkdir(join(rootDir, rel, ".."), { recursive: true });
       const executable = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe";
-      await writeFile(join(rootDir, rel), executable ? exeBytes : "piece\n");
+      await writeFile(join(rootDir, rel), executable ? exeBytes : rel === "release-public-key.pem" ? keyPem : "piece\n");
     }
   }
 }
@@ -310,6 +314,7 @@ function createMockPlatformRunner(params: {
   readonly pubKeyPem?: string;
   readonly winZipLines?: readonly string[];
   readonly omitServerPieces?: readonly string[];
+  readonly serverKeyPem?: string;
   readonly nodeVersionStdout?: string;
 }): CommandRunner {
   const stem = cliArchiveStem(params.platform, params.arch);
@@ -380,7 +385,7 @@ function createMockPlatformRunner(params: {
         join(rootDir, "runtime-manifest.json"),
         JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
       );
-      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.omitServerPieces);
+      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (program === "pwsh" && args.some((a) => a.includes("ZipFile"))) {
@@ -406,7 +411,7 @@ function createMockPlatformRunner(params: {
         join(rootDir, "runtime-manifest.json"),
         JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
       );
-      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.omitServerPieces);
+      await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     return { exitCode: 0, stdout: "ok", stderr: "" };
@@ -645,7 +650,7 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
 
       const report = await verifyPlatformArtifacts(
         { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "verify-win-x64.json"), stagedAppDir, expectPublicKeyFile: pubPath },
-        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA }),
+        createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem }),
       );
       assert.equal(report.ok, true);
       assert.equal(report.key, "win-x64");
@@ -765,6 +770,32 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       );
       const node = (JSON.parse(await readFile(join(work, "node.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
       assert.match(node, /node\/bin\/node --version printed v22\.1\.0, expected v26\.12\.1/u);
+
+      // The server archive's release key must be the desktop bundle's: the host updater checks SHA256SUMS.sig with it.
+      const keyed = { ...base, pubKeyPem: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString() };
+      const sameKey = await verifyPlatformArtifacts(
+        { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "same-key.json") },
+        createMockPlatformRunner(keyed),
+      );
+      assert.ok(sameKey.checks.some((c) => c.includes("release-public-key.pem (= the desktop bundle's key)")), sameKey.checks.join("\n"));
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "other-key.json") },
+          createMockPlatformRunner({ ...keyed, serverKeyPem: SERVER_ONLY_KEY_PEM }),
+        ),
+      );
+      const otherKey = (JSON.parse(await readFile(join(work, "other-key.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
+      assert.match(otherKey, /release-public-key\.pem differs from the desktop bundle's key/u);
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "no-key.json") },
+          createMockPlatformRunner({ ...base, omitServerPieces: ["release-public-key.pem"] }),
+        ),
+      );
+      assert.match(
+        (JSON.parse(await readFile(join(work, "no-key.json"), "utf8")) as PlatformVerifyReport).problems.join("\n"),
+        /missing server piece release-public-key\.pem/u,
+      );
 
       // A host-only build (scripts/build-goat2-server-archive.sh) has no desktop package to verify.
       await rm(join(dir, desktopPackageFileName("stable", STABLE_VERSION, TEST_SHORT_SHA, "linux", "x64")));

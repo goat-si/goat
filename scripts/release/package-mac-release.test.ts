@@ -524,7 +524,7 @@ describe("packagePlatformRelease", () => {
   it("packages a Linux server archive (host only) with every helper, Node and hc, and refuses a missing or linked piece", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-server-"));
     try {
-      const { repoRoot, binDir, serverRuntimeDir } = await seedCrossPlatformRepo(work, "linux", "x64");
+      const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
       const outputDir = join(work, "out");
       let staged: string[] = [];
       const runner: CommandRunner = async (program, args) => {
@@ -537,7 +537,7 @@ describe("packagePlatformRelease", () => {
       };
       const options = {
         platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA,
-        binDir, outputDir, repoRoot, serverRuntimeDir, hostOnly: true,
+        binDir, outputDir, repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
       } as const;
 
       const res = await packagePlatformRelease(options, runner);
@@ -547,6 +547,10 @@ describe("packagePlatformRelease", () => {
         assert.ok(staged.includes(rel), `server archive lacks ${rel}: ${staged.join(", ")}`);
       }
       assert.deepEqual(staged.filter((e) => e.endsWith("@")), [], "the server archive holds no symlinks");
+
+      // The host's updater checks SHA256SUMS.sig with the release key, so a server archive is never built without it.
+      const { publicKeyFile: _key, ...withoutKey } = options;
+      await assert.rejects(() => packagePlatformRelease(withoutKey, runner), /needs the release public key/u);
 
       await rm(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);

@@ -25,6 +25,7 @@ export const GOAT2_CLI_BINARIES = [
 //                          browser-helper (screen browser tabs; goat2-host-screen BrowserHelperConfig::discover)
 //   node/bin/node          the Node those helpers run on (Windows node/node.exe); a server may have no Node
 //   hc                     herdr-core, which keeps terminals (goat2-host-terminal paths::hc_program, Linux only here)
+//   release-public-key.pem the Ed25519 key the host's updater checks SHA256SUMS.sig with (the desktop bundle's key)
 export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 
@@ -87,6 +88,7 @@ export function requiredServerArchiveEntries(platform: "linux" | "windows", arch
     "LICENSE",
     "NOTICE",
     "runtime-manifest.json",
+    "release-public-key.pem",
     serverNodeRelPath(platform),
     "node/LICENSE",
   ];
