@@ -244,6 +244,8 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        Some("delete_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("archive_thread") => &["type", "reqId", "clientRequestId", "threadId", "archived"],
         Some("resolve_request") => &[
             "type",
             "reqId",

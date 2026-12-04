@@ -8,8 +8,13 @@ import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields
 // Strictly gated on host forge capability (`host_status.forge === true`, PART1.md rule 6).
 import { useEffect, useRef, useState } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "../newThreadDraft";
-import type { GitStackedAction, GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
-import { ArrowDownIcon, ChevronDownIcon, FileDiffIcon } from "../../../components/solar";
+import { useChangesTotals } from "./changesTotals.ts";
+import type {
+  GitStackedAction,
+  GitStatusResult,
+  PullRequestSummary,
+} from "@goat2/contracts-rs";
+import { ArrowDownIcon, ChevronDownIcon } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -44,6 +49,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { V1Boundary } from "../../V1Boundary";
 import {
   ActionIcon,
+  BehindUpstreamHint,
   ChangesAction,
   GitBranchPrRow,
   isBranchToolbarShowingPr,
@@ -164,6 +170,8 @@ function LocalGitActionsControl({
   const prLoading = prLoadingState.scope === currentScope && prLoadingState.loading;
   const visibleDialog = scopeMatches ? activeDialog : null;
   const visiblePendingDefaultBranch = scopeMatches ? pendingDefaultBranch : null;
+  // v1 GitActionsControl.tsx:289-297 (useChangesTotals): the Changes row compares the branch with its base.
+  const changesTotals = useChangesTotals({ client, threadId: resolvedThreadId, gitStatus, isPanel, revision: `${workspaceMutationId ?? ""}\u0000${workspaceMutationRevision}\u0000${reloadTick}\u0000${version}` });
   // ratchet-allow react-effect-hooks -- resets cross-scope git state and loads local git_status first, then PR lookup separately, while capability is enabled
   useEffect(() => {
     if (scopeRef.current !== currentScope) {
@@ -683,6 +691,7 @@ function LocalGitActionsControl({
                 </MenuItem>
               );
             })}
+            <BehindUpstreamHint gitStatus={gitStatus} />
             {gitStatus && gitStatus.refName === null ? (
               <p className="px-2 py-1.5 text-xs text-warning">
                 Detached HEAD: check out a branch to push or create a {shortLabel}.
@@ -698,17 +707,7 @@ function LocalGitActionsControl({
       {gitStatus !== null &&
       gitStatus.isRepo &&
       (isPanel || gitStatus.hasWorkingTreeChanges || onOpenChanges !== undefined) ? (
-        presentation === "menu" ? <ThreadDetailsControl type="button" variant="ghost" size="sm" part="row" panel data-changes-action=""
-          disabled={!onOpenChanges} onClick={onOpenChanges}>
-          <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-          <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{gitStatus.workingTree.files.length} changes</span>
-          <span className="ml-auto font-mono text-xs">+{gitStatus.workingTree.insertions} −{gitStatus.workingTree.deletions}</span>
-        </ThreadDetailsControl> : <ChangesAction
-          insertions={gitStatus.workingTree.insertions}
-          deletions={gitStatus.workingTree.deletions}
-          isPanel={isPanel}
-          onOpenChanges={onOpenChanges}
-        />
+        <ChangesAction {...(isPanel ? changesTotals : { insertions: gitStatus.workingTree.insertions, deletions: gitStatus.workingTree.deletions })} isPanel={isPanel} onOpenChanges={onOpenChanges} />
       ) : null}
       {isPanel && !compact && gitStatus !== null && gitStatus.isRepo ? (
         <GitBranchPrRow

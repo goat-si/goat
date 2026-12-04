@@ -6,6 +6,7 @@ import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { RunStartHoldPresentation } from "@goat/client-runtime/state/thread-execution";
 import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
+import { TriangleAlertIcon } from "~/components/solar";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner";
 import {
   ComposerBannerStack,
@@ -25,6 +26,8 @@ import {
   runStopBannerItem,
   startHoldBannerItem,
 } from "../../../components/chat/ThreadActivityBanners";
+import { Button } from "../../../components/ui/button";
+import { presentProviderWait } from "./providerWait.ts";
 import {
   branchMismatchKey,
   deriveChildInputShells,
@@ -72,6 +75,10 @@ export interface ThreadComposerBannerStackProps {
   readonly onStopBackgroundWork: () => Promise<void>;
   readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
+  /** The host gave up on the model (card.providerWait exhausted): send the run's messages again. */
+  readonly onRetryProviderWait?: (runId: string) => void;
+  /** Opens the composer's model picker. */
+  readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
 }
 
@@ -96,6 +103,37 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
 
   const v1ThreadId = ThreadId.make(props.threadId);
   const items: ComposerBannerStackItem[] = [];
+
+  // The run waits on its model (P0 "A turn waits forever when the model never answers"): the
+  // cause, attempt and next try; Stop stays on the composer. Retry and Change model once the
+  // host gave up.
+  const wait = props.fenced ? null : presentProviderWait(props.card.providerWait);
+  const waitRunId = props.card.providerWait?.runId;
+  if (wait) {
+    const { onRetryProviderWait, onChangeModel } = props;
+    items.push({
+      id: `provider-wait:${props.threadId}`,
+      variant: wait.tone,
+      priority: "urgent",
+      icon: <TriangleAlertIcon />,
+      title: wait.title,
+      description: wait.detail || undefined,
+      actions: wait.offerRecovery ? (
+        <>
+          {onRetryProviderWait && waitRunId ? (
+            <Button size="xs" variant="ghost" onClick={() => onRetryProviderWait(waitRunId)}>
+              Retry
+            </Button>
+          ) : null}
+          {onChangeModel ? (
+            <Button size="xs" variant="ghost" onClick={onChangeModel}>
+              Change model
+            </Button>
+          ) : null}
+        </>
+      ) : undefined,
+    });
+  }
 
   if (props.runStop) {
     items.push(

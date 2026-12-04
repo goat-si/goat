@@ -36,3 +36,4 @@ libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+goat2-host-testkit.workspace = true

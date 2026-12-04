@@ -413,6 +413,10 @@ export class HostClient {
   private remoteThreadContextSupported: boolean | null = null;
   /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
   private remoteMarkReadSupported: boolean | null = null;
+  /** The host forwards delete_thread / archive_thread for another machine's thread (host_status remoteDeleteArchive). */
+  private remoteDeleteArchiveSupported: boolean | null = null;
+  /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
+  private softDeleteReceiptsValue: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -520,7 +524,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadContext?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -535,6 +539,8 @@ export class HostClient {
       }
       this.remoteMarkReadSupported =
         event === "status" ? typed?.remoteMarkRead === true : null;
+      this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
+      this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1585,6 +1591,11 @@ export class HostClient {
     if (remoteBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
     }
+    const deleteArchive = this.scopeRemoteDeleteArchive(body);
+    if ("error" in deleteArchive) {
+      return Promise.resolve({ type: "command_result", reqId, ok: false, error: deleteArchive.error });
+    }
+    body = deleteArchive.body;
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
     // This read also goes through the generic command path in the thread details panel.
     const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
@@ -1854,6 +1865,38 @@ export class HostClient {
    */
   remoteMarkRead(): boolean | null {
     return this.remoteMarkReadSupported;
+  }
+
+  /**
+   * The connected host's `host_status.softDeleteReceipts`: false when its delete is permanent (the delete dialog says
+   * so), true for the 7-day Recently deleted list, null while no status has arrived or from a host before the field.
+   */
+  softDeleteReceipts(): boolean | null {
+    return this.softDeleteReceiptsValue;
+  }
+
+  /**
+   * delete_thread / archive_thread on a thread of another machine leave with that machine named, so the host forwards
+   * them (GOAT 1 addresses both to the thread's own environment, useThreadActionMenu.ts:346 @ 916b5ccc1b2); a host that
+   * does not forward them is refused here with an update message instead of acting on a same-id local thread.
+   */
+  private scopeRemoteDeleteArchive<T extends CommandBody>(body: T): { readonly body: T } | { readonly error: CommandError } {
+    if (body.type !== "delete_thread" && body.type !== "archive_thread") return { body };
+    const frame = body as CommandBody<"delete_thread" | "archive_thread">;
+    const target = this.resolveThreadTarget(frame.threadId, frame.machine);
+    if (!target.machine) return { body };
+    if (this.remoteDeleteArchiveSupported !== true) {
+      const name = target.machine.name || target.machine.nodeId;
+      return {
+        error: {
+          code: "failed_precondition",
+          reason: "remote_outdated",
+          message: `Update the GOAT 2 host this app is connected to before deleting or archiving threads on ${name}.`,
+          retryable: false,
+        },
+      };
+    }
+    return { body: { ...body, threadId: target.threadId, machine: target.machine } };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

@@ -1093,6 +1093,7 @@ mod tests {
                     client_request_id: "c-unarch-thr".into(),
                     thread_id: thread_id.clone(),
                     archived: false,
+                    machine: None,
                 },
             ),
         ] {

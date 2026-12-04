@@ -31,6 +31,7 @@ pub fn initial(
         last_title_regeneration: None,
         machine: None,
         fenced: None,
+        provider_wait: None,
         handoff_pending: None,
         id: id.clone(),
         kind: created.kind.clone(),

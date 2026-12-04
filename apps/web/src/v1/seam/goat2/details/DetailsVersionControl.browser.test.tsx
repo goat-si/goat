@@ -1,0 +1,102 @@
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { HostProvider } from "../../../../host/HostProvider";
+import { HostClient } from "../../../../host/client";
+import { memoryStorage } from "../../../../host/outbox";
+import { demoWorld } from "../../../../host/demoWorld";
+import { FakeHost } from "../../../../host/fakeHost";
+import type { DiffList } from "../../../../host/wire";
+import { ThreadMode } from "../../../../threads/ThreadMode";
+import { DEFAULT_UI } from "../../../../ui-state/uiState";
+import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../../../diffPanelStore";
+import { useChangesScopeStore } from "../../state/review";
+import { installForgePort } from "../forge/forgePort";
+import { createTestForgePort } from "../forge/forgeUi.fixtures";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { useRightPanelStore } from "../../../rightPanelStore";
+
+// GOAT 1 details card (v1 chat/ThreadDetailsPanel.tsx:216-247, GitActionsControl.tsx:943-1104, ChangesAction.tsx):
+// a branch whose work is committed reads "Changes (vs <base>) +x -y" from the branch comparison, the git actions are
+// one split quick-action button with a chevron menu, and opening Changes shows the branch comparison.
+const BRANCH: DiffList = {
+  scope: "branch", state: "ready", baseRef: "origin/main", headRef: "feat/x", from: "aaa", to: "bbb", turns: [],
+  files: [
+    { path: "src/billing.ts", previousPath: null, additions: 10, deletions: 3 },
+    { path: "src/billing.test.ts", previousPath: null, additions: 2, deletions: 0 },
+  ],
+  totals: { count: 2, additions: 12, deletions: 3 },
+} as DiffList;
+
+async function renderCard(options: { readonly behind?: number; readonly ahead?: number; readonly branch?: DiffList | Error }) {
+  await page.viewport(1440, 900);
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, getGitStatus: async (input) => {
+    const status = await base.getGitStatus(input);
+    return { ...status, refName: "feat/x", aheadCount: options.ahead ?? 2, behindCount: options.behind ?? 0, aheadOfDefaultCount: 2,
+      hasWorkingTreeChanges: false, workingTree: { ...status.workingTree, files: [], insertions: 0, deletions: 0 } };
+  } });
+  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  const reads: string[] = [];
+  client.vcsDiff = async (input) => {
+    reads.push(input.scope);
+    if (options.branch instanceof Error) throw options.branch;
+    return options.branch ?? BRANCH;
+  };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef("t-billing"), "inline", false);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} toggleSidebar={() => {}} /></HostProvider>);
+  await vi.waitFor(() => expect(host.querySelector('[data-header-slot]')?.textContent).toContain("Refactor billing webhooks"));
+  const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+  if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Version Control"] [data-changes-action]')).not.toBeNull());
+  const section = document.querySelector<HTMLElement>('[aria-label="Version Control"]')!;
+  return { section, reads, cleanup: () => { root.unmount(); client.close(); host.remove(); installForgePort(null); } };
+}
+
+it("shows GOAT 1's Changes row against the branch base and the split git action control", async () => {
+  const { section, reads, cleanup } = await renderCard({});
+  try {
+    await vi.waitFor(() => expect(section.querySelector('[data-changes-action]')?.textContent).toContain("Changes (vs origin/main)"));
+    const changes = section.querySelector<HTMLElement>('[data-changes-action]')!;
+    expect(changes.textContent).toContain("+12");
+    expect(changes.textContent).toContain("-3");
+    expect(reads).toContain("branch");
+    // v1 has no "Branch:" / "N ahead · N behind" text rows and no permanent Pull row.
+    expect(section.textContent).not.toContain("Branch:");
+    expect(section.textContent).not.toMatch(/ahead · /);
+    expect(section.querySelector('button[aria-label^="Pull"]')).toBeNull();
+    // Split control: the contextual quick action plus the chevron menu.
+    expect(section.querySelector('[aria-label="Git action options"]')).not.toBeNull();
+  } finally { cleanup(); }
+});
+
+it("opening Changes from the card shows the branch comparison even after the Thread scope was chosen", async () => {
+  const ref = rightPanelThreadRef("t-billing");
+  useDiffPanelStore.getState().selectGitScope(ref, "uncommitted");
+  useChangesScopeStore.getState().setThreadScope(scopedThreadKey(ref), true);
+  const { section, cleanup } = await renderCard({});
+  try {
+    await userEvent.click(section.querySelector<HTMLButtonElement>('[data-changes-action]')!);
+    await vi.waitFor(() => expect(document.querySelector('[data-right-panel="diff"]')).not.toBeNull());
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, ref).kind).toBe("branch");
+    expect(useChangesScopeStore.getState().threadScope[scopedThreadKey(ref)]).toBeUndefined();
+  } finally { useRightPanelStore.getState().close(ref); cleanup(); }
+});
+
+it("falls back to the working tree when the branch comparison cannot be read", async () => {
+  const { section, cleanup } = await renderCard({ branch: new Error("git failed") });
+  try {
+    await vi.waitFor(() => expect(section.querySelector('[data-changes-action]')?.textContent).toContain("Changes (Uncommitted)"));
+  } finally { cleanup(); }
+});
+
+it("warns that a clean branch is behind in the git action menu, as GOAT 1 does", async () => {
+  const { section, cleanup } = await renderCard({ behind: 1, ahead: 0 });
+  try {
+    await userEvent.click(section.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Behind upstream. Pull/rebase first."));
+  } finally { await userEvent.keyboard("{Escape}"); cleanup(); }
+});

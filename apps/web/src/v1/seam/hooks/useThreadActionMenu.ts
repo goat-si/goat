@@ -13,6 +13,7 @@ import {
   shouldConfirmThreadAction,
   threadConfirmationPrompt,
   type ThreadConfirmationAction,
+  type ThreadDeletePromptContext,
 } from "../../../threads/threadConfirmations.ts";
 import {
   notifyDeleteReceiptsChanged,
@@ -115,6 +116,7 @@ async function runHostCommand(
 async function confirmIfNeeded(
   action: ThreadConfirmationAction,
   title: string,
+  deleteContext: ThreadDeletePromptContext = {},
 ): Promise<boolean> {
   const settings = getClientSettings();
   if (
@@ -127,7 +129,7 @@ async function confirmIfNeeded(
     return true;
   }
   if (isConfirmDialogActive()) return false;
-  const prompt = threadConfirmationPrompt(action, title);
+  const prompt = threadConfirmationPrompt(action, title, deleteContext);
   return confirmWithDialogFallback(
     prompt.message,
     prompt.variant === "destructive" ? { variant: prompt.variant } : undefined,
@@ -302,10 +304,10 @@ export function useThreadActionMenu(input: {
           archive: () => {
             track(
               (async () => {
-                if (!(await confirmIfNeeded("archive", card.title))) return;
+                if (!(await confirmIfNeeded("archive", card.title, { machine: card.machine ?? null }))) return;
                 await runHostCommand(
                   client,
-                  { type: "archive_thread", threadId: card.id, archived: true },
+                  { type: "archive_thread", threadId: card.id, archived: true, ...(card.machine ? { machine: card.machine } : {}) },
                   "Failed to archive thread",
                 );
               })(),
@@ -314,14 +316,18 @@ export function useThreadActionMenu(input: {
           delete: () => {
             track(
               (async () => {
-                if (!(await confirmIfNeeded("delete", card.title))) return;
+                const deleteContext = {
+                  softDeleteReceipts: client?.softDeleteReceipts() ?? null,
+                  machine: card.machine ?? null,
+                };
+                if (!(await confirmIfNeeded("delete", card.title, deleteContext))) return;
                 if (!client) {
                   failureToast("Failed to delete thread", NOT_CONNECTED_DETAIL);
                   return;
                 }
                 const wasActive = currentPalettePort()?.activeThreadId === card.id;
                 try {
-                  const res = await client.command({ type: "delete_thread", threadId: card.id });
+                  const res = await client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
                   if (!res.ok) {
                     failureToast(
                       "Failed to delete thread",

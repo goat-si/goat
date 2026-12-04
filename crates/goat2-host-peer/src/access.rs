@@ -268,6 +268,10 @@ impl PeerAccess {
             // Remote updates are the default full-peer role's only (fail closed for every narrower role).
             (PeerRole::Peer, PeerCapability::RemoteUpdate) => true,
             (PeerRole::Voter | PeerRole::Worker, PeerCapability::RemoteUpdate) => false,
+            // Deleting or archiving this machine's threads from another machine's UI: owner-trusted
+            // (full) peers only (D-2026-12-03-B).
+            (PeerRole::Peer, PeerCapability::ManageThreads) => true,
+            (PeerRole::Voter | PeerRole::Worker, PeerCapability::ManageThreads) => false,
             // Witness-only consensus voters speak the control Raft transport; they read cards and host status only.
             (
                 PeerRole::Voter,

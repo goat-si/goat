@@ -1,6 +1,8 @@
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import type { PullRequestSummary } from "@goat2/contracts-rs";
+import type { PullRequestChangeBreakdown } from "@goat/contracts";
+import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
+import { ChangeBreakdownGrid } from "../../../components/pullRequest/ChangeBreakdownGrid";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
   CloudUploadIcon,
@@ -56,16 +58,25 @@ export function ChangesAction({
   deletions,
   isPanel,
   onOpenChanges,
+  baseRef = null,
+  breakdown = null,
 }: {
   readonly insertions: number;
   readonly deletions: number;
   readonly isPanel: boolean;
   readonly onOpenChanges?: (() => void) | undefined;
+  /** v1 ChangesLineTotals.baseRef: the ref the counts compare against; null = uncommitted against HEAD. */
+  readonly baseRef?: string | null | undefined;
+  readonly breakdown?: PullRequestChangeBreakdown | undefined;
 }) {
   const plusLabel = `+${formatDiffCount(insertions)}`;
   const minusLabel = `-${formatDiffCount(deletions)}`;
   if (isPanel) {
+    // v1 ChangesAction.tsx:13-70 @ 916b5ccc1b2: the row names its comparison and explains the totals by kind.
     return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
       <ThreadDetailsControl
         type="button"
         variant="ghost"
@@ -75,10 +86,12 @@ export function ChangesAction({
         data-changes-action=""
         disabled={!onOpenChanges}
         onClick={onOpenChanges}
-      >
+      />
+          }
+        >
         <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
         <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-          Changes (Uncommitted)
+          Changes {baseRef === null ? "(Uncommitted)" : `(vs ${baseRef})`}
         </span>
         <span className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
           <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
@@ -88,7 +101,13 @@ export function ChangesAction({
             {minusLabel}
           </span>
         </span>
-      </ThreadDetailsControl>
+        </TooltipTrigger>
+        {breakdown && (insertions > 0 || deletions > 0) ? (
+          <TooltipPopup key={JSON.stringify(breakdown)} side="bottom">
+            <ChangeBreakdownGrid breakdown={breakdown} total={{ additions: insertions, deletions }} />
+          </TooltipPopup>
+        ) : null}
+      </Tooltip>
     );
   }
   return (
@@ -121,6 +140,13 @@ export function ChangesAction({
       <TooltipPopup side="bottom">Changes (Uncommitted)</TooltipPopup>
     </Tooltip>
   );
+}
+
+/** v1 GitActionsControl.tsx:733-738,870-872 @ 916b5ccc1b2 (isCleanAndBehind): the menu says why nothing applies. */
+export function BehindUpstreamHint({ gitStatus }: { readonly gitStatus: GitStatusResult | null }) {
+  const cleanAndBehind = gitStatus !== null && gitStatus.refName !== null && !gitStatus.hasWorkingTreeChanges &&
+    gitStatus.behindCount > 0 && gitStatus.aheadCount === 0;
+  return cleanAndBehind ? <p className="px-2 py-1.5 text-xs text-warning">Behind upstream. Pull/rebase first.</p> : null;
 }
 
 export function toScopedThreadRef(

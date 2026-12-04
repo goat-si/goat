@@ -78,6 +78,25 @@ fn a_kept_lock_on_a_replaced_lock_file_is_not_reused() {
     drop(log);
 }
 
+/// Opens the audit log again right after the test dropped its writer. A child another test spawned while that writer
+/// held the directory lock keeps a copy of the lock's open file description until it execs (see `AuditDirLock`), so
+/// the lock can still read as taken for a moment: wait (bounded) for it to be released, and fail on any other error.
+fn reopen_after_drop(dir: &Path) -> AuditLog {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match AuditLog::open(dir) {
+            Ok(log) => return log,
+            Err(err)
+                if err.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("reopen after drop: {err}"),
+        }
+    }
+}
+
 #[test]
 fn bounded_generations_keep_newest_records_and_lock_writer() {
     let dir = tempfile::tempdir().unwrap();
@@ -91,7 +110,7 @@ fn bounded_generations_keep_newest_records_and_lock_writer() {
             .unwrap();
     }
     drop(log);
-    let log = AuditLog::open(dir.path()).unwrap();
+    let log = reopen_after_drop(dir.path());
     let files = generations(dir.path()).unwrap();
     assert_eq!(files.len(), GENERATIONS);
     let mut calls = Vec::new();
@@ -280,6 +299,7 @@ fn set_fault(log: &AuditLog, fault: TestFault) {
 }
 
 fn capture_logs<T>(f: impl FnOnce() -> T) -> (T, String) {
+    goat2_host_testkit::keep_tracing_callsites_live();
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 

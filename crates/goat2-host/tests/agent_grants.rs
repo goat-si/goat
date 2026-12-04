@@ -901,6 +901,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
         client_request_id: "archive-alone".into(),
         thread_id: id3.clone(),
         archived: true,
+        machine: None,
     })
     .await
     .unwrap();

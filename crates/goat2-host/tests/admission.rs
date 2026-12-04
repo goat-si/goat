@@ -384,6 +384,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        remote_delete_archive: false,
+        soft_delete_receipts: None,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,

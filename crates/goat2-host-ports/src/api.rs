@@ -195,6 +195,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_desktop_apps(&self) -> bool {
         false
     }
+    /// Whether a person's delete keeps a 7-day recovery receipt: sent as
+    /// `host_status.softDeleteReceipts` (None: not reported, as a host before the field).
+    fn soft_delete_receipts(&self) -> Option<bool> {
+        None
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]

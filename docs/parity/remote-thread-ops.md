@@ -9,7 +9,7 @@ navigation, settings and providers; lane thread, 2026-12-04) and the hub researc
 
 A client talks to one host. That host forwards a thread-scoped frame to the thread's machine only for:
 
-- control: `send_input`, `stop_thread`, `resolve_request`, `mark_read` (`crates/goat2-host-core/src/core/commands.rs` `is_remote_control` →
+- control: `send_input`, `stop_thread`, `resolve_request`, `mark_read`, `archive_thread`, `delete_thread` (`crates/goat2-host-core/src/core/commands.rs` `is_remote_control` →
   `crates/goat2-host-core/src/mcp/remote_dispatch.rs` `ui_thread_control`; peer allowlist `crates/goat2-host-peer/src/rpc.rs` `deserialize_ui_thread_control`);
 - the thread view: `subscribe_thread`, `read_page` (ui_thread_view/1);
 - panels: workspace, terminal, git/VCS, pull requests (`crates/goat2-host-peer/src/remote_panel.rs` `panel_thread_id` → `ui_thread_panel`;
@@ -55,7 +55,8 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 | right panel | browser preview frames | this host's desktop | no subscription | not checked | unchanged | host: stream route (H6) |
 | right panel | computer use apps, worktree status/restore/handoff | this host | refused with reason | refused | refused | host (H1) |
 | sidebar | open, mark read | owner | owner | owner (gated on remoteMarkRead) | owner | done |
-| sidebar | rename, archive, delete (menu) | menu disabled with reason | unchanged | alert after refusal | refused at the wire | host (H1) |
+| sidebar | rename (menu) | menu disabled with reason | unchanged | alert after refusal | refused at the wire | host (H1) |
+| sidebar, thread view | archive, unarchive, delete | menu disabled with reason | owner (lane goat2_p0_remote_stop_delete): `archive_thread` / `delete_thread` with `machine`, forwarded by a host with `host_status.remoteDeleteArchive` to a machine with `ui_thread_control.delete_archive/1` from a full (owner-trusted) peer only (`PeerCapability::ManageThreads`, D-2026-12-03-B); older host or machine: update message; the answer carries no `deleteReceipt` (only the owner can restore it) | refused at the wire | owner, gated on `remoteDeleteArchive` | done |
 | sidebar | row shortcuts: settle, reopen, snooze, unpin | bare id: a same-id local thread was changed | say why | refused | refused | host (H1) |
 | sidebar | search (`search_threads`) | federated, keeps host | unchanged | dropped the host: opened the wrong or no thread | keeps the machine | done |
 | navigation | machine list (`subscribe_fleet`) | this host + its own bound Pen members | unchanged | paired host's list | unchanged | host: directory via hub (H7) |

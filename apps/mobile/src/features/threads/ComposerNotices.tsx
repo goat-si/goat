@@ -1,15 +1,25 @@
-import type { ServerProviderCompatibilityAdvisory } from "@goat/contracts";
+import type { Goat2ProviderWait, ServerProviderCompatibilityAdvisory } from "@goat/contracts";
+import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { presentProviderWait } from "./providerWait";
 
-/** Notices above the composer: provider compatibility, model availability, and why send is blocked. */
+/**
+ * Notices above the composer: the run's wait on its model, provider compatibility, model
+ * availability, and why send is blocked.
+ */
 export function ComposerNotices(props: {
   readonly advisory: ServerProviderCompatibilityAdvisory | undefined;
   readonly modelUnavailable: boolean;
   readonly onOpenModelSettings: () => void;
   readonly sendBlockedReason: string | null;
+  /** The thread card's wait on its model (P0 "A turn waits forever when the model never answers"). */
+  readonly providerWait?: Goat2ProviderWait | undefined;
+  /** Retry once the host gave up: retry_thread sends the run's messages again. */
+  readonly onRetryProviderWait?: (() => void) | undefined;
 }) {
+  const wait = presentProviderWait(props.providerWait);
   const advisory =
     props.advisory?.message &&
     (props.advisory.status === "unsupported" || props.advisory.status === "broken")
@@ -17,6 +27,43 @@ export function ComposerNotices(props: {
       : null;
   return (
     <>
+      {wait ? (
+        <View
+          accessibilityRole="alert"
+          accessibilityLiveRegion={wait.tone === "error" ? "assertive" : "polite"}
+          className={wait.tone === "error" ? "bg-danger px-3 py-2" : "px-3 py-2"}
+        >
+          <Text
+            className={
+              wait.tone === "error"
+                ? "font-goat-semibold text-xs text-danger-foreground"
+                : "font-goat-semibold text-xs text-foreground"
+            }
+          >
+            {wait.title}
+          </Text>
+          {wait.detail ? (
+            <Text
+              numberOfLines={3}
+              className={
+                wait.tone === "error"
+                  ? "text-xs text-danger-foreground"
+                  : "text-xs text-foreground-secondary"
+              }
+            >
+              {wait.detail}
+            </Text>
+          ) : null}
+          {wait.offerRecovery ? (
+            <View className="flex-row gap-3 pt-1">
+              {props.onRetryProviderWait ? (
+                <Button label="Retry" tone="text" onPress={props.onRetryProviderWait} />
+              ) : null}
+              <Button label="Change model" tone="text" onPress={props.onOpenModelSettings} />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       {advisory ? (
         <Text
           accessibilityRole={advisory.status === "broken" ? "alert" : undefined}

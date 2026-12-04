@@ -963,6 +963,10 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly onStopBackgroundWork: () => Promise<void>;
   readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
+  /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
+  readonly onRetryProviderWait?: (runId: string) => void;
+  /** Opens the composer's model picker. */
+  readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
 }>;
 

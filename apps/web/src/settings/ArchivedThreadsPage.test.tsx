@@ -4,12 +4,15 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 
 const mocked = vi.hoisted(() => {
   const command = vi.fn();
+  const softDeleteReceipts = vi.fn((): boolean | null => true);
   return {
     command,
-    client: { command },
+    softDeleteReceipts,
+    client: { command, softDeleteReceipts },
     toastAdd: vi.fn(() => "toast-1"),
     toastClose: vi.fn(),
     cards: {} as Record<string, ThreadCard>,
@@ -97,6 +100,60 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
+});
+
+describe("ArchivedThreadsMain delete wording", () => {
+  it("says Delete permanently only when this host deletes for good, and never for another machine's row", async () => {
+    const remote = { ...makeArchivedCard("t-remote", "Remote thread", "2026-11-30T05:00:00Z"), machine: { nodeId: "studio-node", name: "Studio" } } as ThreadCard;
+    mocked.cards = { ...mocked.cards, [threadKey("t-remote", remote.machine)]: remote };
+    const label = (softDeleteReceipts: boolean | null, title: string) => {
+      mocked.softDeleteReceipts.mockReturnValue(softDeleteReceipts);
+      const view = mountPage();
+      const open = view.container.querySelector<HTMLButtonElement>(`button[aria-label="Delete ${title}"]`);
+      act(() => open?.click());
+      const text = view.container.querySelector<HTMLButtonElement>(`button[aria-label="Confirm delete ${title}"]`)?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(label(false, "Old refactor thread")).toBe("Delete permanently");
+    expect(label(true, "Old refactor thread")).toBe("Delete");
+    expect(label(null, "Old refactor thread")).toBe("Delete");
+    expect(label(false, "Remote thread")).toBe("Delete");
+  });
+});
+
+describe("ArchivedThreadsMain rows of another machine", () => {
+  it("deletes and unarchives the row's own thread when a local and a remote thread share an id", async () => {
+    const machine = { nodeId: "studio-node", name: "Studio" };
+    const local = makeArchivedCard("t-same", "Local twin", "2026-11-30T03:00:00Z");
+    const remote = { ...makeArchivedCard("t-same", "Remote twin", "2026-11-30T04:00:00Z"), machine } as ThreadCard;
+    mocked.cards = { "t-same": local, [threadKey("t-same", machine)]: remote };
+    const deleted: string[] = [];
+    const view = mountPage({ onDeleted: (key) => deleted.push(key) });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const click = (label: string) => {
+      const button = view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(button, label).not.toBeNull();
+      act(() => button?.click());
+    };
+    // Only the remote row asks for confirmation; the local twin keeps its plain Delete button.
+    click("Delete Remote twin");
+    expect(view.container.querySelector('button[aria-label="Confirm delete Local twin"]')).toBeNull();
+    click("Confirm delete Remote twin");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    click("Unarchive Local twin");
+    const sent = mocked.command.mock.calls.map(([body]) => body as { type: string }).filter((b) => b.type !== "list_delete_receipts");
+    expect(sent).toEqual([
+      { type: "delete_thread", threadId: "t-same", machine },
+      { type: "archive_thread", threadId: "t-same", archived: false },
+    ]);
+    expect(deleted).toEqual([threadKey("t-same", machine)]);
+    view.unmount();
+  });
 });
 
 describe("ArchivedThreadsMain delete & unarchive actions", () => {
