@@ -1636,9 +1636,9 @@ impl Service {
         let selected = entry(path);
         let Some(e) = selected else {
             return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+                ErrorCode::NotFound,
                 "unknown_path",
-                "Unknown path",
+                goat2_host_mcp_catalog::unknown_path_message(path),
                 false,
             );
         };

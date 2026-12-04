@@ -35,10 +35,13 @@
           "type": "string"
         },
         "detail": {
-          "type": "string"
+          "type": "string",
+          "enum": ["names", "summary", "full"]
         },
         "limit": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
         },
         "cursor": {
           "type": "string"
@@ -56,7 +59,7 @@
         "args": {}
       }
     ],
-    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
+    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full; path and paths default to summary in a GOAT thread and to full for an outside client. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false

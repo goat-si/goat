@@ -432,9 +432,9 @@ pub(super) fn describe(
         return invalid(describe_entry, "cursor must be a string".into());
     }
     if let Some(limit_val) = args.get("limit")
-        && limit_val.as_u64().is_none_or(|n| n < 1)
+        && limit_val.as_u64().is_none_or(|n| !(1..=50).contains(&n))
     {
-        return invalid(describe_entry, "limit must be a positive integer".into());
+        return invalid(describe_entry, "limit must be 1 to 50".into());
     }
     if let Some(remote_host) = host {
         return SurfaceResult::err(
@@ -448,6 +448,11 @@ pub(super) fn describe(
     }
 
     let entries = registry();
+    // GOAT 1 describe.ts:264: outside a GOAT thread, path and paths default to full detail.
+    let path_detail = match args.get("detail") {
+        None if crate::core::mcp_ops::outside_client_for_caller(caller).is_some() => "full",
+        _ => detail,
+    };
 
     if let Some(paths_val) = args.get("paths") {
         if args.get("query").is_some() || resolved_path.is_some() {
@@ -484,7 +489,7 @@ pub(super) fn describe(
                     .iter()
                     .any(|existing: &Value| existing["path"] == e["path"])
                 {
-                    found.push(described(e, detail, true, caller));
+                    found.push(described(e, path_detail, true, caller));
                 }
             } else {
                 missing.push(
@@ -503,7 +508,13 @@ pub(super) fn describe(
     }
 
     if let Some(q) = args.get("query").and_then(Value::as_str) {
+        // Redacted before splitting: token pieces would pass whole-token redaction (MCP-T3 S4).
+        let redacted_query = crate::auth::redact_client_tokens(q);
+        let q = redacted_query.as_str();
         let resource_filter = resolved_path.as_deref();
+        if let Some(r) = resource_filter.filter(|r| !goat2_host_mcp_catalog::is_resource(r)) {
+            return invalid(describe_entry, goat2_host_mcp_catalog::not_a_resource(r));
+        }
         let q_trimmed = q.trim();
         let (words, ignored_words) = parse_query_tokens(q_trimmed);
 
@@ -696,7 +707,7 @@ pub(super) fn describe(
             entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
         {
             return SurfaceResult::ok(
-                json!({"depth": "path", "entry": described(e, detail, true, caller)}),
+                json!({"depth": "path", "entry": described(e, path_detail, true, caller)}),
             );
         }
         let selected: Vec<_> = entries
@@ -711,16 +722,9 @@ pub(super) fn describe(
             })
             .collect();
         if selected.is_empty() {
-            return api::SurfaceError::new(
-                ErrorCode::NotFound,
-                "unknown_path",
-                format!(
-                    "No GOAT path or tool is named {path}. Search with goat_describe {{ query }}."
-                ),
-                false,
-            )
-            .with_details(json!({"nearest": nearest(path, screen_capable, code_mode_exposed)}))
-            .into();
+            // A name that is no path or resource is searched (GOAT 1 describe.ts:316-327).
+            let search = goat2_host_mcp_catalog::unknown_name_search(path, detail, args);
+            return describe(&search, caller, screen_capable, code_mode_exposed);
         }
         let selected: Vec<_> = selected
             .into_iter()
@@ -946,6 +950,8 @@ mod tests {
             json!({"path": "thread.send", "name": "thread.list"}),
             json!({"verb": "send"}),
             json!({"query": "thread", "limit": 0}),
+            json!({"query": "thread", "limit": 51}),
+            json!({"query": "send", "path": "no_such_resource"}),
             json!({"query": "a".repeat(MAX_QUERY_CHARS + 1)}),
         ] {
             let res = serde_json::to_value(describe(&bad, &caller, true, false)).unwrap();

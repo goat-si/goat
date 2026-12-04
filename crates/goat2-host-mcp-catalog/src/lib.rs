@@ -186,3 +186,31 @@ pub fn listed(path: &str) -> bool {
 pub fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
+/// Whether `name` is a resource: the part before the first dot of some path.
+pub fn is_resource(name: &str) -> bool {
+    (registry().iter()).any(|e| e["path"].as_str().and_then(|p| p.split('.').next()) == Some(name))
+}
+/// goat_describe's refusal of `query` with a `path` that is not a resource (GOAT 1 describe.ts:184).
+pub fn not_a_resource(name: &str) -> String {
+    format!(
+        "With query, path narrows the search to one resource, and {name} is not a resource name. Call goat_describe without arguments for the resource names."
+    )
+}
+/// goat_call's answer for a path no entry has: names it (capped) and points at search (GOAT 1
+/// handlers.ts:39-49).
+pub fn unknown_path_message(path: &str) -> String {
+    let shown: String = path.chars().take(200).collect();
+    format!("No GOAT path or tool is named {shown}. Search with goat_describe {{ query }}.")
+}
+/// The search goat_describe runs for a name that is no path or resource (GOAT 1
+/// describe.ts:316-327): full detail becomes summary; limit and cursor carry over.
+pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
+    let detail = if detail == "full" { "summary" } else { detail };
+    let mut search = json!({"query": name, "detail": detail});
+    for key in ["limit", "cursor"] {
+        if let Some(value) = args.get(key) {
+            search[key] = value.clone();
+        }
+    }
+    search
+}
