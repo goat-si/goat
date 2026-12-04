@@ -464,12 +464,29 @@ export function projectGoat2Subagents(input: {
     if (Option.isSome(decoded)) out.push(decoded.value);
   };
 
+  const findCardForDraft = (bareChildId: string): { readonly key: string; readonly card: ThreadCard | undefined } => {
+    const remote = decodeRemoteMachineThreadId(input.threadId);
+    if (remote) {
+      const scopedKey = encodeRemoteMachineThreadId(remote.nodeId, bareChildId);
+      const scoped = input.childCardsById.get(scopedKey);
+      if (scoped !== undefined) return { key: scopedKey, card: scoped };
+    }
+    const localCard = input.childCardsById.get(bareChildId);
+    if (localCard !== undefined && (!localCard.machine || localCard.machine.nodeId === remote?.nodeId)) {
+      return { key: bareChildId, card: localCard };
+    }
+    return { key: bareChildId, card: undefined };
+  };
+
+  const matchedKeys = new Set<string>();
   for (const [childId, draft] of input.childDrafts) {
-    pushAppOwned(childId, draft, input.childCardsById.get(childId));
+    const found = findCardForDraft(childId);
+    if (found.card !== undefined) matchedKeys.add(found.key);
+    pushAppOwned(childId, draft, found.card);
   }
-  for (const [childId, card] of input.childCardsById) {
-    if (!input.childDrafts.has(childId)) {
-      pushAppOwned(childId, undefined, card);
+  for (const [cardKey, card] of input.childCardsById) {
+    if (!matchedKeys.has(cardKey) && !input.childDrafts.has(cardKey)) {
+      pushAppOwned(card.id, undefined, card);
     }
   }
 

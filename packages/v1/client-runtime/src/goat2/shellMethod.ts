@@ -197,7 +197,9 @@ const projectCard = (
   hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
 ): OrchestrationV2ThreadShell | null => {
-  if (!card.machine) return projectThreadShell(card, byKey, inbox, localActiveChildren);
+  const activeChildren =
+    localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId);
+  if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId);
   const { machine, ...localView } = card;
   const scopedById = new Map<string, ThreadCard>();
   for (const candidate of byKey.values()) {
@@ -213,7 +215,15 @@ const projectCard = (
       scopedInbox.push(itemLocal);
     }
   }
-  const projected = projectThreadShell(localView, scopedById, scopedInbox);
+  const remoteParentKey = encodeRemoteMachineThreadId(machine.nodeId, localView.id);
+  const remoteChildren = activeChildren.get(remoteParentKey) ?? [];
+  const projected = projectThreadShell(
+    localView,
+    scopedById,
+    scopedInbox,
+    new Map([[localView.id, remoteChildren]]),
+    hostNodeId,
+  );
   if (projected === null) return null;
   const scopedThreadId = ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, projected.id));
   const remoteFolderId = remoteFolderProjectIdOf(card);
@@ -234,16 +244,6 @@ const projectCard = (
       : {}),
     id: scopedThreadId,
     projectId: scopedProjectId,
-    pendingBackgroundTasks: (projected.pendingBackgroundTasks ?? []).map((task) =>
-      task.kind === "subagent" && task.childThreadId !== undefined
-        ? {
-            ...task,
-            childThreadId: ThreadId.make(
-              encodeRemoteMachineThreadId(machine.nodeId, task.childThreadId),
-            ),
-          }
-        : task,
-    ),
     lineage: {
       ...projected.lineage,
       parentThreadId:
@@ -255,6 +255,27 @@ const projectCard = (
       ),
     },
   };
+};
+
+const parentStoreKeysFor = (
+  card: ThreadCard,
+  hostNodeId: string | undefined,
+): Array<string> => {
+  if (card.parent?.threadId) return [cardStoreKey(card.parent.threadId, card.machine)];
+  if (
+    card.launchedBy?.via === "delegate_task" &&
+    card.launchedBy.threadId &&
+    (card.launchedBy.kind === undefined ||
+      card.launchedBy.kind === null ||
+      card.launchedBy.kind === "launch")
+  ) {
+    const envId = card.launchedBy.environmentId;
+    if (!envId || (hostNodeId !== undefined && envId === hostNodeId)) {
+      return [card.launchedBy.threadId];
+    }
+    return [cardStoreKey(card.launchedBy.threadId, { nodeId: envId, name: envId }), card.launchedBy.threadId];
+  }
+  return [];
 };
 
 const dockOf = (inbox: readonly DecisionItem[], includeRemote: boolean) => {
@@ -406,6 +427,7 @@ export function subscribeGoat2Shell(
           for (const [key, savedCard] of saved.cards) {
             if (!includeRemote && savedCard.machine) continue;
             cards.set(key, savedCard);
+            recordGoat2ThreadCard(wire, savedCard);
             if (!savedCard.machine) recordGoat2ThreadCardMeta(wire, {
               threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
               projectId: savedCard.projectId, followUpMode: savedCard.followUpMode,
@@ -603,7 +625,7 @@ export function subscribeGoat2Shell(
           folders.clear();
           cardFolder.clear();
           folderShells.clear();
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values());
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
           for (const [key, card] of cards) {
             const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren);
             if (shell) {
@@ -621,7 +643,7 @@ export function subscribeGoat2Shell(
           shouldEmit: boolean,
         ) => {
           if (ids.size === 0) return;
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values());
+          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId);
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
           for (const key of ids) {
@@ -860,18 +882,16 @@ export function subscribeGoat2Shell(
                   });
                   if (f.card.botId !== null) notifyGoat2BotTaskChange(wire);
                 }
-                const parentKey = f.card.parent?.threadId
-                  ? cardStoreKey(f.card.parent.threadId, f.card.machine)
-                  : null;
+                const parentKeys = parentStoreKeysFor(f.card, wire.hostNodeId);
                 if (live) {
                   dirtyCardIds.add(key);
-                  if (parentKey !== null) dirtyCardIds.add(parentKey);
+                  for (const pk of parentKeys) dirtyCardIds.add(pk);
                   scheduleCardFlush();
                   return;
                 }
                 if (exactResume && !wasReset) {
                   catchupDirtyCards.add(key);
-                  if (parentKey !== null) catchupDirtyCards.add(parentKey);
+                  for (const pk of parentKeys) catchupDirtyCards.add(pk);
                 }
               } else if (f.type === "card_removed") {
                 if (!includeRemote && f.machine) return;
@@ -881,18 +901,16 @@ export function subscribeGoat2Shell(
                 cards.delete(key);
                 removeGoat2ThreadCard(wire, f.threadId, f.machine);
                 if (!f.machine) removeGoat2ThreadMeta(wire, f.threadId);
-                const parentKey = previous.parent?.threadId
-                  ? cardStoreKey(previous.parent.threadId, previous.machine)
-                  : null;
+                const parentKeys = parentStoreKeysFor(previous, wire.hostNodeId);
                 if (live) {
                   dirtyCardIds.add(key);
-                  if (parentKey !== null) dirtyCardIds.add(parentKey);
+                  for (const pk of parentKeys) dirtyCardIds.add(pk);
                   scheduleCardFlush();
                   return;
                 }
                 if (exactResume && !wasReset) {
                   catchupDirtyCards.add(key);
-                  if (parentKey !== null) catchupDirtyCards.add(parentKey);
+                  for (const pk of parentKeys) catchupDirtyCards.add(pk);
                 }
               } else {
                 return;

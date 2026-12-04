@@ -45,6 +45,7 @@ import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProj
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
+  GOAT2_RESEND_QUESTION_ID,
   projectTurnItem,
 } from "./threadProjection.ts";
 import {
@@ -690,6 +691,32 @@ function buildCommandBody(
           );
         }
         const answerEntries = Object.entries(input.answers);
+        if (answerEntries.length === 1 && answerEntries[0]?.[0] === GOAT2_RESEND_QUESTION_ID) {
+          const rawChoice = answerEntries[0][1];
+          const choice =
+            typeof rawChoice === "string"
+              ? rawChoice.trim()
+              : Array.isArray(rawChoice) && rawChoice.length === 1 && typeof rawChoice[0] === "string"
+                ? rawChoice[0].trim()
+                : "";
+          const normalized = choice.toLowerCase();
+          const outcome =
+            normalized === "resend"
+              ? ("resend" as const)
+              : normalized === "dropped" || normalized === "drop"
+                ? ("dropped" as const)
+                : null;
+          if (outcome === null) {
+            return Effect.fail(dispatchError(input, "Resend answer requires 'resend' or 'dropped'"));
+          }
+          return Effect.succeed<CommandBody>({
+            type: "resolve_request",
+            threadId: input.threadId,
+            requestId: input.requestId,
+            outcome,
+            ...(input.feedback !== undefined ? { text: input.feedback } : {}),
+          });
+        }
         if (answerEntries.length === 1 && answerEntries[0]?.[0] === GOAT2_DECISION_QUESTION_ID) {
           const rawChoice = answerEntries[0][1];
           const optionId =

@@ -54,7 +54,11 @@ import {
 import { resolveSubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
 import { formatModelSelectionEffort } from "@goat/client-runtime/state/thread-execution";
 import { formatModelSlugName, resolveSelectableModel } from "@goat/shared/model";
-import { AuthOrchestrationOperateScope, isProviderNativeSubagentThread } from "@goat/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  isProviderNativeSubagentThread,
+  parseGoalCommand,
+} from "@goat/contracts";
 import type { ActiveTurnComposerAction } from "@goat/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -400,6 +404,13 @@ function ThreadDetailBody(
   const sendGoalCommand = (text: string, failureMessage: string) => {
     if (!props.canOperateThread || goalCommandInFlightRef.current) return;
     goalCommandInFlightRef.current = true;
+    const goalCommand = parseGoalCommand({ text });
+    const dispatchMode =
+      props.activeThreadBusy && (goalCommand?.type === "clear" || goalCommand?.type === "pause")
+        ? props.canSteerActiveTurn
+          ? "steer"
+          : "restart"
+        : "start";
     const metadata = makeTurnCommandMetadata();
     void startThreadTurn({
       environmentId: props.environmentId,
@@ -416,7 +427,7 @@ function ThreadDetailBody(
         modelSelection: props.selectedThread.modelSelection,
         runtimeMode: props.selectedThread.runtimeMode,
         interactionMode: props.selectedThread.interactionMode,
-        dispatchMode: "start",
+        dispatchMode,
       },
     })
       .then((result) => {
@@ -450,8 +461,78 @@ function ThreadDetailBody(
     props.activeThreadBusy,
   );
   // A background Stop matters only while that work is still pending.
-  const runStop =
+  const serverRunStop =
     anyRunStop?.background && effectiveBackgroundTasks.length === 0 ? null : anyRunStop;
+  const activeRunId =
+    props.selectedThread.runtime?.activeRunId ?? props.activityRun?.runId ?? null;
+  // Match Web ThreadMode.tsx:943,961-966,1628-1638: show local "Stopping…" and guard duplicate Stop taps until the active run changes or ends.
+  const [pendingStop, setPendingStop] = useState<{
+    readonly threadKey: string;
+    readonly runId: RunId | null;
+    readonly requestedAt: string;
+  } | null>(null);
+  if (
+    pendingStop !== null &&
+    (contentPresentationKind !== "ready" ||
+      pendingStop.threadKey !== selectedThreadKey ||
+      (!props.canStopThread && !props.activeThreadBusy) ||
+      (pendingStop.runId !== null && activeRunId !== null && pendingStop.runId !== activeRunId))
+  ) {
+    setPendingStop(null);
+  }
+  const localStopPending = pendingStop !== null;
+  const runStop =
+    serverRunStop ??
+    (localStopPending
+      ? {
+          state: "stopping" as const,
+          runId: pendingStop.runId ?? activeRunId,
+          requestedAt: pendingStop.requestedAt,
+          background: false,
+          cloud: false,
+          forceStopSupported: false,
+        }
+      : null);
+  const handleStopThread = () => {
+    if (!props.canOperateThread || localStopPending) return;
+    const stopTargetRunId = activeRunId;
+    setPendingStop({
+      threadKey: selectedThreadKey,
+      runId: stopTargetRunId,
+      requestedAt: new Date().toISOString(),
+    });
+    const stopResult: unknown = props.onStopThread();
+    if (
+      typeof stopResult === "object" &&
+      stopResult !== null &&
+      "then" in stopResult &&
+      typeof stopResult.then === "function"
+    ) {
+      void (stopResult as Promise<unknown>).then(
+        (value) => {
+          if (
+            typeof value === "object" &&
+            value !== null &&
+            "_tag" in value &&
+            value._tag === "Failure"
+          ) {
+            setPendingStop((current) =>
+              current?.threadKey === selectedThreadKey && current.runId === stopTargetRunId
+                ? null
+                : current,
+            );
+          }
+        },
+        () => {
+          setPendingStop((current) =>
+            current?.threadKey === selectedThreadKey && current.runId === stopTargetRunId
+              ? null
+              : current,
+          );
+        },
+      );
+    }
+  };
   const forceStopThread = useAtomCommand(orchestrationEnvironment.forceStopThread, {
     reportFailure: false,
   });
@@ -699,7 +780,11 @@ function ThreadDetailBody(
                       "It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.",
                     confirmText: "Force stop",
                     destructive: true,
-                    onConfirm: () => void forceStop(runStop.runId),
+                    onConfirm: () => {
+                      if (runStop.runId !== null) {
+                        void forceStop(runStop.runId);
+                      }
+                    },
                   }),
               }
             : null,
@@ -1489,6 +1574,9 @@ function ThreadDetailBody(
                       goal={props.selectedThread.goal}
                       activeThreadBusy={props.activeThreadBusy}
                       canOperateThread={props.canOperateThread}
+                      hasBlockingTopDrawer={
+                        props.activePendingApproval !== null || props.activePendingUserInput !== null
+                      }
                       pendingBackgroundTasks={cardBackgroundTasks}
                       backgroundStopPending={statusPending}
                       onOpenBackgroundWork={openBackgroundWork}
@@ -1596,7 +1684,7 @@ function ThreadDetailBody(
                           maxHeight={pendingUserInputMaxHeight}
                           collapsed={userInputCollapsed}
                           onToggleCollapsed={handleToggleUserInputCollapsed}
-                          onStopThread={props.onStopThread}
+                          onStopThread={handleStopThread}
                           cardProgress={userInputCardProgress}
                           cardCoverage={userInputCardCoverage}
                           onLayout={
@@ -1750,7 +1838,7 @@ function ThreadDetailBody(
                         onNativePasteImages={props.onNativePasteImages}
                         onNativePasteText={props.onNativePasteText}
                         onRemoveDraftImage={props.onRemoveDraftImage}
-                        onStopThread={props.onStopThread}
+                        onStopThread={handleStopThread}
                         onResumeQueue={props.onResumeQueue}
                         onSendMessage={handleSendMessage}
                         onShowUsageLimits={showUsageLimits}

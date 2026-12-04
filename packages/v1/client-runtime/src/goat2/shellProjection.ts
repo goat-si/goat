@@ -1,4 +1,5 @@
 import {
+  OrchestrationV2ProviderGoal,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadLauncher,
@@ -9,9 +10,21 @@ import type { DecisionItem, LaunchLineage, Project, ThreadCard } from "@goat2/co
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
+const decodeProviderGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal);
+
+export function extractCardGoal(
+  card: ThreadCard | null | undefined,
+): OrchestrationV2ProviderGoal | null {
+  if (!card) return null;
+  const rawGoal = Reflect.get(card, "goal");
+  if (rawGoal == null) return null;
+  const decoded = decodeProviderGoal(rawGoal);
+  return Option.isSome(decoded) ? decoded.value : null;
+}
 
 export function projectLaunchLineage(
   lineage: LaunchLineage | null | undefined,
@@ -65,6 +78,19 @@ function reportSkipped(card: ThreadCard) {
   }
 }
 
+const FAILED_START_SUMMARY = "The engine could not start. Retry or drop?";
+
+function isFailedStartHold(card: ThreadCard): boolean {
+  return (
+    card.needsYou?.kind === "resend" &&
+    card.needsYou.summary === FAILED_START_SUMMARY &&
+    card.latestRunOutcome === "failed" &&
+    !card.activeRunId &&
+    (card.openAsks ?? 0) === 0 &&
+    (card.openResends ?? 1) <= 1
+  );
+}
+
 // M-B map B/G: no request without a pending inbox dock and a known kind.
 function requestKind(kind: string | undefined): "permission" | "user_input" | "auth_refresh" | null {
   switch (kind) {
@@ -74,8 +100,8 @@ function requestKind(kind: string | undefined): "permission" | "user_input" | "a
     case "question": return "user_input";
     case "signin": return "auth_refresh";
     case "decision": return "user_input";
-    // resend is GOAT 2's unknown-run choice (resolve_request kind resend), not a question; the card still shows waiting.
-    case "resend": return null;
+    // Match Web cardShell.ts:7-8 & requests.ts:531-546: resend prompts surface as user_input Resend/Drop choices.
+    case "resend": return "user_input";
     default: return null;
   }
 }
@@ -108,26 +134,83 @@ interface PendingBackgroundSubagentTask {
   readonly startedAt?: string;
 }
 
+function isRemoteDelegatedChildCard(card: ThreadCard): boolean {
+  if (card.parent !== null) return false;
+  const launcher = card.launchedBy;
+  if (!launcher || launcher.via !== "delegate_task" || !launcher.threadId) return false;
+  return launcher.kind === undefined || launcher.kind === null || launcher.kind === "launch";
+}
+
+function collectKnownRemoteNodes(cards: Iterable<ThreadCard>): Set<string> {
+  const known = new Set<string>();
+  for (const candidate of cards) {
+    if (candidate.machine?.nodeId) known.add(candidate.machine.nodeId);
+  }
+  return known;
+}
+
+function backgroundTaskForCard(candidate: ThreadCard): PendingBackgroundSubagentTask {
+  const childId = candidate.machine
+    ? encodeRemoteMachineThreadId(candidate.machine.nodeId, candidate.id)
+    : candidate.id;
+  return {
+    taskId: childId,
+    kind: "subagent",
+    description: candidate.title.trim() || "Subagent",
+    childThreadId: childId,
+    ...(candidate.activeRunStartedAt ? { startedAt: candidate.activeRunStartedAt } : {}),
+  };
+}
+
+function appendBackgroundTask(
+  byParent: Map<string, Array<PendingBackgroundSubagentTask>>,
+  parentKey: string,
+  task: PendingBackgroundSubagentTask,
+): void {
+  let list = byParent.get(parentKey);
+  if (list === undefined) {
+    list = [];
+    byParent.set(parentKey, list);
+  }
+  list.push(task);
+}
+
 export function indexActiveBackgroundChildren(
   cards: Iterable<ThreadCard>,
+  localNodeId?: string,
 ): Map<string, Array<PendingBackgroundSubagentTask>> {
+  const allCards = Array.isArray(cards) ? cards : [...cards];
+  const knownRemoteNodes = collectKnownRemoteNodes(allCards);
   const byParent = new Map<string, Array<PendingBackgroundSubagentTask>>();
-  for (const candidate of cards) {
-    if (candidate.machine) continue;
-    const parentThreadId = candidate.parent?.threadId;
-    if (!parentThreadId || !isActiveChildBackgroundCard(candidate)) continue;
-    let list = byParent.get(parentThreadId);
-    if (list === undefined) {
-      list = [];
-      byParent.set(parentThreadId, list);
+  for (const candidate of allCards) {
+    if (!isActiveChildBackgroundCard(candidate)) continue;
+    if (candidate.parent?.threadId) {
+      const key = candidate.machine
+        ? encodeRemoteMachineThreadId(candidate.machine.nodeId, candidate.parent.threadId)
+        : candidate.parent.threadId;
+      appendBackgroundTask(byParent, key, backgroundTaskForCard(candidate));
+      continue;
     }
-    list.push({
-      taskId: candidate.id,
-      kind: "subagent",
-      description: candidate.title.trim() || "Subagent",
-      childThreadId: candidate.id,
-      ...(candidate.activeRunStartedAt ? { startedAt: candidate.activeRunStartedAt } : {}),
-    });
+    if (isRemoteDelegatedChildCard(candidate) && candidate.launchedBy?.threadId) {
+      const launcherEnv = candidate.launchedBy.environmentId;
+      const belongsToLocal =
+        !launcherEnv ||
+        (localNodeId !== undefined ? launcherEnv === localNodeId : !knownRemoteNodes.has(launcherEnv));
+      if (belongsToLocal && !(!candidate.machine && candidate.id === candidate.launchedBy.threadId)) {
+        appendBackgroundTask(byParent, candidate.launchedBy.threadId, backgroundTaskForCard(candidate));
+      }
+      if (
+        launcherEnv &&
+        launcherEnv !== localNodeId &&
+        !(candidate.machine?.nodeId === launcherEnv && candidate.id === candidate.launchedBy.threadId)
+      ) {
+        appendBackgroundTask(
+          byParent,
+          encodeRemoteMachineThreadId(launcherEnv, candidate.launchedBy.threadId),
+          backgroundTaskForCard(candidate),
+        );
+      }
+    }
   }
   return byParent;
 }
@@ -136,10 +219,11 @@ function pendingBackgroundTasksFor(
   card: ThreadCard,
   byId: ReadonlyMap<string, ThreadCard>,
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  localNodeId?: string,
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
   // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
   if (hasActiveParentRun(card)) return [];
-  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent));
+  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent, localNodeId));
 }
 
 /** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
@@ -162,21 +246,37 @@ function childTasksFor(
   card: ThreadCard,
   byId: ReadonlyMap<string, ThreadCard>,
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  localNodeId?: string,
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
+  const parentLookupKey = card.machine
+    ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id)
+    : card.id;
   if (activeChildrenByParent !== undefined) {
-    return activeChildrenByParent.get(card.id) ?? [];
+    return activeChildrenByParent.get(parentLookupKey) ?? [];
   }
+  const parentNodeId = card.machine?.nodeId ?? null;
+  const knownRemoteNodes = collectKnownRemoteNodes(byId.values());
   const tasks: Array<PendingBackgroundSubagentTask> = [];
   for (const candidate of byId.values()) {
-    if (candidate.parent?.threadId !== card.id) continue;
     if (!isActiveChildBackgroundCard(candidate)) continue;
-    tasks.push({
-      taskId: candidate.id,
-      kind: "subagent",
-      description: candidate.title.trim() || "Subagent",
-      childThreadId: candidate.id,
-      ...(candidate.activeRunStartedAt ? { startedAt: candidate.activeRunStartedAt } : {}),
-    });
+    if (
+      candidate.parent?.threadId === card.id &&
+      (candidate.machine?.nodeId ?? null) === parentNodeId
+    ) {
+      tasks.push(backgroundTaskForCard(candidate));
+      continue;
+    }
+    if (isRemoteDelegatedChildCard(candidate) && candidate.launchedBy?.threadId === card.id) {
+      const launcherEnv = candidate.launchedBy.environmentId;
+      const matchesParent =
+        parentNodeId !== null
+          ? launcherEnv === parentNodeId &&
+            !(candidate.machine?.nodeId === parentNodeId && candidate.id === card.id)
+          : (!launcherEnv ||
+              (localNodeId !== undefined ? launcherEnv === localNodeId : !knownRemoteNodes.has(launcherEnv))) &&
+            !(!candidate.machine && candidate.id === card.id);
+      if (matchesParent) tasks.push(backgroundTaskForCard(candidate));
+    }
   }
   return tasks;
 }
@@ -186,11 +286,17 @@ function shell(
   byId: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  localNodeId?: string,
 ) {
   // M-B map B: a fence stops even a same-sequence live card; future statuses are idle.
   const timing = card as ThreadCard & { createdAt?: string | null; latestUserMessageAt?: string | null };
-  const status = card.fenced ? "interrupted" : ({ idle: "idle", queued: "queued", running: "running", needs_you: "waiting", failed: "failed" } as Record<string, string>)[card.status] ?? "idle";
-  const rawNeedsKind = card.needsYou?.kind;
+  const failedStart = !card.fenced && isFailedStartHold(card);
+  const status = card.fenced
+    ? "interrupted"
+    : failedStart
+      ? "failed"
+      : ({ idle: "idle", queued: "queued", running: "running", needs_you: "waiting", failed: "failed" } as Record<string, string>)[card.status] ?? "idle";
+  const rawNeedsKind = card.fenced || failedStart ? undefined : card.needsYou?.kind;
   const kind = requestKind(rawNeedsKind);
   const item = kind && inbox.find((entry) => !entry.machine && entry.status === "open" && entry.dock?.threadId === card.id && entry.dock.requestId);
   const parent = parentId(card);
@@ -208,6 +314,7 @@ function shell(
   const visit = card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt;
   const fork = card.forkedFrom?.runId ? { type: "run", threadId: card.forkedFrom.threadId, runId: card.forkedFrom.runId } : null;
   const launchedBy = projectLaunchLineage(card.launchedBy);
+  const goal = extractCardGoal(card);
   const attribution = deriveThreadAttribution({
     botId: card.botId,
     launchedBy: card.launchedBy,
@@ -237,7 +344,8 @@ function shell(
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
-    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent),
+    ...(goal !== null ? { goal } : {}),
+    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent, localNodeId),
     pendingRuntimeRequest:
       item && item.dock?.requestId && kind
         ? {
@@ -262,14 +370,14 @@ function shell(
 }
 
 // M-B map B/G: synthetic folder IDs cannot be used as real project command targets.
-export function projectShellSnapshot(cards: readonly ThreadCard[], projects: readonly Project[], environmentId: string, inbox: readonly DecisionItem[] = []): OrchestrationV2ShellSnapshot {
+export function projectShellSnapshot(cards: readonly ThreadCard[], projects: readonly Project[], environmentId: string, inbox: readonly DecisionItem[] = [], localNodeId?: string): OrchestrationV2ShellSnapshot {
   // M-B map I: the environment scopes the caller's cache; cardSeq alone is not a resume token.
   void environmentId;
   const candidates = cards.filter((card) => !card.machine);
   const byCandidateId = new Map(candidates.map((card) => [card.id, card]));
-  const candidateChildren = indexActiveBackgroundChildren(candidates);
+  const candidateChildren = indexActiveBackgroundChildren(cards, localNodeId);
   const local = candidates.filter((card) => {
-    try { shell(card, byCandidateId, inbox, candidateChildren); return true; }
+    try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId); return true; }
     catch { reportSkipped(card); return false; }
   });
   const folders = new Map<string, ThreadCard[]>();
@@ -290,16 +398,23 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
     return Schema.decodeUnknownSync(OrchestrationProjectShell)({ id, title: cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.trim() || cwd || "No folder", workspaceRoot: cwd || "/", scripts: [], defaultModelSelection: null, createdAt: times[0], updatedAt: times[times.length - 1] });
   });
   const byId = new Map(local.map((card) => [card.id, card]));
-  const localChildren = indexActiveBackgroundChildren(local);
-  const threads = local.map((card) => shell(card, byId, inbox, localChildren));
+  const localChildren = indexActiveBackgroundChildren(
+    [...local, ...cards.filter((card) => Boolean(card.machine))],
+    localNodeId,
+  );
+  const threads = local.map((card) => shell(card, byId, inbox, localChildren, localNodeId));
   return { // v1 origin/dev apps/server/src/orchestration-v2/ProjectionStore.ts:926.
   schemaVersion: 2, snapshotSequence: local.reduce((n, card) => Math.max(n, card.cardSeq), 0), projects: [...real, ...synthetic], threads: threads.filter((thread) => thread.archivedAt === null), archivedThreads: threads.filter((thread) => thread.archivedAt !== null) };
 }
 
 // M-B map B: same-sequence refreshes still yield updates; remote cards never move the local cursor.
-export function applyCardChanged(card: ThreadCard, cards: readonly ThreadCard[] = [card], inbox: readonly DecisionItem[] = []): OrchestrationV2ShellStreamItem | null {
+export function applyCardChanged(card: ThreadCard, cards: readonly ThreadCard[] = [card], inbox: readonly DecisionItem[] = [], localNodeId?: string): OrchestrationV2ShellStreamItem | null {
   if (card.machine) return null;
-  try { return { kind: "thread.updated", sequence: card.cardSeq, location: card.archivedAt ? "archive" : "active", thread: shell(card, new Map(cards.filter((c) => !c.machine).map((c) => [c.id, c])), inbox) }; }
+  try {
+    const byId = new Map(cards.filter((c) => !c.machine).map((c) => [c.id, c]));
+    const activeChildren = indexActiveBackgroundChildren(cards, localNodeId);
+    return { kind: "thread.updated", sequence: card.cardSeq, location: card.archivedAt ? "archive" : "active", thread: shell(card, byId, inbox, activeChildren, localNodeId) };
+  }
   catch { reportSkipped(card); return null; }
 }
 export function applyCardRemoved(card: ThreadCard, sequence: number = card.cardSeq): OrchestrationV2ShellStreamItem | null {
@@ -313,9 +428,10 @@ export function projectThreadShell(
   byId: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+  localNodeId?: string,
 ): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox, activeChildrenByParent); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId); } catch { reportSkipped(card); return null; }
 }
 export const folderProjectIdOf = (card: ThreadCard): string | null => card.projectId === null ? folderId(card) : null;
 export function folderProjectShell(id: string, members: Iterable<ThreadCard>): OrchestrationProjectShell | null {
