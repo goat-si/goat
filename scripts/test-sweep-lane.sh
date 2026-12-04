@@ -152,6 +152,48 @@ run "$MANAGED/goat2_local-6666666666666666" --yes
 expect "commit on no origin branch: refused" 1 "REFUSED .*commits on no origin branch"
 [ -d "$MANAGED/goat2_local-6666666666666666" ] && ok "unpushed worktree is kept" || fail "unpushed worktree removed"
 
+# A checkout of the goat repository outside ~/Developer (coordinator 2026-12-04: one Linux lane machine keeps it in
+# ~/goat, so a finished lane there had to remove its worktree by hand). It is accepted when its origin is the goat
+# repository, under any URL form; a checkout whose origin is another repository is still refused, and every other
+# rule (clean, pushed) still holds there.
+mkdir -p "$WORK/remotes"
+git clone -q --bare "$WORK/origin.git" "$WORK/remotes/goat.git"
+git clone -q --bare "$WORK/origin.git" "$WORK/remotes/other.git"
+git clone -q "$WORK/remotes/goat.git" "$H/goat" 2>/dev/null
+git clone -q "$WORK/remotes/other.git" "$H/other-goat-copy" 2>/dev/null
+outside() {  # outside <repo> <folder> <branch> [push]: a worktree of <repo> on a new branch with one commit
+  git -C "$1" worktree add -q -b "$3" "$2" origin/goat2
+  (cd "$2" && echo "$3" >"$3.txt" && git add "$3.txt" && git commit -q -m "$3")
+  if [ -n "${4:-}" ]; then (cd "$2" && git push -q -u origin "$3" 2>/dev/null); fi
+}
+outside "$H/goat" "$MANAGED/goat2_home_goat-9999999999999999" goat2_home_goat push
+run "$MANAGED/goat2_home_goat-9999999999999999"
+expect "repository ~/goat whose origin is the goat repository: accepted" 0 "is clean and pushed"
+run "$MANAGED/goat2_home_goat-9999999999999999" --yes
+expect "repository ~/goat whose origin is the goat repository: removed" 0 "removed goat2_home_goat-9999999999999999"
+[ ! -e "$MANAGED/goat2_home_goat-9999999999999999" ] && ! git -C "$H/goat" worktree list --porcelain | grep -q goat2_home_goat &&
+  ok "repository ~/goat: folder and git worktree record are gone" || fail "repository ~/goat: worktree still there"
+outside "$H/goat" "$MANAGED/goat2_home_unpushed-aaaaaaaaaaaaaaaa" goat2_home_unpushed
+run "$MANAGED/goat2_home_unpushed-aaaaaaaaaaaaaaaa" --yes
+expect "repository ~/goat, commit on no origin branch: refused" 1 "REFUSED .*commits on no origin branch"
+outside "$H/goat" "$MANAGED/goat2_home_dirty-bbbbbbbbbbbbbbbb" goat2_home_dirty push
+echo wip >"$MANAGED/goat2_home_dirty-bbbbbbbbbbbbbbbb/wip.txt"
+run "$MANAGED/goat2_home_dirty-bbbbbbbbbbbbbbbb" --yes
+expect "repository ~/goat, untracked files: refused" 1 "REFUSED .*uncommitted or untracked"
+outside "$H/goat" "$MANAGED/goat2_review-cccccccccccccccc" goat2_home_review push
+run "$MANAGED/goat2_review-cccccccccccccccc" --yes
+expect "repository ~/goat, protected name: refused" 1 "REFUSED .*protected"
+# The GitHub SSH form of the goat repository's URL (insteadOf maps it to the fixture, so ls-remote still works).
+git -C "$H/goat" config url."$WORK/remotes/goat.git".insteadOf git@github.com:goat-si/goat.git
+git -C "$H/goat" config remote.origin.url git@github.com:goat-si/goat.git
+outside "$H/goat" "$MANAGED/goat2_home_ssh-dddddddddddddddd" goat2_home_ssh push
+run "$MANAGED/goat2_home_ssh-dddddddddddddddd"
+expect "repository ~/goat with origin git@github.com:goat-si/goat.git: accepted" 0 "is clean and pushed"
+outside "$H/other-goat-copy" "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" goat2_other push
+run "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" --yes
+expect "repository whose origin is another repository (other.git): refused" 1 "REFUSED .*origin is not the goat repository"
+[ -d "$MANAGED/goat2_other-eeeeeeeeeeeeeeee" ] && ok "other repository's worktree is kept" || fail "other repository's worktree removed"
+
 # Many origin branches (coordinator 2026-12-04: a dry run over 549 origin branches did not finish in 20 minutes on a
 # loaded lane VM, as the check ran git twice per branch). The check reads origin once and walks history once,
 # whatever the number of branches: count git calls through a shim and time the run on 500 diverged branches.
