@@ -1,0 +1,596 @@
+//! The active run's wait on its model (P0 2026-12-03 "A turn waits forever when the model never
+//! answers"). Pure: the actor feeds it the engine's signals and the clock; it decides what the
+//! card shows ([ProviderWait]), when to look again and when the host gives up on the turn.
+//!
+//! GOAT 1 @ 916b5ccc1b2: a retry of any cause fails after 10 minutes from its first signal
+//! (provider-core server/failure.ts:23 PROVIDER_RETRY_BUDGET_MS, ProviderRetryTimers.ts:7); an
+//! announced retry that stays silent fails after 15 minutes plus its announced delay, any thread
+//! activity restarting the window (orchestration-v2/ProviderRetryStallWatch.ts:14 and :179). Here
+//! the silence window belongs to connection (transport) retries and the 10-minute budget to the
+//! other causes; model output ends either wait (CodexAdapterV2.ts:1347 "only model output proves
+//! recovery"). Engines without retry signals get a notice after a stretch of silence while no
+//! tool, approval or background task is pending; it informs and never stops the turn.
+
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    IsoDateTime, ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait,
+    ProviderWaitState, RunId,
+};
+
+/// How long each kind of wait lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitBudgets {
+    /// A retry of any cause but the connection, from its first signal (v1 10 minutes).
+    pub retry: Duration,
+    /// A connection retry: silence after its last signal and announced delay (v1 15 minutes).
+    pub connection_silence: Duration,
+    /// No engine event while nothing is pending: shown as a notice only.
+    pub silence_notice: Duration,
+}
+
+impl Default for WaitBudgets {
+    fn default() -> Self {
+        Self {
+            retry: Duration::from_secs(10 * 60),
+            connection_silence: Duration::from_secs(15 * 60),
+            silence_notice: Duration::from_secs(5 * 60),
+        }
+    }
+}
+
+/// One reading of the clock: the monotonic instant for deadlines, the wall clock (ms since the
+/// epoch) for what the card shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Now {
+    pub at: Instant,
+    pub wall_ms: i64,
+}
+
+impl Now {
+    pub fn read() -> Self {
+        Self {
+            at: Instant::now(),
+            wall_ms: crate::thread_actions::now_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Retrying {
+    failure: ProviderFailure,
+    retry: ProviderRetry,
+    first: Now,
+    /// The announced delay before the next attempt (part of a connection retry's window).
+    delay: Duration,
+    deadline: Instant,
+    gives_up_ms: i64,
+    next_retry_ms: Option<i64>,
+}
+
+/// A retry the model recovered from, or the host gave up on: what the timeline row records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryEnd {
+    /// Which retry episode of the run (a new row each time the provider fails again).
+    pub episode: u32,
+    pub failure: ProviderFailure,
+    pub retry: ProviderRetry,
+    /// Wall clock of the first signal.
+    pub since_ms: i64,
+}
+
+/// What [ProviderWatch::check] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// Nothing changed.
+    Unchanged,
+    /// The card's wait changed (silence began or ended).
+    Changed,
+    /// The retry budget ran out: stop the turn and fail the run with this retry's failure.
+    GiveUp(RetryEnd),
+}
+
+/// The wait of one run.
+#[derive(Debug, Clone)]
+pub struct ProviderWatch {
+    budgets: WaitBudgets,
+    run_id: RunId,
+    last_event: Now,
+    retrying: Option<Retrying>,
+    episode: u32,
+    silent: bool,
+    /// Silence was due at the last check but something was pending: look again from here, never
+    /// at a time already past (a pending tool can last long).
+    recheck_at: Option<Instant>,
+    exhausted: Option<RetryEnd>,
+}
+
+/// How often silence is looked at again while something is pending.
+const PENDING_RECHECK: Duration = Duration::from_secs(30);
+
+fn iso(ms: i64) -> IsoDateTime {
+    IsoDateTime(crate::thread_actions::format_ms(ms))
+}
+
+fn ms(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// A connection failure: retried for as long as the provider keeps answering, given up after
+/// silence. Every other cause has a fixed budget.
+pub fn is_connection(failure: &ProviderFailure) -> bool {
+    failure.class == ProviderFailureClass::TransportError
+}
+
+impl ProviderWatch {
+    pub fn new(run_id: RunId, budgets: WaitBudgets, now: Now) -> Self {
+        Self {
+            budgets,
+            run_id,
+            last_event: now,
+            retrying: None,
+            episode: 0,
+            silent: false,
+            recheck_at: None,
+            exhausted: None,
+        }
+    }
+
+    /// A connection retry's window: silence for this long after the last sign of life.
+    fn connection_window(&self, delay: Duration) -> Duration {
+        self.budgets.connection_silence + delay
+    }
+
+    pub fn budgets(&self) -> &WaitBudgets {
+        &self.budgets
+    }
+
+    /// The engine retries its provider (each attempt). A new episode starts when none is shown.
+    pub fn on_retry(&mut self, now: Now, failure: ProviderFailure, retry: ProviderRetry) {
+        if self.exhausted.is_some() {
+            return;
+        }
+        self.last_event = now;
+        self.silent = false;
+        self.recheck_at = None;
+        let delay = retry.retry_delay_ms.map(Duration::from_millis);
+        let first = match &self.retrying {
+            Some(r) => r.first,
+            None => {
+                self.episode += 1;
+                now
+            }
+        };
+        // A connection retry gives up after silence since this signal (and its announced delay);
+        // any other cause after a fixed budget from the episode's first signal.
+        let (deadline, gives_up_ms) = if is_connection(&failure) {
+            let window = self.connection_window(delay.unwrap_or_default());
+            (now.at + window, now.wall_ms + ms(window))
+        } else {
+            (
+                first.at + self.budgets.retry,
+                first.wall_ms + ms(self.budgets.retry),
+            )
+        };
+        self.retrying = Some(Retrying {
+            next_retry_ms: delay.map(|d| now.wall_ms + ms(d)),
+            delay: delay.unwrap_or_default(),
+            failure,
+            retry,
+            first,
+            deadline,
+            gives_up_ms,
+        });
+    }
+
+    /// Model output (text, reasoning, an item, a request): the provider answers. Returns the
+    /// retry it recovered from, if one was shown.
+    pub fn on_output(&mut self, now: Now) -> Option<RetryEnd> {
+        self.last_event = now;
+        self.silent = false;
+        self.recheck_at = None;
+        let r = self.retrying.take()?;
+        Some(RetryEnd {
+            episode: self.episode,
+            failure: r.failure,
+            retry: r.retry,
+            since_ms: r.first.wall_ms,
+        })
+    }
+
+    /// Any other engine event of the run (usage, progress, a late item): not a recovery, but a
+    /// sign of life. A connection retry's silence window starts again from here (v1
+    /// ProviderRetryStallWatch.ts:186-192: only a whole silent window is a stall); the budget of
+    /// any other cause does not move.
+    pub fn on_activity(&mut self, now: Now) {
+        self.last_event = now;
+        self.silent = false;
+        self.recheck_at = None;
+        let window = self
+            .retrying
+            .as_ref()
+            .filter(|r| is_connection(&r.failure))
+            .map(|r| self.connection_window(r.delay));
+        if let (Some(window), Some(r)) = (window, self.retrying.as_mut()) {
+            r.deadline = now.at + window;
+            r.gives_up_ms = now.wall_ms + ms(window);
+        }
+    }
+
+    /// Look at the clock. With pending true (a tool, approval, question or background task of
+    /// the run is pending) silence is expected and not shown.
+    pub fn check(&mut self, now: Now, pending: bool) -> Check {
+        if self.exhausted.is_some() {
+            return Check::Unchanged;
+        }
+        if let Some(r) = &self.retrying {
+            if now.at < r.deadline {
+                return Check::Unchanged;
+            }
+            let r = self.retrying.take().expect("retrying");
+            let end = RetryEnd {
+                episode: self.episode,
+                failure: r.failure,
+                retry: r.retry,
+                since_ms: r.first.wall_ms,
+            };
+            self.exhausted = Some(end.clone());
+            return Check::GiveUp(end);
+        }
+        let due = now.at >= self.last_event.at + self.budgets.silence_notice;
+        self.recheck_at =
+            (due && pending).then(|| now.at + PENDING_RECHECK.min(self.budgets.silence_notice));
+        let silent = due && !pending;
+        if silent == self.silent {
+            return Check::Unchanged;
+        }
+        self.silent = silent;
+        Check::Changed
+    }
+
+    /// When [Self::check] should run next: the retry's deadline, the end of the silence window,
+    /// or a later look while something is pending. None once silence is shown (the next engine
+    /// event ends it) or the host gave up. Never a time a check already passed.
+    pub fn next_check(&self) -> Option<Instant> {
+        if self.exhausted.is_some() {
+            return None;
+        }
+        if let Some(r) = &self.retrying {
+            return Some(r.deadline);
+        }
+        if self.silent {
+            return None;
+        }
+        let window = self.last_event.at + self.budgets.silence_notice;
+        Some(self.recheck_at.map_or(window, |at| at.max(window)))
+    }
+
+    /// The retry the host gave up on (None before).
+    pub fn exhausted_end(&self) -> Option<&RetryEnd> {
+        self.exhausted.as_ref()
+    }
+
+    /// The failure the run ends with once the host gave up (None before).
+    pub fn given_up(&self) -> Option<ProviderFailure> {
+        self.exhausted
+            .as_ref()
+            .map(|end| exhausted_failure(end, &self.budgets))
+    }
+
+    /// Whether the card shows a wait now ([Self::view] is Some).
+    pub fn shown(&self) -> bool {
+        self.exhausted.is_some() || self.retrying.is_some() || self.silent
+    }
+
+    /// The episode a retry row of this run belongs to (for its item id).
+    pub fn episode(&self) -> u32 {
+        self.episode
+    }
+
+    /// The retry being waited on, if any: its failure, attempt and first signal (wall ms).
+    pub fn retrying(&self) -> Option<(&ProviderFailure, &ProviderRetry, i64)> {
+        self.retrying
+            .as_ref()
+            .map(|r| (&r.failure, &r.retry, r.first.wall_ms))
+    }
+
+    /// What the card shows.
+    pub fn view(&self) -> Option<ProviderWait> {
+        if let Some(end) = &self.exhausted {
+            return Some(ProviderWait {
+                state: ProviderWaitState::Exhausted,
+                run_id: self.run_id.clone(),
+                failure: Some(exhausted_failure(end, &self.budgets)),
+                retry: Some(end.retry.clone()),
+                since: iso(end.since_ms),
+                next_retry_at: None,
+                gives_up_at: None,
+            });
+        }
+        if let Some(r) = &self.retrying {
+            return Some(ProviderWait {
+                state: ProviderWaitState::Retrying,
+                run_id: self.run_id.clone(),
+                failure: Some(r.failure.clone()),
+                retry: Some(r.retry.clone()),
+                since: iso(r.first.wall_ms),
+                next_retry_at: r.next_retry_ms.map(iso),
+                gives_up_at: Some(iso(r.gives_up_ms)),
+            });
+        }
+        self.silent.then(|| ProviderWait {
+            state: ProviderWaitState::Silent,
+            run_id: self.run_id.clone(),
+            failure: None,
+            retry: None,
+            since: iso(self.last_event.wall_ms),
+            next_retry_at: None,
+            gives_up_at: None,
+        })
+    }
+}
+
+/// The failure a run ends with when the host gave up on its retry.
+pub fn exhausted_failure(end: &RetryEnd, budgets: &WaitBudgets) -> ProviderFailure {
+    let why = if is_connection(&end.failure) {
+        format!(
+            "No answer from the provider for {} after a connection retry",
+            minutes(budgets.connection_silence)
+        )
+    } else {
+        format!("The provider kept failing for {}", minutes(budgets.retry))
+    };
+    ProviderFailure {
+        class: end.failure.class.clone(),
+        message: format!("{why}: {}", end.failure.message),
+        code: end.failure.code.clone(),
+        retryable: Some(false),
+        reset_at: end.failure.reset_at.clone(),
+        log: None,
+    }
+}
+
+/// "15 minutes", "1 minute", or seconds below a minute (test budgets).
+fn minutes(d: Duration) -> String {
+    match d.as_secs() {
+        s if s < 60 => format!("{s} seconds"),
+        60..=119 => "1 minute".to_owned(),
+        s => format!("{} minutes", s / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budgets() -> WaitBudgets {
+        WaitBudgets {
+            retry: Duration::from_secs(600),
+            connection_silence: Duration::from_secs(900),
+            silence_notice: Duration::from_secs(300),
+        }
+    }
+
+    fn at(base: Instant, secs: u64) -> Now {
+        Now {
+            at: base + Duration::from_secs(secs),
+            wall_ms: 1_000_000 + (secs as i64) * 1000,
+        }
+    }
+
+    fn failure(class: ProviderFailureClass) -> ProviderFailure {
+        ProviderFailure {
+            class,
+            message: "stream disconnected".into(),
+            code: None,
+            retryable: Some(true),
+            reset_at: None,
+            log: None,
+        }
+    }
+
+    fn retry(attempt: u32, delay_ms: Option<u64>) -> ProviderRetry {
+        ProviderRetry {
+            attempt,
+            max_attempts: Some(5),
+            retry_delay_ms: delay_ms,
+        }
+    }
+
+    fn watch(base: Instant) -> ProviderWatch {
+        ProviderWatch::new(RunId::new("run_1"), budgets(), at(base, 0))
+    }
+
+    #[test]
+    fn a_connection_retry_gives_up_after_silence_since_its_last_signal() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::TransportError),
+            retry(1, Some(2000)),
+        );
+        let view = w.view().unwrap();
+        assert_eq!(view.state, ProviderWaitState::Retrying);
+        assert_eq!(view.retry.as_ref().unwrap().attempt, 1);
+        assert_eq!(view.next_retry_at, Some(iso(at(base, 12).wall_ms)));
+        // A second attempt moves the window: 900 s of silence plus its 3 s delay from 100 s.
+        w.on_retry(
+            at(base, 100),
+            failure(ProviderFailureClass::TransportError),
+            retry(2, Some(3000)),
+        );
+        assert_eq!(
+            w.next_check(),
+            Some(base + Duration::from_secs(1003)),
+            "window restarts at the last signal"
+        );
+        assert_eq!(
+            w.view().unwrap().gives_up_at,
+            Some(iso(at(base, 1003).wall_ms))
+        );
+        assert_eq!(w.check(at(base, 1002), false), Check::Unchanged);
+        let Check::GiveUp(end) = w.check(at(base, 1003), false) else {
+            panic!("gives up")
+        };
+        assert_eq!(end.retry.attempt, 2);
+        assert_eq!(end.since_ms, at(base, 10).wall_ms, "since the first signal");
+        let view = w.view().unwrap();
+        assert_eq!(view.state, ProviderWaitState::Exhausted);
+        assert!(
+            view.failure
+                .unwrap()
+                .message
+                .starts_with("No answer from the provider for 15 minutes")
+        );
+        assert_eq!(w.next_check(), None);
+        // Nothing moves an exhausted wait.
+        w.on_retry(
+            at(base, 1004),
+            failure(ProviderFailureClass::TransportError),
+            retry(3, None),
+        );
+        assert_eq!(w.view().unwrap().state, ProviderWaitState::Exhausted);
+    }
+
+    #[test]
+    fn activity_restarts_a_connection_retrys_window_but_not_another_causes_budget() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::TransportError),
+            retry(1, Some(2000)),
+        );
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(912)));
+        // Usage or a late item 800 s later: alive, so a whole window from there.
+        w.on_activity(at(base, 800));
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(1702)));
+        assert_eq!(
+            w.view().unwrap().gives_up_at,
+            Some(iso(at(base, 1702).wall_ms))
+        );
+        assert_eq!(w.check(at(base, 912), false), Check::Unchanged);
+        assert_eq!(
+            w.view().unwrap().state,
+            ProviderWaitState::Retrying,
+            "not a recovery"
+        );
+        let mut other = watch(base);
+        other.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::UsageLimit),
+            retry(1, None),
+        );
+        other.on_activity(at(base, 500));
+        assert_eq!(other.next_check(), Some(base + Duration::from_secs(610)));
+        assert!(other.given_up().is_none());
+        assert!(matches!(
+            other.check(at(base, 610), false),
+            Check::GiveUp(_)
+        ));
+        assert!(
+            other
+                .given_up()
+                .unwrap()
+                .message
+                .starts_with("The provider kept failing")
+        );
+    }
+
+    #[test]
+    fn another_cause_gives_up_a_fixed_budget_after_its_first_signal() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::ProviderError),
+            retry(1, None),
+        );
+        w.on_retry(
+            at(base, 500),
+            failure(ProviderFailureClass::ProviderError),
+            retry(2, None),
+        );
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(610)));
+        assert!(matches!(w.check(at(base, 610), false), Check::GiveUp(_)));
+    }
+
+    #[test]
+    fn model_output_ends_a_retry_and_the_next_failure_is_a_new_episode() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            failure(ProviderFailureClass::TransportError),
+            retry(1, None),
+        );
+        assert_eq!(w.episode(), 1);
+        let end = w.on_output(at(base, 20)).expect("recovered");
+        assert_eq!((end.episode, end.retry.attempt), (1, 1));
+        assert!(w.view().is_none());
+        assert!(
+            w.on_output(at(base, 21)).is_none(),
+            "nothing to recover from"
+        );
+        w.on_retry(
+            at(base, 30),
+            failure(ProviderFailureClass::TransportError),
+            retry(1, None),
+        );
+        assert_eq!(w.episode(), 2);
+        assert_eq!(w.view().unwrap().since, iso(at(base, 30).wall_ms));
+    }
+
+    #[test]
+    fn silence_is_shown_only_while_nothing_is_pending_and_ends_with_any_event() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        assert_eq!(w.check(at(base, 299), false), Check::Unchanged);
+        // A tool runs: silence is expected, and the next look is later, never in the past.
+        assert_eq!(w.check(at(base, 400), true), Check::Unchanged);
+        assert!(w.view().is_none());
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(430)));
+        assert_eq!(w.check(at(base, 401), false), Check::Changed);
+        let view = w.view().unwrap();
+        assert_eq!(view.state, ProviderWaitState::Silent);
+        assert_eq!(view.since, iso(at(base, 0).wall_ms));
+        assert!(view.failure.is_none() && view.gives_up_at.is_none());
+        // Shown: no timer until the next engine event; silence never gives up on its own.
+        assert_eq!(w.next_check(), None);
+        assert_eq!(w.check(at(base, 100_000), false), Check::Unchanged);
+        w.on_activity(at(base, 100_001));
+        assert!(w.view().is_none());
+        assert_eq!(w.next_check(), Some(base + Duration::from_secs(100_301)));
+        // A pending tool also clears a shown notice at the next check.
+        assert_eq!(w.check(at(base, 100_301), false), Check::Changed);
+        assert_eq!(w.check(at(base, 100_302), true), Check::Changed);
+        assert!(w.view().is_none());
+    }
+
+    #[test]
+    fn the_failure_a_run_ends_with_names_the_cause_and_the_wait() {
+        let end = RetryEnd {
+            episode: 1,
+            failure: failure(ProviderFailureClass::TransportError),
+            retry: retry(3, None),
+            since_ms: 0,
+        };
+        let f = exhausted_failure(&end, &budgets());
+        assert_eq!(f.class, ProviderFailureClass::TransportError);
+        assert_eq!(f.retryable, Some(false));
+        assert_eq!(
+            f.message,
+            "No answer from the provider for 15 minutes after a connection retry: stream disconnected"
+        );
+        let other = RetryEnd {
+            failure: failure(ProviderFailureClass::UsageLimit),
+            ..end
+        };
+        assert!(
+            exhausted_failure(&other, &budgets())
+                .message
+                .starts_with("The provider kept failing for 10 minutes")
+        );
+    }
+}

@@ -208,6 +208,8 @@ function shell(
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
+    // P0 "A turn waits forever when the model never answers": the run's wait on its model.
+    ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,

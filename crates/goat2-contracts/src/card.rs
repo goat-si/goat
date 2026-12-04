@@ -414,6 +414,52 @@ pub struct ThreadFence {
     pub reason: FenceReason,
 }
 
+crate::open_enum! {
+    /// [ProviderWait::state].
+    pub enum ProviderWaitState {
+        /// The engine said it is retrying the provider (Codex `error` with `willRetry`, Claude
+        /// `api_retry`); `failure` and `retry` say why and which attempt.
+        Retrying => "retrying",
+        /// No event from the engine for a while, with no tool, approval or background task
+        /// pending: the model may never answer. Stop still works; nothing else happens.
+        Silent => "silent",
+        /// The host's wait ran out (per-cause budget, or silence after a connection retry): the
+        /// run was stopped and failed with `failure`. Offer Retry and Change model.
+        Exhausted => "exhausted",
+    }
+}
+
+/// [ThreadCard::provider_wait]: the active run waits on its model (P0 2026-12-03 "A turn waits
+/// forever when the model never answers"; GOAT 1 `ProviderRetryStallWatch.ts`,
+/// `CodexAdapterV2.ts:4121` @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderWait {
+    pub state: ProviderWaitState,
+    /// The run that waits (or, for `exhausted`, the run that failed).
+    pub run_id: RunId,
+    /// The cause: the provider's failure the engine is retrying, or the failure the run ended
+    /// with. Absent for `silent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<crate::ProviderFailure>,
+    /// The engine's attempt (and its limit when it has one). Absent for `silent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry: Option<crate::ProviderRetry>,
+    /// When this wait began (the first retry signal, or the last engine event before silence).
+    pub since: crate::IsoDateTime,
+    /// When the engine's next attempt is due, when it said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_retry_at: Option<crate::IsoDateTime>,
+    /// When the host gives up on this wait unless the model answers (absent for `exhausted`,
+    /// and for `silent`, which only informs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gives_up_at: Option<crate::IsoDateTime>,
+}
+
 /// [ThreadCard::handoff_pending]: the pending move's handoff id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -482,6 +528,19 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "ThreadFence")]
     pub fenced: Option<ThreadFence>,
+    /// The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never
+    /// written to card.json or the index, served on every published card while it lasts, and
+    /// the card is republished at the same cardSeq when it changes (clients replace it). Cleared
+    /// when the model answers or the run ends (`exhausted` stays until the next run starts) and by
+    /// a host restart. Absent when none; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProviderWait")]
+    pub provider_wait: Option<ProviderWait>,
     /// A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
     /// persisted with the card so the host finds every pending handoff at start without reading
     /// folds. Absent when none; null is invalid.

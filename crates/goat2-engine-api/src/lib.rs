@@ -678,6 +678,17 @@ pub enum EngineEvent {
     /// bind (keep holding, bounded, until this event or the turn's `TurnFinished`); a
     /// `Declined`, `RefusedUnowned` or `Unknown` answer means refuse.
     TurnStarted { run_id: RunId, turn: EngineTurnRef },
+    /// The engine is retrying its provider for the running turn after `failure` (Codex `error`
+    /// with `willRetry`, v1 `CodexAdapterV2.ts:4121`; Claude `system/api_retry`, v1
+    /// `ClaudeAdapterV2.ts:7119` @ 916b5ccc1b2). Sent for each attempt; the turn keeps running.
+    /// The engine's next model output (text, reasoning, an item) means it recovered; a failed
+    /// turn ends with `TurnFinished` as usual. The host shows the wait and stops the turn when its
+    /// own per-cause budget runs out. `failure.message` is redacted like any engine text.
+    ProviderRetry {
+        turn_id: String,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+    },
     TurnFinished {
         turn_id: String,
         outcome: TurnOutcome,

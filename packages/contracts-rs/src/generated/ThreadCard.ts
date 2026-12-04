@@ -16,6 +16,7 @@ import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
+import type { ProviderWait } from "./ProviderWait.ts";
 import type { RunId } from "./RunId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
@@ -57,6 +58,14 @@ machine?: MachineRef,
  * the last written state.
  */
 fenced?: ThreadFence,
+/**
+ * The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never
+ * written to card.json or the index, served on every published card while it lasts, and
+ * the card is republished at the same cardSeq when it changes (clients replace it). Cleared
+ * when the model answers or the run ends (`exhausted` stays until the next run starts) and by
+ * a host restart. Absent when none; null is invalid.
+ */
+providerWait?: ProviderWait,
 /**
  * A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,
  * persisted with the card so the host finds every pending handoff at start without reading

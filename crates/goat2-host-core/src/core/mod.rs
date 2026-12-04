@@ -21,6 +21,7 @@ mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
+pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
 mod restart_recovery_helpers;
@@ -103,6 +104,10 @@ pub struct HostOptions {
     pub max_starts: usize,
     pub max_children: usize,
     pub idle_stop: Duration,
+    /// How long a run waits on a retrying or silent model ([provider_wait::WaitBudgets]: GOAT 1's
+    /// 10-minute retry budget and 15 minutes of silence after a connection retry; tests shorten
+    /// them).
+    pub provider_wait: provider_wait::WaitBudgets,
     /// How long a title job may take (v1 OwnedEffectDeadline.generateTitle: 120 s; tests shorten
     /// it).
     pub title_deadline: Duration,
@@ -293,6 +298,7 @@ impl HostOptions {
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: DEFAULT_MAX_CHILDREN_PER_PARENT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
+            provider_wait: provider_wait::WaitBudgets::default(),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
             child_coalesce: Duration::from_millis(CHILD_WAKE_COALESCE_MS),
@@ -381,6 +387,9 @@ pub struct Runtime {
     /// A write to the thread's log failed: no further write or run until the host restarts.
     /// In memory only (a restart clears it); served on the thread's card as `fenced`.
     pub fenced: Option<goat2_contracts::ThreadFence>,
+    /// The active run waits on its model ([provider_wait]): in memory only, served on the
+    /// thread's card as `providerWait`.
+    pub provider_wait: Option<goat2_contracts::ProviderWait>,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
@@ -776,17 +785,16 @@ pub struct Inner {
 }
 
 impl Inner {
-    /// [Host::with_fence]: the stored card with the thread's in-memory fence overlaid.
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence and provider wait
+    /// overlaid.
     pub(crate) fn with_fence(
         &self,
         mut card: goat2_contracts::ThreadCard,
     ) -> goat2_contracts::ThreadCard {
-        card.fenced = self
-            .runtime
-            .lock()
-            .expect("runtime")
-            .get(&card.id)
-            .and_then(|rt| rt.fenced.clone());
+        let runtime = self.runtime.lock().expect("runtime");
+        let rt = runtime.get(&card.id);
+        card.fenced = rt.and_then(|rt| rt.fenced.clone());
+        card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
         card
     }
 
@@ -3003,6 +3011,21 @@ impl Host {
         let _ = entry.tx.send(ThreadLive::TextDone {
             item_id: item_id.clone(),
         });
+    }
+
+    /// Whether a tool or other item of the thread is running (live, [Self::item_started]).
+    pub(crate) fn has_running_items(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|entry| {
+                entry
+                    .running_items
+                    .values()
+                    .any(|item| !matches!(item.body, goat2_contracts::TurnItemBody::Error { .. }))
+            })
     }
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {

@@ -2218,6 +2218,87 @@
       ],
       "type": "object"
     },
+    "ProviderWait": {
+      "description": "[ThreadCard::provider_wait]: the active run waits on its model (P0 2026-12-03 \"A turn waits\nforever when the model never answers\"; GOAT 1 `ProviderRetryStallWatch.ts`,\n`CodexAdapterV2.ts:4121` @ 916b5ccc1b2).",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The cause: the provider's failure the engine is retrying, or the failure the run ended\nwith. Absent for `silent`."
+        },
+        "givesUpAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the host gives up on this wait unless the model answers (absent for `exhausted`,\nand for `silent`, which only informs)."
+        },
+        "nextRetryAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the engine's next attempt is due, when it said so."
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderRetry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine's attempt (and its limit when it has one). Absent for `silent`."
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run that waits (or, for `exhausted`, the run that failed)."
+        },
+        "since": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When this wait began (the first retry signal, or the last engine event before silence)."
+        },
+        "state": {
+          "$ref": "#/$defs/ProviderWaitState"
+        }
+      },
+      "required": [
+        "state",
+        "runId",
+        "since"
+      ],
+      "type": "object"
+    },
+    "ProviderWaitState": {
+      "anyOf": [
+        {
+          "enum": [
+            "retrying",
+            "silent",
+            "exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "QueuedInput": {
       "description": "One queued (or held) input as it stands after `input.changed` edits.",
       "properties": {
@@ -3140,6 +3221,10 @@
             }
           ],
           "description": "Card index column for lookups by project."
+        },
+        "providerWait": {
+          "$ref": "#/$defs/ProviderWait",
+          "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
         },
         "settledAt": {
           "type": [

@@ -1738,6 +1738,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
                 onStopBackgroundWork={handleStopBackgroundWork}
                 onSendGoalCommand={handleSendGoalCommand}
                 onRestoreBranch={handleRestoreBranch}
+                {...(card.machine ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
             ) : null
           } drawer={dock.drawer}

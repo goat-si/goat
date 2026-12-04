@@ -274,6 +274,9 @@ fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
     if let Some(fenced) = &card.fenced {
         value["fenced"] = json!(fenced);
     }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = json!(wait);
+    }
     value
 }
 
@@ -361,6 +364,9 @@ fn card_json(card: &ThreadCard) -> serde_json::Value {
     });
     if let Some(fenced) = &card.fenced {
         value["fenced"] = json!(fenced);
+    }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = json!(wait);
     }
     value
 }
@@ -11583,6 +11589,7 @@ mod paging_tests {
             last_title_regeneration: None,
             machine: None,
             fenced: None,
+            provider_wait: None,
             handoff_pending: None,
         }
     }

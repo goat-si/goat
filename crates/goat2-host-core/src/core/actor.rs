@@ -709,6 +709,8 @@ pub enum Msg {
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
     IdleCheck(u64),
+    /// The run's wait on its model is due a look ([super::provider_wait]).
+    ProviderWaitCheck,
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
     /// no start in flight) and runs a program that changed since it started, under the idle
     /// stop's conditions (see [Actor::stale_session_restartable]). Answers whether it stopped.
@@ -756,6 +758,7 @@ impl std::fmt::Debug for Msg {
             Msg::PreparationCreated(_) => "preparation_created",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
+            Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
@@ -905,6 +908,8 @@ struct ActiveRun {
     interrupted_by: Option<Box<InterruptedBy>>,
     /// Boxed turn-digest metadata (raw user messages + touched file paths) so `Phase` stays small.
     digest_capture: Box<RunDigestCapture>,
+    /// The run's wait on its model: retries the engine announced, silence ([super::provider_wait]).
+    wait: Box<super::provider_wait::ProviderWatch>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).
@@ -1155,6 +1160,8 @@ struct Actor {
     tui_wait_armed: bool,
     not_before: Option<Instant>,
     idle_gen: u64,
+    /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
+    wait_timer_at: Option<Instant>,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
     auth_reprobed_at: Option<Instant>,
     /// `signin` requests the engine raised outside any turn, closed when the session ends.
@@ -1268,6 +1275,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tui_wait_armed: false,
         not_before: None,
         idle_gen: 0,
+        wait_timer_at: None,
         auth_reprobed_at: None,
         session_signins: Vec::new(),
         preserved_signins: Vec::new(),
@@ -2324,9 +2332,21 @@ impl Actor {
             Msg::Prepared(result) => self.on_prepared(result),
             Msg::PreparationCreated(created) => self.on_preparation_created(&created),
             Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
-                let result = self.retry_preparation(skip_setup, expected_run_id);
+                // A run the host gave up on (its provider did not recover) is retried by sending
+                // its messages again; otherwise only a failed workspace preparation is retried.
+                let stalled = self.exhausted_run().filter(|run| {
+                    !skip_setup
+                        && expected_run_id
+                            .as_ref()
+                            .is_none_or(|expected| expected == run)
+                });
+                let result = match stalled {
+                    Some(run_id) => self.retry_stalled_run(run_id).await,
+                    None => self.retry_preparation(skip_setup, expected_run_id),
+                };
                 let _ = reply.send(result);
             }
+            Msg::ProviderWaitCheck => self.on_wait_check().await,
             Msg::IdleCheck(gen_) => {
                 if gen_ == self.idle_gen
                     && matches!(self.phase, Phase::Idle)
@@ -3829,6 +3849,101 @@ impl Actor {
 
     /// v1 `thread.retry` (`entries/thread.ts:391`): only a failed workspace preparation is
     /// retried, without a new message; the queued inputs it held run once it is ready.
+    /// The run the card shows as given up on ([ProviderWaitState::Exhausted]), while no run goes.
+    fn exhausted_run(&self) -> Option<RunId> {
+        if !matches!(self.phase, Phase::Idle) {
+            return None;
+        }
+        self.host
+            .runtime_of(&self.id)
+            .and_then(|rt| rt.provider_wait)
+            .filter(|w| w.state == goat2_contracts::ProviderWaitState::Exhausted)
+            .map(|w| w.run_id)
+    }
+
+    /// retry_thread on a run the host gave up on (its provider did not recover): that run's
+    /// messages are sent again as the person's follow-ups, keyed by run and input so a repeated
+    /// Retry sends them once.
+    async fn retry_stalled_run(&mut self, run_id: RunId) -> Result<(), Refusal> {
+        let lines = self
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .map_err(|_| Refusal::new(Reason::Internal, "could not read the thread's log"))?;
+        let input_ids: Vec<InputId> = lines
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::RunStarted(started) if started.run_id == run_id => {
+                    Some(started.input_ids.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        // Each input once per stalled run: one an earlier Retry already sent (all of them, or the
+        // first ones before a refusal) is not sent again.
+        let key = |input: &InputId| format!("retry:{run_id}:{input}");
+        let resent: std::collections::HashSet<&str> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::InputAccepted(accepted) => Some(accepted.client_request_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let inputs: Vec<InputAccepted> = input_ids
+            .iter()
+            .filter_map(|id| {
+                lines.iter().find_map(|line| match &line.event {
+                    LogEvent::InputAccepted(accepted) if &accepted.input_id == id => {
+                        Some(accepted.clone())
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        if inputs.is_empty() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "The stopped run has no message to send again; send a new message instead.",
+            ));
+        }
+        let pending: Vec<InputAccepted> = inputs
+            .into_iter()
+            .filter(|accepted| !resent.contains(key(&accepted.input_id).as_str()))
+            .collect();
+        for accepted in pending {
+            let client_request_id = key(&accepted.input_id);
+            // Sent again as it was sent first: a person's message as theirs, an agent's as the
+            // agent's. A child's result is not a child's report any more: a system input.
+            let from = match accepted.from {
+                InputSource::Child { .. } => InputSource::System,
+                from => from,
+            };
+            self.accept_with(
+                NewInput {
+                    caller_run: None,
+                    from,
+                    created_by: accepted.created_by,
+                    sender_thread_id: accepted.sender_thread_id,
+                    creation_source: accepted.creation_source,
+                    text: accepted.text,
+                    attachments: accepted.attachments,
+                    context_records: accepted.context_records,
+                    mode: Some(InputMode::Followup),
+                    client_request_id,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                Vec::new(),
+                false,
+            )
+            .await?;
+        }
+        self.publish_wait(None);
+        Ok(())
+    }
+
     fn retry_preparation(
         &mut self,
         skip_setup: bool,
@@ -5817,7 +5932,9 @@ impl Actor {
                     .filter(|q| q.source.is_human() && !q.text.trim().is_empty())
                     .map(|q| q.text.clone())
                     .collect();
+                let wait = self.new_wait(&run_id);
                 self.phase = Phase::Running(ActiveRun {
+                    wait,
                     run_id,
                     turn_id,
                     permit,
@@ -5953,7 +6070,9 @@ impl Actor {
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
+                let wait = self.new_wait(&run_id);
                 self.phase = Phase::Running(ActiveRun {
+                    wait,
                     run_id,
                     turn_id: String::new(),
                     permit,
@@ -5983,9 +6102,263 @@ impl Actor {
         }
     }
 
+    // ------------------------------------------------------------------ provider wait
+
+    /// The wait of a run that starts now.
+    fn new_wait(&mut self, run_id: &RunId) -> Box<super::provider_wait::ProviderWatch> {
+        // A new run clears the last one's wait from the card (an exhausted one stays until here).
+        self.publish_wait(None);
+        let watch = super::provider_wait::ProviderWatch::new(
+            run_id.clone(),
+            self.host.inner.opts.provider_wait,
+            super::provider_wait::Now::read(),
+        );
+        if let Some(at) = watch.next_check() {
+            self.arm_wait_check(at);
+        }
+        Box::new(watch)
+    }
+
+    /// Serve the run's wait on the thread's card (republished at the same cardSeq, as the fence).
+    fn publish_wait(&self, wait: Option<goat2_contracts::ProviderWait>) {
+        let mut changed = false;
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.provider_wait != wait {
+                rt.provider_wait = wait.clone();
+                changed = true;
+            }
+        });
+        if changed && let Some(card) = self.host.inner.store.card(&self.id) {
+            let _ = self
+                .host
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.host.with_fence(card),
+                )));
+        }
+    }
+
+    /// One timer at a time: a later deadline waits for the armed one, which looks again.
+    fn arm_wait_check(&mut self, at: Instant) {
+        if self.wait_timer_at.is_some_and(|armed| armed <= at) {
+            return;
+        }
+        self.wait_timer_at = Some(at);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            let _ = tx.send(Msg::ProviderWaitCheck);
+        });
+    }
+
+    /// The live and final timeline row of a provider retry (v1 makeProviderRetryTurnItem: an
+    /// error item carrying the retry, one per episode of the run).
+    fn retry_item(
+        &self,
+        run: &ActiveRun,
+        episode: u32,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+        since_ms: i64,
+        status: TurnItemStatus,
+    ) -> TurnItem {
+        let now = crate::util::now_rfc3339();
+        TurnItem {
+            id: ItemId::new(format!("provider-retry:{}:{episode}", run.run_id)),
+            thread_id: self.id.clone(),
+            run_id: Some(run.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: (!run.turn_id.is_empty()).then(|| run.turn_id.clone()),
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            completed_at: (status != TurnItemStatus::Running).then(|| now.clone()),
+            status,
+            title: None,
+            started_at: Some(crate::thread_actions::format_ms(since_ms)),
+            updated_at: now,
+            body: TurnItemBody::Error {
+                failure,
+                retry: Some(retry),
+            },
+        }
+    }
+
+    /// The engine event as a signal for the running run's wait: a retry, model output (the
+    /// provider answers), or other activity. Events of another turn or outside a run do nothing.
+    fn watch_engine_event(&mut self, event: &EngineEvent) {
+        enum Signal<'a> {
+            Retry(
+                &'a goat2_contracts::ProviderFailure,
+                &'a goat2_contracts::ProviderRetry,
+            ),
+            Output,
+            Activity,
+        }
+        let (turn, signal) = match event {
+            EngineEvent::ProviderRetry {
+                turn_id,
+                failure,
+                retry,
+            } => (Some(turn_id.as_str()), Signal::Retry(failure, retry)),
+            EngineEvent::TextDelta { turn_id, .. }
+            | EngineEvent::ContentDelta { turn_id, .. }
+            | EngineEvent::ItemStarted { turn_id, .. }
+            | EngineEvent::RequestOpened { turn_id, .. } => {
+                (Some(turn_id.as_str()), Signal::Output)
+            }
+            // A completed item can be a late tool result of the turn before the retry: a sign of
+            // life, never proof the model answers (v1 CodexAdapterV2.ts:1347 recovers only on
+            // deltas, plans and item/started).
+            EngineEvent::ItemCompleted { turn_id, .. } => {
+                (Some(turn_id.as_str()), Signal::Activity)
+            }
+            EngineEvent::SubagentUpdate { turn_id, .. }
+            | EngineEvent::TokenUsage { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
+            EngineEvent::AuthRequired { turn_id, .. } => (turn_id.as_deref(), Signal::Activity),
+            EngineEvent::SteerUpdated { turn_id, .. } => (Some(turn_id.as_str()), Signal::Activity),
+            // Ends the run, or not the run's.
+            EngineEvent::TurnFinished { .. }
+            | EngineEvent::TurnStarted { .. }
+            | EngineEvent::ProviderUsage { .. }
+            | EngineEvent::SessionRequestOpened { .. }
+            | EngineEvent::RequestClosed { .. }
+            | EngineEvent::ContinuationRequested { .. }
+            | EngineEvent::ContinuationWithdrawn { .. }
+            | EngineEvent::NativeCodeModeDetected { .. }
+            | EngineEvent::Exited { .. } => return,
+        };
+        let Phase::Running(run) = &mut self.phase else {
+            return;
+        };
+        if run.turn_id.is_empty() || turn.is_some_and(|t| t != run.turn_id) {
+            return;
+        }
+        let now = super::provider_wait::Now::read();
+        // Republished only when something was or is shown (a delta is the common case).
+        let was_shown = run.wait.shown();
+        match signal {
+            Signal::Retry(failure, retry) => {
+                run.wait.on_retry(now, failure.clone(), retry.clone());
+                let episode = run.wait.episode();
+                let row = run
+                    .wait
+                    .retrying()
+                    .map(|(f, r, since)| (f.clone(), r.clone(), since));
+                if let Phase::Running(run) = &self.phase
+                    && let Some((failure, retry, since)) = row
+                {
+                    let item = self.retry_item(
+                        run,
+                        episode,
+                        failure,
+                        retry,
+                        since,
+                        TurnItemStatus::Running,
+                    );
+                    self.host.item_started(&self.id, Box::new(item));
+                }
+            }
+            Signal::Output => {
+                if let Some(end) = run.wait.on_output(now)
+                    && let Phase::Running(run) = &self.phase
+                {
+                    // v1 "Provider recovered (N retries)": the row is kept, completed.
+                    let item = self.retry_item(
+                        run,
+                        end.episode,
+                        end.failure,
+                        end.retry,
+                        end.since_ms,
+                        TurnItemStatus::Completed,
+                    );
+                    let run_id = run.run_id.clone();
+                    self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                        run_id,
+                        item,
+                        engine_locator: None,
+                        blob: None,
+                    }))]);
+                }
+            }
+            Signal::Activity => {
+                run.wait.on_activity(now);
+            }
+        }
+        if let Phase::Running(run) = &self.phase
+            && (was_shown || run.wait.shown())
+        {
+            let view = run.wait.view();
+            self.publish_wait(view);
+        }
+        if let Phase::Running(run) = &self.phase
+            && let Some(at) = run.wait.next_check()
+        {
+            self.arm_wait_check(at);
+        }
+    }
+
+    /// The armed timer fired: look at the run's wait, show silence, or give up on the retry.
+    async fn on_wait_check(&mut self) {
+        self.wait_timer_at = None;
+        // Something the run waits on besides the model: a tool, an approval or question, a
+        // sign-in, a native subagent.
+        let pending = self.host.has_running_items(&self.id)
+            || self.live_subagents.values().any(|s| s.ended.is_none());
+        let Phase::Running(run) = &mut self.phase else {
+            return;
+        };
+        if run.turn_id.is_empty() || run.stopping {
+            // A start in flight or a stop on its way: look again later.
+            if let Some(at) = run.wait.next_check() {
+                let at = at.max(Instant::now() + std::time::Duration::from_secs(1));
+                self.arm_wait_check(at);
+            }
+            return;
+        }
+        let pending = pending || !run.engine_requests.is_empty() || !run.signins.is_empty();
+        let now = super::provider_wait::Now::read();
+        match run.wait.check(now, pending) {
+            super::provider_wait::Check::Unchanged => {}
+            super::provider_wait::Check::Changed => {
+                let view = run.wait.view();
+                self.publish_wait(view);
+            }
+            super::provider_wait::Check::GiveUp(_) => {
+                self.give_up_on_retry().await;
+                return;
+            }
+        }
+        if let Phase::Running(run) = &self.phase
+            && let Some(at) = run.wait.next_check()
+        {
+            self.arm_wait_check(at);
+        }
+    }
+
+    /// The retry budget ran out (GOAT 1 failStalledProviderRetry, CodexAdapterV2.ts:6206): the
+    /// card shows the cause and the turn is stopped. How the turn then ends decides the run
+    /// ([Self::finish_run_inner]): the interrupt fails it with the cause and keeps the wait on the
+    /// card (Retry, Change model); a turn that completed after all (its answer was already on the
+    /// way) completes the run, records the retry as recovered and clears the card.
+    async fn give_up_on_retry(&mut self) {
+        let Phase::Running(run) = &mut self.phase else {
+            return;
+        };
+        run.stopping = true;
+        let turn = run.turn_id.clone();
+        let view = run.wait.view();
+        tracing::warn!(thread = %self.id, run = %run.run_id, "the provider did not recover: stopping the turn");
+        self.publish_wait(view);
+        self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        self.interrupt_or_fence(&turn).await;
+    }
+
     // ------------------------------------------------------------------ engine events
 
     async fn on_engine(&mut self, event: EngineEvent) {
+        self.watch_engine_event(&event);
         match event {
             EngineEvent::TextDelta {
                 turn_id,
@@ -6328,6 +6701,8 @@ impl Actor {
             // Bound by the event-forwarding task as soon as it arrives (it can precede the
             // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
+            // Shown and timed by [Self::watch_engine_event].
+            EngineEvent::ProviderRetry { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)
@@ -6854,6 +7229,11 @@ impl Actor {
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
+        // The host stopped the turn because the provider did not recover: the run failed.
+        let (outcome, reason) = match (run.wait.given_up(), outcome) {
+            (Some(failure), RunOutcome::Interrupted) => (RunOutcome::Failed, Some(failure.message)),
+            (_, outcome) => (outcome, reason),
+        };
         self.host.finish_cursor_run(run.run_id.as_str());
         self.workspace_hold = None;
         // Publish the end alongside the phase change, before any async cleanup.
@@ -6985,6 +7365,52 @@ impl Actor {
                 }
             }
         }
+        // A retry still shown when the run ends keeps its row, settled as the run ended (v1
+        // settles the retry item with the turn's terminal). One the host gave up on is failed with
+        // the cause, unless the turn completed after all. The card keeps only a wait the run
+        // failed on, until the next run starts.
+        let settled_row = match (run.wait.retrying(), run.wait.exhausted_end()) {
+            (Some((failure, retry, since)), _) => Some((
+                run.wait.episode(),
+                failure.clone(),
+                retry.clone(),
+                since,
+                match outcome {
+                    RunOutcome::Completed => TurnItemStatus::Completed,
+                    RunOutcome::Failed => TurnItemStatus::Failed,
+                    _ => TurnItemStatus::Interrupted,
+                },
+            )),
+            (None, Some(end)) if outcome == RunOutcome::Completed => Some((
+                end.episode,
+                end.failure.clone(),
+                end.retry.clone(),
+                end.since_ms,
+                TurnItemStatus::Completed,
+            )),
+            (None, Some(end)) => Some((
+                end.episode,
+                run.wait.given_up().unwrap_or_else(|| end.failure.clone()),
+                end.retry.clone(),
+                end.since_ms,
+                TurnItemStatus::Failed,
+            )),
+            (None, None) => None,
+        };
+        if let Some((episode, failure, retry, since, status)) = settled_row {
+            let item = self.retry_item(&run, episode, failure, retry, since, status);
+            events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                run_id: run.run_id.clone(),
+                item,
+                engine_locator: None,
+                blob: None,
+            })));
+        }
+        let kept_wait = run.wait.view().filter(|w| {
+            w.state == goat2_contracts::ProviderWaitState::Exhausted
+                && outcome != RunOutcome::Completed
+        });
+        self.publish_wait(kept_wait);
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),

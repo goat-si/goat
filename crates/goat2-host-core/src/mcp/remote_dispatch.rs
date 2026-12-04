@@ -6390,6 +6390,9 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
     if let Some(fenced) = &card.fenced {
         out["fenced"] = json!(fenced);
     }
+    if let Some(wait) = &card.provider_wait {
+        out["providerWait"] = json!(wait);
+    }
     out
 }
 

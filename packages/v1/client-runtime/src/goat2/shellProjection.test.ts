@@ -49,6 +49,26 @@ describe("GOAT 2 shell projection", () => {
     expect(STAND_IN_FIELDS).toContain("createdAt");
     expect(projectShellSnapshot([...cards].reverse(), [project], "host").projects.map((p) => p.id)).toEqual(snap.projects.map((p) => p.id));
   });
+  it("carries the run's wait on its model, never for a fenced card", () => {
+    const providerWait = {
+      state: "retrying", runId: "run", since: at, nextRetryAt: later, givesUpAt: later,
+      failure: { class: "transport_error", message: "stream disconnected", code: null, retryable: true },
+      retry: { attempt: 2, maxAttempts: 5, retryDelayMs: 2000 },
+    } as NonNullable<ThreadCard["providerWait"]>;
+    const snap = projectShellSnapshot([
+      card("waiting", { status: "running", activeRunId: "run", providerWait }),
+      card("fenced", { status: "running", activeRunId: "run", providerWait, fenced: { at, reason: "log_write_failed" } as NonNullable<ThreadCard["fenced"]> }),
+      card("plain"),
+    ], [], "host");
+    valid(snap);
+    expect(snap.threads.find((t) => t.id === "waiting")?.providerWait).toEqual({
+      state: "retrying", runId: "run", since: at, nextRetryAt: later, givesUpAt: later,
+      failure: { class: "transport_error", message: "stream disconnected" },
+      retry: { attempt: 2, maxAttempts: 5, retryDelayMs: 2000 },
+    });
+    expect(snap.threads.find((t) => t.id === "fenced")?.providerWait).toBeUndefined();
+    expect(snap.threads.find((t) => t.id === "plain")?.providerWait).toBeUndefined();
+  });
   it("maps statuses and only exposes actionable request ids", () => {
     const kinds = ["approval", "question", "signin", "resend", "decision", "other"];
     const cards = kinds.map((kind) => card(kind, { status: "needs_you", needsYou: { kind, summary: "ask" }, needsYouAt: at }));

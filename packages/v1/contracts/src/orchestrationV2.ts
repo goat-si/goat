@@ -1982,6 +1982,28 @@ export const OrchestrationV2NativeSubagentSummary = Schema.Struct({
 });
 export type OrchestrationV2NativeSubagentSummary = typeof OrchestrationV2NativeSubagentSummary.Type;
 
+/**
+ * GOAT 2: the active run waits on its model (the host card's providerWait; P0 "A turn waits
+ * forever when the model never answers"). States and causes are open strings: a newer host may add
+ * one.
+ */
+export const Goat2ProviderWait = Schema.Struct({
+  state: Schema.String,
+  runId: Schema.String,
+  failure: Schema.optional(Schema.Struct({ class: Schema.String, message: Schema.String })),
+  retry: Schema.optional(
+    Schema.Struct({
+      attempt: Schema.Number,
+      maxAttempts: Schema.NullOr(Schema.Number),
+      retryDelayMs: Schema.NullOr(Schema.Number),
+    }),
+  ),
+  since: Schema.String,
+  nextRetryAt: Schema.optional(Schema.String),
+  givesUpAt: Schema.optional(Schema.String),
+});
+export type Goat2ProviderWait = typeof Goat2ProviderWait.Type;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   /** Machine owning a GOAT 2 remote card; environmentId remains its transport. */
@@ -1990,6 +2012,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   remoteNeedsYou: Schema.optional(Schema.Boolean),
   /** Open requests reported by the remote card, when supported by its peer. */
   remoteOpenAsks: Schema.optional(NonNegativeInt),
+  /** GOAT 2: the active run waits on its model ([Goat2ProviderWait]). */
+  providerWait: Schema.optional(Goat2ProviderWait),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,

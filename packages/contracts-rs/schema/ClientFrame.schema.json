@@ -7509,7 +7509,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Retry a workspace_preparation failure without sending a new message. When supported,\na thread outside that state is refused as failed_precondition / not_retryable.",
+      "description": "Retry without typing a new message: a workspace_preparation failure, or a run the host\nstopped because its provider did not recover (the card's providerWait is exhausted): that\nrun's messages are sent again as follow-ups (once per run and message, so a repeated Retry\nsends nothing more) and the wait leaves the card. When supported, a thread outside those\nstates is refused as failed_precondition / not_retryable.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

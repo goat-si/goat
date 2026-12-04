@@ -512,6 +512,8 @@ export type * from "./ProviderSwitched.ts";
 export type * from "./ProviderUsageSnapshot.ts";
 export type * from "./ProviderUsageStatus.ts";
 export type * from "./ProviderUsageWindow.ts";
+export type * from "./ProviderWait.ts";
+export type * from "./ProviderWaitState.ts";
 export type * from "./ProviderWireUsage.ts";
 export type * from "./PullRequestActivity.ts";
 export type * from "./PullRequestActivityActor.ts";

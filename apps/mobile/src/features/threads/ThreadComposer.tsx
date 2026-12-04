@@ -18,7 +18,10 @@ import { pastedTextDisposition, replaceTextSelection } from "@goat/client-runtim
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  RunId,
 } from "@goat/contracts";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { collectProviderUsageLimits, hasProviderUsageLimits } from "@goat/shared/usageLimits";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
@@ -286,6 +289,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
   const { onSendMessage, onChangeDraftMessage, onShowUsageLimits } = props;
+  // P0 "A turn waits forever": Retry on a run the host gave up on (retry_thread).
+  const retryStalledRun = useAtomCommand(threadEnvironment.retryWorkspacePreparation, "retry");
+  const retryProviderWait = () => {
+    const runId = props.selectedThread.source?.providerWait?.runId;
+    if (!runId) return;
+    void retryStalledRun({
+      environmentId: props.environmentId,
+      input: { threadId: props.selectedThread.id, runId: RunId.make(runId) },
+    });
+  };
   const verifiedThreadHosts = useThreadContextHosts(props.environmentId);
   const verifiedThreadHostsRef = useRef(verifiedThreadHosts);
   // oxlint-disable-next-line goat/react-effect-budget -- Recheck a pending asynchronous send against current routes.
@@ -756,6 +769,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           modelUnavailable={modelUnavailable}
           onOpenModelSettings={openSettings}
           sendBlockedReason={hasContent ? sendBlockedReason : null}
+          providerWait={props.isDraft ? undefined : props.selectedThread.source?.providerWait}
+          onRetryProviderWait={
+            isRemoteMachineThread(props.selectedThread) || !props.canOperateThread
+              ? undefined
+              : retryProviderWait
+          }
         />
 
         <ComposerSurface

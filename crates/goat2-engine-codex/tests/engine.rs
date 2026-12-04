@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use goat2_contracts::{
     ContentStreamKind, EngineConfig, EngineDriver, EngineItemLocator, EngineRef, InputId,
-    ModelSelection, ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
-    TurnItemBody, TurnItemStatus,
+    ModelSelection, ProviderFailureClass, ProviderInstanceId, RequestKind, RequestOutcome,
+    RuntimeMode, ThreadId, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
@@ -3070,6 +3070,86 @@ async fn a_session_reads_its_accounts_limits_as_it_opens() {
     };
     assert_eq!(usage.windows.len(), 1, "{usage:?}");
     assert_eq!(usage.windows[0].used_percent, 42.0);
+    finish(h).await;
+}
+
+/// Codex `error` with `willRetry` for the owned turn reaches the host as
+/// `EngineEvent::ProviderRetry` with the cause and attempt (P0 "A turn waits forever when the model
+/// never answers"; v1 CodexAdapterV2.ts:4121); one for another turn is not the run's.
+#[tokio::test]
+async fn a_retry_error_notification_emits_provider_retry() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = t.entries.clone();
+    let complete_pos = entries
+        .iter()
+        .position(|e| method_of(e) == Some("turn/completed"))
+        .expect("turn/completed");
+    let turn_id = recorded_turn(&t);
+    let thread_id = recorded_thread(&t);
+    let retry = |turn: &str, message: &str| {
+        emit(json!({
+            "method": "error",
+            "params": {
+                "threadId": thread_id,
+                "turnId": turn,
+                "willRetry": true,
+                "error": {
+                    "message": message,
+                    "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}
+                }
+            }
+        }))
+    };
+    entries.insert(complete_pos, retry(&turn_id, "Reconnecting... 2/5"));
+    entries.insert(complete_pos, retry("another-turn", "Reconnecting... 1/5"));
+    entries.insert(complete_pos, retry(&turn_id, "Reconnecting... 1/5"));
+    let t = synthetic("provider-retry", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let started = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let events = until(&mut h, is_finished).await;
+    let retries: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ProviderRetry {
+                turn_id: t,
+                failure,
+                retry,
+            } => Some((
+                t.clone(),
+                failure.class.clone(),
+                retry.attempt,
+                retry.max_attempts,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retries,
+        vec![
+            (
+                turn_id.clone(),
+                ProviderFailureClass::TransportError,
+                1,
+                Some(5)
+            ),
+            (
+                turn_id.clone(),
+                ProviderFailureClass::TransportError,
+                2,
+                Some(5)
+            ),
+        ]
+    );
     finish(h).await;
 }
 

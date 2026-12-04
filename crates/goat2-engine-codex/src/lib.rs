@@ -18,6 +18,7 @@ pub mod output;
 pub mod probe;
 pub mod process;
 pub mod protocol;
+mod retry;
 pub mod runtime;
 pub mod subagent_config;
 pub mod subagents;

@@ -495,7 +495,8 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ContentDelta { turn_id, .. }
         | EngineEvent::ItemStarted { turn_id, .. }
         | EngineEvent::ItemCompleted { turn_id, .. }
-        | EngineEvent::RequestOpened { turn_id, .. } => Some(turn_id),
+        | EngineEvent::RequestOpened { turn_id, .. }
+        | EngineEvent::ProviderRetry { turn_id, .. } => Some(turn_id),
         EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
         // Not proof the turn ran (a turn that failed before it started also finishes), or not
         // turn content.
@@ -543,6 +544,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         | EngineEvent::ItemCompleted { turn_id, .. }
         | EngineEvent::RequestOpened { turn_id, .. }
         | EngineEvent::SteerUpdated { turn_id, .. }
+        | EngineEvent::ProviderRetry { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
@@ -646,6 +648,19 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             message: diagnostic(message),
         },
         EngineEvent::TokenUsage { turn_id, usage } => EngineEvent::TokenUsage { turn_id, usage },
+        EngineEvent::ProviderRetry {
+            turn_id,
+            mut failure,
+            retry,
+        } => {
+            failure.message = diagnostic(failure.message);
+            failure.code = failure.code.map(diagnostic);
+            EngineEvent::ProviderRetry {
+                turn_id,
+                failure,
+                retry,
+            }
+        }
         // Numbers, labels and times from the rate-limit payload: nothing from the home.
         EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
         EngineEvent::SubagentUpdate {
@@ -1605,6 +1620,9 @@ struct Owned {
     ticket: u64,
     /// The run the host started this turn for (TurnSettings.run_id).
     run_id: Option<goat2_contracts::RunId>,
+    /// The last provider retry attempt Codex announced for the run (counted on when its message
+    /// names none).
+    retry_attempt: Option<u32>,
     /// TurnStarted was sent (once per turn).
     announced: std::cell::Cell<bool>,
     /// Position and start time taken when an item started (v1 resolveItemPosition on
@@ -3292,6 +3310,23 @@ impl Actor {
                     });
                 }
             }
+            // Codex retries its provider for the run's turn (v1 CodexAdapterV2.ts:4121): the host
+            // shows the wait and gives up when its budget runs out. A final error (no willRetry)
+            // comes back with the turn's completion.
+            Notification::Error(n) if n.will_retry => {
+                if let Some(owned) = self.owned.as_mut()
+                    && owned.turn_id == n.turn_id
+                {
+                    let (failure, retry) = crate::retry::retry(&n.error, owned.retry_attempt);
+                    owned.retry_attempt = Some(retry.attempt);
+                    let turn_id = owned.host_turn.clone();
+                    self.emit(EngineEvent::ProviderRetry {
+                        turn_id,
+                        failure,
+                        retry,
+                    });
+                }
+            }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
                     .pending
@@ -3798,6 +3833,7 @@ impl Actor {
                         turn_id: taken.clone(),
                         host_turn: taken.clone(),
                         hold: None,
+                        retry_attempt: None,
                         started: true,
                         interrupting: interrupt,
                         ordinal: 0,
@@ -4694,6 +4730,7 @@ impl Actor {
                         turn_id: turn.to_string(),
                         host_turn: turn.to_string(),
                         hold: None,
+                        retry_attempt: None,
                         started,
                         interrupting: interrupt,
                         ordinal: 0,

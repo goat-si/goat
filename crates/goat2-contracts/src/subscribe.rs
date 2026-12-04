@@ -3550,8 +3550,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
-    /// Retry a workspace_preparation failure without sending a new message. When supported,
-    /// a thread outside that state is refused as failed_precondition / not_retryable.
+    /// Retry without typing a new message: a workspace_preparation failure, or a run the host
+    /// stopped because its provider did not recover (the card's providerWait is exhausted): that
+    /// run's messages are sent again as follow-ups (once per run and message, so a repeated Retry
+    /// sends nothing more) and the wait leaves the card. When supported, a thread outside those
+    /// states is refused as failed_precondition / not_retryable.
     #[serde(deserialize_with = "closed_retry_thread")]
     #[schemars(extend("additionalProperties" = false))]
     RetryThread {
