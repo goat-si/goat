@@ -259,7 +259,7 @@ export async function mintAssetResourceUrl(
     return mintWorkspaceAssetUrl(client, cwd, resource.path);
   }
   if (resource._tag === "tool-output-image") {
-    const threadId = resource.threadId || ctx.threadId || null;
+    const threadId = ctx.threadId || resource.threadId || null;
     if (!threadId) return null;
     const source = await resolveToolOutputImageSource(client, threadId, resource.itemId, resource.index, {
       ...(ctx.forceRefresh ? { forceRefresh: true } : {}),
