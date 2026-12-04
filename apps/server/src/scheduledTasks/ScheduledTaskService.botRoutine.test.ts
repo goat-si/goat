@@ -870,6 +870,7 @@ it.effect("work triggers fence startup on a build that cannot enforce their gran
         assert.isEmpty(yield* migrate);
         yield* sql`UPDATE effect_sql_migrations SET name='ChannelLedger' WHERE name='ChannelLedgerRequiresWorkerReleaseAuthority'`;
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 177`;
+        yield* sql`DROP TABLE super_room_outbox`;
         yield* sql`DROP TABLE super_room_deliveries`;
         yield* sql`DROP TABLE super_room_messages`;
         yield* sql`DROP TABLE super_room_members`;
