@@ -229,11 +229,15 @@ async fn powershell_and_git_bash_default_shells_and_x64_are_detected() {
             String::new(),
         ),
     ];
-    for (arch_in, arch_out) in [("AMD64", "x64"), ("ARM64", "arm64")] {
+    // The ARM64 answers start with a UTF-8 byte order mark, as Windows PowerShell may write one.
+    for (arch_in, arch_out, bom) in [("AMD64", "x64", ""), ("ARM64", "arm64", "\u{feff}")] {
         for (exit, stdout, stderr) in &posix_answers {
             let remote = Remote::default();
             remote.answer(*exit, stdout, stderr);
-            remote.ok(&windows_probe(arch_in, SHIM, "0.4.0", "yes"));
+            remote.ok(&format!(
+                "{bom}{}",
+                windows_probe(arch_in, SHIM, "0.4.0", "yes")
+            ));
             remote.ok(&diag());
             let res = prepare_host_with_config(&remote, &request(), &config()).await;
             assert_eq!(res.status, SshHostPrepareStatus::Ready, "{exit}: {res:?}");
@@ -536,4 +540,12 @@ async fn unsupported_hosts_still_fail_closed() {
         assert_eq!(remote.calls().len(), 2);
         assert!(remote.uploads().is_empty());
     }
+}
+
+/// Windows PowerShell 5.1 reads a script file without a byte order mark in the ANSI code page: the uploaded
+/// installer must stay ASCII to mean the same on every Windows host.
+#[test]
+fn the_embedded_windows_installer_is_ascii() {
+    assert!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT.is_ascii());
+    assert_eq!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT, PS1);
 }

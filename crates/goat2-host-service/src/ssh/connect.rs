@@ -620,11 +620,14 @@ impl SshConnector {
             return r;
         }
         // Only the host's own Pen node id names the machine: never guess from who joined meanwhile.
+        // A native Windows host (cmd.exe or PowerShell as its OpenSSH shell) is asked through PowerShell.
+        let windows = prepared.os.as_deref() == Some("windows");
         let deadline = Instant::now() + JOIN_WAIT;
         let mut remote_node = None;
         loop {
             if remote_node.is_none() {
-                remote_node = remote_pen_node(self.runner.as_ref(), &route.options, alias).await;
+                remote_node =
+                    remote_pen_node(self.runner.as_ref(), &route.options, alias, windows).await;
             }
             if let Some(node) = &remote_node
                 && let Some((_, machine)) = join.members().into_iter().find(|(pen, _)| pen == node)
@@ -670,11 +673,13 @@ fn same_place(a: &ResolvedSsh, b: &ResolvedSsh) -> bool {
     strip(a) == strip(b)
 }
 
-/// The host's Pen node id (`goat2-pen identity --json`), or None when it cannot be read.
+/// The host's Pen node id (`goat2-pen identity --json`, through PowerShell on a native Windows host), or None when
+/// it cannot be read.
 async fn remote_pen_node(
     runner: &dyn SshRunner,
     options: &[String],
     alias: &str,
+    windows: bool,
 ) -> Option<String> {
     let mut args: Vec<String> = super::host_key::PROBE_FLOOR
         .iter()
@@ -683,7 +688,11 @@ async fn remote_pen_node(
     args.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]);
     args.extend(options.iter().cloned());
     args.extend(["--".into(), alias.to_owned()]);
-    args.push(r#"PATH="$HOME/.local/bin:$PATH" goat2-pen identity --json"#.into());
+    args.push(if windows {
+        super::host_prepare::windows_pen_identity_command().ok()?
+    } else {
+        r#"PATH="$HOME/.local/bin:$PATH" goat2-pen identity --json"#.into()
+    });
     let out = runner
         .ssh(args, super::host_key::PROBE_TIMEOUT)
         .await
