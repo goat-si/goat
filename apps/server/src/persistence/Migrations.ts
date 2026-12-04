@@ -212,6 +212,7 @@ import Migration0196 from "./Migrations/196_McpThreadPageIndexes.ts";
 import Migration0197 from "./Migrations/197_ActiveShellIndexIndexes.ts";
 import Migration0198 from "./Migrations/198_ProjectSuperRooms.ts";
 import Migration0209 from "./Migrations/209_SuperRoomDeliveryWaves.ts";
+import Migration0210 from "./Migrations/210_SuperRoomDeliveryGuards.ts";
 import Migration0208 from "./Migrations/208_SuperRoomMemberModels.ts";
 import Migration0207 from "./Migrations/207_RemoveSuperRoomReplayMember.ts";
 import Migration0206 from "./Migrations/206_SuperRoomQueueOrder.ts";
@@ -437,6 +438,7 @@ export const migrationEntries = [
   [207, "RemoveSuperRoomReplayMember", Migration0207],
   [208, "SuperRoomMemberModels", Migration0208],
   [209, "SuperRoomDeliveryWaves", Migration0209],
+  [210, "SuperRoomDeliveryGuards", Migration0210],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

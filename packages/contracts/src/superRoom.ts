@@ -91,6 +91,7 @@ export const SuperRoomView = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         requestId: RequestId,
+        revision: Schema.optionalKey(NonNegativeInt),
         text: Text,
         mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
         reference: Schema.optionalKey(RoomReference),
@@ -144,6 +145,7 @@ export const SuperRoomChange = Schema.Union([
     kind: Schema.Literal("editQueued"),
     requestId: RequestId,
     previousText: Text,
+    previousRevision: Schema.optionalKey(NonNegativeInt),
     text: Text,
     reference: Schema.optionalKey(RoomReference),
     mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),

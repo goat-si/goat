@@ -104,6 +104,7 @@ it.effect.each([
           "RemoveSuperRoomReplayMember",
           "SuperRoomMemberModels",
           "SuperRoomDeliveryWaves",
+          "SuperRoomDeliveryGuards",
         ],
       );
       assert.isEmpty(yield* runMigrations());
