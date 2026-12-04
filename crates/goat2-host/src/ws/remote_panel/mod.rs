@@ -7,8 +7,10 @@
 //!   (`subscribe_workspace`), and pull request leases (`subscribe_pull_request`) travel over `/mesh/panel_stream`.
 //! - Every peer request MUST bind to an existing local `threadId` on the owning host and confines
 //!   filesystem, git, and terminal operations to that thread's workspace or terminals. Never bounces two hops.
-
-mod stream;
+//!
+//! This is the host half (PART_HOT Wave 2 W2-ws): the functions below take a whole `Host`. The router half (the UI
+//! connection's panel streams, `stream.rs`) moved to goat2-host-ws (PART_HOT_W2 §3 rule 2); nothing of it is public,
+//! only the router uses it, so this file has no glob of it.
 // The peer workspace and terminal checks live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP remote
 // dispatch and the host functions below both validate with them.
 use goat2_host_ports::ws::remote_panel::validate;
@@ -17,12 +19,10 @@ use goat2_contracts::{ClientFrame, CommandError, CommandValue, ThreadId};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use super::WsHost;
+use crate::api::WsHost;
 use crate::api::{Reason, command_error};
 use crate::core::Host;
 
-pub(crate) use stream::RemotePanelConn;
-pub(super) use stream::handle_ui_frame;
 pub(crate) use validate::{
     WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_terminal_owner,
     validate_peer_thread_cwd,
@@ -710,6 +710,3 @@ async fn execute_forge_panel(
         )),
     }
 }
-
-#[cfg(test)]
-mod tests;

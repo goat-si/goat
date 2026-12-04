@@ -1,9 +1,8 @@
-//! Moved to goat2-host-checkpoint (PART_HOT Wave 1a); `crate::checkpoint::...` keeps resolving.
+//! goat2-host-checkpoint with the glue that reads the thread store and resolves the thread's folder
+//! (moved from goat2-host `checkpoint.rs`, PART_HOT Wave 2 W2-ws): the WebSocket router, the host's
+//! peer panel functions and core's tests call it. The rest of `vcs_diff` / `vcs_patch` is in the crate.
 
 pub use goat2_host_checkpoint::*;
-
-// Glue that reads the thread store and resolves the thread's folder through worktree wiring stays in
-// the facade (PART_HOT section 2 and 4.4); the rest of `vcs_diff` / `vcs_patch` is in the crate.
 
 use goat2_contracts::{
     CheckpointFileTotals, DiffList, DiffListState, DiffPatch, DiffScope, RunId, ThreadId,
