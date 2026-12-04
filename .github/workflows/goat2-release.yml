@@ -488,11 +488,20 @@ jobs:
         run: |
           set -euo pipefail
           : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
-          GOAT2_BUILD_VERSION="$TAG" bash scripts/build-dev-app.sh \
+          GOAT2_BUILD_VERSION="$TAG" GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/build-dev-app.sh \
             --channel "$CHANNEL" \
             --version "$VERSION" \
             --no-install \
             --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      - name: Fetch macOS server runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release/fetch-server-runtime.ts \
+            --platform darwin --arch arm64 \
+            --out "$RUNNER_TEMP/server-runtime" \
+            --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
 
       - name: Package, sign, and notarize macOS release
         shell: bash
@@ -512,6 +521,7 @@ jobs:
             --version "$VERSION" \
             --sha "$SHA" \
             --output-dir release-mac \
+            --server-runtime-dir "$RUNNER_TEMP/server-runtime" \
             --identity "$GOAT2_MAC_SIGN_IDENTITY" \
             --notary-profile "$APPLE_KEYCHAIN_PROFILE" \
             --keychain "$APPLE_KEYCHAIN" \
@@ -695,14 +705,12 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: goat2-release-${{ matrix.key }}
+          shared-key: goat2-release-v2-${{ matrix.key }}
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
 
-      # ort-sys records a link path under its own download cache, which rust-cache does not restore (ci.yml does the
-      # same): rerun its build script so the ONNX Runtime library is fetched again.
-      - name: Refresh ONNX Runtime download
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: cargo clean --release --target "$RUST_TARGET" -p ort-sys
+      - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
+        if: matrix.platform == 'linux'
+        run: bash scripts/release/setup-zigbuild.sh
 
       # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.
       - name: Install workspace dependencies
@@ -717,11 +725,21 @@ jobs:
       - name: Build Rust host binaries
         run: |
           set -euo pipefail
-          GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
-            --target "$RUST_TARGET" \
-            -p goat2-host \
-            -p goat2-acp-mcp-bridge \
-            -p goat2-screen-cell
+          if [ "$PLATFORM" = "linux" ]; then
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
+              --target "${RUST_TARGET}.2.28" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          else
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
+              --target "$RUST_TARGET" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          fi
 
       - name: Build web, desktop, and stage helpers
         run: |
@@ -818,6 +836,8 @@ jobs:
 
             "$install_dir/resources/bin/goat2-host.exe" version
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
+            "$install_dir/resources/bin/goat2.exe" --version
+            "$install_dir/resources/bin/hc.exe" --version
 
             case "$CHANNEL" in
               nightly) win_app_exe="GOAT 2 (Nightly).exe" ;;
@@ -836,6 +856,16 @@ jobs:
                   await import(sdk);
                 }
                 console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
+              '
+            )
+            (
+              cd "$install_dir/resources/browser-helper"
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
+                const mod = await import("./dist/main.js");
+                if (typeof mod.createProtocolHandlers !== "function" || typeof mod.runMain !== "function") {
+                  throw new Error("browser-helper dist/main.js missing expected exports");
+                }
+                console.log("windows browser-helper: dist/main.js loaded");
               '
             )
             forge_out="$(
@@ -881,10 +911,77 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  verify_linux_old_distro:
+    name: Verify Linux ${{ matrix.arch }} on Ubuntu 22.04
+    needs: [prepare, desktop_other]
+    if: needs.prepare.result == 'success' && needs.desktop_other.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            key: linux-x64
+            docker_platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            key: linux-arm64
+            docker_platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      DOCKER_PLATFORM: ${{ matrix.docker_platform }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+    steps:
+      - name: Download ${{ matrix.key }} release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.key }}-assets
+          path: release-platform
+
+      - name: Smoke-test Linux binaries on Ubuntu 22.04 (glibc 2.35)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "${DOCKER_PLATFORM}" \
+            -v "${PWD}/release-platform:/assets:ro" \
+            -e TAG -e ARCH -e CHANNEL -e VERSION -e SHORT_SHA \
+            ubuntu:22.04 bash -euo pipefail -c '
+              . /etc/os-release
+              echo "distro: ${ID:-unknown} ${VERSION_ID:-unknown}"
+              [ "${ID:-}" = "ubuntu" ] && [ "${VERSION_ID:-}" = "22.04" ]
+              ldd --version | head -n 1
+
+              mkdir -p /tmp/srv /tmp/desk
+              tar -xzf "/assets/goat2-host-linux-${ARCH}.tar.gz" -C /tmp/srv
+              srv_dir="/tmp/srv/goat2-host-linux-${ARCH}"
+              srv_ver="$("${srv_dir}/goat2-host" version)"
+              printf "%s\n" "$srv_ver"
+              printf "%s\n" "$srv_ver" | grep -qF -- "$TAG"
+              "${srv_dir}/goat2" --version
+              "${srv_dir}/goat2-acp-mcp-bridge" --help >/dev/null
+              "${srv_dir}/goat2-screen-cell" --help >/dev/null
+              "${srv_dir}/hc" --version
+
+              tar -xzf "/assets/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}.tar.gz" -C /tmp/desk
+              desk_bin="/tmp/desk/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-linux-${ARCH}/resources/bin"
+              desk_ver="$("${desk_bin}/goat2-host" version)"
+              printf "%s\n" "$desk_ver"
+              printf "%s\n" "$desk_ver" | grep -qF -- "$TAG"
+              "${desk_bin}/goat2" --version
+              "${desk_bin}/hc" --version
+            '
+
   assemble:
     name: Assemble and verify bundle
-    needs: [prepare, desktop_mac, desktop_other]
-    if: needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success'
+    needs: [prepare, desktop_mac, desktop_other, verify_linux_old_distro]
+    if: needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success'
     environment: goat2-release-assemble
     runs-on: ubuntu-24.04
     timeout-minutes: 20

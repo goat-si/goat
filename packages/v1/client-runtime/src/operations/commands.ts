@@ -34,6 +34,7 @@ import { visibleThreadPullRequests } from "@goat/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { getInitialServerConfig, request } from "../rpc/client.ts";
 import type { StartThreadBootstrap } from "./startThreadBootstrap.ts";
 import { dispatch, dispatchMessage } from "./dispatch.ts";
@@ -799,9 +800,29 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 ) {
   let threadId = input.threadId;
   if (input.subagentId !== undefined) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const projection = yield* getProjection(input.threadId);
     const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
     if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
+      if (supervisor.target._tag === "Goat2PenConnectionTarget") {
+        // On GOAT 2, `subagent.stop` compiles to fenced `stop_agents` with the child's
+        // expectedRunId and returns any `not_running` / `failed` error directly without falling
+        // back to an unfenced `thread.stop` on the child thread.
+        if (subagent.runId === null) {
+          return yield* dispatch({
+            type: "thread.stop",
+            commandId: yield* allocateCommandId(input),
+            threadId: subagent.childThreadId,
+          });
+        }
+        return yield* dispatch({
+          type: "subagent.stop",
+          commandId: yield* allocateCommandId(input),
+          threadId: input.threadId,
+          runId: subagent.runId,
+          subagentId: subagent.id,
+        });
+      }
       // The parent ends the task even when its child lost track of it. Older
       // servers reject this for app-owned tasks, so the child stop below still runs.
       if (subagent.runId !== null) {

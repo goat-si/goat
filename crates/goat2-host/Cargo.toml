@@ -14,6 +14,10 @@ workspace = true
 [package.metadata.goat2]
 layer = 6
 
+[features]
+default = []
+semantic-onnx-dynamic = ["goat2-memory/semantic-onnx-dynamic"]
+
 [lib]
 name = "goat2_host"
 path = "src/lib.rs"

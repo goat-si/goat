@@ -1499,6 +1499,65 @@ mod worktree_safety_tests {
                 },
             )
             .unwrap();
+        // The script's name is shown when it reads as a plain label (so a person sees which
+        // script asks for approval); a name that may carry a credential is hidden whole. The
+        // command stays opaque either way.
+        let command = "node scripts/setup-worktree.ts";
+        let names = [
+            ("Setup Worktree", "Setup Worktree", None),
+            (
+                "Setup password=synthetic-name-5829",
+                "***",
+                Some("synthetic-name-5829"),
+            ),
+            (
+                "REDIS_AUTH=synthetic-redis-name-5829",
+                "***",
+                Some("synthetic-redis-name-5829"),
+            ),
+            (
+                "Setup glpat-abcdefghijklmnopqrst",
+                "***",
+                Some("glpat-abcdefghijklmnopqrst"),
+            ),
+            (
+                "CREDENTIALS=synthetic-credential-5829",
+                "***",
+                Some("synthetic-credential-5829"),
+            ),
+            (
+                "SESSION=synthetic-session-5829",
+                "***",
+                Some("synthetic-session-5829"),
+            ),
+        ];
+        for (index, (name, expected, canary)) in names.iter().enumerate() {
+            std::fs::write(
+                root.join("goat.json"),
+                serde_json::json!({"scripts":[{
+                    "name": name, "command": command, "runOnWorktreeCreate": true, "async": false
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            sh(&root, &["add", "goat.json"]);
+            sh(&root, &["commit", "-qm", "setup name test"]);
+            let failure = strict_prepare(&Git::default(), &mk_req(&format!("gate-name-{index}")))
+                .await
+                .unwrap_err();
+            let details = failure.setup_script_approval.as_ref().unwrap();
+            assert_eq!(&details.name, expected);
+            assert_eq!(details.command, "***");
+            let events = crate::worktree::wiring::prepared_events(&thread_id, None, Err(failure));
+            let emitted = store.append(&thread_id, events).unwrap();
+            let payload = serde_json::to_string(&emitted.lines).unwrap();
+            if let Some(canary) = canary {
+                assert!(!payload.contains(canary), "name case {index} leaked");
+            } else {
+                assert!(payload.contains(name));
+            }
+            assert!(!payload.contains(command));
+        }
         let cases = [
             (
                 "REDISCLI_AUTH=synthetic-redis-5829 redis-cli ping",

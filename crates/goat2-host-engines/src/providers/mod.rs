@@ -56,6 +56,89 @@ const SECRETS_FILE: &str = "provider-secrets.json";
 /// whole-field equality (core/mcp_ops.rs provider_list).
 pub const MIN_SECRET_CHARS: usize = 6;
 
+fn trim_non_empty_opt(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+/// Normalize every optional/nullable string field on a probe so blank values never reach the wire.
+fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
+    probe.version = trim_non_empty_opt(probe.version);
+    probe.installed_version = probe.installed_version.map(trim_non_empty_opt);
+    probe.binary_path = trim_non_empty_opt(probe.binary_path);
+    probe.message = trim_non_empty_opt(probe.message);
+    probe.auth.auth_type = trim_non_empty_opt(probe.auth.auth_type);
+    probe.auth.label = trim_non_empty_opt(probe.auth.label);
+    probe.auth.email = trim_non_empty_opt(probe.auth.email);
+    probe.auth.profile_id = trim_non_empty_opt(probe.auth.profile_id);
+    probe.auth.workspace_id = trim_non_empty_opt(probe.auth.workspace_id);
+    probe.auth.endpoint = trim_non_empty_opt(probe.auth.endpoint);
+    for model in &mut probe.models {
+        model.short_name = trim_non_empty_opt(model.short_name.take());
+        model.sub_provider = trim_non_empty_opt(model.sub_provider.take());
+        if let Some(aliases) = model.aliases.take() {
+            let cleaned: Vec<String> = aliases
+                .into_iter()
+                .filter_map(|alias| trim_non_empty_opt(Some(alias)))
+                .collect();
+            model.aliases = (!cleaned.is_empty()).then_some(cleaned);
+        }
+        if let Some(caps) = model.capabilities.as_mut()
+            && let Some(descriptors) = caps.option_descriptors.as_mut()
+        {
+            for descriptor in descriptors {
+                match descriptor {
+                    goat2_contracts::ProviderOptionDescriptor::Select {
+                        description,
+                        options,
+                        current_value,
+                        prompt_injected_values,
+                        ..
+                    } => {
+                        *description = trim_non_empty_opt(description.take());
+                        *current_value = trim_non_empty_opt(current_value.take());
+                        for choice in options {
+                            choice.description = trim_non_empty_opt(choice.description.take());
+                        }
+                        if let Some(values) = prompt_injected_values.take() {
+                            let cleaned: Vec<String> = values
+                                .into_iter()
+                                .filter_map(|value| trim_non_empty_opt(Some(value)))
+                                .collect();
+                            *prompt_injected_values = (!cleaned.is_empty()).then_some(cleaned);
+                        }
+                    }
+                    goat2_contracts::ProviderOptionDescriptor::Boolean { description, .. } => {
+                        *description = trim_non_empty_opt(description.take());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(commands) = probe.slash_commands.as_mut() {
+        for command in commands {
+            command.description = trim_non_empty_opt(command.description.take());
+            if let Some(input) = command.input.as_mut() {
+                match trim_non_empty_opt(Some(std::mem::take(&mut input.hint))) {
+                    Some(hint) => input.hint = hint,
+                    None => command.input = None,
+                }
+            }
+        }
+    }
+    if let Some(skills) = probe.skills.as_mut() {
+        for skill in skills {
+            skill.description = trim_non_empty_opt(skill.description.take());
+            skill.scope = trim_non_empty_opt(skill.scope.take());
+            skill.display_name = trim_non_empty_opt(skill.display_name.take());
+            skill.short_description = trim_non_empty_opt(skill.short_description.take());
+        }
+    }
+    probe
+}
+
 /// The refusal for a non-empty secret shorter than [MIN_SECRET_CHARS]. Names only, never values.
 fn short_secret(name: &str, value: &str) -> Option<String> {
     let count = value.chars().count();
@@ -910,7 +993,7 @@ impl Providers {
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
                     if applied {
-                        state.probes.insert(id.clone(), probe);
+                        state.probes.insert(id.clone(), sanitize_probe(probe));
                         state.host_skills.insert(id.clone(), machine_skills);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -2122,7 +2205,7 @@ impl Providers {
             let Some(probe) = state.probes.get(&instance.instance_id) else {
                 continue;
             };
-            let mut probe = probe.clone();
+            let mut probe = sanitize_probe(probe.clone());
             let own_skills = probe.skills.take();
             let machine_skills = state.host_skills.get(&instance.instance_id);
             probe.skills = merge_provider_skills(
@@ -2199,9 +2282,9 @@ impl Providers {
                 catalog_digest,
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
-                display_name: instance.display_name.clone(),
+                display_name: trim_non_empty_opt(instance.display_name.clone()),
                 enabled: instance.enabled,
-                acp_agent_id: instance.acp_agent_id.clone(),
+                acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
                 capabilities: factory.capabilities(),
                 probe,
@@ -3003,6 +3086,46 @@ mod model_elsewhere_tests {
                 .as_deref(),
             Some("claudeAgent")
         );
+    }
+
+    #[test]
+    fn sanitize_probe_turns_blank_version_and_optional_strings_into_none() {
+        let mut raw = entry("pi", "pi", None, &["default"]).probe;
+        raw.version = Some("   ".into());
+        raw.installed_version = Some(Some(" \t ".into()));
+        raw.binary_path = Some("".into());
+        raw.message = Some(" \n ".into());
+        raw.auth.auth_type = Some("".into());
+        raw.auth.label = Some("  Pro  ".into());
+        raw.auth.email = Some(" ".into());
+        raw.auth.profile_id = Some("".into());
+        raw.auth.workspace_id = Some("  ".into());
+        raw.auth.endpoint = Some("".into());
+        raw.models[0].short_name = Some(" ".into());
+        raw.models[0].sub_provider = Some("".into());
+        raw.models[0].aliases = Some(vec![" ".into(), "  pi-def  ".into()]);
+
+        let cleaned = sanitize_probe(raw);
+        assert_eq!(cleaned.version, None);
+        assert_eq!(cleaned.installed_version, Some(None));
+        assert_eq!(cleaned.binary_path, None);
+        assert_eq!(cleaned.message, None);
+        assert_eq!(cleaned.auth.auth_type, None);
+        assert_eq!(cleaned.auth.label.as_deref(), Some("Pro"));
+        assert_eq!(cleaned.auth.email, None);
+        assert_eq!(cleaned.auth.profile_id, None);
+        assert_eq!(cleaned.auth.workspace_id, None);
+        assert_eq!(cleaned.auth.endpoint, None);
+        assert_eq!(cleaned.models[0].short_name, None);
+        assert_eq!(cleaned.models[0].sub_provider, None);
+        assert_eq!(cleaned.models[0].aliases, Some(vec!["pi-def".into()]));
+
+        // Wire JSON must never carry blank strings for version/optional fields.
+        let json = serde_json::to_value(&cleaned).unwrap();
+        assert_eq!(json["version"], serde_json::Value::Null);
+        assert_eq!(json["installedVersion"], serde_json::Value::Null);
+        assert!(json.get("message").is_none());
+        assert!(json.get("binaryPath").is_none());
     }
 }
 

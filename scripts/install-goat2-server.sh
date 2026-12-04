@@ -5,11 +5,10 @@ set -eu
 fail() { printf 'goat2 install: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*" >&2; }
 archive='' binary='' sha='' join=''; base=${GOAT2_RELEASE_BASE_URL:-}; version=''
-# Every piece a Linux server archive must hold, relative to its folder (scripts/release/release-types.ts
-# requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host finds
-# each one beside itself, so the whole archive folder becomes the version folder: the helpers run SDK engines (engine),
-# PR list/detail/watch (forge) and browser tabs (browser) on the bundled Node; hc keeps terminals.
-linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
+# Every piece a Linux or macOS server archive must hold, relative to its folder (scripts/release/release-types.ts
+# requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts and server_archive.rs keep these equal).
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
+darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 # Seconds a started host gets to answer goat2-host status; a reused keepalive adds its check interval.
@@ -43,6 +42,16 @@ case $repo in
 esac
 case $(uname -s) in Linux) os=linux;; Darwin) os=darwin;; *) fail 'unsupported OS';; esac
 case $(uname -m) in x86_64|amd64) arch=x64;; arm64|aarch64) arch=arm64;; *) fail 'unsupported architecture';; esac
+if [ "$os" = darwin ] && [ "$arch" = x64 ]; then
+ fail 'Intel (x86_64) Macs are not supported; GOAT 2 requires Apple Silicon (arm64)'
+fi
+if [ "$os" = linux ] && [ -z "$archive$binary" ]; then
+ if ls /lib/ld-musl-*.so.1 >/dev/null 2>&1 && ! ls /lib64/ld-linux-*.so.* /lib/ld-linux-*.so.* /lib/*/ld-linux-*.so.* >/dev/null 2>&1; then
+  fail 'musl-based Linux distros (e.g. Alpine) are not supported; GOAT 2 requires glibc >= 2.28'
+ fi
+fi
+server_pieces=$linux_server_pieces
+[ "$os" = darwin ] && server_pieces=$darwin_server_pieces
 if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cut -d ' ' -f 1; }
 elif command -v shasum >/dev/null 2>&1; then checksum() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
 else fail 'sha256sum or shasum is required'; fi
@@ -221,8 +230,8 @@ if [ -n "$archive" ]; then
  found=$(find "$work/files" -type f -name goat2-host)
  if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" -ne 1 ]; then fail 'archive must contain one goat2-host'; fi
  root=$(dirname "$found")
- if [ "$os" = linux ]; then
-  for piece in $linux_server_pieces; do
+ if [ "$os" = linux ] || [ "$os" = darwin ]; then
+  for piece in $server_pieces; do
    case $piece in
     */) [ -d "$root/$piece" ] && [ ! -L "$root/${piece%/}" ] || fail "archive lacks $piece; it is not a complete GOAT 2 server archive";;
     *) [ -f "$root/$piece" ] && [ ! -L "$root/$piece" ] || fail "archive lacks $piece; it is not a complete GOAT 2 server archive";;
@@ -231,7 +240,11 @@ if [ -n "$archive" ]; then
  fi
  cp "$found" "$work/host"
 else cp "$binary" "$work/host"; fi
-chmod 755 "$work/host"; host_version=$("$work/host" version 2>/dev/null) || fail 'host binary does not run'
+chmod 755 "$work/host"
+if ! host_version=$("$work/host" version 2>"$work/host.err"); then
+ host_err=$(cat "$work/host.err" 2>/dev/null || true)
+ fail "host binary does not run${host_err:+: $host_err}"
+fi
 if [ -z "$version" ]; then
  # The release pipeline writes runtime-manifest.json next to the binaries (scripts/release/package-platform-release.ts);
  # the self-updater names a version directory by the version the binary reports (crates/goat2-host/src/update.rs).
@@ -256,11 +269,13 @@ if [ -n "$archive" ]; then
  done
  # The archive folder is the version: helpers, Node and hc sit beside goat2-host, where it looks for them.
  cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
- for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell hc; do
   [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
  done
- if [ "$os" = linux ]; then
-  "$work/version/node/bin/node" --version >/dev/null 2>&1 || fail 'the bundled Node (node/bin/node) does not run on this machine'
+ if [ "$os" = linux ] || [ "$os" = darwin ]; then
+  if ! node_err=$("$work/version/node/bin/node" --version 2>&1 >/dev/null); then
+   fail "the bundled Node (node/bin/node) does not run on this machine${node_err:+: $node_err}"
+  fi
  fi
 else cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"; fi
 [ -f "$work/version/goat2" ] || ln -s goat2-host "$work/version/goat2"
@@ -278,10 +293,12 @@ if [ "$published" = 0 ]; then
  [ -e "$target" ] || [ -L "$target" ] || fail 'cannot install version'
  if [ ! -d "$target" ] || [ -L "$target" ]; then fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; fi
  compare=goat2-host' goat2 goat2-acp-mcp-bridge goat2-screen-cell'
- [ -z "$archive" ] || [ "$os" != linux ] || compare=$linux_server_pieces
- # A Linux server archive is compared whole: a changed or missing file anywhere (helper node_modules included) means
+ [ -z "$archive" ] || compare=$server_pieces
+ # A server archive is compared whole: a changed or missing file anywhere (helper node_modules included) means
  # the installed version is not this archive.
- if [ -n "$archive" ] && [ "$os" = linux ] && ! diff -r "$work/version" "$target" >/dev/null 2>&1; then
+ # A concurrent install's staged copy (named after its .install.* staging folder) may sit inside the published version
+ # for a moment before it is moved back out (see the publish above); it is not part of the version.
+ if [ -n "$archive" ] && ! diff -r -x '.install.*' "$work/version" "$target" >/dev/null 2>&1; then
   fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
  fi
  for bin_name in $compare; do
@@ -364,7 +381,7 @@ service_install() {
 # be registered, so a small keepalive loop takes its place: every 30 s it starts the host when goat2-host status says
 # none runs. It never starts the Pen 2 node: a 'goat2-pen up' racing a 'goat2-pen leave' would found a new mesh.
 user_manager_unavailable() {
- out=$(service_call status --data-dir "$data" 2>/dev/null) || :
+ out=$(USER="${USER:-$(id -un 2>/dev/null || printf root)}" service_call status --data-dir "$data" 2>/dev/null) || :
  case $out in *'"user-manager-unavailable"'*) return 0;; esac
  return 1
 }

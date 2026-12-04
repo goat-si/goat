@@ -33,12 +33,13 @@ import type {
   ForkWorktreeOptions,
   InputModeKnown,
   JsonValue,
+  LogLine,
   ModelSelection as Goat2ModelSelection,
   StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
-import { DateTime, Effect, Schema } from "effect";
+import { DateTime, Effect, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
@@ -52,6 +53,7 @@ import {
   getGoat2CheckpointTurn,
   getGoat2ChildCards,
   getGoat2Subagent,
+  getGoat2Subagents,
   getGoat2ThreadQueue,
   getGoat2ThreadFollowUpMode,
   getGoat2ThreadSeq,
@@ -59,6 +61,7 @@ import {
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
+  Goat2SubscriptionError,
   Goat2WireClosedError,
   Goat2WireError,
   type makeGoat2Wire,
@@ -86,6 +89,147 @@ const dispatchError = (input: OrchestrationV2Command, message: string, detail?: 
     ...(detail !== undefined ? { detail } : {}),
     ...(cause !== undefined ? { cause } : {}),
   });
+
+interface AuthoritativeChildRunState {
+  readonly activeRunId: string | null;
+  readonly queued: number;
+  readonly title: string | null;
+}
+
+/**
+ * Authoritatively queries a child thread's current active run and queue count directly from the
+ * host via a one-shot `subscribe_thread`, for clients that subscribed only to the parent thread
+ * (or whose `subscribe_cards` cache has not yet delivered the child card).
+ */
+function resolveAuthoritativeChildRun(
+  wire: Wire,
+  childThreadId: string,
+): Effect.Effect<AuthoritativeChildRunState, unknown> {
+  return Effect.gen(function* () {
+    let activeRunId: string | null = null;
+    let title: string | null = null;
+    const queuedInputIds = new Set<string>();
+    const applyLine = (line: LogLine) => {
+      switch (line.type) {
+        case "checkpoint":
+          activeRunId =
+            typeof line.fold.activeRunId === "string" && line.fold.activeRunId.length > 0
+              ? line.fold.activeRunId
+              : typeof line.card.activeRunId === "string" && line.card.activeRunId.length > 0
+                ? line.card.activeRunId
+                : null;
+          if (typeof line.card.title === "string" && line.card.title.trim().length > 0) {
+            title = line.card.title.trim();
+          }
+          queuedInputIds.clear();
+          for (const queued of line.fold.queuedInputs) {
+            queuedInputIds.add(queued.inputId);
+          }
+          break;
+        case "thread.created":
+          title = line.title;
+          break;
+        case "thread.changed":
+          if (typeof line.title === "string") title = line.title;
+          break;
+        case "input.accepted":
+          queuedInputIds.add(line.inputId);
+          break;
+        case "input.changed":
+          // Only `cancelled: true` removes a queued input; `startsRun: false` withdraws
+          // start admission while keeping the input queued (fold.rs:445-450, log.rs:615-619).
+          if (line.cancelled === true) {
+            queuedInputIds.delete(line.inputId);
+          }
+          break;
+        case "input.steering":
+          queuedInputIds.delete(line.inputId);
+          break;
+        case "input.delivered":
+          if (
+            line.outcome === "accepted" ||
+            line.outcome === "refused" ||
+            line.outcome === "unknown"
+          ) {
+            queuedInputIds.delete(line.inputId);
+          } else if (line.outcome === "declined") {
+            queuedInputIds.add(line.inputId);
+          }
+          break;
+        case "run.started":
+          activeRunId = line.runId;
+          for (const inputId of line.inputIds) queuedInputIds.delete(inputId);
+          break;
+        case "run.finished":
+          if (activeRunId === line.runId) activeRunId = null;
+          break;
+        default:
+          break;
+      }
+    };
+    let caughtUp: AuthoritativeChildRunState | null = null;
+    yield* wire
+      .subscribe({ type: "subscribe_thread", threadId: childThreadId, after: null })
+      .pipe(
+      Stream.takeUntil((frame) => {
+        if (frame.type === "thread_reset") {
+          activeRunId = null;
+          queuedInputIds.clear();
+          if (frame.reason === "thread_missing") {
+            caughtUp = { activeRunId: null, queued: 0, title: null };
+            return true;
+          }
+          return false;
+        }
+        if (frame.type === "thread_event") {
+          applyLine(frame.line);
+          return false;
+        }
+        if (frame.type === "thread_event_batch") {
+          for (const line of frame.lines) applyLine(line);
+          return false;
+        }
+        if (frame.type === "thread_caught_up") {
+          const foldActive =
+            typeof frame.fold?.activeRunId === "string" && frame.fold.activeRunId.length > 0
+              ? frame.fold.activeRunId
+              : null;
+          const cardActive =
+            typeof frame.card?.activeRunId === "string" && frame.card.activeRunId.length > 0
+              ? frame.card.activeRunId
+              : null;
+          const cardTitle =
+            typeof frame.card?.title === "string" && frame.card.title.trim().length > 0
+              ? frame.card.title.trim()
+              : null;
+          const foldQueued = Array.isArray(frame.fold?.queuedInputs)
+            ? frame.fold.queuedInputs.length
+            : queuedInputIds.size;
+          caughtUp = {
+            activeRunId: cardActive ?? foldActive ?? activeRunId,
+            queued: frame.card?.status === "queued" ? Math.max(1, foldQueued) : foldQueued,
+            title: cardTitle ?? title,
+          };
+          return true;
+        }
+        return false;
+      }),
+      Stream.runDrain,
+    );
+    return caughtUp ?? { activeRunId, queued: queuedInputIds.size, title };
+  }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catchIf(
+      (err) => err instanceof Goat2SubscriptionError && err.code === "thread_not_found",
+      () =>
+        Effect.succeed<AuthoritativeChildRunState>({
+          activeRunId: null,
+          queued: 0,
+          title: null,
+        }),
+    ),
+  );
+}
 
 function mapSendInputMode(wire: Wire, input: DispatchMessageCommand): InputModeKnown {
   if (input.dispatchMode.type === "steer_active") return "steer";
@@ -582,6 +726,85 @@ function buildCommandBody(
       return Effect.succeed<CommandBody>({ type: "resume_queue", threadId: input.threadId });
     case "subagent.stop": {
       const subagent = getGoat2Subagent(wire, input.threadId, input.subagentId);
+      if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
+        const childThreadId = subagent.childThreadId;
+        const childCard = getGoat2ChildCards(wire, input.threadId).find(
+          (card) => card.id === childThreadId,
+        );
+        // Queued app-owned children with no active run cannot match a host `expectedRunId` fence;
+        // stop and hold their queue with `stop_thread`, matching parent `thread.stop`.
+        if (
+          subagent.childActiveRunId == null &&
+          childCard?.status === "queued" &&
+          !childCard.activeRunId
+        ) {
+          return Effect.succeed<CommandBody>({
+            type: "stop_thread",
+            threadId: childThreadId,
+          });
+        }
+        const knownRunId =
+          typeof subagent.childActiveRunId === "string" && subagent.childActiveRunId.length > 0
+            ? subagent.childActiveRunId
+            : typeof childCard?.activeRunId === "string" && childCard.activeRunId.length > 0
+              ? childCard.activeRunId
+              : null;
+        if (knownRunId !== null) {
+          return Effect.succeed<CommandBody>({
+            type: "stop_agents",
+            threadId: input.threadId,
+            targets: [
+              {
+                kind: "thread",
+                threadId: childThreadId,
+                expectedRunId: knownRunId,
+              },
+            ],
+          });
+        }
+        if (childCard === undefined && decodeRemoteMachineThreadId(input.threadId) === null) {
+          return resolveAuthoritativeChildRun(wire, childThreadId).pipe(
+            Effect.flatMap((resolved): Effect.Effect<CommandBody, OrchestrationV2DispatchCommandError> => {
+              if (resolved.activeRunId !== null) {
+                return Effect.succeed<CommandBody>({
+                  type: "stop_agents",
+                  threadId: input.threadId,
+                  targets: [
+                    {
+                      kind: "thread",
+                      threadId: childThreadId,
+                      expectedRunId: resolved.activeRunId,
+                    },
+                  ],
+                });
+              }
+              if (resolved.queued > 0) {
+                return Effect.succeed<CommandBody>({
+                  type: "stop_thread",
+                  threadId: childThreadId,
+                });
+              }
+              return Effect.fail(
+                dispatchError(
+                  input,
+                  "Child run changed or is no longer running; check child status",
+                  "not_running",
+                ),
+              );
+            }),
+            Effect.mapError((error) =>
+              error instanceof OrchestrationV2DispatchCommandError
+                ? error
+                : dispatchError(
+                    input,
+                    error instanceof Error ? error.message : String(error),
+                    undefined,
+                    error,
+                  ),
+            ),
+          );
+        }
+      }
       const target: StopAgentTarget =
         subagent?.origin === "app_owned" && subagent.childThreadId !== null
           ? {
@@ -1030,84 +1253,140 @@ export function dispatchGoat2Command(
                 child.parent?.threadId === input.threadId &&
                 isActiveChildBackgroundCard(child),
             );
-            if (activeChildren.length > 0) {
-              const runningTargets: Array<StopAgentTarget> = [];
-              const noRunChildIds: Array<string> = [];
-              for (const child of activeChildren) {
-                if (typeof child.activeRunId === "string" && child.activeRunId.length > 0) {
-                  runningTargets.push({
-                    kind: "thread",
-                    threadId: child.id,
-                    expectedRunId: child.activeRunId,
-                  });
-                } else {
-                  noRunChildIds.push(child.id);
-                }
+            const seenChildIds = new Set(activeChildren.map((child) => child.id));
+            const runningTargets: Array<StopAgentTarget> = [];
+            const noRunChildIds: Array<string> = [];
+            const titleByChildId = new Map<string, string>(
+              activeChildren.map((child) => [child.id, child.title.trim() || child.id]),
+            );
+            for (const child of activeChildren) {
+              if (typeof child.activeRunId === "string" && child.activeRunId.length > 0) {
+                runningTargets.push({
+                  kind: "thread",
+                  threadId: child.id,
+                  expectedRunId: child.activeRunId,
+                });
+              } else {
+                noRunChildIds.push(child.id);
               }
-              const titleByChildId = new Map(
-                activeChildren.map((child) => [child.id, child.title.trim() || child.id]),
+            }
+            // Also include any active app-owned child known from the parent's thread projection
+            // whose card has not reached the local cards cache yet (e.g. subscribe_thread-only).
+            const missingCardChildIds: Array<string> = [];
+            for (const subagent of getGoat2Subagents(wire, input.threadId)) {
+              if (
+                subagent.origin !== "app_owned" ||
+                subagent.childThreadId === null ||
+                seenChildIds.has(subagent.childThreadId) ||
+                subagent.active === false
+              ) {
+                continue;
+              }
+              seenChildIds.add(subagent.childThreadId);
+              titleByChildId.set(
+                subagent.childThreadId,
+                subagent.title?.trim() || subagent.childThreadId,
               );
-              const stopEffects: Array<Effect.Effect<void, unknown>> = [];
-              if (runningTargets.length > 0) {
-                stopEffects.push(
-                  wire
-                    .command(
-                      {
-                        type: "stop_agents",
-                        threadId: input.threadId,
-                        targets: runningTargets,
-                      },
-                      { clientRequestId: `${input.commandId}:stop-children` },
-                    )
-                    .pipe(
-                      Effect.flatMap((stopValue) => {
-                        const results = Array.isArray(stopValue?.stopAgents)
-                          ? stopValue.stopAgents
-                          : [];
-                        const failed = results.filter(
-                          (entry) =>
-                            entry.status === "failed" ||
-                            entry.status === "unsupported" ||
-                            entry.status === "not_running",
-                        );
-                        if (failed.length === 0) return Effect.void;
-                        const stoppedCount = results.filter(
-                          (entry) => entry.status === "stopped" || entry.status === "stopping",
-                        ).length;
-                        const detail = failed
-                          .map((entry) => {
-                            const label =
-                              entry.target.kind === "thread"
-                                ? (titleByChildId.get(entry.target.threadId) ??
-                                  entry.target.threadId)
-                                : entry.target.subagentId;
-                            const statusLabel =
-                              entry.status === "not_running" && entry.target.kind === "thread"
-                                ? "run changed or not running"
-                                : entry.status;
-                            return `${label} (${statusLabel})`;
-                          })
-                          .join(", ");
-                        const prefix =
-                          stoppedCount > 0 ? `Stopped ${stoppedCount}; could not stop` : "Could not stop";
-                        return Effect.fail(
-                          dispatchError(input, `${prefix} ${detail}`, failed[0]?.status),
-                        );
-                      }),
-                    ),
-                );
+              if (typeof subagent.childActiveRunId === "string" && subagent.childActiveRunId.length > 0) {
+                runningTargets.push({
+                  kind: "thread",
+                  threadId: subagent.childThreadId,
+                  expectedRunId: subagent.childActiveRunId,
+                });
+              } else {
+                missingCardChildIds.push(subagent.childThreadId);
               }
-              for (const childId of noRunChildIds) {
-                stopEffects.push(
-                  wire
-                    .command(
-                      { type: "stop_thread", threadId: childId },
-                      { clientRequestId: `${input.commandId}:stop-child:${childId}` },
-                    )
-                    .pipe(Effect.asVoid),
-                );
-              }
-              return Effect.all(stopEffects, { concurrency: "unbounded" }).pipe(
+            }
+            const hydrateMissingChildren: Effect.Effect<void, unknown> =
+              missingCardChildIds.length === 0
+                ? Effect.void
+                : Effect.forEach(
+                    missingCardChildIds,
+                    (childId) =>
+                      resolveAuthoritativeChildRun(wire, childId).pipe(
+                        Effect.map((resolved) => {
+                          if (resolved.title) titleByChildId.set(childId, resolved.title);
+                          if (resolved.activeRunId !== null) {
+                            runningTargets.push({
+                              kind: "thread",
+                              threadId: childId,
+                              expectedRunId: resolved.activeRunId,
+                            });
+                          } else if (resolved.queued > 0) {
+                            noRunChildIds.push(childId);
+                          }
+                        }),
+                      ),
+                    { concurrency: "unbounded" },
+                  ).pipe(Effect.asVoid);
+            if (runningTargets.length > 0 || noRunChildIds.length > 0 || missingCardChildIds.length > 0) {
+              return hydrateMissingChildren.pipe(
+                Effect.flatMap(() => {
+                  const stopEffects: Array<Effect.Effect<void, unknown>> = [];
+                  if (runningTargets.length > 0) {
+                    stopEffects.push(
+                      wire
+                        .command(
+                          {
+                            type: "stop_agents",
+                            threadId: input.threadId,
+                            targets: runningTargets,
+                          },
+                          { clientRequestId: `${input.commandId}:stop-children` },
+                        )
+                        .pipe(
+                          Effect.flatMap((stopValue) => {
+                            const results = Array.isArray(stopValue?.stopAgents)
+                              ? stopValue.stopAgents
+                              : [];
+                            const failed = results.filter(
+                              (entry) =>
+                                entry.status === "failed" ||
+                                entry.status === "unsupported" ||
+                                entry.status === "not_running",
+                            );
+                            if (failed.length === 0) return Effect.void;
+                            const stoppedCount = results.filter(
+                              (entry) => entry.status === "stopped" || entry.status === "stopping",
+                            ).length;
+                            const detail = failed
+                              .map((entry) => {
+                                const label =
+                                  entry.target.kind === "thread"
+                                    ? (titleByChildId.get(entry.target.threadId) ??
+                                      entry.target.threadId)
+                                    : entry.target.subagentId;
+                                const statusLabel =
+                                  entry.status === "not_running" && entry.target.kind === "thread"
+                                    ? "run changed or not running"
+                                    : entry.status;
+                                return `${label} (${statusLabel})`;
+                              })
+                              .join(", ");
+                            const prefix =
+                              stoppedCount > 0
+                                ? `Stopped ${stoppedCount}; could not stop`
+                                : "Could not stop";
+                            return Effect.fail(
+                              dispatchError(input, `${prefix} ${detail}`, failed[0]?.status),
+                            );
+                          }),
+                        ),
+                    );
+                  }
+                  for (const childId of noRunChildIds) {
+                    stopEffects.push(
+                      wire
+                        .command(
+                          { type: "stop_thread", threadId: childId },
+                          { clientRequestId: `${input.commandId}:stop-child:${childId}` },
+                        )
+                        .pipe(Effect.asVoid),
+                    );
+                  }
+                  if (stopEffects.length === 0) return Effect.void;
+                  return Effect.all(stopEffects, { concurrency: "unbounded" }).pipe(Effect.asVoid);
+                }),
                 Effect.mapError((error) =>
                   error instanceof OrchestrationV2DispatchCommandError
                     ? error

@@ -587,10 +587,16 @@ export function subscribeGoat2Shell(
           out: Array<OrchestrationV2ShellStreamItem>,
           shouldEmit: boolean,
           computed?: OrchestrationV2ThreadShell | null,
+          localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
         ) => {
           const card = cards.get(key);
           const before = shells.get(key);
-          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox, envId, wire.hostNodeId) : null;
+          const shell =
+            computed !== undefined
+              ? computed
+              : card
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren)
+                : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
           if (!shouldEmit) return;
@@ -794,7 +800,10 @@ export function subscribeGoat2Shell(
               for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
               docks = nextDocks;
               if (live) {
-                for (const key of touched) if (cards.has(key)) reproject(key, out, true);
+                const localActiveChildren = indexActiveBackgroundChildren(cards.values());
+                for (const key of touched) {
+                  if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren);
+                }
                 emit(out);
                 saveCursorStore();
                 return;

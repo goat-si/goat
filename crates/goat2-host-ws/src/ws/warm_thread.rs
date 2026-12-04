@@ -1,0 +1,330 @@
+//! Warm thread streams: one dialed, hello-checked `/mesh/thread` stream kept ready per remote machine a UI shows.
+//!
+//! A Pen stream costs about 1 s over the relay before its first byte (docs/lanes/remote-open-latency.md), so every
+//! click on a thread of another machine waited that long. GOAT 1 kept one connected lease per environment (v1
+//! packages/client-runtime/src/connection/connectedLease.ts:17-32 @ 44c43caeaa1) and every subscription rode on it.
+//! Here a machine that a UI connection holds at focus or visible interest (the sidebar holds up to 8 fleet machines
+//! visible), or whose thread was opened in the last [KEEP_AFTER_USE], keeps one spare stream: the next open takes it
+//! (one round trip to the owner) and the next spare is dialed behind it. A spare answers the owner's pings while it
+//! waits, is handed out only while the device is still bound to the Pen node it was dialed on, and is closed when
+//! nothing wants its machine any more.
+use super::peer_open::{CapableStream, open_capable};
+use crate::mcp::remote_dispatch::PeerDialer;
+use crate::ws::peer::{MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH};
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::MachineRef;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
+
+/// Machines kept warm at once (the sidebar holds at most 8 fleet machines visible, fleetInterest.ts).
+const MAX_WARM: usize = 8;
+/// How long a machine stays warm after one of its threads was opened.
+const KEEP_AFTER_USE: Duration = Duration::from_secs(600);
+/// Wait before dialing a machine again after a failed dial or a spare that died.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
+/// A spare that heard nothing from its owner for this long (the owner pings every 30 s) is not handed out.
+const SILENT_LIMIT: Duration = Duration::from_secs(75);
+/// How often an idle spare checks that its machine is still wanted.
+const CHECK_EVERY: Duration = Duration::from_secs(30);
+
+type Key = (usize, String);
+type Reply = oneshot::Sender<Option<CapableStream>>;
+
+enum Slot {
+    Empty,
+    /// A dial is in flight; a taker waits for it rather than starting a second one.
+    Filling(Vec<Reply>),
+    /// A ready spare, held by its keeper task until asked for.
+    Ready(oneshot::Sender<Reply>),
+}
+
+struct Entry {
+    // Holds the dialer's allocation, so its address (part of the key) is never reused while the entry exists.
+    dialer: Weak<dyn PeerDialer>,
+    machine: MachineRef,
+    conns: HashSet<u64>,
+    used_until: Option<Instant>,
+    retry_at: Option<Instant>,
+    slot: Slot,
+    /// Bumped whenever the slot is replaced, so a finished dial or keeper never touches a newer slot.
+    generation: u64,
+}
+
+impl Entry {
+    fn wanted(&self, now: Instant) -> bool {
+        !self.conns.is_empty() || self.used_until.is_some_and(|until| until > now)
+    }
+}
+
+static POOL: LazyLock<Mutex<HashMap<Key, Entry>>> = LazyLock::new(Default::default);
+
+fn pool() -> MutexGuard<'static, HashMap<Key, Entry>> {
+    POOL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn key(dialer: &Arc<dyn PeerDialer>, machine: &MachineRef) -> Key {
+    (
+        Arc::as_ptr(dialer) as *const () as usize,
+        machine.node_id.clone(),
+    )
+}
+
+/// The Pen node `machine`'s device is bound to now; a dialer that cannot say gets no spares.
+fn bound_node(dialer: &dyn PeerDialer, machine: &MachineRef) -> Option<String> {
+    dialer.resolve_ui_device(&machine.node_id)
+}
+
+fn entry<'a>(
+    map: &'a mut HashMap<Key, Entry>,
+    key: &Key,
+    dialer: &Arc<dyn PeerDialer>,
+    machine: &MachineRef,
+) -> &'a mut Entry {
+    map.entry(key.clone()).or_insert_with(|| Entry {
+        dialer: Arc::downgrade(dialer),
+        machine: machine.clone(),
+        conns: HashSet::new(),
+        used_until: None,
+        retry_at: None,
+        slot: Slot::Empty,
+        generation: 0,
+    })
+}
+
+/// A UI connection's interest in a machine changed: `warm` for focus or visible.
+pub(super) fn hold(dialer: &Arc<dyn PeerDialer>, conn: u64, machine: &MachineRef, warm: bool) {
+    let key = key(dialer, machine);
+    let mut map = pool();
+    if !warm && !map.contains_key(&key) {
+        return;
+    }
+    let e = entry(&mut map, &key, dialer, machine);
+    if warm {
+        e.conns.insert(conn);
+    } else {
+        e.conns.remove(&conn);
+    }
+    settle_all(&mut map);
+}
+
+/// A UI connection closed: it holds no machine any more.
+pub(super) fn release_conn(conn: u64) {
+    let mut map = pool();
+    let mut released = false;
+    for e in map.values_mut() {
+        released |= e.conns.remove(&conn);
+    }
+    if released {
+        settle_all(&mut map);
+    }
+}
+
+enum Pending {
+    Dial(oneshot::Receiver<Option<CapableStream>>),
+    Spare(oneshot::Sender<Reply>),
+}
+
+/// Takes the machine's spare stream (waiting for a dial already in flight), keeps the machine warm for
+/// [KEEP_AFTER_USE] and starts the next spare. None: open a stream the usual way.
+pub(super) async fn take(
+    dialer: &Arc<dyn PeerDialer>,
+    machine: &MachineRef,
+) -> Option<CapableStream> {
+    bound_node(&**dialer, machine)?;
+    let key = key(dialer, machine);
+    let pending = {
+        let mut map = pool();
+        let e = entry(&mut map, &key, dialer, machine);
+        e.used_until = Some(Instant::now() + KEEP_AFTER_USE);
+        let pending = match std::mem::replace(&mut e.slot, Slot::Empty) {
+            Slot::Empty => None,
+            Slot::Filling(mut waiters) => {
+                let (tx, rx) = oneshot::channel();
+                waiters.push(tx);
+                e.slot = Slot::Filling(waiters);
+                Some(Pending::Dial(rx))
+            }
+            Slot::Ready(keeper) => {
+                e.generation += 1;
+                Some(Pending::Spare(keeper))
+            }
+        };
+        // Dials the next spare now, unless one is already on its way.
+        settle_all(&mut map);
+        pending
+    };
+    let stream = match pending? {
+        Pending::Dial(rx) => rx.await.ok().flatten(),
+        Pending::Spare(keeper) => {
+            let (tx, rx) = oneshot::channel();
+            keeper.send(tx).ok()?;
+            rx.await.ok().flatten()
+        }
+    }?;
+    // Only while the device is still bound to the Pen node the spare was dialed on.
+    (bound_node(&**dialer, machine).as_deref() == Some(stream.peer_node_id.as_str()))
+        .then_some(stream)
+}
+
+/// Brings every entry in line with what is wanted (a spare closed or removed frees room for a machine turned away
+/// at [MAX_WARM]).
+fn settle_all(map: &mut HashMap<Key, Entry>) {
+    let keys: Vec<Key> = map.keys().cloned().collect();
+    for key in keys {
+        settle(map, &key);
+    }
+}
+
+/// Settles the pool again once a failed machine may be dialed again.
+fn settle_after(wait: Duration) {
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        settle_all(&mut pool());
+    });
+}
+
+/// Brings one entry in line with what is wanted: closes an unwanted spare, dials a missing one.
+fn settle(map: &mut HashMap<Key, Entry>, key: &Key) {
+    let now = Instant::now();
+    let warm = map
+        .values()
+        .filter(|e| !matches!(e.slot, Slot::Empty))
+        .count();
+    let Some(e) = map.get_mut(key) else { return };
+    let Some(dialer) = e.dialer.upgrade() else {
+        map.remove(key);
+        return;
+    };
+    if !e.wanted(now) {
+        if matches!(e.slot, Slot::Ready(_)) {
+            // Dropping the keeper's sender closes the spare.
+            e.slot = Slot::Empty;
+            e.generation += 1;
+        }
+        if matches!(e.slot, Slot::Empty) {
+            map.remove(key);
+        }
+        return;
+    }
+    if !matches!(e.slot, Slot::Empty) || e.retry_at.is_some_and(|at| at > now) || warm >= MAX_WARM {
+        return;
+    }
+    // Kept while the device is not resolved yet (the UI sends an unchanged interest only once): look again later.
+    if bound_node(&*dialer, &e.machine).is_none() {
+        e.retry_at = Some(now + RETRY_AFTER_FAILURE);
+        settle_after(RETRY_AFTER_FAILURE);
+        return;
+    }
+    e.generation += 1;
+    e.slot = Slot::Filling(Vec::new());
+    tokio::spawn(fill(dialer, e.machine.clone(), key.clone(), e.generation));
+}
+
+async fn fill(dialer: Arc<dyn PeerDialer>, machine: MachineRef, key: Key, generation: u64) {
+    let opened = tokio::time::timeout(
+        Duration::from_secs(10),
+        open_capable(
+            &*dialer,
+            &machine,
+            PEER_THREAD_PATH,
+            MESH_CAP_UI_THREAD_VIEW,
+        ),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+    drop(dialer);
+    let mut map = pool();
+    let Some(e) = map.get_mut(&key) else { return };
+    if e.generation != generation {
+        return;
+    }
+    let Slot::Filling(waiters) = std::mem::replace(&mut e.slot, Slot::Empty) else {
+        return;
+    };
+    e.retry_at = opened
+        .is_none()
+        .then(|| Instant::now() + RETRY_AFTER_FAILURE);
+    if opened.is_none() {
+        settle_after(RETRY_AFTER_FAILURE);
+    }
+    let mut stream = opened;
+    // The first taker still waiting gets the stream; any other opens its own.
+    for waiter in waiters {
+        match stream.take() {
+            Some(s) => {
+                if let Err(back) = waiter.send(Some(s)) {
+                    stream = back;
+                }
+            }
+            None => {
+                let _ = waiter.send(None);
+            }
+        }
+    }
+    if let Some(stream) = stream
+        && e.wanted(Instant::now())
+    {
+        let (tx, rx) = oneshot::channel();
+        e.generation += 1;
+        e.slot = Slot::Ready(tx);
+        tokio::spawn(keep(stream, rx, key.clone(), e.generation));
+    }
+    settle_all(&mut map);
+}
+
+/// Holds a spare: answers the owner's pings until a taker asks for it, it dies, or its machine is unwanted.
+async fn keep(
+    mut stream: CapableStream,
+    mut asked: oneshot::Receiver<Reply>,
+    key: Key,
+    generation: u64,
+) {
+    let mut heard = Instant::now();
+    let mut check = tokio::time::interval_at(Instant::now() + CHECK_EVERY, CHECK_EVERY);
+    let taker = loop {
+        tokio::select! {
+            reply = &mut asked => break reply.ok(),
+            incoming = stream.socket.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    heard = Instant::now();
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { break None };
+                    if value.get("type").and_then(|v| v.as_str()) != Some("ping") { break None; }
+                    let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                    let pong = serde_json::json!({"type": "pong", "at": at}).to_string();
+                    let sent = tokio::time::timeout(Duration::from_secs(10), stream.socket.send(Message::Text(pong.into()))).await;
+                    if !matches!(sent, Ok(Ok(()))) { break None; }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = Instant::now(),
+                _ => break None,
+            },
+            _ = check.tick() => {
+                // Also gone when its dialer was replaced or dropped (Pen restarted, host shutting down).
+                let wanted = pool().get(&key).is_some_and(|e| e.generation == generation && e.wanted(Instant::now()) && e.dialer.strong_count() > 0);
+                // A spare its owner stopped pinging is dead even if the socket did not say so: free its slot.
+                if !wanted || heard.elapsed() >= SILENT_LIMIT { break None; }
+            }
+        }
+    };
+    match taker {
+        Some(reply) => {
+            let _ = reply.send((heard.elapsed() < SILENT_LIMIT).then_some(stream));
+        }
+        None => {
+            let mut map = pool();
+            if let Some(e) = map.get_mut(&key)
+                && e.generation == generation
+            {
+                e.slot = Slot::Empty;
+                e.generation += 1;
+                e.retry_at = Some(Instant::now() + RETRY_AFTER_FAILURE);
+                settle_after(RETRY_AFTER_FAILURE);
+            }
+            settle_all(&mut map);
+        }
+    }
+}

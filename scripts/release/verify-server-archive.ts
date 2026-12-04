@@ -1,19 +1,19 @@
-// Server core archive checks for verify-release-artifacts.ts (platform verification): the pieces a headless host
+// Server core archive checks for verify-release-artifacts.ts (mac, linux, windows): the pieces a headless host
 // needs beside goat2-host (rt.requiredServerArchiveEntries).
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import * as rt from "./release-types.ts";
-import type { CommandRunner, CrossArch, CrossPlatform } from "./release-types.ts";
-import { inspectElfArch, inspectPeMachine, readBundledPublicKeySha256 } from "./verify-binary-format.ts";
+import type { CommandRunner, CrossArch, ReleasePlatform } from "./release-types.ts";
+import { WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, auditWindowsPeForbiddenImports } from "./verify-abi-floor.ts";
+import { inspectElfArch, inspectMachOArch, inspectPeMachine, readBundledPublicKeySha256 } from "./verify-binary-format.ts";
 
 /**
- * The server pieces of an extracted host archive (rt.requiredServerArchiveEntries): every helper tree, the bundled Node
- * and hc must be present as regular files or real directories, Node and hc must be built for the target, and the
- * bundled Node must be the pinned version, and release-public-key.pem must be a valid Ed25519 key equal to every key the
- * caller expects (the desktop bundle's, --expect-public-key-file). A missing piece is a problem, never a skip.
+ * The server pieces of an extracted host archive (rt.requiredServerArchiveEntries): every helper tree, the bundled Node,
+ * hc (+ conpty on Windows), ONNX Runtime (Linux/Windows), and release-public-key.pem must be present as regular files
+ * or real directories, built for the target, runnable (node --version, hc --version), and key-matched. Fail-closed.
  */
 export async function checkServerPieces(params: {
-  readonly rootDir: string; readonly cliName: string; readonly platform: CrossPlatform; readonly arch: CrossArch;
+  readonly rootDir: string; readonly cliName: string; readonly platform: ReleasePlatform; readonly arch: CrossArch;
   readonly runNode: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
   /** sha256 of each key the server key must equal, with where it came from. */
   readonly expectedKeys: ReadonlyArray<{ readonly sha256: string; readonly source: string }>;
@@ -39,27 +39,60 @@ export async function checkServerPieces(params: {
     checks.push(`${cliName}: ${rel}`);
   }
   const nodeRel = rt.serverNodeRelPath(platform);
-  const executables = [nodeRel, ...(present.has("hc") ? ["hc"] : [])].filter((rel) => present.has(rel));
-  let archOk = true;
-  for (const rel of executables) {
-    const path = join(rootDir, rel);
+  const hcRel = rt.serverHcRelPath(platform);
+  const ortRel = rt.serverOrtRelPath(platform);
+  let nodeArchOk = false;
+  let hcArchOk = false;
+
+  const checkBin = async (rel: string, expectedArch: CrossArch, requireExecUnix: boolean): Promise<boolean> => {
+    if (!present.has(rel)) return false;
+    const binPath = join(rootDir, rel);
+    if (requireExecUnix && platform !== "windows") {
+      const st = await lstat(binPath);
+      if ((st.mode & 0o111) === 0) { problems.push(`${cliName}: ${rel} is not executable`); return false; }
+    }
     if (platform === "linux") {
-      const elf = await inspectElfArch(path);
-      if (!elf.ok) { problems.push(`${cliName}: ${rel}: ${elf.error}`); archOk = false; }
-      else if (elf.arch !== arch) { problems.push(`${cliName}: ${rel}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`); archOk = false; }
-    } else {
-      const pe = await inspectPeMachine(path);
-      if (!pe.ok) { problems.push(`${cliName}: ${rel}: ${pe.error}`); archOk = false; }
-      else if (pe.machine !== arch) { problems.push(`${cliName}: ${rel}: PE arch mismatch (expected ${arch}, got ${pe.machine})`); archOk = false; }
+      const elf = await inspectElfArch(binPath);
+      if (!elf.ok) { problems.push(`${cliName}: ${rel}: ${elf.error}`); return false; }
+      if (elf.arch !== expectedArch) { problems.push(`${cliName}: ${rel}: ELF arch mismatch (expected ${expectedArch}, got ${elf.arch})`); return false; }
+      return true;
+    }
+    if (platform === "darwin") {
+      const mach = await inspectMachOArch(binPath);
+      if (!mach.ok) { problems.push(`${cliName}: ${rel}: ${mach.error}`); return false; }
+      return true;
+    }
+    const pe = await inspectPeMachine(binPath);
+    if (!pe.ok) { problems.push(`${cliName}: ${rel}: ${pe.error}`); return false; }
+    if (pe.machine !== expectedArch) { problems.push(`${cliName}: ${rel}: PE arch mismatch (expected ${expectedArch}, got ${pe.machine})`); return false; }
+    return true;
+  };
+
+  nodeArchOk = await checkBin(nodeRel, arch, true);
+  // Windows herdr-core 0.1.22 ships x64 only (native on x64, Windows 11 ARM64 emulation on arm64).
+  hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
+  if (ortRel !== null && present.has(ortRel)) {
+    const ortOk = await checkBin(ortRel, arch, false);
+    if (ortOk && platform === "windows") {
+      await auditWindowsPeForbiddenImports({
+        filePath: join(rootDir, ortRel), relLabel: `${cliName}: ${ortRel}`, expectedMachine: arch,
+        forbiddenDlls: WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, problems, checks,
+      });
     }
   }
-  if (params.runNode && archOk && present.has(nodeRel)) {
+
+  if (params.runNode && nodeArchOk) {
     const want = `v${rt.GOAT2_SERVER_NODE_VERSION}`;
     const res = await params.runner(join(rootDir, nodeRel), ["--version"]);
     const got = res.stdout.trim();
     if (res.exitCode !== 0) problems.push(`${cliName}: ${nodeRel} --version failed (exit ${res.exitCode})`);
     else if (got !== want) problems.push(`${cliName}: ${nodeRel} --version printed ${got}, expected ${want}`);
     else checks.push(`${cliName}: ${nodeRel} --version (${want})`);
+  }
+  if (params.runNode && hcArchOk) {
+    const res = await params.runner(join(rootDir, hcRel), ["--version"]);
+    if (res.exitCode !== 0) problems.push(`${cliName}: ${hcRel} --version failed (exit ${res.exitCode})`);
+    else checks.push(`${cliName}: ${hcRel} --version (${res.stdout.trim() || "ok"})`);
   }
   if (present.has("release-public-key.pem")) {
     let keySha256: string | null = null;

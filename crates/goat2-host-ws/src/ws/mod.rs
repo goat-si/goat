@@ -1,11 +1,13 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
 pub mod peer;
+mod peer_open;
 pub mod phone;
 pub mod remote_panel;
 mod remote_thread;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
+mod warm_thread;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -968,6 +970,7 @@ impl Drop for UiConnGuard {
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
         self.host.disconnect_ui(self.conn_id);
+        warm_thread::release_conn(self.conn_id);
     }
 }
 
@@ -1222,6 +1225,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Err(frame) => frame,
                         };
                         if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
+                            // A machine the UI shows keeps a warm thread stream (warm_thread.rs); the command itself
+                            // still sets the Pen link interest below.
+                            if let ClientFrame::SetMachineInterest { machine, level, .. } = &frame
+                                && remote_thread::is_remote(&*app.host, Some(machine))
+                                && let Some(dialer) = app.host.peer_dialer()
+                            {
+                                warm_thread::hold(&dialer, conn_id, machine, matches!(level, goat2_contracts::MachineInterest::Focus | goat2_contracts::MachineInterest::Visible));
+                            }
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
                             // refresh_providers: before the answer, every providers subscription
