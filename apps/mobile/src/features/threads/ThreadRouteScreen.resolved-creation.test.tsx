@@ -221,6 +221,10 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useRegisterWorkspaceInspector: () => {},
 }));
 vi.mock("./useRememberThreadProject", () => ({ useRememberThreadProject: () => {} }));
+vi.mock("./useSideChatHeader", () => ({
+  useSideChatHeader: () => ({ title: null, subtitle: null, actions: [] }),
+}));
+vi.mock("../terminal/useCloseThreadTerminals", () => ({ useCloseThreadTerminals: () => vi.fn() }));
 vi.mock("./useThreadHistoryControls", () => ({ useThreadHistoryControls: () => undefined }));
 vi.mock("./useOpenThreadStatusAnnouncements", () => ({
   useOpenThreadStatusAnnouncements: () => {},

@@ -142,3 +142,37 @@ it("keeps memory management out of persistent headers on both platforms", async 
   await view.rerender(<ThreadHeader {...props} />);
   expect(view.container.textContent).not.toContain("memory");
 });
+
+it("lists side chat actions in the thread actions menu", async () => {
+  h = createNativeMemoryHarness();
+  const back = vi.fn();
+  const props = {
+    title: "Side chat",
+    subtitle: "Fix login · Working",
+    headerColor: "#000",
+    usesNativeHeaderGlass: true,
+    gitControls: {
+      environmentId: nativeEnv,
+      threadId: "side-chat-thread",
+      projectScripts: [],
+      terminalSessions: [],
+    },
+    hasThreadCwd: false,
+    hasWorkspaceRoot: false,
+    fileInspectorSupported: false,
+    inspectorMode: null,
+    onToggleInspector: () => {},
+    onOpenGitInspector: () => {},
+    onOpenFilesInspector: () => {},
+    sideChatActions: [{ id: "side-chat-back", title: "Back to main thread", onPress: back }],
+  } as unknown as Parameters<typeof ThreadHeader>[0];
+  view = renderNative(h, <ThreadHeader {...props} />);
+  await view.render();
+  expect(view.container.textContent).toContain("Fix login · Working");
+  await view.click("Back to main thread");
+  expect(back).toHaveBeenCalledOnce();
+  history.allowed = false;
+  await view.rerender(<ThreadHeader {...props} />);
+  expect(view.container.textContent).toContain("Back to main thread");
+  history.allowed = true;
+});

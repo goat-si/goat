@@ -272,7 +272,6 @@ vi.mock("./LiveThreadWorkspaceBanner", () => ({ LiveThreadWorkspaceBanner: () =>
 vi.mock("./ComposerFeedback", () => ({ ComposerFeedback: () => null }));
 vi.mock("./ComposerUsageLimits", () => ({ ComposerUsageLimits: () => null }));
 vi.mock("./ProviderSubagentBar", () => ({ ProviderSubagentBar: () => null }));
-vi.mock("./SideChatParentRow", () => ({ SideChatParentRow: () => null }));
 vi.mock("./ThreadCreationFailedSlot", () => ({ ThreadCreationFailedSlot: () => null }));
 vi.mock("./CompactBeforeSendNotice", () => ({ CompactBeforeSendNotice: () => null }));
 vi.mock("./ComposerQueuedEdit", () => ({ ComposerQueuedEditBanner: () => null }));

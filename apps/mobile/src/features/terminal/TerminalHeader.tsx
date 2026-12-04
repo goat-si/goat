@@ -99,6 +99,20 @@ export function TerminalHeader(props: {
                     subtitle: `Start another shell in ${basename(props.workspaceRoot) ?? "this workspace"}`,
                     onPress: props.onOpenNewTerminal,
                   },
+                  // Android shows Close as the trash button beside this menu; iPhone has only the menu.
+                  ...(Platform.OS === "android"
+                    ? []
+                    : [
+                        {
+                          id: "terminal-close",
+                          disabled: !props.canOperateTerminal,
+                          destructive: true,
+                          title: "Close terminal",
+                          icon: "xmark",
+                          subtitle: "Stops its shell and clears its history",
+                          onPress: props.onCloseTerminal,
+                        },
+                      ]),
                 ],
               },
             ]

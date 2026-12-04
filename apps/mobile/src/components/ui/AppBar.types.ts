@@ -23,6 +23,7 @@ export type AppBarMenuItem =
       readonly subtitle?: string;
       readonly disabled?: boolean;
       readonly selected?: boolean;
+      readonly destructive?: boolean;
       readonly onPress: () => void;
     }
   | {

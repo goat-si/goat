@@ -596,8 +596,7 @@ function ThreadTerminal(props: {
     confirmTerminalClose({
       environmentId: selectedThread.environmentId,
       threadId: selectedThread.id,
-      terminalId,
-      label: resolveTerminalSessionLabel(terminalId, terminal.summary),
+      terminals: [{ terminalId, label: resolveTerminalSessionLabel(terminalId, terminal.summary) }],
       canClose: () => readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope),
       close: async (request) => AsyncResult.isSuccess(await closeTerminal(request)),
       onClosed: exitNavigation.exited,

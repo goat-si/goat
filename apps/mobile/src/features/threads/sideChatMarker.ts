@@ -1,3 +1,5 @@
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+
 /** The thread a side chat belongs to, when the device holds it as a live thread. */
 export interface SideChatParent {
   readonly environmentId: string;
@@ -36,4 +38,38 @@ export function sideChatMarker(
       ? { environmentId: candidate.environmentId, threadId: candidate.id, title: candidate.title }
       : null,
   };
+}
+
+export type SideChatParentTone = "active" | "attention" | "idle" | "error";
+
+/**
+ * What a side chat's header says its main thread is doing right now. Lifted verbatim from GOAT 1
+ * web apps/web/src/components/sideChat/sideChat.logic.ts:51-80 (916b5ccc1b2).
+ */
+export function sideChatParentStatus(
+  parent: Pick<
+    EnvironmentThreadShell,
+    "runtime" | "latestRun" | "hasPendingApprovals" | "hasPendingUserInput" | "goal"
+  >,
+): { readonly label: string; readonly tone: SideChatParentTone } {
+  if (parent.hasPendingApprovals) return { label: "Needs approval", tone: "attention" };
+  if (parent.hasPendingUserInput) return { label: "Needs input", tone: "attention" };
+  switch (parent.runtime?.status) {
+    case "preparing":
+    case "queued":
+    case "starting":
+      return { label: "Starting", tone: "active" };
+    case "running":
+    case "waiting":
+      return { label: "Working", tone: "active" };
+  }
+  if (parent.goal?.status === "paused") return { label: "Goal paused", tone: "attention" };
+  switch (parent.latestRun?.status) {
+    case "interrupted":
+      return { label: "Interrupted", tone: "idle" };
+    case "failed":
+      return { label: "Failed", tone: "error" };
+    default:
+      return { label: "Idle", tone: "idle" };
+  }
 }

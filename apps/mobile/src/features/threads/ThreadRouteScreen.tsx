@@ -77,6 +77,8 @@ import {
   stagePendingTerminalLaunch,
 } from "../terminal/terminalLaunchContext";
 import { terminalDebugLog } from "../terminal/terminalDebugLog";
+import { useCloseThreadTerminals } from "../terminal/useCloseThreadTerminals";
+import { useSideChatHeader } from "./useSideChatHeader";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { ThreadScreenBinding, ThreadScreenHost } from "./ThreadScreenHost";
 import { draftRouteIdentity } from "./thread-route-state";
@@ -589,6 +591,16 @@ function ThreadRouteContent(
     knownSessions: knownTerminalSessions ?? [],
     workspaceRoot: selectedThreadProject?.workspaceRoot ?? null,
   });
+  const closeThreadTerminals = useCloseThreadTerminals({
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: selectedThread?.id ?? null,
+    sessions: terminalMenuSessions,
+  });
+  const sideChatHeader = useSideChatHeader({
+    thread: selectedThread,
+    canOperateThread,
+    connected: routeConnectionState === "connected",
+  });
   const selectedThreadDetailWorktreePath = selectedThreadDetail?.thread.worktreePath ?? null;
   const handleReconnectEnvironment = () => {
     if (!environmentId) {
@@ -928,6 +940,7 @@ function ThreadRouteContent(
     showDirectFileControl: layout.usesSplitView,
     onOpenTerminal: handleOpenTerminal,
     onOpenNewTerminal: handleOpenNewTerminal,
+    onCloseTerminals: closeThreadTerminals,
     onRunProjectScript: handleRunProjectScript,
     onPull: gitActions.onPullSelectedThreadBranch,
     onRunAction: gitActions.onRunSelectedThreadGitAction,
@@ -1120,8 +1133,8 @@ function ThreadRouteContent(
   );
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
-      title={selectedThread?.title ?? "Thread"}
-      subtitle={threadSyncLabel ?? undefined}
+      title={sideChatHeader.title ?? selectedThread?.title ?? "Thread"}
+      subtitle={threadSyncLabel ?? sideChatHeader.subtitle ?? undefined}
       environmentId={environmentId}
       threadId={selectedThread?.id ?? null}
       {...props.inspectorPresentation}
@@ -1153,8 +1166,11 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadHeader
-              title={selectedThread.title}
-              subtitle={threadSyncLabel ?? remoteManagementReason ?? headerSubtitle}
+              title={sideChatHeader.title ?? selectedThread.title}
+              subtitle={
+                threadSyncLabel ?? remoteManagementReason ?? sideChatHeader.subtitle ?? headerSubtitle
+              }
+              sideChatActions={sideChatHeader.actions}
               headerColor={headerColor}
               usesNativeHeaderGlass={usesNativeHeaderGlass}
               localWorkspaceAvailable={panelsAvailable && (remoteThread || composer.cloudState.showLocalWorkspace)}
