@@ -1,0 +1,701 @@
+// @vitest-environment jsdom
+import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@goat/client-runtime/state/shell";
+import { act, createContext, type ComponentProps, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
+import { initialWorkspaceTabsState } from "../workspace/workspace-tabs-state";
+
+// Owner report 2026-12-04 (phone Threads home screenshot): two "Syncing…" pills rendered at once —
+// one in the Threads header next to GOAT (WorkspaceConnectionTitle) and a second chip with a grey
+// dot under the avatar (HomeScreen NonBlockingSyncStrip). GOAT 1 mobile keeps only the single
+// header indicator (v1 apps/mobile/src/features/home/WorkspaceConnectionTitle.tsx:105-163,
+// v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785 @ origin/dev).
+
+const ENV_ID = EnvironmentId.make("env-hub");
+const PROJECT_ID = ProjectId.make("proj-goat2");
+const THREAD_ID = ThreadId.make("thr-main");
+
+const fixture = vi.hoisted(() => {
+  Object.assign(globalThis, { __DEV__: false });
+  return {
+    catalogState: null as unknown as WorkspaceState,
+    environments: [] as ReadonlyArray<WorkspaceEnvironment>,
+  };
+});
+
+function Box(props: { readonly children?: ReactNode; readonly testID?: string }) {
+  return <div data-testid={props.testID}>{props.children}</div>;
+}
+
+vi.mock("react-native", () => {
+  class MockAnimatedValue {
+    value: number;
+    constructor(initial: number) {
+      this.value = initial;
+    }
+    setValue(next: number) {
+      this.value = next;
+    }
+  }
+  const noopAnim = { start: () => {}, stop: () => {} };
+  return {
+    Platform: { OS: "ios", Version: "18.0" },
+    Keyboard: { dismiss: vi.fn() },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: () => Promise.resolve(true),
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    Animated: {
+      Value: MockAnimatedValue,
+      View: (props: { children?: ReactNode; testID?: string }) => (
+        <div data-testid={props.testID}>{props.children}</div>
+      ),
+      timing: () => noopAnim,
+      sequence: () => noopAnim,
+      loop: () => noopAnim,
+    },
+    Easing: {
+      ease: (t: number) => t,
+      inOut: (fn: (t: number) => number) => fn,
+    },
+    View: (props: {
+      children?: ReactNode;
+      testID?: string;
+      accessibilityLabel?: string;
+      accessibilityRole?: string;
+      accessibilityLiveRegion?: string;
+    }) => (
+      <div
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        role={props.accessibilityRole}
+        aria-live={props.accessibilityLiveRegion === "polite" ? "polite" : undefined}
+      >
+        {props.children}
+      </div>
+    ),
+    ScrollView: Box,
+    Pressable: (props: {
+      children?: ReactNode;
+      testID?: string;
+      accessibilityLabel?: string;
+      disabled?: boolean;
+      onPress?: () => void;
+    }) => (
+      <button
+        type="button"
+        data-testid={props.testID}
+        aria-label={props.accessibilityLabel}
+        disabled={props.disabled}
+        onClick={props.onPress}
+      >
+        {props.children}
+      </button>
+    ),
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
+  };
+});
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => null,
+  requireNativeModule: () => ({}),
+}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
+vi.mock("expo-secure-store", () => ({
+  getItemAsync: async () => null,
+  setItemAsync: async () => {},
+  deleteItemAsync: async () => {},
+}));
+vi.mock("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  randomUUID: () => "00000000-0000-4000-8000-000000000001",
+  getRandomBytes: (size: number) => new Uint8Array(size),
+  digest: async () => new ArrayBuffer(32),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 47, right: 0, bottom: 34, left: 0 }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: vi.fn() }),
+  useFocusEffect: () => {},
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+}));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: Box,
+}));
+vi.mock("../../components/CompactBrandTitle", () => ({
+  brandTitleOffset: () => 0,
+  CompactBrandTitle: () => <span data-testid="brand-title">GOAT</span>,
+  getCompactBrandHeaderOptions: () => ({}),
+}));
+vi.mock("../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ scale: 1, fabClearance: 80, smallIconSize: 16 }),
+}));
+vi.mock("../../components/ui/EmptyState", () => ({
+  EmptyState: (props: { title: string; detail?: string }) => (
+    <div data-testid="empty-state">
+      <span>{props.title}</span>
+      {props.detail ? <span>{props.detail}</span> : null}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/FloatingActionButton", () => ({
+  FloatingActionButton: () => null,
+}));
+vi.mock("../../connection/catalog-store", () => ({
+  readStoredHubEnvironmentIdSync: () => ENV_ID,
+}));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (text: string, vars?: Record<string, string>) =>
+    vars ? text.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "") : text,
+}));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({
+    environments: fixture.environments,
+    state: fixture.catalogState,
+  }),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <A,>(props: {
+    data: readonly A[];
+    ListHeaderComponent?: ReactNode;
+    ListEmptyComponent?: ReactNode;
+    renderItem: (info: { item: A; index: number }) => ReactNode;
+    keyExtractor: (item: A) => string;
+  }) => (
+    <section data-testid="home-thread-list">
+      <div data-testid="home-list-header">{props.ListHeaderComponent}</div>
+      {props.data.length > 0
+        ? props.data.map((item, index) => (
+            <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+          ))
+        : props.ListEmptyComponent}
+    </section>
+  ),
+}));
+vi.mock("@legendapp/list/reanimated", async () => ({
+  AnimatedLegendList: (await import("@legendapp/list/react-native")).LegendList,
+}));
+vi.mock("../threads/threadListAnimations", () => ({ THREAD_SIDEBAR_ROW_LAYOUT: undefined }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollViewMarker: Box }));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: Box,
+  useNativeGesture: () => ({}),
+}));
+vi.mock("../../native/v5-workspace-context", () => ({
+  NativePrimaryColumnContext: createContext(null),
+  NativeWorkspaceTabActivityContext: createContext<{
+    readonly active: boolean;
+    readonly prewarming?: boolean;
+    readonly isActive: () => boolean;
+  } | null>(null),
+}));
+vi.mock("../../native/scrollEdgeEffects", () => ({ nativeHeaderScrollEdgeEffects: {} }));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeLayoutMetrics: () => null,
+  useNativeColumnLayoutMetrics: () => null,
+}));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
+vi.mock("../../native/NativeWorkspaceColumns", () => ({
+  useNativeWorkspaceColumnsSupported: () => false,
+}));
+vi.mock("../../lib/startupMetrics", () => ({ markInteractive: () => {} }));
+vi.mock("../../state/active-new-task", () => ({ useActiveNewTask: () => null }));
+vi.mock("../../state/queries", () => ({
+  useThreadSearch: (_ids: unknown, query: string) => ({
+    matches: [],
+    query,
+    isPending: false,
+    failed: false,
+  }),
+}));
+vi.mock("../../state/thread-order", () => ({ usePendingThreadOrder: () => null }));
+vi.mock("../threads/goatBotThreadVisibility", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { hiddenGoatBotThreadKeysAtom: Atom.make(new Set<string>() as ReadonlySet<string>) };
+});
+vi.mock("../../state/use-thread-outbox", () => ({ useQueuedThreadKeys: () => new Set() }));
+vi.mock("../../state/olderSettledShelf", () => ({
+  useOlderSettledShelf: () => ({
+    isListed: () => true,
+    unloadedCount: () => 0,
+    loading: false,
+    error: null,
+    retry: () => {},
+  }),
+  useOlderSettledShelfGrowth: () => 0,
+}));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    launchSubagentRowsAtom: Atom.make(new Map()),
+  };
+});
+vi.mock("../threads/remoteLauncherReads", () => ({
+  useRemoteLauncherReads: () => new Map(),
+}));
+vi.mock("../../state/presentation", () => import("../../testing/threadListEnvironments"));
+vi.mock("../threads/useEnvironmentHues", () => ({ useEnvironmentHues: () => new Map() }));
+vi.mock("../threads/thread-provider-instance", () => ({
+  useThreadRowProviderInstanceResolver: () => () => null,
+}));
+vi.mock("../threads/use-open-thread-pull-requests", () => ({
+  useOpenThreadPullRequests: () => new Map(),
+}));
+vi.mock("../threads/use-thread-list-v2-shelf-preferences", () => ({
+  useThreadListV2ShelfPreferences: () => ({
+    loaded: true,
+    settledShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    workingShelfEnabled: false,
+    workingShelfExpanded: false,
+    toggleSettledShelf: () => {},
+    toggleSnoozedShelf: () => {},
+    toggleWorkingShelf: () => {},
+  }),
+}));
+vi.mock("../threads/use-thread-list-v2-launch-groups", () => import("../../testing/launchGroups"));
+vi.mock("../threads/thread-list-v2-items", () => ({
+  ThreadListV2Row: (props: { thread: EnvironmentThreadShell }) => (
+    <div data-testid="thread-row">{props.thread.title}</div>
+  ),
+  ThreadListV2PendingRow: () => null,
+  ThreadListV2SectionDivider: (props: { label: string }) => <div>{props.label}</div>,
+  ThreadListV2SettledShelfHeader: () => <div>Settled</div>,
+  ThreadListV2SnoozedShelfHeader: () => <div>Snoozed</div>,
+  ThreadListV2WorkingShelfHeader: () => <div>Working</div>,
+}));
+vi.mock("../threads/thread-list-v2-priority-header", () => ({
+  ThreadListV2PriorityHeader: () => <div>Priority</div>,
+}));
+vi.mock("../threads/thread-list-v2-group-rows", () => ({
+  ThreadListV2LaunchGroupRow: () => null,
+  ThreadListV2LaunchMoreRow: () => null,
+  ThreadListV2Nested: Box,
+  ThreadListV2ShowMoreRow: () => null,
+}));
+vi.mock("../keyboard/threadKeyboardShortcuts", () => ({ useThreadJumpShortcuts: () => {} }));
+vi.mock("../keyboard/hardwareKeyboardCommands", () => ({ useHardwareKeyboardCommand: () => {} }));
+vi.mock("./thread-swipe-actions", () => ({
+  SwipeableScrollGateProvider: Box,
+  useSwipeableScrollGate: () => ({ swipeEnabled: false, scrollGateHandlers: {} }),
+}));
+vi.mock("./FabScrollContext", () => ({ useFabScroll: () => () => {} }));
+vi.mock("./home-launch-splash", () => ({
+  holdLaunchSplashForHomeRows: () => () => {},
+  settleLaunchSplashHomeRows: () => {},
+}));
+vi.mock("./ThreadListFilters", () => ({
+  ThreadListFilters: () => <div data-testid="thread-list-filters">Filters</div>,
+}));
+vi.mock("../decisions/DecisionInboxRow", () => ({ DecisionInboxRow: () => null }));
+vi.mock("../settings/settings-navigation", () => ({ openSettings: vi.fn() }));
+vi.mock("../showcase/mobilePreviewDemo", () => ({
+  isMobilePreviewDemoAllowed: () => false,
+  useMobilePreviewDemoState: () => ({ enabled: false, accountName: "G" }),
+}));
+vi.mock("../workspace/AccountMenuPopover", () => ({
+  AccountAvatarButton: () => <button type="button" aria-label="Account menu">G</button>,
+}));
+vi.mock("../workspace/navigation-tabs", () => ({
+  useNavigationTabOrder: () => [],
+  useHiddenNavigationTabs: () => [],
+}));
+vi.mock("../workspace/navigation-tab-order", () => ({ resolveSelectedNavigationTab: () => null }));
+vi.mock("../workspace/WorkspaceSearchField", () => ({ WorkspaceSearchField: () => null }));
+
+import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
+import { WorkspaceTabsContext } from "../workspace/WorkspaceTabsContext";
+import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
+import { HomeScreen } from "./HomeScreen";
+import { WorkspaceConnectionStatusProvider } from "./WorkspaceConnectionTitle";
+import { QUIET_RESUME_MS, SYNC_STATUS_DELAY_MS } from "./workspace-connection-status";
+
+function makeWorkspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
+  return {
+    isLoadingConnections: false,
+    hasConnections: true,
+    hasLoadedShellSnapshot: true,
+    hasPendingShellSnapshot: false,
+    hasSyncingConnectedEnvironment: false,
+    hasReadyEnvironment: true,
+    hasConnectingEnvironment: false,
+    connectingEnvironments: [],
+    connectionState: "connected",
+    connectionError: null,
+    shellSnapshotError: null,
+    networkStatus: "online",
+    ...overrides,
+  };
+}
+
+function makeProject(): EnvironmentProject {
+  return {
+    id: PROJECT_ID,
+    environmentId: ENV_ID,
+    title: "goat2",
+    workspaceRoot: "/Users/jun/Developer/goat2",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-12-04T09:00:00.000Z" as never,
+    updatedAt: "2026-12-04T09:00:00.000Z" as never,
+  } as unknown as EnvironmentProject;
+}
+
+function makeThread(): EnvironmentThreadShell {
+  return {
+    id: THREAD_ID,
+    environmentId: ENV_ID,
+    projectId: PROJECT_ID,
+    title: "Main thread",
+    branch: "goat2",
+    worktreePath: null,
+    createdAt: "2026-12-04T09:00:00.000Z",
+    updatedAt: "2026-12-04T09:15:00.000Z",
+    archivedAt: null,
+    deletedAt: null,
+    settledAt: null,
+    pinnedAt: null,
+    snoozedUntil: null,
+    autoSettle: false,
+    visitedAt: "2026-12-04T09:15:00.000Z",
+    latestTurnCompletedAt: null,
+    latestUserMessageAt: "2026-12-04T09:00:00.000Z",
+    status: "running",
+    runtime: { status: "running", activeRunId: "run-1" },
+    pendingRequests: [],
+    pendingBackgroundTasks: [],
+    source: { kind: "user" },
+    lineage: { parentThreadId: null, rootThreadId: THREAD_ID },
+    launchedBy: null,
+  } as unknown as EnvironmentThreadShell;
+}
+
+const noop = () => {};
+const ok = async () => true;
+
+function makeHomeProps(
+  catalogState: WorkspaceState,
+  threads: ReadonlyArray<EnvironmentThreadShell> = [makeThread()],
+): ComponentProps<typeof HomeScreen> {
+  return {
+    projects: [makeProject()],
+    threads,
+    pendingTasks: [],
+    catalogState,
+    savedConnectionsById: {},
+    environments: [],
+    searchQuery: "",
+    selectedEnvironmentId: null,
+    selectedProjectKey: null,
+    projectSortOrder: "updated_at",
+    projectGroupingMode: "repository",
+    onSearchQueryChange: noop,
+    onEnvironmentChange: noop,
+    onProjectChange: noop,
+    onAddConnection: noop,
+    onOpenDecisions: noop,
+    onOpenSettings: noop,
+    onStartNewTask: noop,
+    onSelectThread: noop,
+    onArchiveThread: noop,
+    onDeleteThread: noop,
+    onSettleThread: ok,
+    onSnoozeThread: ok,
+    onUnsnoozeThread: ok,
+    onUnsettleThread: noop,
+    onPinThread: ok,
+    onUnpinThread: ok,
+    onSetThreadAutoSettle: ok,
+    onMoveThread: ok,
+    onRenameThread: noop,
+    onRegenerateThreadTitle: ok,
+    onMarkThreadUnread: noop,
+    onSelectPendingTask: noop,
+    onDeletePendingTask: noop,
+    onNewThreadOnBranch: noop,
+    onNewThreadInProject: noop,
+  };
+}
+
+function PhoneThreadsHomeHarness(props: {
+  readonly catalogState: WorkspaceState;
+  readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
+}) {
+  const workspaceValue = {
+    state: initialWorkspaceTabsState("threads"),
+    dispatch: noop,
+    isTabActive: (tab: string) => tab === "threads",
+    bottomClearance: 120,
+    bottomSafeArea: 34,
+    settingsOpen: false,
+    getScrollOffset: () => 0,
+    recordScrollOffset: noop,
+  };
+  return (
+    <WorkspaceConnectionStatusProvider>
+      <WorkspaceTabsContext value={workspaceValue}>
+        <div data-testid="phone-threads-home">
+          <ThreadsTabHeader onOpenAccountMenu={noop} />
+          <WorkspaceTabHeaderAboveContext value>
+            <HomeScreen {...makeHomeProps(props.catalogState, props.threads)} />
+          </WorkspaceTabHeaderAboveContext>
+        </div>
+      </WorkspaceTabsContext>
+    </WorkspaceConnectionStatusProvider>
+  );
+}
+
+function countOccurrences(rootEl: Element, text: string): number {
+  let count = 0;
+  for (const el of rootEl.querySelectorAll("span")) {
+    if (el.textContent?.trim() === text) count += 1;
+  }
+  return count;
+}
+
+describe("Phone Threads home sync indicator parity (never two Syncing… indicators)", () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    fixture.environments = [
+      {
+        environmentId: ENV_ID,
+        environmentLabel: "mac-studio",
+        displayUrl: "",
+        isRelayManaged: false,
+        isEnabled: true,
+        connectionState: "connected",
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+    ];
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = null;
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  const connectionStates: ReadonlyArray<{
+    readonly name: string;
+    readonly state: WorkspaceState;
+    readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
+    readonly expectedHeaderLabel: string | null;
+    readonly expectedSyncingCount: number;
+  }> = [
+    {
+      name: "connected idle",
+      state: makeWorkspaceState(),
+      expectedHeaderLabel: null,
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "primary connected and syncing shell catch-up",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: true,
+        hasSyncingConnectedEnvironment: true,
+        hasPendingShellSnapshot: true,
+      }),
+      expectedHeaderLabel: "Syncing…",
+      expectedSyncingCount: 1,
+    },
+    {
+      name: "primary ready while secondary environment reconnects (stays quiet)",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: true,
+        hasSyncingConnectedEnvironment: false,
+        hasPendingShellSnapshot: true,
+        hasConnectingEnvironment: true,
+        connectingEnvironments: [
+          {
+            environmentId: EnvironmentId.make("env-secondary"),
+            environmentLabel: "Sleeping laptop",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+        ],
+      }),
+      expectedHeaderLabel: null,
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "cached threads shown while initial shell snapshot is pending",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: false,
+        hasLoadedShellSnapshot: true,
+        hasPendingShellSnapshot: true,
+        hasSyncingConnectedEnvironment: false,
+      }),
+      expectedHeaderLabel: "Syncing…",
+      expectedSyncingCount: 1,
+    },
+    {
+      name: "reconnecting to single machine",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: true,
+        hasSyncingConnectedEnvironment: false,
+        connectionState: "reconnecting",
+        connectingEnvironments: [
+          {
+            environmentId: ENV_ID,
+            environmentLabel: "mac-studio",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+        ],
+      }),
+      expectedHeaderLabel: "Reconnecting to mac-studio",
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "reconnecting hub (multiple machines)",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: true,
+        connectionState: "reconnecting",
+        connectingEnvironments: [
+          {
+            environmentId: ENV_ID,
+            environmentLabel: "mac-studio",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+          {
+            environmentId: EnvironmentId.make("env-2"),
+            environmentLabel: "cc-09",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+        ],
+      }),
+      expectedHeaderLabel: "Reconnecting hub…",
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "offline even with lingering sync flags",
+      state: makeWorkspaceState({
+        networkStatus: "offline",
+        hasReadyEnvironment: false,
+        hasSyncingConnectedEnvironment: true,
+        hasPendingShellSnapshot: true,
+        connectionState: "offline",
+      }),
+      expectedHeaderLabel: "Offline",
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "hub unreachable error",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: false,
+        connectionState: "error",
+        connectionError: "Connection refused",
+      }),
+      expectedHeaderLabel: "Hub unreachable",
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "not connected",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: false,
+        hasLoadedShellSnapshot: true,
+        connectionState: "available",
+      }),
+      expectedHeaderLabel: "Not connected",
+      expectedSyncingCount: 0,
+    },
+    {
+      name: "empty list while primary syncs",
+      state: makeWorkspaceState({
+        hasReadyEnvironment: true,
+        hasSyncingConnectedEnvironment: true,
+        hasPendingShellSnapshot: true,
+        hasLoadedShellSnapshot: false,
+      }),
+      threads: [],
+      expectedHeaderLabel: "Syncing…",
+      expectedSyncingCount: 1,
+    },
+  ];
+
+  it.each(connectionStates)(
+    "renders at most one connection/sync indicator in state: $name",
+    async ({ state, threads, expectedHeaderLabel, expectedSyncingCount }) => {
+      fixture.catalogState = state;
+
+      await act(async () => {
+        root!.render(<PhoneThreadsHomeHarness catalogState={state} threads={threads} />);
+        await Promise.resolve();
+      });
+
+      // Advance past both SYNC_STATUS_DELAY_MS (800ms) and QUIET_RESUME_MS (5000ms) + fade-in.
+      await act(async () => {
+        vi.advanceTimersByTime(SYNC_STATUS_DELAY_MS + 300);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(QUIET_RESUME_MS + 300);
+        await Promise.resolve();
+      });
+
+      const header = container.querySelector('[data-testid="workspace-tab-header"]')!;
+      const listHeader = container.querySelector('[data-testid="home-list-header"]');
+      expect(header).not.toBeNull();
+
+      // Total "Syncing…" labels on the entire Threads home screen must never exceed 1.
+      const totalSyncing = countOccurrences(container, "Syncing…");
+      expect(totalSyncing).toBe(expectedSyncingCount);
+      expect(totalSyncing).toBeLessThanOrEqual(1);
+
+      // The list header body must never render a second Syncing… chip under the avatar.
+      if (listHeader !== null) {
+        expect(countOccurrences(listHeader, "Syncing…")).toBe(0);
+        expect(listHeader.querySelector('[aria-live="polite"]')).toBeNull();
+      }
+
+      // Header pill holds the single workspace connection/sync indicator when applicable.
+      if (expectedHeaderLabel === null) {
+        expect(header.querySelector('button[aria-label="Syncing…"]')).toBeNull();
+        expect(countOccurrences(header, "Syncing…")).toBe(0);
+      } else {
+        const pill = header.querySelector(`button[aria-label="${expectedHeaderLabel}"]`);
+        expect(pill, `expected header pill "${expectedHeaderLabel}"`).not.toBeNull();
+      }
+    },
+  );
+});
