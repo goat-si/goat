@@ -1273,10 +1273,10 @@ impl Shared {
                 let wake = state.wake.as_mut().expect("wake");
                 // v1 adapter.ts:3071-3081 keeps one offer. GOAT 2's host can drop a queued
                 // offer without notifying us, so a new wake replaces it with a fresh key.
-                if wake.buffer.append(params.clone(), result)
-                    && result
+                let admitted = wake.buffer.append(params.clone(), result);
+                if result
                     && !background_running
-                    && (!wake.offered || is_wake)
+                    && ((!wake.offered && admitted) || (wake.offered && is_wake))
                 {
                     if wake.offered {
                         wake.key = format!("wake:{}", uuid::Uuid::new_v4());
@@ -6521,6 +6521,43 @@ mod protocol_v2_tests {
         };
         assert_ne!(old, new);
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn new_wake_reoffers_when_result_buffer_is_full() {
+        let (shared, mut events) = test_shared();
+        let frame = |text: &str, wake: bool| {
+            let mut value = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+            if wake {
+                value["_meta"] = json!({"promptId":"task-completed-task"});
+            }
+            value
+        };
+        shared.on_session_update(&frame("first", true));
+        let EngineEvent::ContinuationRequested { key: old, .. } = events.try_recv().unwrap() else {
+            panic!("first offer")
+        };
+        for _ in 0..127 {
+            shared.on_session_update(&frame("chunk", false));
+        }
+        assert!(events.try_recv().is_err());
+        shared.on_session_update(&frame("new wake", true));
+        let EngineEvent::ContinuationRequested { key: new, .. } = events
+            .try_recv()
+            .expect("full buffer must not suppress the replacement offer")
+        else {
+            panic!("replacement offer")
+        };
+        assert_ne!(old, new);
+        let wake = shared.state.lock().unwrap().wake.take().unwrap();
+        let frames = wake.buffer.into_frames();
+        assert_eq!(frames.len(), 128);
+        assert_eq!(
+            frames[0]
+                .pointer("/update/content/text")
+                .and_then(Value::as_str),
+            Some("first")
+        );
     }
 
     fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
