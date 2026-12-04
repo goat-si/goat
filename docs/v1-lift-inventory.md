@@ -166,7 +166,7 @@ Lifted files: 1349. Bridges: 220. Externals: 49.
 | apps/web/src/hooks/useTheme.ts | ChatMarkdown.tsx, CommandOutputPanel.tsx, CommandPalette.tsx, CommandPaletteThemeItems.tsx, DiffFileTree.tsx, DiffPanel.tsx, DiffWorkerPoolProvider.tsx, FileBreadcrumbs.tsx, FileBrowserPanel.tsx, FilePreviewPanel.tsx, FontViewer.tsx, ReadOnlySourcePreview.tsx, SettingsFontPreviews.tsx, ShellCommandBlock.tsx, V2ItemInspector.tsx |
 | apps/web/src/hooks/useThreadActionMenu.ts | CommandPaletteThreadActions.tsx |
 | apps/web/src/hooks/useThreadRouteTarget.ts | CommandPalette.tsx, toast.tsx |
-| apps/web/src/i18n/index.ts | HostedBrowserWebview.tsx |
+| apps/web/src/i18n/index.ts | ComposerPendingUserInputPanel.tsx, HostedBrowserWebview.tsx |
 | apps/web/src/lib/copyThreadReference.ts | CommandPalette.tsx |
 | apps/web/src/lib/discardComposerDraft.ts | SidebarThreadRow.tsx |
 | apps/web/src/lib/goatProjectFileDefaults.ts | DraftHeroHeadline.tsx |
@@ -1308,6 +1308,7 @@ Lifted files: 1349. Bridges: 220. Externals: 49.
 | apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx | ~/lib/editableFocus | LIFT | apps/web/src/lib/editableFocus.ts |
 | apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx | ../ChatMarkdown | LIFT | apps/web/src/components/ChatMarkdown.tsx |
 | apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx | ./ComposerBanner | LIFT | apps/web/src/components/chat/ComposerBanner.tsx |
+| apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx | ~/i18n/index | BRIDGE | apps/web/src/i18n/index.ts |
 | apps/web/src/components/chat/ComposerPrimaryActions.tsx | react | EXTERNAL | react |
 | apps/web/src/components/chat/ComposerPrimaryActions.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/chat/ComposerPrimaryActions.tsx | ~/hooks/useSettings | BRIDGE | apps/web/src/hooks/useSettings.ts |
