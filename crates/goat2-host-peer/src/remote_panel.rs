@@ -32,6 +32,19 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_run_action",
+    "pull_request_update",
+    "pull_request_comment",
+    "pull_request_update_comment",
+    "pull_request_submit_review",
+    "pull_request_reply_thread",
+    "pull_request_set_thread_resolution",
+    "pull_request_set_reaction",
+    "pull_request_request_reviewers",
+    "pull_request_set_labels",
+    "pull_request_capabilities",
+    "pull_request_reviewer_candidates",
+    "pull_request_label_candidates",
     "pull_request_timeline",
     "pull_request_diff",
     "pull_request_diff_file_contents",
@@ -96,6 +109,19 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::ForgeProviders { thread_id, .. }
         | ClientFrame::PullRequestList { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
+        | ClientFrame::PullRequestRunAction { thread_id, .. }
+        | ClientFrame::PullRequestUpdate { thread_id, .. }
+        | ClientFrame::PullRequestComment { thread_id, .. }
+        | ClientFrame::PullRequestUpdateComment { thread_id, .. }
+        | ClientFrame::PullRequestSubmitReview { thread_id, .. }
+        | ClientFrame::PullRequestReplyThread { thread_id, .. }
+        | ClientFrame::PullRequestSetThreadResolution { thread_id, .. }
+        | ClientFrame::PullRequestSetReaction { thread_id, .. }
+        | ClientFrame::PullRequestRequestReviewers { thread_id, .. }
+        | ClientFrame::PullRequestSetLabels { thread_id, .. }
+        | ClientFrame::PullRequestCapabilities { thread_id, .. }
+        | ClientFrame::PullRequestReviewerCandidates { thread_id, .. }
+        | ClientFrame::PullRequestLabelCandidates { thread_id, .. }
         | ClientFrame::PullRequestTimeline { thread_id, .. }
         | ClientFrame::PullRequestDiff { thread_id, .. }
         | ClientFrame::PullRequestDiffFileContents { thread_id, .. }
@@ -148,6 +174,19 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestRunAction { machine, .. }
+        | ClientFrame::PullRequestUpdate { machine, .. }
+        | ClientFrame::PullRequestComment { machine, .. }
+        | ClientFrame::PullRequestUpdateComment { machine, .. }
+        | ClientFrame::PullRequestSubmitReview { machine, .. }
+        | ClientFrame::PullRequestReplyThread { machine, .. }
+        | ClientFrame::PullRequestSetThreadResolution { machine, .. }
+        | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestRequestReviewers { machine, .. }
+        | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestCapabilities { machine, .. }
+        | ClientFrame::PullRequestReviewerCandidates { machine, .. }
+        | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }

@@ -2372,3 +2372,20 @@ async fn remote_git_init_initializes_owner_workspace() {
     assert!(work.path().join(".git").exists());
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn remote_pr_write_refuses_another_threads_workspace() {
+    let mesh = Mesh::new(false).await;
+    let work = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"pull_request_comment","reqId":"remote-pr", "clientRequestId":"remote-pr", "cwd":outside.path().to_str().unwrap(), "threadId":tid.as_str(), "machine":remote_machine(), "pullRequest":{"host":"github.com","repository":"owner/repo","number":1}, "input":{"body":"hello"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-pr"
+    })
+    .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    mesh.close().await;
+}

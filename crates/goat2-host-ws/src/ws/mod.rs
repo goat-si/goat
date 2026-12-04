@@ -1141,6 +1141,19 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
                                 | ClientFrame::PullRequestGet { .. }
+                                | ClientFrame::PullRequestRunAction { .. }
+                                | ClientFrame::PullRequestUpdate { .. }
+                                | ClientFrame::PullRequestComment { .. }
+                                | ClientFrame::PullRequestUpdateComment { .. }
+                                | ClientFrame::PullRequestSubmitReview { .. }
+                                | ClientFrame::PullRequestReplyThread { .. }
+                                | ClientFrame::PullRequestSetThreadResolution { .. }
+                                | ClientFrame::PullRequestSetReaction { .. }
+                                | ClientFrame::PullRequestRequestReviewers { .. }
+                                | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestCapabilities { .. }
+                                | ClientFrame::PullRequestReviewerCandidates { .. }
+                                | ClientFrame::PullRequestLabelCandidates { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
                                 | ClientFrame::PullRequestDiff { .. }
                                 | ClientFrame::PullRequestDiffFileContents { .. }
@@ -1161,6 +1174,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
+                                    | ClientFrame::PullRequestCapabilities { .. }
+                                    | ClientFrame::PullRequestReviewerCandidates { .. }
+                                    | ClientFrame::PullRequestLabelCandidates { .. }
                                     | ClientFrame::PullRequestTimeline { .. }
                                     | ClientFrame::PullRequestDiff { .. }
                                     | ClientFrame::PullRequestDiffFileContents { .. }

@@ -97,6 +97,19 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestRunAction { .. }
+        | ClientFrame::PullRequestUpdate { .. }
+        | ClientFrame::PullRequestComment { .. }
+        | ClientFrame::PullRequestUpdateComment { .. }
+        | ClientFrame::PullRequestSubmitReview { .. }
+        | ClientFrame::PullRequestReplyThread { .. }
+        | ClientFrame::PullRequestSetThreadResolution { .. }
+        | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetLabels { .. }
+        | ClientFrame::PullRequestCapabilities { .. }
+        | ClientFrame::PullRequestReviewerCandidates { .. }
+        | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -746,6 +759,9 @@ async fn execute_forge_panel(
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
         | ClientFrame::PullRequestGet { .. }
+        | ClientFrame::PullRequestCapabilities { .. }
+        | ClientFrame::PullRequestReviewerCandidates { .. }
+        | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -755,6 +771,9 @@ async fn execute_forge_panel(
                 ClientFrame::GitStatus { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
                 | ClientFrame::PullRequestGet { cwd, .. }
+                | ClientFrame::PullRequestCapabilities { cwd, .. }
+                | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
+                | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
                 | ClientFrame::PullRequestDiff { cwd, .. }
                 | ClientFrame::PullRequestDiffFileContents { cwd, .. }
@@ -772,6 +791,9 @@ async fn execute_forge_panel(
                     ClientFrame::GitStatus { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
                     | ClientFrame::PullRequestGet { cwd, .. }
+                    | ClientFrame::PullRequestCapabilities { cwd, .. }
+                    | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
+                    | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
                     | ClientFrame::PullRequestDiff { cwd, .. }
                     | ClientFrame::PullRequestDiffFileContents { cwd, .. }
@@ -795,13 +817,33 @@ async fn execute_forge_panel(
             .await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
-        mut frame @ (ClientFrame::GitRunAction { .. }
+        mut frame @ (ClientFrame::PullRequestRunAction { .. }
+        | ClientFrame::PullRequestUpdate { .. }
+        | ClientFrame::PullRequestComment { .. }
+        | ClientFrame::PullRequestUpdateComment { .. }
+        | ClientFrame::PullRequestSubmitReview { .. }
+        | ClientFrame::PullRequestReplyThread { .. }
+        | ClientFrame::PullRequestSetThreadResolution { .. }
+        | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetLabels { .. }
+        | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitInit { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
                 ClientFrame::GitRunAction { cwd, .. }
+                | ClientFrame::PullRequestRunAction { cwd, .. }
+                | ClientFrame::PullRequestUpdate { cwd, .. }
+                | ClientFrame::PullRequestComment { cwd, .. }
+                | ClientFrame::PullRequestUpdateComment { cwd, .. }
+                | ClientFrame::PullRequestSubmitReview { cwd, .. }
+                | ClientFrame::PullRequestReplyThread { cwd, .. }
+                | ClientFrame::PullRequestSetThreadResolution { cwd, .. }
+                | ClientFrame::PullRequestSetReaction { cwd, .. }
+                | ClientFrame::PullRequestRequestReviewers { cwd, .. }
+                | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
@@ -818,6 +860,16 @@ async fn execute_forge_panel(
             let canonical = canonical_project_text(&ws.canonical_cwd)?;
             match &mut frame {
                 ClientFrame::GitRunAction { cwd, .. }
+                | ClientFrame::PullRequestRunAction { cwd, .. }
+                | ClientFrame::PullRequestUpdate { cwd, .. }
+                | ClientFrame::PullRequestComment { cwd, .. }
+                | ClientFrame::PullRequestUpdateComment { cwd, .. }
+                | ClientFrame::PullRequestSubmitReview { cwd, .. }
+                | ClientFrame::PullRequestReplyThread { cwd, .. }
+                | ClientFrame::PullRequestSetThreadResolution { cwd, .. }
+                | ClientFrame::PullRequestSetReaction { cwd, .. }
+                | ClientFrame::PullRequestRequestReviewers { cwd, .. }
+                | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }

@@ -39,6 +39,19 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
+        | ClientFrame::PullRequestRunAction { machine, .. }
+        | ClientFrame::PullRequestUpdate { machine, .. }
+        | ClientFrame::PullRequestComment { machine, .. }
+        | ClientFrame::PullRequestUpdateComment { machine, .. }
+        | ClientFrame::PullRequestSubmitReview { machine, .. }
+        | ClientFrame::PullRequestReplyThread { machine, .. }
+        | ClientFrame::PullRequestSetThreadResolution { machine, .. }
+        | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestRequestReviewers { machine, .. }
+        | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestCapabilities { machine, .. }
+        | ClientFrame::PullRequestReviewerCandidates { machine, .. }
+        | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }
@@ -64,6 +77,16 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::TerminalRestart { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
