@@ -4603,3 +4603,34 @@ read reply
         }
     }
 }
+
+/// The cell's priority is lowered from the host after the spawn on every Unix (the Linux-only
+/// module above also checks it with the real cell): a protocol-speaking fake runs 10 below the
+/// spawning thread, in its own process group.
+#[cfg(all(test, unix))]
+mod spawn_priority_tests {
+    use super::ScreenChild;
+
+    #[tokio::test]
+    async fn a_cell_runs_ten_below_the_spawning_thread_in_its_own_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol-child");
+        let body = "#!/bin/sh\necho '{\"t\":\"hello\",\"version\":1}'\nread boot\necho '{\"t\":\"ready\",\"version\":1}'\nread end\n";
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let pid = child.child.id().unwrap() as libc::pid_t;
+        // SAFETY: querying the live child and this thread does not change process state.
+        let (group, priority, host) = unsafe {
+            (
+                libc::getpgid(pid),
+                libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t),
+                libc::getpriority(libc::PRIO_PROCESS, 0),
+            )
+        };
+        child.kill().await;
+        assert_eq!(group, pid);
+        assert_eq!(priority, (host + 10).min(19));
+    }
+}
