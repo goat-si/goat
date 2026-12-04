@@ -1334,6 +1334,12 @@ impl Host {
             desk.attach(&host);
         }
         card_forward::spawn(&host.inner);
+        // Files of a thread on another machine are read from it over the peer link (H3).
+        host.inner.assets.set_remote_reader(Arc::new(
+            crate::mcp::remote_dispatch::PeerAssetReader {
+                svc: host.inner.remote_dispatch.clone(),
+            },
+        ));
         // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the
         // scheduler only, never the host (tests take the host's inner with Arc::get_mut).
         let sched = host.inner.sched.clone();

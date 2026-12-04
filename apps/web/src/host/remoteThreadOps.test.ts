@@ -155,6 +155,49 @@ describe("HostClient remote thread guard", () => {
     client.close();
   });
 
+  it("opens images and files of a remote thread through this host only when it serves them from that machine", async () => {
+    const older = connected();
+    const refused = await older.client.command({ type: "create_asset_url", threadId: "t-remote", attachmentId: "att_1" });
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_unsupported", message: "Opening images and files of a thread on jun's MacBook Pro isn't available from here yet." } });
+    expect(older.transport.sent.some((f) => f.type === "create_asset_url")).toBe(false);
+    older.client.close();
+
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteAssets: true, remotePanels: true } as unknown as HostFrame);
+    void client.command({ type: "create_asset_url", threadId: "t-remote", attachmentId: "att_1" });
+    void client.command({ type: "create_asset_url", threadId: "t-local", attachmentId: "att_2" });
+    void client.workspaceAssetUrl("/Users/jun/repo", "shot.png", { threadId: "t-remote" });
+    const minted = transport.sent.filter((f) => f.type === "create_asset_url");
+    expect(minted[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, attachmentId: "att_1" });
+    expect(minted[1]).not.toHaveProperty("machine");
+    expect(transport.sent.find((f) => f.type === "workspace_asset_url")).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, relativePath: "shot.png" });
+    client.close();
+  });
+
+
+  it("reads a remote thread's skills from its machine (thread id and machine, never a cwd) only when this host can", async () => {
+    const older = connected();
+    expect(await older.client.listComposerSkills({ threadId: "t-remote", cwd: "/Users/jun/repo" })).toMatchObject({ ok: false, unsupported: true });
+    expect(older.transport.sent.some((f) => f.type === "rescan_global_skills")).toBe(false);
+    older.client.close();
+
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteSkills: true, remotePanels: true } as unknown as HostFrame);
+    void client.listComposerSkills({ threadId: "t-remote", cwd: "/Users/jun/repo" });
+    void client.listComposerSkills({ threadId: "t-local", cwd: "/tmp/local" });
+    const sent = transport.sent.filter((f) => f.type === "rescan_global_skills");
+    expect(sent[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, includeBuiltIn: true });
+    expect(sent[0]).not.toHaveProperty("cwd");
+    expect(sent[1]).toMatchObject({ threadId: "t-local", cwd: "/tmp/local" });
+    expect(sent[1]).not.toHaveProperty("machine");
+    client.close();
+  });
+
+
   it("answers a secret request of a remote thread on its machine only when the host carries secret answers there", async () => {
     const answer = { type: "answer_secret_request" as const, threadId: "t-remote", requestId: "q-1", answer: { type: "save" as const, secret: "CANARY" } };
     const older = connected();

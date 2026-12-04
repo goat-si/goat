@@ -20952,6 +20952,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteAssets": {
+          "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -20966,6 +20970,10 @@
         },
         "remoteSecretAnswers": {
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "type": "boolean"
+        },
+        "remoteSkills": {
+          "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteThreadCommands": {
