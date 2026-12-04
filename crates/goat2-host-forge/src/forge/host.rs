@@ -2309,6 +2309,11 @@ fn default_helper_config() -> Option<HelperConfig> {
     )
 }
 
+/// V8 old-space ceiling of the forge helper, one process per machine (PERF-P1-04). Idle it holds about 10 MB of
+/// heap; pull request lists, details and patches pass through it. Past the ceiling it dies with V8's
+/// out-of-memory error and the supervisor starts it again.
+const FORGE_HELPER_HEAP_MB: u32 = 512;
+
 fn helper_config_from_vars(
     node: Option<std::ffi::OsString>,
     entry: Option<std::ffi::OsString>,
@@ -2330,7 +2335,10 @@ fn helper_config_from_vars(
     }
     Some(HelperConfig {
         program,
-        args: vec![entry],
+        args: vec![
+            goat2_engine_api::process::node_heap_limit_arg(FORGE_HELPER_HEAP_MB),
+            entry,
+        ],
         initialize: json!({ "protocol": 1, "driver": "v1" }),
         timeout: Duration::from_secs(30),
         initialization_timeout: Some(Duration::from_secs(30)),
@@ -2970,7 +2978,14 @@ mod host_config_tests {
         let cfg = helper_config_from_vars(None, None, None, Some(dir.path()))
             .expect("bundled forge helper");
         assert_eq!(cfg.program, node);
-        assert_eq!(cfg.args, vec![entry.into_os_string()]);
+        // PERF-P1-04: the heap ceiling goes before the entry.
+        assert_eq!(
+            cfg.args,
+            vec![
+                OsString::from("--max-old-space-size=512"),
+                entry.into_os_string()
+            ]
+        );
         assert!(!cfg.run_as_node);
         // An explicit entry still needs its explicit Node (the desktop app sets both).
         assert!(
@@ -3006,7 +3021,14 @@ mod host_config_tests {
         )
         .expect("helper config with run_as_node=1");
         assert_eq!(cfg_on.program, PathBuf::from(node_path));
-        assert_eq!(cfg_on.args, vec![OsString::from(entry_path)]);
+        // The packaged app's Electron as Node gets the heap ceiling too (its fuses turn NODE_OPTIONS off).
+        assert_eq!(
+            cfg_on.args,
+            vec![
+                OsString::from("--max-old-space-size=512"),
+                OsString::from(entry_path)
+            ]
+        );
         assert!(cfg_on.run_as_node);
 
         // 2. With GOAT2_FORGE_HELPER_RUN_AS_NODE unset -> run_as_node == false.
