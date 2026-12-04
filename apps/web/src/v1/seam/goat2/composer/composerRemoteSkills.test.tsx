@@ -16,7 +16,7 @@ import { targetNewThreadMachine } from "../newThreadDraft.ts";
 
 const skills: GlobalSkillEntry[] = [{ name: "goat:review", path: "/home/.goat/skills/review", scope: "goat", enabled: true, displayName: "Code Review", description: "Review pull request diffs" }];
 
-async function skillMenu(threadId: string | null, disabledBuiltIns: string[] = [], remoteSkills?: Record<string, GlobalSkillEntry[]>) {
+async function skillMenu(threadId: string | null, disabledBuiltIns: string[] | undefined = [], remoteSkills?: Record<string, GlobalSkillEntry[]>, localDisabledGlobals?: string[]) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -30,7 +30,7 @@ async function skillMenu(threadId: string | null, disabledBuiltIns: string[] = [
     result = useComposerTriggerSources({
       trigger: { kind: "skill", query: "", rangeStart: 0, rangeEnd: 1 },
       cwd: "/repo", threadId, cardsOverride: { "local-card": local, "remote-card": remote }, sideChatAvailable: false, canFork: false,
-      computerUseTargetsOverride: null, disabledBuiltInSkillsOverride: disabledBuiltIns,
+      computerUseTargetsOverride: null, disabledBuiltInSkillsOverride: disabledBuiltIns, disabledGlobalSkillsOverride: localDisabledGlobals,
     });
     return null;
   }
@@ -83,5 +83,14 @@ it("with a host that reads them there, a remote thread's skill trigger offers th
   try {
     expect(names(items())).toContain("goat:deploy");
     expect(names(items())).not.toContain("goat:review");
+  } finally { done(); }
+});
+
+it("a remote thread's owner skills are filtered by the owner's settings, not by this machine's", async () => {
+  const owners: GlobalSkillEntry[] = [{ name: "goat:deploy", path: "/Users/jun/.goat/skills/deploy", scope: "goat", enabled: true, displayName: "Deploy", description: "Deploy from the MacBook" }];
+  // This machine turned its own goat:deploy off; the MacBook (whose catalog already reflects its settings) did not.
+  const { items, done } = await skillMenu("remote-card", undefined, { "mbp-hub": owners }, ["goat:deploy"]);
+  try {
+    expect(names(items())).toContain("goat:deploy");
   } finally { done(); }
 });

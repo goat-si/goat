@@ -756,16 +756,14 @@ export function useComposerTriggerSources(
 
   // This machine's own skill files are never a remote thread's (the owner's catalog above lists its own).
   const effectiveGlobalSkills = globalSkillsOverride ?? (machine !== null ? NO_GLOBAL_SKILLS : globalSkillsFeed.skills);
-  const disabledGlobalSkills =
-    disabledGlobalSkillsOverride ??
-    globalSkillsFeed.disabledGlobalSkillsPatch ??
-    liveSettings?.disabledGlobalSkills ??
-    [];
-  const disabledBuiltInSkills =
-    disabledBuiltInSkillsOverride ??
-    globalSkillsFeed.disabledBuiltInSkillsPatch ??
-    liveSettings?.disabledBuiltInSkills ??
-    [];
+  // These are this host's settings; an owner's catalog is already filtered by the owner's own (GOAT 1 ChatView.tsx:546).
+  const ownerFiltered = ownerSkillsScope !== undefined;
+  const disabledGlobalSkills = ownerFiltered
+    ? []
+    : (disabledGlobalSkillsOverride ?? globalSkillsFeed.disabledGlobalSkillsPatch ?? liveSettings?.disabledGlobalSkills ?? []);
+  const disabledBuiltInSkills = ownerFiltered
+    ? []
+    : (disabledBuiltInSkillsOverride ?? globalSkillsFeed.disabledBuiltInSkillsPatch ?? liveSettings?.disabledBuiltInSkills ?? []);
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
     if (!trigger || (trigger.kind === "path" && draftMachine)) return [];
