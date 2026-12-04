@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use goat2_contracts::{
-    BotId, ChildStarted, EngineConfig, ItemId, LatestRunOutcome, LogEvent, ModelSelection,
-    ParentRef, ProviderInstanceId, RequestId, RequestKind, RequestOpened, RequestOrigin, RunId,
-    RuntimeMode, ThreadCard, ThreadId, ThreadKind,
+    BotId, ChildReported, ChildResultStatus, ChildStarted, EngineConfig, InputSource, ItemId,
+    LatestRunOutcome, LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, ModelSelection,
+    ParentRef, ProjectText, ProviderInstanceId, RequestId, RequestKind, RequestOpened,
+    RequestOrigin, RunId, RuntimeMode, ThreadCard, ThreadCursor, ThreadId, ThreadKind,
 };
 
 use super::watchdog::{self, Notice, WatchdogAlert, scan};
@@ -134,7 +135,10 @@ fn an_abandoned_start_frees_its_lane_for_the_queue() {
 fn a_person_stop_blocks_automatic_reruns_for_24_hours() {
     let mut l = WorkLedger::default();
     started(&mut l, "b", "Nightly Deploy", "t1", T0);
-    assert_eq!(l.stop_by_person(&bot("b"), "nightly deploy", T0), None);
+    assert!(
+        l.stop_by_person(&bot("b"), "nightly deploy", None, T0)
+            .is_empty()
+    );
     assert_eq!(l.running(&bot("b")), 0);
     let until = T0 + 24 * HOUR;
     for (origin, at) in [
@@ -176,7 +180,7 @@ fn a_person_stop_blocks_automatic_reruns_for_24_hours() {
 fn only_the_persons_explicit_resume_lifts_a_stop_early() {
     let mut l = WorkLedger::default();
     started(&mut l, "b", "deploy", "t1", T0);
-    l.stop_by_person(&bot("b"), "deploy", T0);
+    l.stop_by_person(&bot("b"), "deploy", None, T0);
     let mut resume = req("b", "deploy", WorkOrigin::Person);
     resume.resume = true;
     assert!(matches!(
@@ -185,7 +189,7 @@ fn only_the_persons_explicit_resume_lifts_a_stop_early() {
     ));
     assert_eq!(l.stopped_until(&bot("b"), "deploy", T0 + HOUR), None);
 
-    l.stop_by_person(&bot("b"), "deploy", T0 + 2 * HOUR);
+    l.stop_by_person(&bot("b"), "deploy", None, T0 + 2 * HOUR);
     assert!(l.resume(&bot("b"), "DEPLOY"));
     assert!(matches!(
         l.request(req("b", "deploy", WorkOrigin::Bot), T0 + 3 * HOUR),
@@ -202,9 +206,14 @@ fn stopping_running_work_promotes_the_queue_and_a_queued_stop_frees_nothing() {
     started(&mut l, "b", "a", "ta", T0);
     l.request(req("b", "b", WorkOrigin::Bot), T0);
     l.request(req("b", "c", WorkOrigin::Bot), T0);
-    assert_eq!(l.stop_by_person(&bot("b"), "c", T0 + 1), None, "queued");
+    assert!(
+        l.stop_by_person(&bot("b"), "c", None, T0 + 1).is_empty(),
+        "queued"
+    );
     let p = l
-        .stop_by_person(&bot("b"), "a", T0 + 2)
+        .stop_by_person(&bot("b"), "a", None, T0 + 2)
+        .into_iter()
+        .next()
         .expect("lane freed");
     assert_eq!(p.work_key, "b");
     assert!(l.queued(&bot("b")).is_empty());
@@ -437,7 +446,7 @@ fn workers_started_outside_the_ledger_are_tracked_and_count_toward_fanout() {
         l.observe_worker(&bot("b"), "Deploy", &thread("t4"), None, T0 + 5),
         Observed::Bound
     );
-    l.stop_by_person(&bot("b"), "deploy", T0 + 6);
+    l.stop_by_person(&bot("b"), "deploy", None, T0 + 6);
     assert_eq!(
         l.observe_worker(&bot("b"), "deploy", &thread("t5"), None, T0 + 7),
         Observed::StoppedAgain {
@@ -460,7 +469,7 @@ fn the_ledger_survives_a_restart_without_repeating_alerts() {
     l.request(req("b", "next", WorkOrigin::Bot), T0 + 1);
     started(&mut l, "c", "dead", "t2", T0);
     l.ended(&thread("t2"), false, T0);
-    l.stop_by_person(&bot("c"), "halted", T0);
+    l.stop_by_person(&bot("c"), "halted", None, T0);
     assert_eq!(
         scan(&mut l, T0 + 15 * MIN).len(),
         2,
@@ -686,7 +695,7 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
     assert!(
         matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &card.id)
     );
-    watchdog::flush(&host).await;
+    watchdog::flush(&host, T0 + HOUR).await;
     let id = format!("bot-watchdog:silent:{}", card.id);
     assert_eq!(
         input_ids(&host, &bot_thread)
@@ -696,7 +705,7 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
         1
     );
     assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
-    watchdog::flush(&host).await;
+    watchdog::flush(&host, T0 + HOUR).await;
     assert_eq!(
         input_ids(&host, &bot_thread)
             .iter()
@@ -712,27 +721,23 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
 async fn a_worker_whose_report_arrived_is_done_without_an_alert() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
-    let main = host.bots_snapshot()[0].clone();
-    // Launched (no child registration): a completed run is its report.
-    let card = crate::core::commands::create_thread(
-        &host,
-        None,
-        crate::core::commands::NewThread {
-            project_id: None,
-            kind: ThreadKind::Worker,
-            title: "Docs".into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: main.session_thread_id.clone(),
-                by_item_id: ItemId::new("item-docs"),
-            }),
-            launched_by: None,
-            side_chat_of: None,
-            engine: engine(),
-        },
+    let (_, bot_thread, card) = worker(&host, "Docs");
+    watchdog::observe(&host, &running(&card), T0);
+    // The host's child.reported line takes the worker off the bot's unreported list.
+    host.append(
+        &bot_thread,
+        vec![LogEvent::ChildReported(ChildReported {
+            child_thread_id: card.id.clone(),
+            child_run_id: Some(RunId::new("run-1")),
+            status: ChildResultStatus::Completed,
+            summary: "done".into(),
+            child_cursor: ThreadCursor {
+                epoch: host.store().thread_epoch(&card.id).unwrap(),
+                seq: 1,
+            },
+        })],
     )
     .unwrap();
-    watchdog::observe(&host, &running(&card), T0);
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + MIN);
     work_ledger::with(&host, |l| assert!(l.entries.is_empty(), "reported: done"));
     assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
@@ -756,7 +761,19 @@ async fn a_person_stop_seen_on_the_card_blocks_the_work_for_a_day() {
     let (_, _, again) = worker(&host, "Migrate DB");
     assert!(watchdog::observe(&host, &running(&again), T0 + HOUR));
     assert!(!watchdog::observe(&host, &running(&again), T0 + HOUR + 1));
-    watchdog::flush(&host).await;
+    // The repeat is advisory, so it stays supervised like any worker.
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&again.id).map(|e| e.state),
+            Some(WorkState::Running)
+        );
+    });
+    let alerts = watchdog::tick(&host, T0 + HOUR + 16 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::Stalled { thread_id: Some(t), .. }] if t == &again.id),
+        "{alerts:?}"
+    );
+    watchdog::flush(&host, T0 + HOUR).await;
     let id = format!("bot-work:stopped-again:{}", again.id);
     assert!(input_ids(&host, &bot_thread).contains(&id));
     host.shutdown().await;
@@ -802,7 +819,7 @@ async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
     assert!(
         matches!(&alerts[..], [WatchdogAlert::OrphanedAsk { item_id, .. }] if item_id == &item)
     );
-    watchdog::flush(&host).await;
+    watchdog::flush(&host, T0 + HOUR).await;
     let escalation = super::routing::route(&host, &item).and_then(|r| r.escalation);
     assert_eq!(escalation.map(|e| e.by), Some("GOAT watchdog".to_owned()));
     host.shutdown().await;
@@ -848,5 +865,241 @@ async fn the_supervisor_follows_the_cards_stream() {
         thread_id: card.id.clone(),
         card_seq: u64::MAX,
     });
+    host.shutdown().await;
+}
+
+#[test]
+fn a_person_stop_of_one_duplicate_keeps_the_other_and_frees_each_lane_once() {
+    let mut l = WorkLedger::new(WorkConfig {
+        max_lanes: 2,
+        ..WorkConfig::default()
+    });
+    l.observe_worker(&bot("b"), "dup", &thread("t1"), None, T0);
+    l.observe_worker(&bot("b"), "dup", &thread("t2"), None, T0);
+    assert_eq!(
+        l.request(req("b", "q1", WorkOrigin::Bot), T0),
+        Admission::Queued { position: 1 }
+    );
+    l.request(req("b", "q2", WorkOrigin::Bot), T0);
+    l.request(req("b", "q3", WorkOrigin::Bot), T0);
+    // The person stops t1: t2 keeps running and stays tracked; one lane, one promotion.
+    let p = l.stop_by_person(&bot("b"), "dup", Some(&thread("t1")), T0 + 1);
+    assert_eq!(
+        p.iter().map(|p| p.work_key.as_str()).collect::<Vec<_>>(),
+        ["q1"]
+    );
+    assert!(l.entry_for_thread(&thread("t2")).is_some());
+    assert!(l.stopped_until(&bot("b"), "dup", T0 + 2).is_some());
+    // Stopping the key frees every lane it held, each to the next in line.
+    l.bind(&bot("b"), "q1", &thread("tq1"), T0 + 2);
+    let p = l.stop_by_person(&bot("b"), "dup", None, T0 + 3);
+    assert_eq!(
+        p.iter().map(|p| p.work_key.as_str()).collect::<Vec<_>>(),
+        ["q2"]
+    );
+}
+
+/// A worker the main bot started with `thread.launch` (no child registration).
+fn launched(host: &Host, title: &str) -> (ThreadId, ThreadCard) {
+    let bot_thread = host.bots_snapshot()[0].session_thread_id.clone();
+    let card = crate::core::commands::create_thread(
+        host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::User,
+            title: title.into(),
+            bot_id: None,
+            parent: None,
+            launched_by: Some(LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
+                environment_id: None,
+                environment_label: None,
+                thread_title: Some("GOAT".into()),
+                via: Some(LaunchLineageVia::ThreadLaunch),
+                work_kind: None,
+                run_id: None,
+            }),
+            side_chat_of: None,
+            engine: engine(),
+        },
+    )
+    .unwrap();
+    (bot_thread, card)
+}
+
+/// What `origin.report` (and the local completion watcher) write on the launcher.
+async fn child_report(host: &Host, launcher: &ThreadId, child: &ThreadId, key: &str) {
+    let input = crate::core::actor::NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::Child {
+            thread_id: child.clone(),
+        },
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text: "report".into(),
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: key.into(),
+    };
+    crate::core::commands::ask(host, launcher, |tx| {
+        crate::core::actor::Msg::Wake(input, tx)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_launched_worker_needs_a_report_on_its_launcher_not_just_a_completed_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    // Completed without any report: silent death.
+    let (bot_thread, quiet) = launched(&host, "Quiet");
+    // A report from an earlier run does not count for this one.
+    child_report(&host, &bot_thread, &quiet.id, "old-report").await;
+    watchdog::observe(&host, &running(&quiet), T0);
+    watchdog::observe(&host, &ended(&quiet, LatestRunOutcome::Completed), T0 + MIN);
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&quiet.id).map(|e| e.state),
+            Some(WorkState::Ended)
+        );
+    });
+    let alerts = watchdog::tick(&host, T0 + 3 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &quiet.id),
+        "{alerts:?}"
+    );
+
+    // Reported before the run ended: done at once.
+    let (_, loud) = launched(&host, "Loud");
+    watchdog::observe(&host, &running(&loud), T0);
+    child_report(&host, &bot_thread, &loud.id, "loud-report").await;
+    watchdog::observe(&host, &ended(&loud, LatestRunOutcome::Completed), T0 + MIN);
+    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&loud.id).is_none()));
+
+    // Reported inside the grace (the completion wake lands after the run): no alert.
+    let (_, late) = launched(&host, "Late");
+    watchdog::observe(&host, &running(&late), T0);
+    watchdog::observe(&host, &ended(&late, LatestRunOutcome::Completed), T0 + MIN);
+    child_report(&host, &bot_thread, &late.id, "local-complete:c:run-1").await;
+    assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
+    work_ledger::with(&host, |l| assert!(l.entry_for_thread(&late.id).is_none()));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_notice_that_fails_is_kept_retried_with_backoff_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, bot_thread, card) = worker(&host, "Flaky");
+    watchdog::observe(&host, &running(&card), T0);
+    watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + MIN);
+    assert_eq!(watchdog::tick(&host, T0 + 3 * MIN).len(), 1);
+    let id = format!("bot-watchdog:silent:{}", card.id);
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let fail = |_o: watchdog::Outgoing| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Err::<(), String>("bot thread busy".into()) }
+    };
+    // Ten failures in a row: never dropped, each retry later than the one before.
+    let mut now = T0 + 3 * MIN;
+    let mut last_due = now;
+    for attempt in 1..=10_u32 {
+        watchdog::flush_with(&host, now, fail).await;
+        let (attempts, due) = work_ledger::with(&host, |l| {
+            let o = l.outbox.iter().find(|o| o.id == id).expect("kept");
+            (o.attempts, o.next_attempt_at_ms)
+        });
+        assert_eq!(attempts, attempt);
+        assert!(due > last_due && due - now <= watchdog::RETRY_MAX_MS);
+        // Not due yet: not tried.
+        watchdog::flush_with(&host, due - 1, fail).await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            attempt,
+            "tried only when due"
+        );
+        last_due = due;
+        now = due;
+    }
+    host.shutdown().await;
+    drop(host);
+
+    let host = test_host(dir.path()).await;
+    let kept = work_ledger::with(&host, |l| l.outbox.iter().any(|o| o.id == id));
+    assert!(kept, "the outbox is on disk");
+    watchdog::flush(&host, now).await;
+    assert_eq!(
+        input_ids(&host, &bot_thread)
+            .iter()
+            .filter(|i| **i == id)
+            .count(),
+        1
+    );
+    work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_escalation_that_cannot_be_written_is_retried_not_acknowledged() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (_, _, card) = worker(&host, "Choose");
+    let request = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        code_cell_approval: None,
+        opened_at: None,
+        request_id: RequestId::new("req-9"),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Question,
+        summary: "Which one?".into(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    host.append(&card.id, vec![LogEvent::RequestOpened(request.clone())])
+        .unwrap();
+    super::routing::opened(host.clone(), card.id.clone(), request.clone()).await;
+    let item = super::decisions::item_id(&card.id, &request);
+    watchdog::observe(&host, &running(&host.store().card(&card.id).unwrap()), T0);
+    assert_eq!(watchdog::tick(&host, T0 + 30 * MIN).len(), 1);
+    // The route table cannot be written: a directory sits where the file goes.
+    let routes = dir.path().join("decision-routes.json");
+    let _ = std::fs::remove_file(&routes);
+    std::fs::create_dir(&routes).unwrap();
+    std::fs::write(routes.join("block"), b"x").unwrap();
+    watchdog::flush(&host, T0 + 30 * MIN).await;
+    assert!(super::routing::route(&host, &item).is_some_and(|r| r.escalation.is_none()));
+    let due = work_ledger::with(&host, |l| {
+        let o = l
+            .outbox
+            .iter()
+            .find(|o| o.id == format!("bot-watchdog:orphaned:{item}"));
+        o.map(|o| (o.attempts, o.next_attempt_at_ms))
+    });
+    let (attempts, due) = due.expect("kept for retry");
+    assert_eq!(attempts, 1);
+    std::fs::remove_dir_all(&routes).unwrap();
+    watchdog::flush(&host, due).await;
+    let escalation = super::routing::route(&host, &item).and_then(|r| r.escalation);
+    assert_eq!(escalation.map(|e| e.by), Some("GOAT watchdog".to_owned()));
+    work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
     host.shutdown().await;
 }

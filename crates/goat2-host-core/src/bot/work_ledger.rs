@@ -138,6 +138,10 @@ pub struct WorkEntry {
     pub silent_alerted: bool,
     #[serde(default)]
     pub asks: BTreeMap<String, AskWatch>,
+    /// For a worker that reports through its launcher's log (`thread.launch` lineage): the
+    /// launcher's last log seq when this run was first seen. Only a report after it counts.
+    #[serde(default)]
+    pub report_after_seq: Option<u64>,
 }
 
 /// The person stopped this work: blocked until `until_ms`.
@@ -225,7 +229,8 @@ pub enum Observed {
         /// This start tripped the bot's fan-out pause.
         tripped_fanout: bool,
     },
-    /// The person stopped this key less than 24 hours ago (advisory STOPPED_AGAIN).
+    /// New work (tracked like [Observed::New]) that repeats a key the person stopped less than
+    /// 24 hours ago (advisory STOPPED_AGAIN).
     StoppedAgain { until_ms: i64 },
 }
 
@@ -438,6 +443,7 @@ impl WorkLedger {
             stall_alerted: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            report_after_seq: None,
         });
         if start {
             Admission::Start { work_key: key }
@@ -542,9 +548,7 @@ impl WorkLedger {
             e.notes.clear();
             return Observed::Bound;
         }
-        if let Some(until_ms) = self.stopped_until(bot, &key, now_ms) {
-            return Observed::StoppedAgain { until_ms };
-        }
+        let stopped = self.stopped_until(bot, &key, now_ms);
         let duplicate_of = self
             .active_index(bot, &key)
             .and_then(|i| self.entries[i].thread_id.clone());
@@ -567,10 +571,25 @@ impl WorkLedger {
             stall_alerted: false,
             silent_alerted: false,
             asks: BTreeMap::new(),
+            report_after_seq: None,
         });
-        Observed::New {
-            duplicate_of,
-            tripped_fanout,
+        match stopped {
+            Some(until_ms) => Observed::StoppedAgain { until_ms },
+            None => Observed::New {
+                duplicate_of,
+                tripped_fanout,
+            },
+        }
+    }
+
+    /// Where the worker's report must appear after ([WorkEntry::report_after_seq]).
+    pub fn set_report_cursor(&mut self, thread: &ThreadId, seq: Option<u64>) {
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.thread_id.as_ref() == Some(thread))
+        {
+            e.report_after_seq = seq;
         }
     }
 
@@ -654,14 +673,17 @@ impl WorkLedger {
         self.ended(thread, false, now_ms)
     }
 
-    /// The person stopped this work: it leaves the ledger, its key is blocked for
-    /// `config.stop_cooldown_ms`, and a lane it held goes to the next queued piece.
+    /// The person stopped work: its key is blocked for `config.stop_cooldown_ms`. With
+    /// `thread`, only that worker leaves the ledger (another worker on the same key stays
+    /// tracked); without, every queued or running piece of the key does. Each lane freed goes
+    /// to the next queued piece.
     pub fn stop_by_person(
         &mut self,
         bot: &BotId,
         work_key: &str,
+        thread: Option<&ThreadId>,
         now_ms: i64,
-    ) -> Option<Promotion> {
+    ) -> Vec<Promotion> {
         let key = normalize_work_key(work_key);
         let until_ms = now_ms + self.config.stop_cooldown_ms;
         self.stops
@@ -673,13 +695,14 @@ impl WorkLedger {
             until_ms,
         });
         let before = self.running(bot);
-        self.entries
-            .retain(|e| !(&e.bot_id == bot && e.work_key == key));
-        if self.running(bot) < before {
-            self.promote(bot, now_ms)
-        } else {
-            None
-        }
+        self.entries.retain(|e| match thread {
+            Some(t) => e.thread_id.as_ref() != Some(t),
+            None => !(&e.bot_id == bot && e.work_key == key),
+        });
+        let freed = before.saturating_sub(self.running(bot));
+        (0..freed)
+            .map_while(|_| self.promote(bot, now_ms))
+            .collect()
     }
 
     /// The person resumed work they stopped: the key is no longer blocked.
@@ -799,7 +822,7 @@ pub fn abandon(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io
 /// The person stopped a bot's work (24-hour STOPPED_AGAIN block).
 pub fn stop(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::Result<()> {
     change(host, |l| {
-        if let Some(p) = l.stop_by_person(bot, work_key, now_ms) {
+        for p in l.stop_by_person(bot, work_key, None, now_ms) {
             super::watchdog::enqueue_promotion(l, p, now_ms);
         }
     })

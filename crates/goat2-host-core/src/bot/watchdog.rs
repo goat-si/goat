@@ -24,7 +24,9 @@
 
 use std::time::Duration;
 
-use goat2_contracts::{BotId, LatestRunOutcome, ThreadCard, ThreadId, ThreadKind};
+use goat2_contracts::{
+    BotId, InputSource, LatestRunOutcome, LogEvent, ThreadCard, ThreadId, ThreadKind,
+};
 use serde::{Deserialize, Serialize};
 
 use super::work_ledger::{self, Observed, Promotion, WorkLedger, WorkState};
@@ -37,8 +39,10 @@ pub const SWITCH_ENV: &str = "GOAT2_BOT_WATCHDOG";
 pub const TICK: Duration = Duration::from_secs(30);
 /// Delivered notice ids remembered for dedupe.
 pub const SENT_MAX: usize = 500;
-/// A notice that failed this many deliveries is dropped (with a warning).
-pub const ATTEMPTS_MAX: u32 = 5;
+/// First retry delay of a notice that failed; it doubles per failure up to [RETRY_MAX_MS]. A
+/// notice is never dropped for failing: its alert flag is already set, so it would be lost.
+pub const RETRY_FIRST_MS: i64 = 30_000;
+pub const RETRY_MAX_MS: i64 = 30 * 60_000;
 
 /// One watchdog finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +217,15 @@ pub struct Outgoing {
     pub notice: Notice,
     #[serde(default)]
     pub attempts: u32,
+    /// Not tried again before this time (after a failure).
+    #[serde(default)]
+    pub next_attempt_at_ms: i64,
+}
+
+/// When a notice that failed `attempts` times is tried next.
+pub fn retry_at(now_ms: i64, attempts: u32) -> i64 {
+    let doubled = RETRY_FIRST_MS.saturating_mul(1_i64 << attempts.saturating_sub(1).min(16));
+    now_ms + doubled.min(RETRY_MAX_MS)
 }
 
 /// Queue a notice unless one with the same id is queued or was delivered.
@@ -224,6 +237,7 @@ pub fn enqueue(l: &mut WorkLedger, id: String, notice: Notice) -> bool {
         id,
         notice,
         attempts: 0,
+        next_attempt_at_ms: 0,
     });
     true
 }
@@ -351,16 +365,27 @@ fn worker_bot(host: &Host, card: &ThreadCard) -> Option<(BotId, ThreadId)> {
     bot.archived_at.is_none().then_some((bot.bot_id, parent))
 }
 
-/// Whether the bot has the worker's result: a registered child is off the parent's unreported
-/// list; a launched thread (no child registration) finished its run normally.
-fn report_seen(host: &Host, parent: &ThreadId, card: &ThreadCard) -> bool {
+/// Whether the bot has the worker's result. A registered child (`parent`) is off the parent's
+/// unreported list (its `child.reported` line is written). A launched thread has no child
+/// registration: its report is a `from: child` input on the launcher's log (its own
+/// `origin.report`, or the completion watcher's `local-complete` wake) after `after_seq`.
+fn report_seen(host: &Host, parent: &ThreadId, card: &ThreadCard, after_seq: Option<u64>) -> bool {
     if card.parent.is_some() {
         return host
             .store()
             .fold(parent)
             .is_some_and(|f| !f.running_child_ids.contains(&card.id));
     }
-    card.latest_run_outcome == Some(LatestRunOutcome::Completed)
+    match host.store().read_after(parent, after_seq.unwrap_or(0)) {
+        Ok(lines) => lines.iter().any(|line| {
+            matches!(&line.event, LogEvent::InputAccepted(a)
+                if matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id))
+        }),
+        Err(err) => {
+            tracing::warn!(%parent, %err, "launcher log unreadable; worker report not seen");
+            false
+        }
+    }
 }
 
 /// Open asks of the worker, as inbox item ids.
@@ -411,6 +436,9 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                     }
                 }
                 Observed::StoppedAgain { until_ms } => {
+                    // Tracked like any new worker (stall, asks, end, silent death); the bot is
+                    // told, it decides whether to stop it.
+                    structural = true;
                     let notice = Notice::StoppedAgain {
                         bot_id: bot.clone(),
                         work_key: work_ledger::normalize_work_key(&card.title),
@@ -422,18 +450,30 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
             }
             structural |= l.sync_asks(thread, &asks, now_ms);
         });
+        if tracked != Some(WorkState::Running) && card.parent.is_none() {
+            // A new run of a launched worker: only a report after this point counts.
+            let seq = host.store().last_seq(&parent);
+            work_ledger::with(host, |l| l.set_report_cursor(thread, seq));
+            structural = true;
+        }
     } else if tracked == Some(WorkState::Running) {
         structural = true;
         if card.latest_run_outcome == Some(LatestRunOutcome::StoppedByPerson) {
             work_ledger::with(host, |l| {
                 let key = l.entry_for_thread(thread).map(|e| e.work_key.clone());
-                if let Some(p) = key.and_then(|k| l.stop_by_person(&bot, &k, now_ms)) {
+                let promoted = key
+                    .map(|k| l.stop_by_person(&bot, &k, Some(thread), now_ms))
+                    .unwrap_or_default();
+                for p in promoted {
                     enqueue_promotion(l, p, now_ms);
                     queued = true;
                 }
             });
         } else {
-            let reported = report_seen(host, &parent, card);
+            let after = work_ledger::with(host, |l| {
+                l.entry_for_thread(thread).and_then(|e| e.report_after_seq)
+            });
+            let reported = report_seen(host, &parent, card, after);
             work_ledger::with(host, |l| {
                 if let Some(p) = l.ended(thread, reported, now_ms) {
                     enqueue_promotion(l, p, now_ms);
@@ -508,18 +548,20 @@ fn tracked_thread(host: &Host, thread: &ThreadId) -> bool {
 /// One watchdog round at `now_ms`: settle reports that arrived, scan, queue the alerts and
 /// write the ledger. Delivery is [flush].
 pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
-    let ended: Vec<ThreadId> = work_ledger::with(host, |l| {
+    let ended: Vec<(ThreadId, Option<u64>)> = work_ledger::with(host, |l| {
         l.entries
             .iter()
             .filter(|e| e.state == WorkState::Ended)
-            .filter_map(|e| e.thread_id.clone())
+            .filter_map(|e| e.thread_id.clone().map(|t| (t, e.report_after_seq)))
             .collect()
     });
-    for thread in ended {
+    for (thread, after) in ended {
         let Some(card) = host.store().card(&thread) else {
             continue;
         };
-        if worker_bot(host, &card).is_some_and(|(_, parent)| report_seen(host, &parent, &card)) {
+        if worker_bot(host, &card)
+            .is_some_and(|(_, parent)| report_seen(host, &parent, &card, after))
+        {
             work_ledger::with(host, |l| l.reported(&thread));
         }
     }
@@ -542,26 +584,40 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
     alerts
 }
 
-/// Deliver queued notices. A notice whose bot is gone or archived is dropped; one that fails
-/// stays for the next round, at most [ATTEMPTS_MAX] times.
-pub async fn flush(host: &Host) {
-    let pending: Vec<Outgoing> = work_ledger::with(host, |l| l.outbox.clone());
+/// Deliver the queued notices that are due at `now_ms`. A notice whose bot is gone or archived
+/// is dropped; one that fails stays queued (and on disk) and is tried again at [retry_at].
+pub async fn flush(host: &Host, now_ms: i64) {
+    flush_with(host, now_ms, |o| async move { deliver(host, &o).await }).await;
+}
+
+/// [flush] through `send` (tests make delivery fail).
+pub(crate) async fn flush_with<F, Fut>(host: &Host, now_ms: i64, mut send: F)
+where
+    F: FnMut(Outgoing) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let pending: Vec<Outgoing> = work_ledger::with(host, |l| {
+        l.outbox
+            .iter()
+            .filter(|o| o.next_attempt_at_ms <= now_ms)
+            .cloned()
+            .collect()
+    });
     if pending.is_empty() {
         return;
     }
     for o in pending {
-        let result = deliver(host, &o).await;
+        let id = o.id.clone();
+        let result = send(o).await;
         work_ledger::with(host, |l| match result {
-            Ok(()) => mark_sent(l, o.id.clone()),
+            Ok(()) => mark_sent(l, id),
             Err(err) => {
-                let Some(q) = l.outbox.iter_mut().find(|q| q.id == o.id) else {
+                let Some(q) = l.outbox.iter_mut().find(|q| q.id == id) else {
                     return;
                 };
-                q.attempts += 1;
-                tracing::warn!(id = %o.id, attempts = q.attempts, %err, "bot work notice not delivered");
-                if q.attempts >= ATTEMPTS_MAX {
-                    l.outbox.retain(|q| q.id != o.id);
-                }
+                q.attempts = q.attempts.saturating_add(1);
+                q.next_attempt_at_ms = retry_at(now_ms, q.attempts);
+                tracing::warn!(%id, attempts = q.attempts, %err, "bot work notice not delivered; will retry");
             }
         });
     }
@@ -576,17 +632,17 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
     } = &o.notice
     {
         // Asked of the bot first and still unanswered: it goes to the person now. An item
-        // without a route (or already escalated) is the person's already.
+        // without a route (or already escalated, or routed to another parent now) is the
+        // person's already; any other failure (the route file not written) is retried.
         if let Some(route) = super::routing::route(host, item_id)
             && route.escalation.is_none()
         {
             let reason = format!(
                 "No answer from the bot within the watchdog's limit; worker {thread_id} still waits."
             );
-            if let Err(err) =
-                super::routing::escalate(host, item_id, &route.parent, "GOAT watchdog", &reason)
-            {
-                tracing::info!(item = %item_id, err, "orphaned ask not escalated");
+            match super::routing::escalate(host, item_id, &route.parent, "GOAT watchdog", &reason) {
+                Ok(_) | Err("not_allowed") => {}
+                Err(err) => return Err(format!("escalation of {item_id} failed: {err}")),
             }
         }
         return Ok(());
@@ -639,14 +695,14 @@ pub(crate) fn start_supervisor(host: &Host) {
     let mut rx = host.inner.cards_tx.subscribe();
     let task = tokio::spawn(async move {
         reconcile(&h, now_ms());
-        flush(&h).await;
+        flush(&h, now_ms()).await;
         let mut every = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
         loop {
             tokio::select! {
                 update = rx.recv() => match update {
                     Ok(CardUpdate::Changed(card)) => {
                         if observe(&h, &card, now_ms()) {
-                            flush(&h).await;
+                            flush(&h, now_ms()).await;
                         }
                     }
                     Ok(CardUpdate::Removed { thread_id, .. }) => removed(&h, &thread_id, now_ms()),
@@ -656,7 +712,7 @@ pub(crate) fn start_supervisor(host: &Host) {
                 },
                 _ = every.tick() => {
                     tick(&h, now_ms());
-                    flush(&h).await;
+                    flush(&h, now_ms()).await;
                 }
             }
         }
