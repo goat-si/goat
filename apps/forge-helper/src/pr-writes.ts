@@ -131,6 +131,11 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
   }
   if (!valid) throw new ForgeError("bad_request");
+  // v1 PullRequestService.ts:1667-1681 refuses head guards on other actions or stacks.
+  if (method === "pr.run_action" && Object.hasOwn(input, "headSha") &&
+      (!oneOf(input.action, ["merge", "enable-auto-merge"]) || Object.hasOwn(input, "stackNumber"))) {
+    throw new ForgeError("write_precondition");
+  }
   // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.
   if (method === "pr.submit_review" && Object.hasOwn(input, "revision") && parsed.context.credential.provider !== "github") {
     throw new ForgeError("write_precondition");
