@@ -452,13 +452,15 @@ pub async fn ensure_unindexed(dir: &Path) {
 fn exclude_from_time_machine(dir: &Path) {
     let dir = dir.to_path_buf();
     tokio::spawn(async move {
-        let run = tokio::process::Command::new("tmutil")
+        let mut tmutil = tokio::process::Command::new("tmutil");
+        tmutil
             .arg("addexclusion")
             .arg(&dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .status();
+            .kill_on_drop(true);
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let run = goat2_engine_api::spawn_guard::tokio_status(&mut tmutil);
         if !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(30), run).await,
             Ok(Ok(s)) if s.success()
