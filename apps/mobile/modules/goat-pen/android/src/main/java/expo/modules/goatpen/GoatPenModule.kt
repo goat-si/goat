@@ -150,7 +150,7 @@ class GoatPenModule : Module() {
     val discovery = lanDiscovery
     discovery?.start()
     val hints = discovery?.candidates(nodeId) ?: ""
-    val node = Mobile.newNodeWithHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
+    val node = Mobile.nodeFromHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
   override fun definition() = ModuleDefinition {

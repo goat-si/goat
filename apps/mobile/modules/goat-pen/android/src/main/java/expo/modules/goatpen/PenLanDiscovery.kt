@@ -41,6 +41,8 @@ internal class PenLanDiscovery(context: Context) {
   private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
   private val lock = Any()
   private val addressByNode = HashMap<String, String>()
+  // Services found and not lost since: a resolution that completes for a service lost meanwhile is dropped.
+  private val present = HashSet<String>()
   private val queue = ArrayDeque<NsdServiceInfo>()
   private var resolving = false
   private var listener: NsdManager.DiscoveryListener? = null
@@ -69,6 +71,7 @@ internal class PenLanDiscovery(context: Context) {
     val current = synchronized(lock) {
       stopped = true
       queue.clear()
+      present.clear()
       addressByNode.clear()
       listener.also { listener = null }
     }
@@ -82,9 +85,16 @@ internal class PenLanDiscovery(context: Context) {
       synchronized(lock) { if (listener === this) listener = null }
     }
     override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-    override fun onServiceFound(info: NsdServiceInfo) = enqueue(info)
+    override fun onServiceFound(info: NsdServiceInfo) {
+      synchronized(lock) { if (!stopped) present.add(info.serviceName) }
+      enqueue(info)
+    }
     override fun onServiceLost(info: NsdServiceInfo) {
-      synchronized(lock) { addressByNode.remove(info.serviceName) }
+      synchronized(lock) {
+        present.remove(info.serviceName)
+        addressByNode.remove(info.serviceName)
+        queue.removeAll { it.serviceName == info.serviceName }
+      }
     }
   }
 
@@ -125,7 +135,7 @@ internal class PenLanDiscovery(context: Context) {
         val address = node?.let { hostPort(resolved.host, resolved.port) }
         synchronized(lock) {
           when {
-            stopped -> {}
+            stopped || resolved.serviceName !in present -> {}
             node == null || address == null -> addressByNode.remove(resolved.serviceName)
             addressByNode.containsKey(node) || addressByNode.size < MAX_NODES -> addressByNode[node] = address
           }

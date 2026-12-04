@@ -397,7 +397,8 @@ func TestDirectWaitDoesNotWaitForABlockedRefusalLog(t *testing.T) {
 	go srv.Serve(ds.Listen(tcp))
 	defer srv.Close()
 	url := "ws://" + tcp.Addr().String() + "/v1/client/" + directTestNode
-	for range DirectMaxPending {
+	// One address holds at most DirectMaxPendingPerAddr pending sockets: the next one is refused and logged.
+	for range DirectMaxPendingPerAddr {
 		ws, _, err := websocket.Dial(ctx, url, nil)
 		if err != nil {
 			t.Fatal(err)

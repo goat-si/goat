@@ -20,7 +20,7 @@ import (
 )
 
 // A hint that is not a dialable LAN/overlay endpoint is dropped, never failing the node; the relays stay required.
-func TestNewNodeWithHintsDropsUnusableHintsAndKeepsTheRelays(t *testing.T) {
+func TestNodeFromHintsDropsUnusableHintsAndKeepsTheRelays(t *testing.T) {
 	id, err := ident.Generate(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -28,24 +28,24 @@ func TestNewNodeWithHintsDropsUnusableHintsAndKeepsTheRelays(t *testing.T) {
 	nid, pub := id.NodeID(), ident.B64.EncodeToString(id.NoisePub)
 	hints := strings.Join([]string{"8.8.8.8:47021", "not an address", "192.168.1.10:47021", "[fe80::1]:47021",
 		"127.0.0.1:47021", "192.168.1.10:47021", "100.101.1.2:47022", "192.168.1.10:0"}, "\n")
-	n, err := NewNodeWithHints(nid, pub, hints, "https://relay.example")
+	n, err := NodeFromHints(nid, pub, hints, "https://relay.example")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := n.DirectAddrs(), "ws://192.168.1.10:47021\nws://100.101.1.2:47022"; got != want {
 		t.Fatalf("DirectAddrs() = %q, want %q", got, want)
 	}
-	if _, err := NewNodeWithHints(nid, pub, "192.168.1.10:47021", ""); err == nil {
+	if _, err := NodeFromHints(nid, pub, "192.168.1.10:47021", ""); err == nil {
 		t.Fatal("a node with hints and no relay was accepted")
 	}
-	if _, err := NewNodeWithHints("bad", pub, "", "https://relay.example"); err == nil {
+	if _, err := NodeFromHints("bad", pub, "", "https://relay.example"); err == nil {
 		t.Fatal("a bad node id was accepted")
 	}
 	many := make([]string, 0, 2*maxDirectCandidates)
 	for i := range 2 * maxDirectCandidates {
 		many = append(many, fmt.Sprintf("10.0.0.%d:47021", i+1))
 	}
-	n, err = NewNodeWithHints(nid, pub, strings.Join(many, "\n"), "https://relay.example")
+	n, err = NodeFromHints(nid, pub, strings.Join(many, "\n"), "https://relay.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestAPhoneWithADirectHintReachesTheNodeDirectly(t *testing.T) {
 	secret := make([]byte, 32)
 	rand.Read(secret)
 	nid, directAddr := fakeDualNode(t, ctx, rs, secret)
-	node, err := NewNodeWithHints(nid.NodeID(), ident.B64.EncodeToString(nid.NoisePub), "8.8.8.8:1\n"+directAddr, rs.URL)
+	node, err := NodeFromHints(nid.NodeID(), ident.B64.EncodeToString(nid.NoisePub), "8.8.8.8:1\n"+directAddr, rs.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestADirectHintAnsweredWithAnotherKeyLosesToTheRelay(t *testing.T) {
 	secret := make([]byte, 32)
 	rand.Read(secret)
 	nid, _ := fakeDualNode(t, ctx, rs, secret)
-	node, err := NewNodeWithHints(nid.NodeID(), ident.B64.EncodeToString(nid.NoisePub), impostorListener(t, ctx, nid.NodeID()), rs.URL)
+	node, err := NodeFromHints(nid.NodeID(), ident.B64.EncodeToString(nid.NoisePub), impostorListener(t, ctx, nid.NodeID()), rs.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestMeasureTimeToFirstByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair, err := NewNodeWithHints(nid.NodeID(), pub, "", rs.URL)
+	pair, err := NodeFromHints(nid.NodeID(), pub, "", rs.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestMeasureTimeToFirstByte(t *testing.T) {
 		}
 	}()
 	ttfb := func(hints string) (time.Duration, string) {
-		node, err := NewNodeWithHints(nid.NodeID(), pub, hints, rs.URL)
+		node, err := NodeFromHints(nid.NodeID(), pub, hints, rs.URL)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -211,6 +211,36 @@ describe("Pen native wrapper", () => {
       setEnforceMachineSocketCap(false);
     }
   });
+  it("lets one racer socket stand beside a full machine pool (cap + 1) and refuses a fourth", async () => {
+    setEnforceMachineSocketCap(true);
+    try {
+      mock.openSocket
+        .mockResolvedValueOnce("home-1")
+        .mockResolvedValueOnce("direct-1")
+        .mockResolvedValueOnce("racer-1")
+        .mockResolvedValueOnce("racer-2");
+      const home = await openSocket({ ...options, requestId: "race-1" });
+      const direct = await openSocket({ ...options, requestId: "race-2" });
+      expect(() => openSocket({ ...options, requestId: "race-plain" })).toThrow(RangeError);
+      const racer = await openSocket({ ...options, requestId: "race-3", racer: true });
+      expect(racer).toBe("racer-1");
+      expect(activeSocketCount()).toBe(MAX_ACTIVE_SOCKETS + 1);
+      expect(mock.openSocket).toHaveBeenLastCalledWith(expect.not.objectContaining({ racer: true }));
+      // A fourth socket, racer or not, is refused: cap + 1 is the hard bound.
+      expect(() => openSocket({ ...options, requestId: "race-4", racer: true })).toThrow(RangeError);
+      expect(() => openSocket({ ...options, requestId: "race-5" })).toThrow(RangeError);
+      // The old socket closes: the racer keeps its place and the extra slot is free for the next race.
+      await closeSocket(home, 1000, "");
+      expect(activeSocketCount()).toBe(MAX_ACTIVE_SOCKETS);
+      expect(() => openSocket({ ...options, requestId: "race-6" })).toThrow(RangeError);
+      const next = await openSocket({ ...options, requestId: "race-7", racer: true });
+      expect(next).toBe("racer-2");
+      for (const id of [direct, racer, next]) await closeSocket(id, 1000, "");
+      expect(activeSocketCount()).toBe(0);
+    } finally {
+      setEnforceMachineSocketCap(false);
+    }
+  });
   it("allows 3+ machine sockets when hybrid socket cap switch is off by default", async () => {
     expect(isMachineSocketCapEnforced()).toBe(false);
     mock.openSocket

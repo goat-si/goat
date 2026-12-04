@@ -168,7 +168,7 @@ public class GoatPenModule: Module {
     lanDiscovery.start()
     let hints = lanDiscovery.candidates(for: nodeId)
     var error: NSError?
-    guard let target = MobileNewNodeWithHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
+    guard let target = MobileNodeFromHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
     return (identity, target, service, timeout)
   }
 

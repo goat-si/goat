@@ -1001,6 +1001,9 @@ func (a *Advertiser) currentRecord() Record {
 	return rec
 }
 
+// Current is a copy of the record the advertiser serves.
+func (a *Advertiser) Current() Record { return a.currentRecord() }
+
 func (a *Advertiser) isAllowedSource(src net.Addr) bool {
 	return IsValidOnLinkSource(src, a.LocalPrefixes)
 }

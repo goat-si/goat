@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -405,7 +406,29 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 		if ctx.Err() != nil {
 			return
 		}
+		// Interface addresses change without the signed addrs record changing (a host that started offline, a move
+		// to another LAN): re-check them every browse cycle.
+		d.refreshMDNSAddresses(st)
 		_, _ = st.browser.Browse(ctx, browseWindow, "")
+	}
+}
+
+// refreshMDNSAddresses re-advertises this node's mDNS record when its addresses, port or capabilities changed. A
+// record that lost its last address is withdrawn (goodbye) first, since the advertiser sends nothing for it.
+func (d *Daemon) refreshMDNSAddresses(st *mdnsState) {
+	if st == nil || st.adv == nil {
+		return
+	}
+	rec := d.mdnsRecord()
+	old := st.adv.Current()
+	if slices.Equal(old.Addresses, rec.Addresses) && old.Port == rec.Port && slices.Equal(old.Caps, rec.Caps) {
+		return
+	}
+	if len(rec.Addresses) == 0 {
+		_ = st.adv.Goodbye()
+	}
+	if err := st.adv.SetRecord(rec); err != nil {
+		d.opt.Logf("mdns: refresh failed: %v", err)
 	}
 }
 

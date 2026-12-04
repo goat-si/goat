@@ -164,11 +164,14 @@ func parseLines(raw string) []string {
 	return out
 }
 
-// NewNodeWithHints describes a node with its relays (newline-separated, at least one, as NewNode) and
+// NodeFromHints describes a node with its relays (newline-separated, at least one, as NewNode) and
 // newline-separated direct candidates that are hints, such as addresses the phone found by LAN discovery: a hint
 // that is not a dialable LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a
 // bad hint never costs the relays. Every candidate still has to complete the Noise handshake with noisePub.
-func NewNodeWithHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
+//
+// It is not named NewNode...: gomobile binds a New<Type> function as a Java constructor of Type, and this one's
+// signature would collide with NewNodeWithDirect's.
+func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
 	n, err := NewNode(nodeID, noisePub, relays)
 	if err != nil {
 		return nil, err

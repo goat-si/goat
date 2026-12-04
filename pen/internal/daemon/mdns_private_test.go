@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,5 +104,68 @@ func TestANodeWithoutAPrivateAddressAdvertisesNothing(t *testing.T) {
 	}
 	if !sawB {
 		t.Fatal("the node on a private network never answered: the observer heard nothing at all")
+	}
+}
+
+// The mDNS record follows the machine's interface addresses on every browse cycle, without any change to the signed
+// addrs record: a node that started with no private address starts advertising when it gets one, and a move to
+// another LAN advertises the new address.
+func TestTheMDNSRecordFollowsTheNetwork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	bus := mdns.NewMemoryBus()
+	observer := bus.Join("observer")
+	defer observer.Close()
+	var current atomic.Pointer[netip.Addr]
+	set := func(s string) { a := netip.MustParseAddr(s); current.Store(&a) }
+	set("203.0.113.9")
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.MDNSDisabled = false
+		o.MDNSBrowseEvery = 50 * time.Millisecond
+		o.MDNSBrowseWindow = 20 * time.Millisecond
+		o.MDNSTransport = func() (mdns.Transport, net.Addr, error) { return bus.Join("node-a"), nil, nil }
+		o.DirectListen = "127.0.0.1:0"
+		o.InterfaceAddrs = func() []IfaceAddr { return []IfaceAddr{{Name: "en0", MTU: 1500, Addr: *current.Load()}} }
+	})
+	// seen is the newest address the observer heard a's live record with, waiting at most 5 s for want.
+	seen := func(want string) string {
+		buf := make([]byte, 4096)
+		last := ""
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			_ = observer.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			n, _, err := observer.ReadFrom(buf)
+			if err != nil {
+				continue
+			}
+			recs, err := mdns.ParseResponse(buf[:n], mdns.ServiceType, time.Now())
+			if err != nil {
+				continue
+			}
+			for _, rec := range recs {
+				if rec.NodeID == a.d.NodeID() && rec.TTL > 0 && len(rec.Addresses) > 0 {
+					last = rec.Addresses[0].String()
+					if last == want {
+						return last
+					}
+				}
+			}
+		}
+		return last
+	}
+	set("192.168.20.5")
+	if got := seen("192.168.20.5"); got != "192.168.20.5" {
+		t.Fatalf("after joining a LAN the node advertised %q, want 192.168.20.5", got)
+	}
+	set("10.4.4.4")
+	if got := seen("10.4.4.4"); got != "10.4.4.4" {
+		t.Fatalf("after moving to another LAN the node advertised %q, want 10.4.4.4", got)
 	}
 }

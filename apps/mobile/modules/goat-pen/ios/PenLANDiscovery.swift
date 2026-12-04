@@ -15,6 +15,9 @@ final class PenLANDiscovery {
   static let usedKey = "si.goat.mobile.pen.lanDiscovery"
   private static let resolveTimeout: DispatchTimeInterval = .seconds(3)
   private static let maxNodes = 32
+  /// At most this many resolutions run at once; up to maxQueued more wait (latest endpoint per node).
+  private static let maxResolving = 4
+  private static let maxQueued = 32
 
   private let queue = DispatchQueue(label: "si.goat.mobile.pen.lan", qos: .utility)
   private let defaults: UserDefaults
@@ -22,6 +25,8 @@ final class PenLANDiscovery {
   private var browser: NWBrowser?
   private var addressByNode: [String: String] = [:]
   private var resolving: [String: NWConnection] = [:]
+  private var queued: [String: NWEndpoint] = [:]
+  private var queueOrder: [String] = []
   private var stopped = false
 
   init(defaults: UserDefaults = .standard) {
@@ -69,6 +74,8 @@ final class PenLANDiscovery {
         connection.cancel()
       }
       self.resolving.removeAll()
+      self.queued.removeAll()
+      self.queueOrder.removeAll()
       self.addressByNode.removeAll()
     }
   }
@@ -141,6 +148,7 @@ final class PenLANDiscovery {
   // On `queue`.
   private func forget(_ node: String) {
     addressByNode.removeValue(forKey: node)
+    if queued.removeValue(forKey: node) != nil { queueOrder.removeAll { $0 == node } }
     if let connection = resolving.removeValue(forKey: node) {
       connection.stateUpdateHandler = nil
       connection.cancel()
@@ -151,6 +159,14 @@ final class PenLANDiscovery {
   // answers is one this phone can reach. The connection closes at once; the listener drops it unanswered.
   private func resolve(_ node: String, _ endpoint: NWEndpoint) {
     guard resolving[node] == nil, addressByNode[node] != nil || addressByNode.count < Self.maxNodes else { return }
+    if resolving.count >= Self.maxResolving {
+      if queued[node] == nil {
+        guard queued.count < Self.maxQueued else { return }
+        queueOrder.append(node)
+      }
+      queued[node] = endpoint
+      return
+    }
     let parameters = NWParameters.tcp
     if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
       ip.version = .v4
@@ -183,5 +199,9 @@ final class PenLANDiscovery {
     if resolving[node] === connection { resolving.removeValue(forKey: node) }
     connection.stateUpdateHandler = nil
     connection.cancel()
+    while resolving.count < Self.maxResolving, !queueOrder.isEmpty {
+      let next = queueOrder.removeFirst()
+      if let endpoint = queued.removeValue(forKey: next) { resolve(next, endpoint) }
+    }
   }
 }

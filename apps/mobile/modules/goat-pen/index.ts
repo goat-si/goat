@@ -24,7 +24,11 @@ export interface NodeOptions {
   timeoutMs: number;
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
-export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose }
+/**
+ * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
+ * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
+ */
+export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose; racer?: boolean }
 export type HttpFetchMethod = "GET" | "HEAD";
 export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
 export interface FetchToSinkOptions extends NodeOptions {
@@ -567,10 +571,12 @@ export function unregisterMediaProxyRoute(routeUrl: string): Promise<void> {
 export function openSocket(options: SocketOptions) {
   checkNode(options);
   if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path");
-  const { purpose = "machine", ...nativeOptions } = options;
+  const { purpose = "machine", racer = false, ...nativeOptions } = options;
   const inFlightPool = purpose === "pairing" ? inFlightPairingSocketOpens : inFlightSocketOpens;
   const activePool = purpose === "pairing" ? activePairingSockets : activeSockets;
-  const limit = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
+  const cap = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
+  // One racer may stand beside a full machine pool (cap + 1 in all); a pairing socket never races.
+  const limit = racer && purpose === "machine" ? cap + 1 : cap;
   const shouldEnforceLimit = purpose === "pairing" || enforceMachineSocketCap;
   if (shouldEnforceLimit && activePool.size + inFlightPool.size >= limit) {
     throw new RangeError(
