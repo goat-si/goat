@@ -34,15 +34,6 @@ fn unavailable_phone_codec(req_id: String) -> HostFrame {
     )
 }
 
-fn phone_codec_refusal(text: &str) -> Option<String> {
-    let Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) = serde_json::from_str(text) else {
-        return None;
-    };
-    Some(
-        serde_json::to_string(&unavailable_phone_codec(req_id)).expect("command result serializes"),
-    )
-}
-
 // Protocol constants, wire types, peer identity and roles, and the peer stream type live in
 // goat2-host-peer (PART_HOT Wave 0b); this path keeps resolving them.
 pub use goat2_host_peer::peer::*;
@@ -1418,12 +1409,14 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
-                        if let Some(reply) = phone_codec_refusal(&text) {
-                            if out_tx.try_send(reply).is_err() { break; }
-                            continue;
-                        }
-                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
-                            continue;
+                        match serde_json::from_str::<ClientFrame>(&text) {
+                            Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => {
+                                let reply = serde_json::to_string(&unavailable_phone_codec(req_id)).expect("command result serializes");
+                                if out_tx.try_send(reply).is_err() { break; }
+                                continue;
+                            }
+                            Ok(ClientFrame::Pong { .. }) => continue,
+                            _ => {}
                         }
                         let req = match serde_json::from_str::<PeerRpcRequest>(&text) {
                             Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
@@ -1644,12 +1637,14 @@ async fn remote_update_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
-                        if let Some(reply) = phone_codec_refusal(&text) {
-                            if !matches!(tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.send(Message::Text(reply.into()))).await, Ok(Ok(()))) { break; }
-                            continue;
-                        }
-                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
-                            continue;
+                        match serde_json::from_str::<ClientFrame>(&text) {
+                            Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => {
+                                let reply = serde_json::to_string(&unavailable_phone_codec(req_id)).expect("command result serializes");
+                                if !matches!(tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.send(Message::Text(reply.into()))).await, Ok(Ok(()))) { break; }
+                                continue;
+                            }
+                            Ok(ClientFrame::Pong { .. }) => continue,
+                            _ => {}
                         }
                         let has_cap = app.access.peer_may(&peer.node_id, PeerCapability::RemoteUpdate);
                         let is_self = peer.node_id == app.access.self_id();
@@ -1809,12 +1804,14 @@ async fn mux_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
-                        if let Some(reply) = phone_codec_refusal(&text) {
-                            if out_tx.try_send(reply).is_err() { break; }
-                            continue;
-                        }
-                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
-                            continue;
+                        match serde_json::from_str::<ClientFrame>(&text) {
+                            Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => {
+                                let reply = serde_json::to_string(&unavailable_phone_codec(req_id)).expect("command result serializes");
+                                if out_tx.try_send(reply).is_err() { break; }
+                                continue;
+                            }
+                            Ok(ClientFrame::Pong { .. }) => continue,
+                            _ => {}
                         }
                         let req = match serde_json::from_str::<PeerMuxRequest>(&text) {
                             Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
