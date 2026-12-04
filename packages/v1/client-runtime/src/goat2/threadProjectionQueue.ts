@@ -38,9 +38,16 @@ export interface Goat2QueueInputFactory {
 
 export interface Goat2QueueTracker {
   readonly queuedOrder: Array<string>;
+  /** The run the host has started and not finished: an admitted start waits behind it. */
+  activeRunId: string | null;
   readonly activeRunInputIds: Set<string>;
   activeRunReachedEngine: boolean;
   readonly startingInputIds: Set<string>;
+  /**
+   * Admitted starts that are still waiting for their run: admitted while another run was active,
+   * or restored from a fold. They stay queued through that run's end until their own run.started.
+   */
+  readonly waitingStartIds: Set<string>;
   readonly steeredInputIds: Set<string>;
   readonly pendingSteerIds: Set<string>;
   readonly heldByRequest: Map<string, Array<string>>;
@@ -49,9 +56,11 @@ export interface Goat2QueueTracker {
 export function createGoat2QueueTracker(): Goat2QueueTracker {
   return {
     queuedOrder: [],
+    activeRunId: null,
     activeRunInputIds: new Set(),
     activeRunReachedEngine: false,
     startingInputIds: new Set(),
+    waitingStartIds: new Set(),
     steeredInputIds: new Set(),
     pendingSteerIds: new Set(),
     heldByRequest: new Map(),
@@ -111,11 +120,14 @@ export function seedQueueTrackerFromFold(
   factory: Goat2QueueInputFactory,
 ): void {
   tracker.queuedOrder.length = 0;
+  tracker.activeRunId = fold.activeRunId;
   tracker.activeRunInputIds.clear();
   for (const id of fold.activeRunInputIds) tracker.activeRunInputIds.add(id);
   tracker.activeRunReachedEngine = fold.activeRunReachedEngine;
   tracker.startingInputIds.clear();
   for (const id of fold.startingInputIds ?? []) tracker.startingInputIds.add(id);
+  tracker.waitingStartIds.clear();
+  for (const id of fold.startingInputIds ?? []) tracker.waitingStartIds.add(id);
   tracker.steeredInputIds.clear();
   tracker.pendingSteerIds.clear();
   tracker.heldByRequest.clear();
@@ -179,12 +191,16 @@ export function applyQueueTrackerLine(
       const draft = factory.fromAcceptedLine(line, at);
       inputs.set(line.inputId, draft);
       pushMissing(tracker.queuedOrder, line.inputId);
-      if (line.startsRun === true) tracker.startingInputIds.add(line.inputId);
+      if (line.startsRun === true) {
+        tracker.startingInputIds.add(line.inputId);
+        if (tracker.activeRunId !== null) tracker.waitingStartIds.add(line.inputId);
+      }
       return;
     }
     case "input.changed": {
       if (line.startsRun === false || line.cancelled === true) {
         tracker.startingInputIds.delete(line.inputId);
+        tracker.waitingStartIds.delete(line.inputId);
       }
       const inp = inputs.get(line.inputId);
       if (line.cancelled === true) {
@@ -210,6 +226,7 @@ export function applyQueueTrackerLine(
     }
     case "input.steering": {
       tracker.startingInputIds.delete(line.inputId);
+      tracker.waitingStartIds.delete(line.inputId);
       removeFromList(tracker.queuedOrder, line.inputId);
       tracker.pendingSteerIds.add(line.inputId);
       const inp = inputs.get(line.inputId);
@@ -222,6 +239,7 @@ export function applyQueueTrackerLine(
     }
     case "input.delivered": {
       tracker.startingInputIds.delete(line.inputId);
+      tracker.waitingStartIds.delete(line.inputId);
       const inp = inputs.get(line.inputId);
       if (line.outcome === "accepted") {
         removeFromList(tracker.queuedOrder, line.inputId);
@@ -281,11 +299,13 @@ export function applyQueueTrackerLine(
       if (line.runId === currentRunId) tracker.activeRunReachedEngine = true;
       return;
     case "run.started": {
+      tracker.activeRunId = line.runId;
       tracker.steeredInputIds.clear();
       tracker.activeRunReachedEngine = false;
       tracker.activeRunInputIds.clear();
       for (const id of line.inputIds) {
         tracker.startingInputIds.delete(id);
+        tracker.waitingStartIds.delete(id);
         tracker.activeRunInputIds.add(id);
         const inp = inputs.get(id);
         if (inp !== undefined) {
@@ -298,6 +318,7 @@ export function applyQueueTrackerLine(
     }
     case "run.finished": {
       if (currentRunId !== line.runId) return;
+      if (tracker.activeRunId === line.runId) tracker.activeRunId = null;
       const resendOpen = hasPendingRequest(`resend:${line.runId}`);
       const isUnknownOutcome =
         line.outcome !== "completed" &&
@@ -388,7 +409,19 @@ export function collectPendingQueuedInputIds(
 ): Array<string> {
   const out: Array<string> = [];
   for (const id of tracker.queuedOrder) {
-    if (tracker.activeRunInputIds.has(id) || tracker.startingInputIds.has(id)) continue;
+    if (tracker.activeRunInputIds.has(id)) continue;
+    // An admitted start (input.accepted startsRun) heads the next run. Sent on an idle thread it
+    // shows as sent at once. Admitted behind a run that is still going (an interrupt or a send
+    // while it stops, actor.rs admits_start) or restored from a fold, it waits like any queued
+    // input until its own run.started, also after the old run ends (the host starts the next run
+    // only after its permit and process start): v1 queued_turn stays pending until dequeued.
+    if (
+      tracker.startingInputIds.has(id) &&
+      tracker.activeRunId === null &&
+      !tracker.waitingStartIds.has(id)
+    ) {
+      continue;
+    }
     if (coveredUserInputIds.has(id)) continue;
     const inp = inputs.get(id);
     if (inp === undefined || inp.cancelled || inp.held || inp.isChildWake || inp.runId !== null) {
