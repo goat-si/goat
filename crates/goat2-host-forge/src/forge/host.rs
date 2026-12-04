@@ -45,6 +45,8 @@ use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_writes.rs"]
+mod pr_writes;
 
 /// Default polling intervals for open `subscribe_pull_request` surfaces (v1
 /// `PullRequestService.ts:159-173`).
@@ -275,6 +277,7 @@ impl From<ForgeError> for ForgeHostError {
                 Self::Unavailable(value.to_string())
             }
             ForgeError::BadRequest => Self::InvalidRequest(value.to_string()),
+            ForgeError::WritePrecondition => Self::Precondition(value.to_string()),
             ForgeError::NoRepository => Self::Unavailable(value.to_string()),
             ForgeError::Busy => Self::Busy(value.to_string()),
             ForgeError::RateLimited { retry_at } => Self::RateLimited { retry_at },
