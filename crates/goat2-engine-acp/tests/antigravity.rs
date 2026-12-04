@@ -3337,3 +3337,134 @@ async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
     assert!(!handle.session.is_exited());
     handle.session.shutdown().await;
 }
+
+/// GOAT 1 #3822 (fix #3823): agy hands a `run_command` to a native background task, says it will
+/// wait, and answers `session/prompt` with `end_turn`. The run must stay open (its command item
+/// still running, not closed with no output) until the task reports `Task id "<id>" finished`, so
+/// the agent's follow-up lands in the same run instead of being lost.
+#[tokio::test]
+async fn end_turn_waits_for_native_background_commands_to_report() {
+    // The ACK arrives on an in-progress command (#3822) or on a completed one (agy 1.4).
+    for (status, ack) in [
+        (
+            "in_progress",
+            json!({"content": [{"type": "content", "content": {"type": "text",
+                "text": "Tool is running as a background task with task id: conv-1/task-60"}}]}),
+        ),
+        (
+            "completed",
+            json!({"rawOutput": "Command is still running in the background as task conv-1/task-60."}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let responded = dir.path().join("responded");
+        let release = dir.path().join("release");
+        let mut tool = json!({"sessionUpdate": "tool_call", "toolCallId": "bg-1",
+            "title": "Run run_command", "kind": "execute", "status": status,
+            "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000}});
+        for (key, value) in ack.as_object().unwrap() {
+            tool[key] = value.clone();
+        }
+        let script = write_script(
+            dir.path(),
+            &[
+                json!({"update": tool}),
+                json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+                json!({"respond": {"stopReason": "end_turn"}}),
+                json!({"appendFile": responded.to_str().unwrap(), "lines": [1]}),
+                json!({"waitFor": release.to_str().unwrap()}),
+                json!({"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}}),
+                json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checks passed."}}}),
+            ],
+        );
+        let mut run = start(
+            &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        let started = run
+            .handle
+            .session
+            .start_turn(
+                input("check and commit"),
+                &TurnSettings {
+                    run_id: None,
+                    model_selection: low(),
+                    runtime_mode: RuntimeMode::FullAccess,
+                },
+            )
+            .await;
+        assert!(
+            matches!(started, TurnStartResult::Accepted { .. }),
+            "{status}"
+        );
+
+        // The agent proves it answered end_turn before the quiet window is armed.
+        let mut events = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !responded.exists() {
+                while let Ok(event) = run.handle.events.try_recv() {
+                    events.push(event);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the agent answered end_turn");
+        let quiet = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let event = run.handle.events.recv().await.expect("event");
+                let finished = matches!(event, EngineEvent::TurnFinished { .. });
+                events.push(event);
+                if finished {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(
+            quiet.is_err(),
+            "{status}: the run ended at end_turn: {events:#?}"
+        );
+        if status == "in_progress" {
+            assert!(
+                completed(&events)
+                    .iter()
+                    .all(|item| !item.id.0.contains("bg-1")),
+                "{status}: the background command was closed early: {events:#?}"
+            );
+        }
+
+        std::fs::write(&release, "go").unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = run.handle.events.recv().await.expect("event");
+                if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                    let outcome = outcome.clone();
+                    events.push(event);
+                    break outcome;
+                }
+                events.push(event);
+            }
+        })
+        .await
+        .expect("the run ends once the task reported");
+        assert_eq!(outcome, TurnOutcome::Done, "{status}");
+        assert!(answer_text(&events).contains("Checks passed."), "{status}");
+        let command = completed(&events)
+            .into_iter()
+            .rfind(|item| item.id.0.contains("bg-1"))
+            .expect("the command item completes");
+        assert_eq!(command.status, TurnItemStatus::Completed, "{status}");
+        match &command.body {
+            TurnItemBody::CommandExecution { output, .. } => assert!(
+                output
+                    .as_deref()
+                    .is_some_and(|o| o.contains("conv-1/task-60")),
+                "{status}: {output:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        run.handle.session.shutdown().await;
+    }
+}
