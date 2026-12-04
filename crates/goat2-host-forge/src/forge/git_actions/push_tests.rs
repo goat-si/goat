@@ -226,3 +226,63 @@ async fn push_skips_when_tracked_up_to_date() {
     let result = perform_push(&work).await.unwrap();
     assert_eq!(result.push.status, GitPushStepStatus::SkippedUpToDate);
 }
+
+#[tokio::test]
+async fn rejected_non_fast_forward_is_classified() {
+    let (dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    let other = dir.path().join("other");
+    run(
+        dir.path(),
+        &["clone", bare.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    run(&other, &["checkout", "feat/x"]);
+    run(&other, &["commit", "--allow-empty", "-m", "remote"]);
+    run(&other, &["push", "origin", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "local"]);
+    let error = perform_push(&work).await.unwrap_err().error;
+    assert_eq!(
+        error,
+        GitActionError::Precondition(
+            "The remote has commits this branch doesn't have. Pull or rebase, then push again."
+                .into()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn authentication_failure_is_classified() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _, work) = repo();
+    let fake = dir.path().join("fake-ssh");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s\\n' 'Permission denied (publickey).' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(
+        &work,
+        &["config", "core.sshCommand", fake.to_str().unwrap()],
+    );
+    run(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "ssh://invalid.test/repo",
+        ],
+    );
+    let error = perform_push(&work).await.unwrap_err().error;
+    assert_eq!(
+        error,
+        GitActionError::Unavailable("Git command exited with a non-zero status.".into())
+    );
+}

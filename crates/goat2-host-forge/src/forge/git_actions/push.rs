@@ -241,6 +241,120 @@ async fn preserve_base(
     Ok(())
 }
 
+// gitFailureClassification.ts:6-82 @ 064e2b2814d: classify trusted diagnostic
+// lines only; never include server text or credentials in the returned message.
+fn classify_git_failure(stderr: &str) -> GitActionError {
+    let diagnostics: Vec<String> = stderr
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            let lower = trimmed.to_ascii_lowercase();
+            let ssh = !line.starts_with("remote:")
+                && (lower.contains("permission denied (publickey")
+                    || lower.contains("permission denied (password")
+                    || lower.contains("permission denied (keyboard-interactive")
+                    || lower.contains("permission denied, please try again")
+                    || lower.contains("host key verification failed"));
+            (trimmed.starts_with("fatal:")
+                || trimmed.starts_with("error:")
+                || trimmed.starts_with('!')
+                || ssh)
+                .then_some(lower)
+        })
+        .collect();
+    let has = |text: &str| diagnostics.iter().any(|line| line.contains(text));
+    let generic = || "Git command exited with a non-zero status.".to_owned();
+    if has("not a git repository")
+        || has("must be run in a work tree")
+        || has("would clobber existing tag")
+        || has("is already used by worktree at")
+        || has("is already checked out at")
+        || (has("a branch named ") && has(" already exists"))
+        || (has("'refs/") && has("' exists; cannot create 'refs/"))
+    {
+        return GitActionError::Precondition(generic());
+    }
+    if has("authentication failed")
+        || has("could not read username")
+        || has("could not read password")
+        || has("permission denied (publickey")
+        || has("permission denied (password")
+        || has("permission denied (keyboard-interactive")
+        || has("permission denied, please try again")
+        || has("host key verification failed")
+    {
+        return GitActionError::Unavailable(
+            "Git command exited with a non-zero status.".to_owned(),
+        );
+    }
+    if diagnostics
+        .iter()
+        .any(|line| line.starts_with('!') && line.contains("[remote rejected]"))
+    {
+        return GitActionError::Precondition("The remote rejected the push. Push this branch from a terminal to see the server's message.".to_owned());
+    }
+    if diagnostics.iter().any(|line| {
+        line.starts_with('!')
+            && line.contains("[rejected]")
+            && (line.contains("(non-fast-forward)") || line.contains("(fetch first)"))
+    }) && has("error: failed to push some refs")
+    {
+        return GitActionError::Precondition(
+            "The remote has commits this branch doesn't have. Pull or rebase, then push again."
+                .to_owned(),
+        );
+    }
+    if has("could not read from remote repository")
+        || has("does not appear to be a git repository")
+        || (has("repository ") && has("not found"))
+    {
+        return GitActionError::Unavailable(
+            "Git command exited with a non-zero status.".to_owned(),
+        );
+    }
+    if (has("destination path ") && has(" already exists"))
+        || diagnostics
+            .iter()
+            .any(|line| line.starts_with("fatal: '") && line.contains("' already exists"))
+    {
+        return GitActionError::Precondition(generic());
+    }
+    if !has(", not a commit")
+        && !has("expected commit type")
+        && diagnostics.iter().any(|line| {
+            line.starts_with("fatal: invalid reference: ")
+                || line.starts_with("fatal: not a valid object name")
+                || line.starts_with("fatal: needed a single revision")
+                || line.starts_with("fatal: bad revision ")
+        })
+    {
+        return GitActionError::NotFound(generic());
+    }
+    GitActionError::GitFailed(generic())
+}
+
+async fn run_push(git: &Git, cwd: &Path, args: &[&str]) -> Result<(), GitActionError> {
+    let out = git
+        .run(
+            "git_actions.push",
+            cwd,
+            args,
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(PUSH_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(classify_git_failure(&out.stderr))
+    }
+}
+
 /// Port of pushCurrentBranch (GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d).
 pub(super) async fn execute(
     git: &Git,
@@ -326,18 +440,7 @@ pub(super) async fn execute(
             preserve_base(git, cwd, branch, upstream).await?;
         }
         let refspec = format!("HEAD:refs/heads/{}", d.branch);
-        git.run(
-            "git_actions.push",
-            cwd,
-            &["push", "--", &d.remote, &refspec],
-            GitOptions {
-                env: non_interactive_env(),
-                timeout: Some(PUSH_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
+        run_push(git, cwd, &["push", "--", &d.remote, &refspec]).await?;
         let set_upstream = if d.publishes {
             record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await?
         } else {
@@ -355,18 +458,7 @@ pub(super) async fn execute(
             set_upstream: Some(set_upstream),
         });
     }
-    git.run(
-        "git_actions.push.default",
-        cwd,
-        &["push"],
-        GitOptions {
-            env: non_interactive_env(),
-            timeout: Some(PUSH_TIMEOUT),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(map_git_error)?;
+    run_push(git, cwd, &["push"]).await?;
     Ok(GitPushStep {
         status: GitPushStepStatus::Pushed,
         branch: Some(branch.to_owned()),
