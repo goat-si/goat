@@ -1,0 +1,282 @@
+//! Serializes host commands and exposes a payload-free snapshot of the current holder.
+use std::sync::Mutex;
+
+#[derive(Default)]
+pub(crate) struct CommandLock {
+    lock: tokio::sync::Mutex<()>,
+    holder: Mutex<Option<&'static str>>,
+}
+
+pub(crate) struct CommandGuard<'a> {
+    owner: &'a CommandLock,
+    guard: Option<tokio::sync::MutexGuard<'a, ()>>,
+}
+
+impl CommandLock {
+    pub(crate) async fn lock(&self, label: &'static str) -> CommandGuard<'_> {
+        let guard = self.lock.lock().await;
+        *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(label);
+        CommandGuard {
+            owner: self,
+            guard: Some(guard),
+        }
+    }
+
+    /// A point-in-time observation, not a claim about the full duration of a wait.
+    pub(crate) fn holder(&self) -> Option<&'static str> {
+        *self.holder.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for CommandGuard<'_> {
+    fn drop(&mut self) {
+        // Keep the metadata lock through unlock so an old guard cannot clear a new holder.
+        let mut holder = self.owner.holder.lock().unwrap_or_else(|e| e.into_inner());
+        *holder = None;
+        drop(self.guard.take());
+    }
+}
+
+/// Match variants without formatting or serializing their arguments.
+pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
+    match frame {
+        crate::api::Command::GetMachineNewThreadOptions { .. } => "GetMachineNewThreadOptions",
+        crate::api::Command::OpenMachine { .. } => "OpenMachine",
+        crate::api::Command::SetMachineInterest { .. } => "SetMachineInterest",
+        crate::api::Command::SubscribeFleet { .. } => "SubscribeFleet",
+        crate::api::Command::SubscribeFleetSummary { .. } => "SubscribeFleetSummary",
+        crate::api::Command::SubscribePhones { .. } => "SubscribePhones",
+        crate::api::Command::SubscribeStorageCleanup { .. } => "SubscribeStorageCleanup",
+        crate::api::Command::RunStorageCleanup { .. } => "RunStorageCleanup",
+        crate::api::Command::RespondWorktreeCleanupPreview { .. } => {
+            "RespondWorktreeCleanupPreview"
+        }
+        crate::api::Command::ListWorktrees { .. } => "ListWorktrees",
+        crate::api::Command::RemoveWorktree { .. } => "RemoveWorktree",
+        crate::api::Command::GetThreadWorkspaceStatus { .. } => "GetThreadWorkspaceStatus",
+        crate::api::Command::RestoreThreadWorkspace { .. } => "RestoreThreadWorkspace",
+        crate::api::Command::RevertCheckpoint { .. } => "RevertCheckpoint",
+        crate::api::Command::SubscribeProviders { .. } => "SubscribeProviders",
+        crate::api::Command::SubscribeInbox { .. } => "SubscribeInbox",
+        crate::api::Command::SubscribeAttention { .. } => "SubscribeAttention",
+        crate::api::Command::SubscribeSettings { .. } => "SubscribeSettings",
+        crate::api::Command::SubscribeUsage { .. } => "SubscribeUsage",
+        crate::api::Command::QueryUsage { .. } => "QueryUsage",
+        crate::api::Command::SubscribeProjects { .. } => "SubscribeProjects",
+        crate::api::Command::SubscribeProjectClones { .. } => "SubscribeProjectClones",
+        crate::api::Command::CloneProject { .. } => "CloneProject",
+        crate::api::Command::CancelProjectClone { .. } => "CancelProjectClone",
+        crate::api::Command::CreateProject { .. } => "CreateProject",
+        crate::api::Command::UpdateProject { .. } => "UpdateProject",
+        crate::api::Command::DeleteProject { .. } => "DeleteProject",
+        crate::api::Command::OpenProjectFolder { .. } => "OpenProjectFolder",
+        crate::api::Command::SubscribeHostStatus { .. } => "SubscribeHostStatus",
+        crate::api::Command::UpdateSettings { .. } => "UpdateSettings",
+        crate::api::Command::UpsertMcpServer { .. } => "UpsertMcpServer",
+        crate::api::Command::RemoveMcpServer { .. } => "RemoveMcpServer",
+        crate::api::Command::RescanGlobalSkills { .. } => "RescanGlobalSkills",
+        crate::api::Command::RemoveGlobalSkill { .. } => "RemoveGlobalSkill",
+        crate::api::Command::AnswerSecretRequest { .. } => "AnswerSecretRequest",
+        crate::api::Command::ListSecrets { .. } => "ListSecrets",
+        crate::api::Command::CreateSecret { .. } => "CreateSecret",
+        crate::api::Command::RotateSecret { .. } => "RotateSecret",
+        crate::api::Command::RevokeSecret { .. } => "RevokeSecret",
+        crate::api::Command::UpdateBot { .. } => "UpdateBot",
+        crate::api::Command::ArchiveBot { .. } => "ArchiveBot",
+        crate::api::Command::RestoreBot { .. } => "RestoreBot",
+        crate::api::Command::DeleteBot { .. } => "DeleteBot",
+        crate::api::Command::ListBotNotes { .. } => "ListBotNotes",
+        crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
+        crate::api::Command::MarkRead { .. } => "MarkRead",
+        crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
+        crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
+        crate::api::Command::CreateAttachmentUploadUrl { .. } => "CreateAttachmentUploadUrl",
+        crate::api::Command::McpAppRequest { .. } => "McpAppRequest",
+        crate::api::Command::RefreshProviders { .. } => "RefreshProviders",
+        crate::api::Command::ProviderInstallStart { .. } => "ProviderInstallStart",
+        crate::api::Command::ProviderInstallCancel { .. } => "ProviderInstallCancel",
+        crate::api::Command::ProviderAuthStart { .. } => "ProviderAuthStart",
+        crate::api::Command::ProviderAuthRespond { .. } => "ProviderAuthRespond",
+        crate::api::Command::ProviderAuthCancel { .. } => "ProviderAuthCancel",
+        crate::api::Command::ProviderAuthLogout { .. } => "ProviderAuthLogout",
+        crate::api::Command::AcceptAcpRegistryUrlAuth { .. } => "AcceptAcpRegistryUrlAuth",
+        crate::api::Command::SearchAcpRegistry { .. } => "SearchAcpRegistry",
+        crate::api::Command::PrepareAcpRegistryAgent { .. } => "PrepareAcpRegistryAgent",
+        crate::api::Command::SetProviderInstance { .. } => "SetProviderInstance",
+        crate::api::Command::DeleteProviderInstance { .. } => "DeleteProviderInstance",
+        crate::api::Command::SubscribeCards { .. } => "SubscribeCards",
+        crate::api::Command::SubscribeThread { .. } => "SubscribeThread",
+        crate::api::Command::Unsubscribe { .. } => "Unsubscribe",
+        crate::api::Command::ReadPage { .. } => "ReadPage",
+        crate::api::Command::ResyncItem { .. } => "ResyncItem",
+        crate::api::Command::VcsDiff { .. } => "VcsDiff",
+        crate::api::Command::VcsPatch { .. } => "VcsPatch",
+        crate::api::Command::TerminalOpen { .. } => "TerminalOpen",
+        crate::api::Command::TerminalOpenTui { .. } => "TerminalOpenTui",
+        crate::api::Command::TerminalList { .. } => "TerminalList",
+        crate::api::Command::TerminalClose { .. } => "TerminalClose",
+        crate::api::Command::TerminalClear { .. } => "TerminalClear",
+        crate::api::Command::TerminalRestart { .. } => "TerminalRestart",
+        crate::api::Command::ListRefs { .. } => "ListRefs",
+        crate::api::Command::GitStatus { .. } => "GitStatus",
+        crate::api::Command::GitRunAction { .. } => "GitRunAction",
+        crate::api::Command::GitCreateBranch { .. } => "GitCreateBranch",
+        crate::api::Command::GitCheckoutBranch { .. } => "GitCheckoutBranch",
+        crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
+        crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
+        crate::api::Command::PullRequestList { .. } => "PullRequestList",
+        crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
+        crate::api::Command::ThreadPullRequest { .. } => "ThreadPullRequest",
+        crate::api::Command::LinkThreadPullRequest { .. } => "LinkThreadPullRequest",
+        crate::api::Command::UnlinkThreadPullRequest { .. } => "UnlinkThreadPullRequest",
+        crate::api::Command::SubscribePullRequest { .. } => "SubscribePullRequest",
+        crate::api::Command::SearchThreads { .. } => "SearchThreads",
+        crate::api::Command::SubscribeTerminal { .. } => "SubscribeTerminal",
+        crate::api::Command::TerminalInput { .. } => "TerminalInput",
+        crate::api::Command::TerminalResize { .. } => "TerminalResize",
+        crate::api::Command::WorkspaceListEntries { .. } => "WorkspaceListEntries",
+        crate::api::Command::BrowseDirectory { .. } => "BrowseDirectory",
+        crate::api::Command::WorkspaceReadFile { .. } => "WorkspaceReadFile",
+        crate::api::Command::WorkspaceWriteFile { .. } => "WorkspaceWriteFile",
+        crate::api::Command::NativeAppIconUrl { .. } => "NativeAppIconUrl",
+        crate::api::Command::WorkspaceAssetUrl { .. } => "WorkspaceAssetUrl",
+        crate::api::Command::WorkspaceGitStatus { .. } => "WorkspaceGitStatus",
+        crate::api::Command::WorkspaceSearchEntries { .. } => "WorkspaceSearchEntries",
+        crate::api::Command::WorkspaceSearchContents { .. } => "WorkspaceSearchContents",
+        crate::api::Command::SubscribeWorkspace { .. } => "SubscribeWorkspace",
+        crate::api::Command::Pong { .. } => "Pong",
+        crate::api::Command::SendInput { .. } => "SendInput",
+        crate::api::Command::ForkThread { .. } => "ForkThread",
+        crate::api::Command::MergeBack { .. } => "MergeBack",
+        crate::api::Command::StartThread { .. } => "StartThread",
+        crate::api::Command::StopThread { .. } => "StopThread",
+        crate::api::Command::StopAgents { .. } => "StopAgents",
+        crate::api::Command::ResumeQueue { .. } => "ResumeQueue",
+        crate::api::Command::ResolveRequest { .. } => "ResolveRequest",
+        crate::api::Command::RetryThread { .. } => "RetryThread",
+        crate::api::Command::SettleThread { .. } => "SettleThread",
+        crate::api::Command::UnsettleThread { .. } => "UnsettleThread",
+        crate::api::Command::HandoffTakeOver { .. } => "HandoffTakeOver",
+        crate::api::Command::SnoozeThread { .. } => "SnoozeThread",
+        crate::api::Command::UnsnoozeThread { .. } => "UnsnoozeThread",
+        crate::api::Command::SetAutoSettle { .. } => "SetAutoSettle",
+        crate::api::Command::PinThread { .. } => "PinThread",
+        crate::api::Command::UnpinThread { .. } => "UnpinThread",
+        crate::api::Command::ReorderPinnedThread { .. } => "ReorderPinnedThread",
+        crate::api::Command::DeleteThread { .. } => "DeleteThread",
+        crate::api::Command::ForgetMachine { .. } => "ForgetMachine",
+        crate::api::Command::TrustMachine { .. } => "TrustMachine",
+        crate::api::Command::ComputerUsePermissions { .. } => "ComputerUsePermissions",
+        crate::api::Command::ListComputerUseApps { .. } => "ListComputerUseApps",
+        crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",
+        crate::api::Command::RevokeComputerUseApp { .. } => "RevokeComputerUseApp",
+        crate::api::Command::StopComputerUse { .. } => "StopComputerUse",
+        crate::api::Command::ResumeComputerUse { .. } => "ResumeComputerUse",
+        crate::api::Command::CreatePhoneInvite { .. } => "CreatePhoneInvite",
+        crate::api::Command::AnswerPhonePairing { .. } => "AnswerPhonePairing",
+        crate::api::Command::CancelPhoneInvite { .. } => "CancelPhoneInvite",
+        crate::api::Command::RemovePhones { .. } => "RemovePhones",
+        crate::api::Command::ArchiveThread { .. } => "ArchiveThread",
+        crate::api::Command::RegenerateThreadTitle { .. } => "RegenerateThreadTitle",
+        crate::api::Command::RenameThread { .. } => "RenameThread",
+        crate::api::Command::ChangeThread { .. } => "ChangeThread",
+        crate::api::Command::ChangeThreadWorkspace { .. } => "ChangeThreadWorkspace",
+        crate::api::Command::HandoffWorktree { .. } => "HandoffWorktree",
+        crate::api::Command::EditQueued { .. } => "EditQueued",
+        crate::api::Command::CancelQueued { .. } => "CancelQueued",
+        crate::api::Command::ReorderQueued { .. } => "ReorderQueued",
+        crate::api::Command::PromoteToSteer { .. } => "PromoteToSteer",
+        crate::api::Command::CreateBot { .. } => "CreateBot",
+        crate::api::Command::DesktopScreenAttach { .. } => "DesktopScreenAttach",
+        crate::api::Command::ScreenTabReply { .. } => "ScreenTabReply",
+        crate::api::Command::PermissionGuideReply { .. } => "PermissionGuideReply",
+        crate::api::Command::ScreenTabEvent { .. } => "ScreenTabEvent",
+        crate::api::Command::SubscribeMemory { .. } => "SubscribeMemory",
+        crate::api::Command::MemoryListFiles { .. } => "MemoryListFiles",
+        crate::api::Command::MemoryReadFile { .. } => "MemoryReadFile",
+        crate::api::Command::MemoryWriteFile { .. } => "MemoryWriteFile",
+        crate::api::Command::MemorySearch { .. } => "MemorySearch",
+        crate::api::Command::MemoryForget { .. } => "MemoryForget",
+        crate::api::Command::MemorySyncNow { .. } => "MemorySyncNow",
+        crate::api::Command::MemoryCompact { .. } => "MemoryCompact",
+        crate::api::Command::MemoryRebuildIndex { .. } => "MemoryRebuildIndex",
+        crate::api::Command::MemoryDreamNow { .. } => "MemoryDreamNow",
+        crate::api::Command::MemoryCancelDream { .. } => "MemoryCancelDream",
+        crate::api::Command::MemoryDreamPending { .. } => "MemoryDreamPending",
+        crate::api::Command::MemoryDreamResolve { .. } => "MemoryDreamResolve",
+        crate::api::Command::MemoryTurnReceipt { .. } => "MemoryTurnReceipt",
+        crate::api::Command::MemoryApprovePendingL1 { .. } => "MemoryApprovePendingL1",
+        crate::api::Command::MemoryRejectPendingL1 { .. } => "MemoryRejectPendingL1",
+        crate::api::Command::MemoryListHistoryRuns { .. } => "MemoryListHistoryRuns",
+        crate::api::Command::MemoryRevertRun { .. } => "MemoryRevertRun",
+        crate::api::Command::MemoryRemoveFile { .. } => "MemoryRemoveFile",
+        crate::api::Command::MemorySemanticAction { .. } => "MemorySemanticAction",
+        crate::api::Command::MemoryEffectivePrompt { .. } => "MemoryEffectivePrompt",
+        crate::api::Command::ListScheduledTasks { .. } => "ListScheduledTasks",
+        crate::api::Command::CreateScheduledTask { .. } => "CreateScheduledTask",
+        crate::api::Command::UpdateScheduledTask { .. } => "UpdateScheduledTask",
+        crate::api::Command::DeleteScheduledTask { .. } => "DeleteScheduledTask",
+        crate::api::Command::RunScheduledTask { .. } => "RunScheduledTask",
+        crate::api::Command::SshHostPrepare { .. } => "SshHostPrepare",
+        crate::api::Command::FleetUpdateCheck { .. } => "FleetUpdateCheck",
+        crate::api::Command::FleetUpdateApply { .. } => "FleetUpdateApply",
+        crate::api::Command::OpencodexSync { .. } => "OpencodexSync",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn holder_tracks_handoffs_and_cancelled_waiters() {
+        let lock = std::sync::Arc::new(CommandLock::default());
+        assert_eq!(lock.holder(), None);
+        let first = lock.lock("first").await;
+        assert_eq!(lock.holder(), Some("first"));
+        let other = lock.clone();
+        let waiting = tokio::spawn(async move {
+            other.lock("cancelled").await;
+        });
+        tokio::task::yield_now().await;
+        waiting.abort();
+        let _ = waiting.await;
+        assert_eq!(lock.holder(), Some("first"));
+        drop(first);
+        assert_eq!(lock.holder(), None);
+        let second = lock.lock("second").await;
+        assert_eq!(lock.holder(), Some("second"));
+        drop(second);
+        assert_eq!(lock.holder(), None);
+    }
+
+    #[tokio::test]
+    async fn cancellation_of_holder_clears_the_label() {
+        let lock = std::sync::Arc::new(CommandLock::default());
+        let other = lock.clone();
+        let (ready, received) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _guard = other.lock("StopThread").await;
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        received.await.unwrap();
+        assert_eq!(lock.holder(), Some("StopThread"));
+        task.abort();
+        let _ = task.await;
+        assert_eq!(lock.holder(), None);
+        let _next = lock.lock("SendInput").await;
+        assert_eq!(lock.holder(), Some("SendInput"));
+    }
+
+    #[test]
+    fn command_label_ignores_payload() {
+        let frame = crate::api::Command::StopThread {
+            req_id: "private-request".into(),
+            client_request_id: "private-key".into(),
+            thread_id: goat2_contracts::ThreadId::new("private-thread"),
+            machine: None,
+        };
+        assert_eq!(command_label(&frame), "StopThread");
+    }
+}

@@ -1405,6 +1405,7 @@ async fn handle_merge_back_inner(
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
+    let command_label = super::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
     {
@@ -1426,7 +1427,7 @@ async fn handle_merge_back_inner(
             host.reserve_read(key, args_of(&frame)).await?;
         } else {
             let args = dedupe_args(&frame);
-            let _guard = host.inner.command_lock.lock().await;
+            let _guard = host.inner.command_lock.lock(command_label).await;
             let conflict = || {
                 command_error(
                     Reason::IdempotencyConflict,
@@ -1541,7 +1542,7 @@ async fn handle_merge_back_inner(
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock().await;
+        let guard = host.inner.command_lock.lock(command_label).await;
         let (mut receiver, deduped) = {
             // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
             // in_flight. These are synchronous locks and none is held across an await.
@@ -1569,7 +1570,7 @@ async fn handle_merge_back_inner(
                             return;
                         }
                         let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock().await;
+                        let _guard = owned_host.inner.command_lock.lock(command_label).await;
                         // The durable receipt, including its expiry and uncertain states, is the
                         // authority for every completed retry. Keep only the key for conflicts.
                         let preserve = owned_host
@@ -1618,7 +1619,8 @@ async fn handle_merge_back_inner(
         return refresh_command(host, frame, key, arrived).await;
     }
     crate::send_trace::mark("command_lock_wait");
-    let mut guard = host.inner.command_lock.lock().await;
+    crate::send_trace::lock_holder_at_wait(host.inner.command_lock.holder());
+    let mut guard = host.inner.command_lock.lock(command_label).await;
     crate::send_trace::mark("command_lock_acquired");
     let args = dedupe_args(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
@@ -1779,7 +1781,7 @@ async fn handle_merge_back_inner(
             claim.wait_for(|done| *done).await.map_err(|_| {
                 command_error(Reason::Internal, "fork cleanup stopped before it finished")
             })?;
-            guard = host.inner.command_lock.lock().await;
+            guard = host.inner.command_lock.lock(command_label).await;
         }
         // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
         // takes command_lock; the synchronous admission drops its mutex before any await.
@@ -1812,7 +1814,7 @@ async fn handle_merge_back_inner(
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let mut reply = executed.map_err(|refused| refused.error);
-        let _guard = host.inner.command_lock.lock().await;
+        let _guard = host.inner.command_lock.lock(command_label).await;
         if !rerun
             && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
                 .await
@@ -1922,7 +1924,7 @@ async fn handle_merge_back_inner(
             }
             Err(e) => invite_refusal(e),
         };
-        let _guard = host.inner.command_lock.lock().await;
+        let _guard = host.inner.command_lock.lock(command_label).await;
         let reply: CommandReply = Err(refused.error.clone());
         host.inner.dedupe.lock().expect("dedupe").insert(
             key,
@@ -2067,7 +2069,7 @@ async fn handle_merge_back_inner(
     };
     let _guard = match guard {
         Some(guard) => guard,
-        None => host.inner.command_lock.lock().await,
+        None => host.inner.command_lock.lock(command_label).await,
     };
     let executed = if durable && !passing_refusal(&executed) {
         let reply_ref = match &executed {
@@ -2373,12 +2375,12 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
         let guard = if remote {
             None
         } else {
-            Some(owned_host.inner.command_lock.lock().await)
+            Some(owned_host.inner.command_lock.lock("StartThread").await)
         };
         let executed = execute(&owned_host, frame, arrived, conn_id, conn_alive.as_ref()).await;
         let _guard = match guard {
             Some(guard) => guard,
-            None => owned_host.inner.command_lock.lock().await,
+            None => owned_host.inner.command_lock.lock("StartThread").await,
         };
         let reply = remember(&owned_host, key.clone(), args, executed, false, false);
         finish.answer(reply);
@@ -7518,7 +7520,7 @@ impl WsHost for Host {
             ));
         }
         let args = digest_of(&args);
-        let _admission = self.inner.command_lock.lock().await;
+        let _admission = self.inner.command_lock.lock("reserve_read").await;
         let _refresh = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
         let conflict = || {
             Err(command_error(

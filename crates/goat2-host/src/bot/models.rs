@@ -457,7 +457,7 @@ async fn reconcile_deferred_switches(host: &Host) {
 /// [reconcile] under the host's command lock, so it never interleaves with update_bot,
 /// change_thread or create_bot (every model change of a bot is one serialized step).
 async fn reconcile_locked(host: &Host) {
-    let _commands = host.inner.command_lock.lock().await;
+    let _commands = host.inner.command_lock.lock("reconcile_bots").await;
     reconcile_deferred_switches(host).await;
     reconcile(host);
 }
