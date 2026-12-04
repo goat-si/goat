@@ -2829,3 +2829,25 @@ fn the_search_wrapper_forwards_card_head_without_reading_cards() {
     let store = SearchingStore::new(Arc::new(NoReads::default()), index);
     assert_eq!(store.card_head(), 41);
 }
+
+/// The host's approval gates keep what they read of a log only for one incarnation of the thread
+/// (goat2-host-core gate_log.rs); the production store wraps lane A in this wrapper, which must
+/// report it, or every gated call falls back to reading the whole log.
+#[test]
+fn the_wrapper_reports_the_thread_incarnation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let store = SearchingStore::new(inner.clone(), index);
+    let id = ThreadId::from("incarnation-thread");
+    store.create(&id, created("first", None)).unwrap();
+    let first = store.thread_incarnation(&id);
+    assert!(first.is_some());
+    assert_eq!(first, inner.thread_incarnation(&id));
+    store.delete(&id).unwrap();
+    assert_eq!(store.thread_incarnation(&id), None);
+    store.create(&id, created("again", None)).unwrap();
+    let again = store.thread_incarnation(&id);
+    assert!(again.is_some() && again != first);
+}
