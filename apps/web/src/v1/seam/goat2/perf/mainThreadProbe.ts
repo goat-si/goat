@@ -96,8 +96,14 @@ export async function startTrace() {
       await session.send('Tracing.end')
       await complete
       session.off('Tracing.dataCollected', onData)
-      const main = events.find((e) => e.ph === 'M' && e.name === 'thread_name' && e.args?.name === 'CrRendererMain')
-      const onMain = events.filter((e) => main && e.pid === main.pid && e.tid === main.tid && e.ph === 'X')
+      // Several renderers can name a thread CrRendererMain (the runner page, the test iframe, a spare renderer), and
+      // the first one in the trace is not always the one that ran the test: measure the busiest one.
+      const mains = events.filter((e) => e.ph === 'M' && e.name === 'thread_name' && e.args?.name === 'CrRendererMain')
+      let onMain: TraceEvent[] = []
+      for (const main of mains) {
+        const list = events.filter((e) => e.pid === main.pid && e.tid === main.tid && e.ph === 'X')
+        if (list.length > onMain.length) onMain = list
+      }
       const stat = (name: string) => {
         const list = onMain.filter((e) => e.name === name)
         const ms = list.map((e) => (e.dur ?? 0) / 1000)
@@ -113,6 +119,10 @@ export async function startTrace() {
         forcedBy.set(key, (forcedBy.get(key) ?? 0) + (e.dur ?? 0) / 1000)
       }
       return {
+        // What the trace holds at all: an empty probe (no main-thread events) measures nothing and must not pass as a 0.
+        traceEvents: events.length,
+        rendererMains: mains.length,
+        mainEvents: onMain.length,
         tasksOver50: onMain.filter((e) => e.name === 'RunTask' && (e.dur ?? 0) > 50_000).length,
         busyMs: Math.round(onMain.filter((e) => e.name === 'RunTask').reduce((n, e) => n + (e.dur ?? 0) / 1000, 0)),
         // Every main-thread event by name (nested events count again inside their parents).

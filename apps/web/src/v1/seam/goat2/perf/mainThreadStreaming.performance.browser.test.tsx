@@ -113,13 +113,19 @@ it('profiles which code the main thread runs while answers stream', async () => 
   expect(appends).toBeGreaterThan(0)
 })
 
-it('traces style and layout work on the main thread while answers stream', async () => {
+it('traces style and layout work on the main thread while answers stream', async (ctx) => {
   const trace = await startTrace()
   const stream = streamAnswers()
   await new Promise((r) => setTimeout(r, 5000))
   const { chars, appends, flushMs } = await stream.stop()
   const result = await trace.stop()
   console.log('TRACE ' + JSON.stringify({ seconds: 5, flushMs, chars, appends, domNodes: document.getElementsByTagName('*').length, ...result }))
+  // Some Chromium builds (the CI headless shell) can hand back a trace with nothing on the renderer main thread: that
+  // is a missing probe, not a page without layout. Skip then; whenever the trace recorded tasks, a zero layout fails.
+  if (result.mainEvents === 0) {
+    console.log('TRACE-UNAVAILABLE ' + JSON.stringify({ traceEvents: result.traceEvents, rendererMains: result.rendererMains }))
+    ctx.skip()
+  }
   expect(result.layout.count).toBeGreaterThan(0)
 })
 
