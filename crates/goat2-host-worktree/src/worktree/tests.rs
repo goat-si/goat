@@ -149,6 +149,11 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
         .unwrap_err();
     assert!(failure.can_retry);
     assert_eq!(failure.error, "Workspace preparation stopped.");
+    // Setup never ran: the stop is not reported as a setup failure.
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Add
+    );
     let checkout = *failure.created.expect("the created checkout is carried");
     assert_eq!(checkout.branch, branch);
     {
@@ -358,6 +363,11 @@ async fn stop_during_submodule_update_kills_it_and_keeps_the_recorded_checkout()
     let failure = result.unwrap_err();
     assert!(failure.can_retry);
     assert_eq!(failure.error, "Workspace preparation stopped.");
+    // Setup never ran: the stop is not reported as a setup failure.
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Add
+    );
     let checkout = *failure.created.expect("the created checkout is carried");
     assert_eq!(checkout.branch, branch);
     assert!(
@@ -401,6 +411,213 @@ async fn stop_during_submodule_update_kills_it_and_keeps_the_recorded_checkout()
         "the checkout is unlocked after the stop"
     );
     assert!(Path::new(&checkout.path).join("README.md").exists());
+}
+
+/// A git wrapper for the tests below: \`hang_on\` (\`fetch\` or \`submodule update\`) proves it
+/// started (its pid, written atomically to \`ready\`) and then hangs while the file \`hang\` exists;
+/// every \`submodule update\` call is counted in \`calls\`. Everything else runs the real git, with
+/// file-URL submodules allowed.
+#[cfg(unix)]
+fn hanging_git(dir: &Path, hang_on: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = dir.join("git-wrapper");
+    let test = match hang_on {
+        "fetch" => "[ \"$1\" = fetch ]",
+        _ => "[ \"$1\" = submodule ] && [ \"$2\" = update ]",
+    };
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = submodule ] && [ \"$2\" = update ]; then echo x >> '{d}/calls'; fi\nif {test} && [ -f '{d}/hang' ]; then\n  echo $$ > '{d}/ready.tmp'; mv '{d}/ready.tmp' '{d}/ready'\n  exec sleep 300\nfi\nexec git -c protocol.file.allow=always \"$@\"\n",
+            d = dir.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("hang"), "").unwrap();
+    wrapper
+}
+
+/// Waits (bounded) for the hanging fake to prove it started; returns its pid.
+#[cfg(unix)]
+async fn hanging_pid<F: std::future::Future + Unpin>(dir: &Path, preparation: &mut F) -> i32
+where
+    F::Output: std::fmt::Debug,
+{
+    let ready = dir.join("ready");
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut *preparation => panic!("preparation ended before the fake git ran: {result:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(25)) => if ready.exists() { break; },
+            }
+        }
+    })
+    .await
+    .expect("the fake git did not start");
+    std::fs::read_to_string(&ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn prepare_request_for(
+    root: &Path,
+    dir: &Path,
+    json: serde_json::Value,
+) -> super::prepare::PrepareRequest {
+    super::prepare::PrepareRequest {
+        project_title: "fixfwd".into(),
+        project_root: root.to_path_buf(),
+        strategy: serde_json::from_value(json).unwrap(),
+        default_dir: dir.join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: super::setup_script::default_shell(),
+        extras: super::prepare::PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    }
+}
+
+/// A Retry after a stop during the submodule update continues in the recorded checkout and
+/// finishes its submodules before setup (still no time limit, still stoppable).
+#[tokio::test]
+#[cfg(unix)]
+async fn retry_after_a_stopped_submodule_update_finishes_the_submodules() {
+    use super::prepare::prepare_cancellable;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sub = repo(dir.path(), "sub");
+    std::fs::write(sub.join("sub.txt"), "from the submodule\n").unwrap();
+    sh(&sub, &["add", "sub.txt"]);
+    sh(&sub, &["commit", "-q", "-m", "sub content"]);
+    let root = repo(dir.path(), "with-submodule");
+    sh(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub.to_str().unwrap(),
+            "dummy",
+        ],
+    );
+    sh(&root, &["commit", "-q", "-m", "add submodule"]);
+    let fake_dir = dir.path().join("fake");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    let git = Git::new(hanging_git(&fake_dir, "submodule update"));
+    let mut request = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": "sub-retry", "startFromOrigin": false
+        }),
+    );
+    let progress = |_| Ok(());
+    let checkout = {
+        let (cancel, receiver) = tokio::sync::watch::channel(false);
+        let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+        tokio::pin!(preparation);
+        let pid = hanging_pid(&fake_dir, &mut preparation).await;
+        cancel.send_replace(true);
+        let Ok(stopped) = tokio::time::timeout(Duration::from_secs(10), &mut preparation).await
+        else {
+            // SAFETY: kills the test's own fake git.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("the stopped preparation did not settle");
+        };
+        *stopped
+            .unwrap_err()
+            .created
+            .expect("the checkout is carried")
+    };
+    let sub_file = Path::new(&checkout.path).join("dummy/sub.txt");
+    assert!(
+        !sub_file.exists(),
+        "the stopped update left the submodule empty"
+    );
+
+    // Retry: the update no longer hangs; the recorded checkout is continued and completed.
+    std::fs::remove_file(fake_dir.join("hang")).unwrap();
+    request.resume = Some(checkout.clone());
+    let (_keep, receiver) = tokio::sync::watch::channel(false);
+    let prepared = tokio::time::timeout(
+        Duration::from_secs(60),
+        prepare_cancellable(&git, &request, &progress, receiver),
+    )
+    .await
+    .expect("the retry settles")
+    .expect("the retry prepares the workspace");
+    assert_eq!(
+        prepared.workspace.worktree_path.as_deref(),
+        Some(checkout.path.as_str())
+    );
+    assert!(sub_file.exists(), "the retry finished the submodule update");
+    let calls = std::fs::read_to_string(fake_dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2, "one stopped update, one on Retry");
+}
+
+/// A stop during the start-from-origin fetch (bounded only by inactivity) ends it at once.
+#[tokio::test]
+#[cfg(unix)]
+async fn stop_during_the_base_fetch_settles_at_once() {
+    use super::prepare::prepare_cancellable;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "fetching");
+    let remote = dir.path().join("remote.git");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            root.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    sh(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    sh(&root, &["fetch", "-q", "origin"]);
+    sh(&root, &["branch", "-q", "-u", "origin/main", "main"]);
+    let fake_dir = dir.path().join("fake");
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    let git = Git::new(hanging_git(&fake_dir, "fetch"));
+    let request = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": "fetch-stop", "startFromOrigin": true
+        }),
+    );
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let progress = |_| Ok(());
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    let pid = hanging_pid(&fake_dir, &mut preparation).await;
+    cancel.send_replace(true);
+    let Ok(result) = tokio::time::timeout(Duration::from_secs(10), &mut preparation).await else {
+        // SAFETY: kills the test's own fake git.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        panic!("the stopped preparation did not settle during the fetch");
+    };
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error, "Workspace preparation stopped.");
+    assert!(failure.can_retry);
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Fetch
+    );
+    assert!(failure.created.is_none(), "nothing was made");
 }
 
 #[test]

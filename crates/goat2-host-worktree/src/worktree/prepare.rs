@@ -22,7 +22,7 @@ use goat2_contracts::{
 use super::attach::check_worktree_path;
 use super::create::{
     CreateWorktreeInput, SubmoduleMode, create_worktree_cancellable, fetch_worktree_base_commit,
-    inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
+    finish_submodules, inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
 };
 use super::directory::{managed_worktrees_directories, resolve_worktree_scratch_dir};
 use super::git::{Git, GitFailureReason};
@@ -308,6 +308,25 @@ fn stop_requested(cancel: &Cancel) -> bool {
     cancel.as_ref().is_some_and(|c| *c.borrow())
 }
 
+/// Resolves once a stop is requested; never without a cancel channel (or once its sender is gone).
+async fn stop_signal(cancel: Cancel) {
+    if let Some(mut c) = cancel
+        && c.wait_for(|stop| *stop).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+/// The launch's submodule choice as `create_worktree` takes it (`None`: the project's file).
+fn submodule_mode(choice: Option<WorktreeSubmodulesKnown>) -> Option<SubmoduleMode> {
+    choice.map(|m| match m {
+        WorktreeSubmodulesKnown::Recursive => SubmoduleMode::Recursive,
+        WorktreeSubmodulesKnown::TopLevel => SubmoduleMode::TopLevel,
+        WorktreeSubmodulesKnown::None => SubmoduleMode::None,
+    })
+}
+
 const STOPPED: &str = "Workspace preparation stopped.";
 
 fn stopped(log: &Log, reason: PreparationFailureReason) -> PreparationFailure {
@@ -394,10 +413,11 @@ async fn prepare_with_approval_inner(
             // it planned leads to the checkout (a creation lock its dead process left is
             // recovered); without one the same branch is made again.
             //
-            // Only a checkout recorded as created (after create_worktree returned: submodules,
-            // .worktreeinclude and scratch done, and known to be this thread's) is continued. A
-            // checkout found only by the planned branch may be unfinished or another process's:
-            // it is never adopted; the Retry fails with where it is.
+            // Only a checkout recorded as created (after create_worktree returned: .worktreeinclude
+            // and scratch done, and known to be this thread's; a stopped or failed submodule
+            // update is finished below) is continued. A checkout found only by the planned branch
+            // may be unfinished or another process's: it is never adopted; the Retry fails with
+            // where it is.
             let resume = req.resume.clone();
             // inspect_existing_branch recovers a creation lock a dead process left (a crash
             // between recording the checkout and releasing its lock) and refuses a live one.
@@ -484,6 +504,22 @@ async fn prepare_with_approval_inner(
                         resume.path
                     ));
                     let path = PathBuf::from(&resume.path);
+                    // An earlier attempt stopped (or failed) during the submodule update: finish
+                    // it before setup, so the thread does not start with empty submodules.
+                    let sink = |l: &str| log.note(l);
+                    finish_submodules(
+                        git,
+                        &path,
+                        submodule_mode(*submodules),
+                        &sink,
+                        cancel.clone(),
+                    )
+                    .await;
+                    if stop_requested(&cancel) {
+                        let mut failure = stopped(&log, PreparationFailureReason::Add);
+                        failure.created = Some(Box::new(resume.clone()));
+                        return Err(failure);
+                    }
                     run_setup(&path, req, None, approval, &log, cancel.clone())
                         .await
                         .map_err(|mut f| {
@@ -564,9 +600,17 @@ async fn prepare_with_approval_inner(
                 if let Some(remote) = remote {
                     log.note(&format!("Fetching {base_ref} from its remote."));
                     let sink = |l: &str| log.note(l);
-                    match fetch_worktree_base_commit(git, &req.project_root, &remote, Some(&sink))
-                        .await
-                    {
+                    let fetch =
+                        fetch_worktree_base_commit(git, &req.project_root, &remote, Some(&sink));
+                    // A stop drops the fetch, which kills git's process group; nothing was made.
+                    let fetched = tokio::select! {
+                        biased;
+                        () = stop_signal(cancel.clone()) => {
+                            return Err(stopped(&log, PreparationFailureReason::Fetch));
+                        }
+                        fetched = fetch => fetched,
+                    };
+                    match fetched {
                         Ok(Some(fetched)) => {
                             log.note(&format!(
                                 "Fetched {} at {}.",
@@ -600,11 +644,7 @@ async fn prepare_with_approval_inner(
                 worktrees_directory: req.worktrees_directory.clone(),
                 default_dir: req.default_dir.clone(),
                 home: req.home.clone(),
-                submodules: submodules.map(|m| match m {
-                    WorktreeSubmodulesKnown::Recursive => SubmoduleMode::Recursive,
-                    WorktreeSubmodulesKnown::TopLevel => SubmoduleMode::TopLevel,
-                    WorktreeSubmodulesKnown::None => SubmoduleMode::None,
-                }),
+                submodules: submodule_mode(*submodules),
                 // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
                 skip_setup_hook: true,
                 // A Retry continues what an earlier attempt left when that loses nothing.
@@ -657,9 +697,9 @@ async fn prepare_with_approval_inner(
                 return Err(f);
             }
             // A stop during creation took effect only now, with the checkout recorded and
-            // unlocked: Retry continues in it.
+            // unlocked: Retry continues in it. Setup never ran.
             if stop_requested(&cancel) {
-                let mut failure = stopped(&log, PreparationFailureReason::SetupScript);
+                let mut failure = stopped(&log, PreparationFailureReason::Add);
                 failure.created = Some(Box::new(checkout));
                 return Err(failure);
             }
@@ -811,8 +851,9 @@ async fn run_setup(
     log: &Log,
     cancel: Cancel,
 ) -> Result<(), PreparationFailure> {
+    // Stopped before setup began: not a setup failure.
     if stop_requested(&cancel) {
-        return Err(stopped(log, PreparationFailureReason::SetupScript));
+        return Err(stopped(log, PreparationFailureReason::Add));
     }
     if req.extras.skip_setup {
         return Ok(());

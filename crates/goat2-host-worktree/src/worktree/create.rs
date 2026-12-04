@@ -1380,6 +1380,45 @@ pub async fn create_worktree_cancellable(
     Ok(created)
 }
 
+/// For a Retry that continues a recorded checkout: finishes its submodule update when an earlier
+/// attempt left a submodule not checked out (stopped during the update, or the update failed).
+/// `requested` is the launch's choice (`None`: the project's file, else recursive). Returns
+/// what the update did, or `None` when nothing was left to do. Same rules as at creation: no time
+/// limit, a stop kills it.
+pub async fn finish_submodules(
+    git: &Git,
+    worktree: &Path,
+    requested: Option<SubmoduleMode>,
+    log: LineSink<'_>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Option<SubmoduleOutcome> {
+    if !worktree.join(".gitmodules").exists() {
+        return None;
+    }
+    let mode = requested.unwrap_or_else(|| project_file_submodules(worktree));
+    if mode == SubmoduleMode::None {
+        return None;
+    }
+    let mut args = vec!["submodule", "status"];
+    if mode == SubmoduleMode::Recursive {
+        args.push("--recursive");
+    }
+    // '-' not initialized, '+' not at the recorded commit, 'U' conflicted. When status cannot
+    // tell, update anyway: the update is idempotent.
+    let pending = match git.run(OP, worktree, &args, GitOptions::default()).await {
+        Ok(status) => status
+            .stdout
+            .lines()
+            .any(|line| matches!(line.as_bytes().first(), Some(b'-' | b'+' | b'U'))),
+        Err(_) => true,
+    };
+    if !pending {
+        return None;
+    }
+    log("Finishing the submodule update an earlier attempt left undone.");
+    Some(update_submodules(git, worktree, mode, log, cancel).await)
+}
+
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
 /// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
 /// reported, not fatal. A stop (`cancel` set) ends it at once: the run is dropped, which kills
