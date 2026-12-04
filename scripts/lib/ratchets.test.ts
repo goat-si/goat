@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
+import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 
 test('Rust size boundary and test paths', () => {
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1000)).length, 0);
@@ -73,7 +74,10 @@ test('spawns, pipes and socketpairs count outside one direct spawn_locked/create
   ];
   for (const [text, lines] of unguarded) assert.deepEqual(sites('crates/a/src/lib.rs', text), lines, text);
   assert.deepEqual(sites('crates/a/tests/spawn.rs', 'cmd.spawn();'), []);
-  // A listed file passes up to its cap and fails past it.
-  assert.deepEqual(sites('crates/goat2-engine-codex/src/process.rs', 'a.output();\nb.spawn();\n'), []);
-  assert.deepEqual(sites('crates/goat2-engine-codex/src/process.rs', 'a.output();\nb.spawn();\nc.spawn();\n'), [3]);
+  // A listed file passes up to its cap and fails past it. Any listed file will do: rows go as crates migrate.
+  for (const [listed, { maxMatches }] of Object.entries(SPAWN_GUARD_ALLOWLIST).slice(0, 1)) {
+    const spawns = (n: number) => 'c.spawn();\n'.repeat(n);
+    assert.deepEqual(sites(listed, spawns(maxMatches)), []);
+    assert.deepEqual(sites(listed, spawns(maxMatches + 1)), [maxMatches + 1]);
+  }
 });
