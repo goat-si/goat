@@ -17,7 +17,7 @@ import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -635,7 +635,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const inlineSidebarOpen = effectiveSidebarOpen && !sidebarOverlay;
   return (
     <V1StartedThreadDetailsProvider>
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={null}
       sidebarWidth={effectiveSidebarOpen ? sidebarWidth.width : 0}
       sidebarOverlay={sidebarOverlay && effectiveSidebarOpen}
       onDismissOverlay={onDismissOverlay}
@@ -690,25 +690,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: threadKey(selected.id, selected.machine), title: selected.title } : selected.parent ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: snap.cards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
-      headerActions={selected && selectedKey ? (
-        <>
-          <V1ThreadPrChip
-            key={`pr-chip:${selectedKey}:${effectiveThreadCwd(selected)}`}
-            threadId={selectedKey}
-            cwd={effectiveThreadCwd(selected)}
-            onOpenPullRequest={(summary) => openThreadPullRequest(selectedKey, summary)}
-          />
-          <V1GitActionsControl
-            key={`git-actions:${selectedKey}:${effectiveWritableThreadCwd(selected).cwd}`}
-            threadId={selectedKey}
-            gitCwd={effectiveWritableThreadCwd(selected).cwd}
-            displayMode="toolbar"
-            workspaceMutationId={`${selected.activeRunId ?? selected.latestRunCompletedAt ?? ""}`}
-            onOpenChanges={() => toggleThreadDiffPanel(selectedKey)}
-            onOpenPullRequest={(summary) => openThreadPullRequest(selectedKey, summary)}
-          />
-        </>
-      ) : null}
       main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
@@ -728,7 +709,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             </div>
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards}
+          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} stamp={stamp}
               agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={snap.cards} onOpenThread={open} />}>
             <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {

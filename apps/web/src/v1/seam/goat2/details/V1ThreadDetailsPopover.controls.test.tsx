@@ -2,14 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import type { PanelLayoutControlsProps } from "../../../components/chat/PanelLayoutControls";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
-import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import {
   LEGACY_WORKTREE_UPDATE_REASON,
   WORKTREE_PREPARING_REASON,
@@ -83,8 +80,8 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     const root = createRoot(container);
     act(() => root.render(startedDetails(card)));
     cleanup = () => { act(() => root.unmount()); container.remove(); };
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(document.body.textContent).not.toContain("Version control on mac-studio isn't available yet");
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
+    expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet");
     expect(document.body.textContent).not.toContain("Open in Finder");
     expect(document.body.textContent).not.toContain("Open in editor");
     expect(document.body.textContent).toContain("Version control");
@@ -113,7 +110,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     const root = createRoot(container);
     act(() => root.render(startedDetails(card)));
     cleanup = () => { act(() => root.unmount()); container.remove(); };
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
     const statuses = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
     expect(statuses).toContain(LEGACY_WORKTREE_UPDATE_REASON);
     expect(document.body.textContent).not.toContain("Commit");
@@ -154,8 +151,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     };
 
     act(() => root.render(startedDetails(preparingCard)));
-    expect(capturedControls.at(-1)?.terminalAvailable).toBe(false);
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
 
     const statuses = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
     expect(statuses).toContain(WORKTREE_PREPARING_REASON);
@@ -179,12 +175,11 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
       },
     };
     act(() => root.render(startedDetails(readyCard)));
-    expect(capturedControls.at(-1)?.terminalAvailable).toBe(true);
     const statusesAfter = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent ?? "");
     expect(statusesAfter).not.toContain(WORKTREE_PREPARING_REASON);
   });
 
-  it("wires live terminal drawer, right panel, and thread panel toggles in V1ThreadDetailsPopover", () => {
+  it("wires the thread panel toggle and started canvas", () => {
     const fixture = thread_card__example as unknown as ThreadCard;
     const card: ThreadCard = { ...fixture, id: "t-details-live", engine: { ...fixture.engine, cwd: "/tmp/repo" } };
     const container = document.createElement("div");
@@ -200,33 +195,10 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     };
 
     expect(container.querySelector("[data-started-thread-canvas] [data-preview-session-stack]")).not.toBeNull();
-    const initial = capturedControls.at(-1)!;
-    expect(initial.terminalAvailable).toBe(true);
-    expect(initial.terminalOpen).toBe(false);
-    expect(initial.rightPanelAvailable).toBe(true);
-    expect(initial.rightPanelOpen).toBe(false);
-    expect(initial.threadPanelOpen).toBe(false);
-
-    // Toggling terminal updates terminalUiStateStore
-    act(() => initial.onToggleTerminal());
-    const termRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id));
-    expect(
-      selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, termRef)
-        .terminalOpen,
-    ).toBe(true);
-    expect(capturedControls.at(-1)!.terminalOpen).toBe(true);
-
-    // Toggling right panel updates rightPanelStore
-    act(() => capturedControls.at(-1)!.onToggleRightPanel());
-    const panelRef = rightPanelThreadRef(card.id);
-    expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef).isOpen,
-    ).toBe(true);
-    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
-
-    // Toggling thread panel flips popover open state
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("wires live right panel state/toggle and honest terminal availability in NewThreadDetailsToggle", () => {
@@ -278,19 +250,19 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     };
 
     // Open the details popover while right panel is closed.
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
+    expect(container.querySelector('[aria-label="Toggle thread details panel"]')?.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
 
     // Right panel transitions false -> true: details popover auto-closes immediately.
     act(() => useRightPanelStore.getState().openAgents(panelRef));
-    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
-    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(false);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef).isOpen).toBe(true);
+    expect(container.querySelector('[aria-label="Toggle thread details panel"]')?.getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
 
     // User can still manually open the details popover while right panel is already open.
-    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
-    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
+    expect(container.querySelector('[aria-label="Toggle thread details panel"]')?.getAttribute("aria-expanded")).toBe("true");
     const innerAction = document.querySelector<HTMLButtonElement>('[data-testid="inner-nav-action"]');
     expect(innerAction).not.toBeNull();
 
@@ -298,7 +270,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     act(() => {
       innerAction?.click();
     });
-    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(false);
-    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
+    expect(container.querySelector('[aria-label="Toggle thread details panel"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef).isOpen).toBe(true);
   });
 });

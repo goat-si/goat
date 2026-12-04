@@ -13,7 +13,7 @@ import type { HostProviderPort, PortProviderState } from "../../../../providers/
 import { demoProviderEntries } from "../../../../host/fakeProviders.ts";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
 import { installForgePort } from "../forge/forgePort";
-import { createTestForgePort } from "../forge/forgeUi.fixtures";
+import { createTestForgePort, PR_OPEN } from "../forge/forgeUi.fixtures";
 import { V1GitActionsControl } from "../forge/V1GitActionsControl";
 import { V1Boundary } from "../../V1Boundary";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router";
@@ -94,7 +94,7 @@ async function mount(projectId: string | null, width: number, cwd?: string, prov
   return button()!;
 }
 
-it("opens GOAT 1's 280px panel popover under the button without usage or git for No project, and closes on Escape", async () => {
+it("opens GOAT 1's 280px panel popover under the button for No project, and closes on Escape", async () => {
   const button = await mount(null, 600);
   // PRD part3/sidebar.md 8 perf budget: the popover opens within 100 ms. Measured in the page from the click event to the
   // first frame that shows it (the test driver's own latency excluded). The first open is logged; the budget is checked
@@ -132,7 +132,7 @@ it("opens GOAT 1's 280px panel popover under the button without usage or git for
   expect(box.top).toBeGreaterThanOrEqual(button.getBoundingClientRect().bottom);
   expect(button.getAttribute("aria-pressed")).toBe("true");
   expect(popup.textContent).not.toMatch(/usage|limits/i);
-  expect(popup.querySelector('[aria-label="Version Control"]')).toBeNull();
+  expect(popup.querySelector('[aria-label="Version Control"]')).not.toBeNull();
   expect(popup.textContent).toContain("Agents slot");
   const shell = popup.closest<HTMLElement>('[data-slot="popover-popup"]')!;
   const positioner = popup.closest<HTMLElement>('[data-slot="popover-positioner"]')!;
@@ -144,6 +144,7 @@ it("opens GOAT 1's 280px panel popover under the button without usage or git for
   expect(positioner.className).toContain("motion-reduce:transition-none");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
+  await expect.poll(() => document.activeElement).toBe(button);
 });
 
 it("mounts before project and forge feeds are ready, then recovers through refusal to live data", async () => {
@@ -195,6 +196,7 @@ it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state"
   await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
   await expect.poll(() => popup().querySelector('[aria-label="Run context: This Mac, Local"]')).not.toBeNull();
   await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "No Git repository" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
+  if (mode === "nonrepo") expect(version().querySelector("button")).toBeNull();
   expect(version().querySelector('[data-thread-panel-run-context]')).toBeNull();
   if (mode === "retry") {
     await userEvent.click([...version().querySelectorAll("button")].find((item) => item.textContent === "Retry")!);
@@ -447,12 +449,18 @@ it("finds a started thread's project by its folder, as cards carry no projectId 
   await expect.poll(() => button.getAttribute("aria-pressed")).toBe("false");
 });
 
-it("keeps Version Control hidden for a thread whose folder is in no host project", async () => {
+it("offers Version Control for a thread whose folder is in no host project", async () => {
+  const port = createTestForgePort({ enabled: true });
+  installForgePort({ ...port, getGitStatus: async (input) => ({ ...await port.getGitStatus(input), pr: PR_OPEN }) });
   setGoat2HostProjects([project__example as unknown as WireProject]);
   const button = await mount(null, 600, "/Users/me/elsewhere");
   await userEvent.click(button);
   await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
-  expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).not.toBeNull();
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [data-changes-action]')).not.toBeNull();
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [data-git-pr-row]')).not.toBeNull();
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"] [data-thread-pr-chip]')).not.toBeNull();
+  expect(getComputedStyle(document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-git-pr-row]')!).display).toBe("none");
   await userEvent.keyboard("{Escape}");
 });
 

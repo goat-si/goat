@@ -18,7 +18,7 @@ it("mounts actual live preview cards in the main thread canvas", async () => {
   const call = item("mount-thread", "r", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes" }] } } });
   state.threads["mount-thread"] = { ...emptyThread("mount-thread", null), lines: [line(1, now, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
   const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
-  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, watchForgeCapability: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   try {
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><V1StartedThreadDetailsProvider><V1StartedThreadCanvas threadId="mount-thread" card={card} cards={state.cards}><div>Thread body</div></V1StartedThreadCanvas></V1StartedThreadDetailsProvider></HostProvider>));

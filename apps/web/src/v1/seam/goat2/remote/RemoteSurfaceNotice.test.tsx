@@ -570,8 +570,9 @@ describe("Remote thread panels and local-only boundaries", () => {
       const prFrames = transport.sent.filter((f) => f.type === "thread_pull_request");
       const termListFrames = transport.sent.filter((f) => f.type === "terminal_list");
 
-      expect(gitStatusFrames.length).toBeGreaterThan(0);
-      expect(prFrames.length).toBeGreaterThan(0);
+      // Git controls no longer mount in the header; remote details show the local-only notice.
+      expect(gitStatusFrames).toHaveLength(0);
+      expect(prFrames).toHaveLength(0);
       expect(termListFrames.length).toBeGreaterThan(0);
 
       for (const frame of [...gitStatusFrames, ...prFrames, ...termListFrames]) {
