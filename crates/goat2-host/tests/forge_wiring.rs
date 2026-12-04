@@ -211,6 +211,23 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     );
     run_git(&work, &["checkout", "main"]);
     run_git(&work, &["branch", "-D", "feature"]);
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "config",
+            &format!("url.file://{}.insteadOf", bare.display()),
+            "https://github.com/owner/repo.git",
+        ],
+    );
     let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
     detail.summary.head_branch = "feature".into();
     let backend = MockForgeBackend::with_detail(detail);
@@ -219,7 +236,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"missing", "clientRequestId":"missing", "cwd":work, "threadId":tid, "reference":{"host":"github.com", "repository":"owner/repo", "number":404}, "mode":"local"})).await;
     let missing = recv_until(&mut ws, |v| v["reqId"] == "missing").await;
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
-    let mut frame = json!({"type":"git_prepare_pull_request_thread", "reqId":"one", "clientRequestId":"checkout-once", "cwd":work, "threadId":tid, "reference":{"host":"github.com", "repository":"owner/repo", "number":42}, "mode":"local"});
+    let mut frame = json!({"type":"git_prepare_pull_request_thread", "reqId":"one", "clientRequestId":"checkout-once", "cwd":work, "threadId":tid, "reference":"#42", "mode":"local"});
     send_json(&mut ws, frame.clone()).await;
     let first = recv_until(&mut ws, |v| v["reqId"] == "one").await;
     assert_eq!(first["ok"], true, "{first}");

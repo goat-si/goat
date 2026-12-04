@@ -80,6 +80,16 @@ async fn fork_branch_avoids_parent_ref_conflicts() {
 }
 
 #[tokio::test]
+async fn fork_branch_uses_v1_sanitized_head_name() {
+    let root = repo("checkout_branch_sanitize");
+    let branch = choose_branch(&Git::default(), &root, 7, "Feature/Fix.Bug", true)
+        .await
+        .unwrap();
+    assert_eq!(branch, "t3code/pr-7/feature/fix-bug");
+    assert_eq!(sanitize_branch_fragment("Crème/Æther's"), "creme/aethers");
+}
+
+#[tokio::test]
 async fn checkout_uses_the_first_remote_when_origin_is_absent() {
     let root = repo("checkout_remote_selection");
     git(

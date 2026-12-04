@@ -12,6 +12,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
 
 impl ForgeHost {
     pub async fn git_prepare_pull_request_thread(
@@ -60,11 +61,7 @@ impl ForgeHost {
             }
         };
         let primary = primary_remote(&self.git, &cwd).await?;
-        let origin = self
-            .git
-            .stdout("prCheckout.origin", &cwd, &["remote", "get-url", &primary])
-            .await
-            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let origin = remote_config_url(&self.git, &cwd, &primary).await?;
         let parsed_origin = parse_checkout_origin(&origin);
         if parsed_origin.is_none() && origin.contains("://") && !origin.starts_with("file://") {
             return Err(ForgeHostError::InvalidRequest(
@@ -155,11 +152,7 @@ impl ForgeHost {
         number: NonZeroU32,
     ) -> Result<PullRequestRef, ForgeHostError> {
         let primary = primary_remote(&self.git, cwd).await?;
-        let remote = self
-            .git
-            .stdout("prCheckout.origin", cwd, &["remote", "get-url", &primary])
-            .await
-            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let remote = remote_config_url(&self.git, cwd, &primary).await?;
         let (host, repository) = parse_checkout_origin(&remote).ok_or_else(|| {
             ForgeHostError::InvalidRequest(
                 "The origin remote does not identify a supported repository.".into(),
@@ -207,6 +200,9 @@ fn url_matches_pr(url: &url::Url, reference: &PullRequestRef) -> bool {
 }
 
 fn parse_checkout_origin(remote: &str) -> Option<(String, String)> {
+    if remote.chars().any(char::is_control) {
+        return None;
+    }
     let (host, path) = if remote.contains("://") {
         let url = url::Url::parse(remote).ok()?;
         if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") || url.password().is_some() {
@@ -251,6 +247,23 @@ async fn primary_remote(git: &Git, cwd: &Path) -> Result<String, ForgeHostError>
         .ok_or_else(|| {
             ForgeHostError::Precondition("No git remote is configured for this repository.".into())
         })
+}
+
+async fn remote_config_url(git: &Git, cwd: &Path, remote: &str) -> Result<String, ForgeHostError> {
+    let key = format!("remote.{remote}.url");
+    let urls = git
+        .stdout(
+            "prCheckout.remoteUrl",
+            cwd,
+            &["config", "--null", "--get-all", &key],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    urls.split('\0')
+        .next()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| ForgeHostError::Precondition("The Git remote has no fetch URL.".into()))
 }
 
 async fn fetch(git: &Git, cwd: &Path, remote: &str, reference: &str) -> Result<(), ForgeHostError> {
@@ -316,10 +329,7 @@ async fn configure_upstream(
             .host_str()
             .ok_or_else(|| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
         let primary = primary_remote(git, cwd).await?;
-        let configured = git
-            .stdout("prCheckout.origin", cwd, &["remote", "get-url", &primary])
-            .await
-            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let configured = remote_config_url(git, cwd, &primary).await?;
         let desired = if configured.starts_with("git@") && !configured.contains("://") {
             format!("git@{target_host}:{repo}.git")
         } else if configured.starts_with("ssh://") {
@@ -545,11 +555,12 @@ async fn choose_branch(
                 || (other.starts_with(name) && other.as_bytes().get(name.len()) == Some(&b'/'))
         })
     };
-    let preferred = format!("t3code/pr-{number}/{head}");
+    let suffix = sanitize_branch_fragment(head);
+    let preferred = format!("t3code/pr-{number}/{suffix}");
     if creatable(&preferred) {
         return Ok(preferred);
     }
-    let flat = format!("goat-pr-{number}-{}", head.replace('/', "-"));
+    let flat = format!("goat-pr-{number}-{}", suffix.replace('/', "-"));
     for n in 1u64.. {
         let candidate = if n == 1 {
             flat.clone()
@@ -563,6 +574,56 @@ async fn choose_branch(
     Err(ForgeHostError::Failed(
         "Cannot select a PR branch name.".into(),
     ))
+}
+
+// v1 packages/shared/src/git.ts:27-43 and packages/shared/src/path.ts:118-155.
+fn sanitize_branch_fragment(head: &str) -> String {
+    let folded: String = head
+        .chars()
+        .map(|c| match c {
+            'Ŀ' | 'ŀ' | 'Ł' | 'ł' => "l".to_owned(),
+            'ŉ' => "n".to_owned(),
+            'Đ' | 'đ' | 'Ð' | 'ð' => "d".to_owned(),
+            'ß' | 'ẞ' => "ss".to_owned(),
+            'Ø' | 'ø' => "o".to_owned(),
+            'Æ' | 'æ' => "ae".to_owned(),
+            'Œ' | 'œ' => "oe".to_owned(),
+            'Þ' | 'þ' => "th".to_owned(),
+            'Ħ' | 'ħ' => "h".to_owned(),
+            'ı' => "i".to_owned(),
+            'ĸ' => "q".to_owned(),
+            'Ŋ' | 'ŋ' => "n".to_owned(),
+            'Ŧ' | 'ŧ' => "t".to_owned(),
+            _ => c.to_string(),
+        })
+        .collect();
+    let mut result = String::new();
+    for ch in folded
+        .nfkd()
+        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+        .flat_map(char::to_lowercase)
+    {
+        if matches!(ch, '\'' | '"' | '`') {
+            continue;
+        }
+        let c = if ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '/' | '_' | '-') {
+            ch
+        } else {
+            '-'
+        };
+        if (c == '-' || c == '/') && result.ends_with(c) {
+            continue;
+        }
+        result.push(c);
+    }
+    let trimmed = result.trim_matches(['.', '/', '_', '-']);
+    let capped = &trimmed[..trimmed.len().min(64)];
+    let suffix = capped.trim_end_matches(['.', '/', '_', '-']);
+    if suffix.is_empty() {
+        "update".into()
+    } else {
+        suffix.to_owned()
+    }
 }
 
 async fn checkout_worktree(
