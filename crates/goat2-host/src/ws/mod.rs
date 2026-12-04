@@ -871,6 +871,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // Several filesystem/process frames bypass core command dispatch below.
+                        // Apply the same thread ownership check before any of their handlers run.
+                        if matches!(frame, ClientFrame::TerminalOpen { .. } | ClientFrame::TerminalList { .. } | ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. } | ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. } | ClientFrame::SubscribePullRequest { .. })
+                            && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
+                            if matches!(frame, ClientFrame::GitStatus { .. } | ClientFrame::ThreadPullRequest { .. }) {
+                                let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
+                                if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
+                                    send(&tx, HostFrame::command_err(req_id.expect("forge read request"), error));
+                                    continue;
+                                }
+                            }
+                            if matches!(frame, ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. }) {
+                                error(&tx, None, req_id, &refusal.reason, &refusal.message);
+                            } else if let ClientFrame::SubscribePullRequest { sub_id, .. } = &frame {
+                                subs.remove(sub_id);
+                                error(&tx, Some(sub_id.clone()), None, &refusal.reason, &refusal.message);
+                            } else if let Some(req_id) = req_id {
+                                send(&tx, HostFrame::command_err(req_id, refusal));
+                            }
+                            continue;
+                        }
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
                         // modules, outside the command lock.
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };
@@ -7691,6 +7712,37 @@ mod tests {
         let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
         assert_eq!(watching["directories"], json!(["src"]));
         write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
+    }
+
+    #[tokio::test]
+    async fn local_thread_guard_refuses_remote_terminal_before_start() {
+        use crate::terminal::fake_core::FakeCore;
+        let core = FakeCore::start(vec![]).await;
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig {
+                data_dir: "/Users/test/.goat2-dev".into(),
+                socket: core.socket.clone(),
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            },
+        ));
+        let (_dir, _host, url) = setup_with(Some(terminals)).await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"terminal_open","reqId":"remote","clientRequestId":"remote","threadId":"other-machine","cwd":"/tmp","cols":80,"rows":24})).await;
+        let refused = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "remote"
+        })
+        .await;
+        assert_eq!(refused["error"]["reason"], "not_available");
+        assert!(core.run_envs().is_empty());
+        write(&mut ws, json!({"type":"terminal_open","reqId":"local","clientRequestId":"local","threadId":"t","cwd":"/tmp","cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "local"
+        })
+        .await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        assert_eq!(core.run_envs().len(), 1);
     }
 
     #[tokio::test]
