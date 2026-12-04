@@ -91,6 +91,8 @@ pub struct TrackedScriptProcess {
     pub stop_on_settle: bool,
     pub child: Arc<Mutex<Option<tokio::process::Child>>>,
     pub reaped: Arc<AtomicBool>,
+    /// Set by the stops (thread stop, delete, settle), unlike [Self::reaped] after a natural exit.
+    pub stopped: Arc<AtomicBool>,
     _sandbox_temp_dir: Option<crate::sandbox::SandboxTempDir>,
 }
 
@@ -429,6 +431,7 @@ impl ProjectScripts {
             let mut remaining = Vec::with_capacity(guard.len());
             for entry in guard.drain(..) {
                 if &entry.thread_id == thread_id {
+                    entry.stopped.store(true, Ordering::SeqCst);
                     extracted.push((entry.child, entry.pgid, entry.reaped));
                 } else if !entry.try_reap_if_exited() {
                     remaining.push(entry);
@@ -469,6 +472,7 @@ impl ProjectScripts {
             let mut remaining = Vec::with_capacity(guard.len());
             for entry in guard.drain(..) {
                 if &entry.thread_id == thread_id {
+                    entry.stopped.store(true, Ordering::SeqCst);
                     if !entry.try_reap_if_exited() {
                         extracted.push((entry.child, entry.pgid, entry.reaped));
                     }
@@ -600,33 +604,43 @@ impl ProjectScripts {
         cmd.process_group(0);
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
-        let child = cmd.spawn()?;
-        // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
+        // Spawned and registered under the registry lock, so a stop, delete or settle of the thread
+        // either comes before (and this start was ordered after it) or finds the script.
         #[cfg(unix)]
-        let launch = sandboxed.take().map(|p| p.into_launch_status());
-        drop(sandboxed);
-        let pid = child.id().ok_or_else(|| {
-            std::io::Error::other("spawned script child exited before reporting a PID")
-        })?;
-        let pgid = pid;
-        let child_arc = Arc::new(Mutex::new(Some(child)));
-        let reaped = Arc::new(AtomicBool::new(false));
-        let handle = TrackedScriptHandle {
-            pid,
-            pgid,
-            child: child_arc.clone(),
-            reaped: reaped.clone(),
-        };
-
-        // Registered before the sandbox answers, so a stop or delete of the thread meanwhile
-        // finds and stops it like any running script.
+        let launch;
         #[cfg(unix)]
-        let registered = (thread_id.clone(), script_id.clone());
-        {
+        let registered;
+        let (child_arc, reaped, stopped, handle, pid, pgid) = {
             let mut guard = self
                 .running_scripts
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let child = cmd.spawn()?;
+            // The parent's copies of the launcher's descriptors close here (sandboxed scripts).
+            #[cfg(unix)]
+            {
+                launch = sandboxed.take().map(|p| p.into_launch_status());
+            }
+            drop(sandboxed);
+            let pid = child.id().ok_or_else(|| {
+                std::io::Error::other("spawned script child exited before reporting a PID")
+            })?;
+            let pgid = pid;
+            let child_arc = Arc::new(Mutex::new(Some(child)));
+            let (reaped, stopped) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let handle = TrackedScriptHandle {
+                pid,
+                pgid,
+                child: child_arc.clone(),
+                reaped: reaped.clone(),
+            };
+            #[cfg(unix)]
+            {
+                registered = (thread_id.clone(), script_id.clone());
+            }
             guard.retain(|entry| !entry.try_reap_if_exited());
             guard.push(TrackedScriptProcess {
                 thread_id,
@@ -636,18 +650,24 @@ impl ProjectScripts {
                 stop_on_settle,
                 child: child_arc.clone(),
                 reaped: reaped.clone(),
+                stopped: stopped.clone(),
                 _sandbox_temp_dir: sandbox_temp_dir,
             });
-        }
+            (child_arc, reaped, stopped, handle, pid, pgid)
+        };
         #[cfg(unix)]
         if let Some(launch) = launch {
+            // Dropped un-disarmed (the start was cancelled while waiting): stop and forget it.
+            let pending = PendingStart {
+                scripts: self,
+                pid,
+                pgid,
+                armed: true,
+            };
             let answer = crate::sandbox::wait_for_launch(launch, SANDBOX_LAUNCH_WAIT).await;
-            let stopped = reaped.load(Ordering::SeqCst)
-                || child_arc
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .is_none();
-            if answer.is_err() || stopped {
+            let mut pending = pending;
+            pending.armed = false;
+            if answer.is_err() || stopped.load(Ordering::SeqCst) {
                 let reason = answer
                     .err()
                     .unwrap_or_else(|| "it was stopped while starting".to_owned());
@@ -746,6 +766,7 @@ impl ProjectScripts {
                 let should_stop =
                     entry.stop_on_settle || stop_script_ids.contains(&entry.script_id);
                 if belongs && should_stop {
+                    entry.stopped.store(true, Ordering::SeqCst);
                     matched.push(entry);
                 } else {
                     remaining.push(entry);
@@ -902,6 +923,33 @@ impl ProjectScripts {
                 "failed to persist observed-checks.json"
             );
         }
+    }
+}
+
+/// A sandboxed start waiting for its launcher; dropped armed (start cancelled), it kills and forgets it.
+#[cfg(unix)]
+struct PendingStart<'a> {
+    scripts: &'a ProjectScripts,
+    pid: u32,
+    pgid: u32,
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl Drop for PendingStart<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // SAFETY: the child is unreaped while its entry holds it, so the group id is still ours.
+        unsafe { libc::kill(-(self.pgid as libc::pid_t), libc::SIGKILL) };
+        // Dropping the entry drops the child (kill_on_drop); tokio reaps it in the background.
+        let mut guard = self
+            .scripts
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|entry| entry.pgid != self.pid);
     }
 }
 

@@ -1,85 +1,183 @@
-//! Sandboxed project scripts: a thread stopped while its script's sandbox is still starting stops
-//! that script too (it is registered before the launcher answers).
+//! Sandboxed project scripts and their start: the script is spawned and registered in one step, so a
+//! stop, delete or settle of its thread while the sandbox launcher has not answered yet stops it; a
+//! cancelled start leaves nothing running; a script that ends on its own during the wait is a start.
 #![cfg(unix)]
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::ThreadId;
-use goat2_host::projects::scripts::ProjectScripts;
+use goat2_host::projects::scripts::{ProjectScripts, TrackedScriptHandle};
 use goat2_host::sandbox::{HostSandboxConfig, SandboxExecutionMode};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopping_a_thread_while_its_sandboxed_script_starts_leaves_nothing_running() {
+struct Fixture {
+    _dir: tempfile::TempDir,
+    worktree: PathBuf,
+    ready: PathBuf,
+    go: PathBuf,
+    scripts: Arc<ProjectScripts>,
+}
+
+/// A fake launcher running `body` (after it proves it started: its pid in `ready`), with `go`
+/// as the file it may wait for.
+fn fixture(body: &str) -> Fixture {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (data, worktree) = (dir.path().join("data"), dir.path().join("wt"));
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&worktree).unwrap();
     let (ready, go) = (dir.path().join("ready"), dir.path().join("go"));
-    // The fake launcher proves it started (its pid in `ready`), waits (bounded) for `go`, answers
-    // `exec` and becomes a long-running program, closing the status descriptor as an exec would.
     let launcher = dir.path().join("fake-launcher");
-    std::fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\necho $$ > '{r}.tmp' && mv '{r}.tmp' '{r}'\ni=0\n\
-             while [ ! -e '{g}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\n\
-             printf 'exec\\n' >&4\nexec sleep 30 4>&-\n",
-            r = ready.display(),
-            g = go.display()
-        ),
-    )
-    .unwrap();
+    let wait_go = format!(
+        "i=0; while [ ! -e '{g}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done",
+        g = go.display()
+    );
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{r}.tmp' && mv '{r}.tmp' '{r}'\n{}\n",
+        body.replace("WAIT_GO", &wait_go),
+        r = ready.display()
+    );
+    std::fs::write(&launcher, script).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
     let scripts = Arc::new(ProjectScripts::open(&data).with_sandbox(HostSandboxConfig {
         mode: SandboxExecutionMode::Enforce,
         launcher_bin: Some(launcher),
         ..Default::default()
     }));
-    let thread = ThreadId::new("t1");
-    let start = tokio::spawn({
-        let (scripts, thread, worktree) = (scripts.clone(), thread.clone(), worktree.clone());
-        async move {
+    Fixture {
+        _dir: dir,
+        worktree,
+        ready,
+        go,
+        scripts,
+    }
+}
+
+impl Fixture {
+    fn start(&self) -> tokio::task::JoinHandle<std::io::Result<TrackedScriptHandle>> {
+        let (scripts, worktree) = (self.scripts.clone(), self.worktree.clone());
+        tokio::spawn(async move {
             let path = worktree.display().to_string();
-            let shell = Path::new("/bin/sh");
             scripts
-                .spawn_tracked_script(thread, path, "dev", shell, "exit 0", &worktree, false)
+                .spawn_tracked_script(
+                    ThreadId::new("t1"),
+                    path,
+                    "dev",
+                    Path::new("/bin/sh"),
+                    "exit 0",
+                    &worktree,
+                    false,
+                )
                 .await
+        })
+    }
+
+    /// The launcher's pid, once it has proved it started (bounded wait).
+    async fn started(&self) -> libc::pid_t {
+        let since = std::time::Instant::now();
+        while !self.ready.exists() {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "fake launcher never started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    });
-    let started = std::time::Instant::now();
-    while !ready.exists() {
+        std::fs::read_to_string(&self.ready)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// Whether `pid` is gone, waiting (bounded) for a background reap.
+    async fn gone(pid: libc::pid_t) -> bool {
+        let since = std::time::Instant::now();
+        // SAFETY: signal 0 only asks whether the pid is in use.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if since.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        true
+    }
+}
+
+/// Held before its answer, then becomes a long-running program (closing the status descriptor as
+/// an exec would).
+const HELD_THEN_RUNS: &str = "WAIT_GO\nprintf 'exec\\n' >&4\nexec sleep 30 4>&-";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_deleting_or_settling_a_thread_while_its_script_starts_leaves_nothing_running() {
+    for stop in ["stop", "delete", "settle"] {
+        let f = fixture(HELD_THEN_RUNS);
+        let thread = ThreadId::new("t1");
+        let start = f.start();
+        let pid = f.started().await;
+        match stop {
+            "stop" => assert_eq!(f.scripts.stop_all_for_thread(&thread).await, 1, "untracked"),
+            "delete" => f.scripts.forget_thread(&thread),
+            _ => {
+                let ids = HashSet::from(["dev".to_owned()]);
+                let path = f.worktree.display().to_string();
+                assert_eq!(
+                    f.scripts.stop_scripts_on_settle(&thread, &path, &ids).await,
+                    1
+                );
+            }
+        }
+        std::fs::write(&f.go, "").unwrap();
+        let Err(error) = start.await.unwrap() else {
+            panic!("{stop}: a script stopped while starting was reported as started");
+        };
         assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "fake launcher never started"
+            error.to_string().contains("sandbox did not start"),
+            "{stop}: {error}"
+        );
+        assert!(f.scripts.running_scripts().is_empty(), "{stop}");
+        assert!(
+            Fixture::gone(pid).await,
+            "{stop}: the script outlived the stop"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_start_leaves_nothing_running() {
+    let f = fixture(HELD_THEN_RUNS);
+    let start = f.start();
+    let pid = f.started().await;
+    start.abort();
+    assert!(start.await.err().is_some_and(|e| e.is_cancelled()));
+    std::fs::write(&f.go, "").unwrap();
+    assert!(f.scripts.running_scripts().is_empty());
+    assert!(
+        Fixture::gone(pid).await,
+        "the script outlived its cancelled start"
+    );
+}
+
+/// The program exits at once and another caller reaps it while the start still waits for the
+/// status pipe (held open by a helper until `go`): still a start, not "stopped while starting".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_that_ends_on_its_own_during_the_wait_is_a_start() {
+    let f = fixture("(WAIT_GO) &\nprintf 'exec\\n' >&4\nexit 0");
+    let start = f.start();
+    f.started().await;
+    let since = std::time::Instant::now();
+    while f.scripts.reap_finished_scripts() == 0 {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "the fast script never exited"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let pid: libc::pid_t = std::fs::read_to_string(&ready)
+    std::fs::write(&f.go, "").unwrap();
+    let handle = start
+        .await
         .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        scripts.stop_all_for_thread(&thread).await,
-        1,
-        "the starting script was not tracked"
-    );
-    std::fs::write(&go, "").unwrap();
-    let Err(error) = start.await.unwrap() else {
-        panic!("a script stopped while starting was reported as started");
-    };
-    assert!(
-        error.to_string().contains("sandbox did not start"),
-        "{error}"
-    );
-    assert!(scripts.running_scripts().is_empty());
-    // SAFETY: signal 0 only asks whether the (reaped) launcher's pid is still in use.
-    assert_eq!(
-        unsafe { libc::kill(pid, 0) },
-        -1,
-        "the script outlived the stop"
-    );
+        .expect("a script that ended on its own was not a start");
+    assert!(handle.is_reaped());
 }
