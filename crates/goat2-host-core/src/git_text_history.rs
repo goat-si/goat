@@ -166,7 +166,11 @@ pub(crate) fn command_tail(output: &str) -> String {
 }
 
 /// Translate visible v1 historicalMessage item types; reasoning and dynamic tools are excluded.
-pub(crate) fn from_item(item: &TurnItem, blob: Option<&str>) -> Option<Message> {
+pub(crate) fn from_item(
+    item: &TurnItem,
+    blob: Option<&str>,
+    redact: &dyn Fn(&str) -> String,
+) -> Option<Message> {
     let (role, kind, text) = match &item.body {
         TurnItemBody::UserMessage { .. } => return None,
         TurnItemBody::AssistantMessage { text, .. } => (
@@ -202,14 +206,18 @@ pub(crate) fn from_item(item: &TurnItem, blob: Option<&str>) -> Option<Message> 
             output,
             ..
         } => {
-            let output = blob.or(output.as_deref()).unwrap_or("");
+            // Redact the whole input and output before the tail cut (as provider handoff does,
+            // core/handoff.rs:557-578): a secret the cut splits would no longer match exact-value
+            // or token-pattern redaction and its suffix would reach the provider.
+            let output = redact(blob.or(output.as_deref()).unwrap_or(""));
             (
                 "assistant",
                 "command_execution",
                 format!(
-                    "Command: {input}\nExit code: {}\n{}",
+                    "Command: {}\nExit code: {}\n{}",
+                    redact(input),
                     exit_code.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
-                    command_tail(output)
+                    command_tail(&output)
                 ),
             )
         }
@@ -288,11 +296,15 @@ mod tests {
         let reasoning = item(include_str!(
             "../../goat2-contracts/tests/fixtures/log_line/item_reasoning.json"
         ));
-        assert!(from_item(&reasoning, None).is_none());
+        assert!(from_item(&reasoning, None, &|text: &str| text.to_owned()).is_none());
         let command = item(include_str!(
             "../../goat2-contracts/tests/fixtures/log_line/item_command_execution.json"
         ));
-        let text = from_item(&command, Some("command result")).unwrap().text;
+        let text = from_item(&command, Some("command result"), &|text: &str| {
+            text.to_owned()
+        })
+        .unwrap()
+        .text;
         assert!(text.contains("Command: example") && text.contains("command result"));
     }
 }

@@ -187,7 +187,7 @@ pub(crate) fn thread_context_from_store(
                             None
                         };
                         if let Some(mut message) =
-                            crate::git_text_history::from_item(&done.item, blob.as_deref())
+                            crate::git_text_history::from_item(&done.item, blob.as_deref(), &redact)
                         {
                             message.text = redact(&message.text);
                             text_bytes = text_bytes.saturating_add(message.text.len());
@@ -648,6 +648,51 @@ mod tests {
                 "unauthenticated"
             )]
         ));
+    }
+
+    /// Review R2 P1 (wiring): command output is redacted in full before it is cut to its last
+    /// 2,000 UTF-16 units, so a secret the cut splits never leaves as a suffix (inline and blob).
+    #[test]
+    fn command_output_is_redacted_before_the_tail_cut() {
+        let values =
+            std::sync::Arc::new(crate::secrets::approval_values::ApprovalValues::default());
+        let _guard = values.register("SUPER_LIVE_SECRET_9999");
+        let redact = |text: &str| crate::core::handoff::redact_handoff_text(values.as_ref(), text);
+        // The tail keeps the last 2,000 units: the cut lands 5 characters into the secret.
+        let output = format!(
+            "{}SUPER_LIVE_SECRET_9999{}",
+            "a".repeat(100),
+            "b".repeat(1983)
+        );
+        let item = |inline: Option<String>| goat2_contracts::TurnItem {
+            id: goat2_contracts::ItemId::new("cmd"),
+            thread_id: goat2_contracts::ThreadId::new("thr"),
+            run_id: None,
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 1,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-04T00:00:00Z".into(),
+            body: goat2_contracts::TurnItemBody::CommandExecution {
+                input: "deploy".into(),
+                command_actions: None,
+                output: inline,
+                output_omitted: None,
+                output_indicates_failure: None,
+                exit_code: Some(0),
+            },
+        };
+        for (inline, blob) in [(Some(output.clone()), None), (None, Some(output.as_str()))] {
+            let message = crate::git_text_history::from_item(&item(inline), blob, &redact).unwrap();
+            let text = redact(&message.text);
+            assert!(!text.contains("LIVE_SECRET_9999"), "{text}");
+            assert!(!text.contains("_SECRET_99"), "{text}");
+        }
     }
 
     #[test]
