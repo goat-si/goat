@@ -128,6 +128,7 @@ pub struct DedupeCache {
     order: VecDeque<(String, u64)>,
     reads: HashMap<String, DedupeEntry>,
     read_order: VecDeque<String>,
+    patch_provider_outcomes: HashMap<String, (bool, goat2_contracts::ProviderCodeMode)>,
     seq: u64,
     capacity: usize,
 }
@@ -144,6 +145,7 @@ impl DedupeCache {
             order: VecDeque::new(),
             reads: HashMap::new(),
             read_order: VecDeque::new(),
+            patch_provider_outcomes: HashMap::new(),
             seq: 0,
             capacity,
         }
@@ -260,7 +262,25 @@ impl DedupeCache {
                 .is_some_and(|(cur, _)| *cur == old_seq)
             {
                 self.entries.remove(&old_key);
+                self.patch_provider_outcomes.remove(&old_key);
             }
+        }
+    }
+
+    pub(crate) fn patch_provider_outcome(
+        &self,
+        key: &str,
+    ) -> Option<(bool, goat2_contracts::ProviderCodeMode)> {
+        self.patch_provider_outcomes.get(key).copied()
+    }
+
+    pub(crate) fn insert_patch_provider_outcome(
+        &mut self,
+        key: String,
+        outcome: (bool, goat2_contracts::ProviderCodeMode),
+    ) {
+        if self.capacity > 0 {
+            self.patch_provider_outcomes.insert(key, outcome);
         }
     }
 
@@ -7223,6 +7243,119 @@ async fn get_turn_item(
 
 /// How long get_turn_item waits for a subagent transcript read.
 const SUBAGENT_DETAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Atomically patches `enabled` and/or `code_mode` on an existing provider instance with
+/// `command_lock` serialization, durable `command_receipts` / `dedupe` idempotency, and
+/// writer-locked read-modify-write so concurrent person renames, enables, or deletes are never
+/// clobbered or undone.
+pub(crate) async fn patch_existing_provider_instance_idempotent(
+    host: &Host,
+    client_request_id: String,
+    instance_id: String,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(bool, goat2_contracts::ProviderCodeMode), CommandError> {
+    if enabled.is_none() && code_mode.is_none() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "at least one of enabled or codeMode must be provided",
+        ));
+    }
+    if host.inner.providers.instance(&instance_id).is_none() {
+        let _ = host
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await;
+    }
+    let _guard = host.inner.command_lock.lock("patch_provider_instance").await;
+    let args = serde_json::json!({
+        "type": "patch_provider_instance",
+        "instanceId": instance_id,
+        "enabled": enabled,
+        "codeMode": code_mode,
+    });
+    let cached = {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        dedupe.get(&client_request_id).map(|entry| {
+            let outcome = dedupe.patch_provider_outcome(&client_request_id);
+            (entry, outcome)
+        })
+    };
+    if let Some((entry, outcome)) = cached {
+        if entry.args.as_ref() != Some(&args) {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ));
+        }
+        if !entry.rerun {
+            return match entry.reply {
+                Ok(_) => {
+                    if let Some(saved) = outcome {
+                        Ok(saved)
+                    } else {
+                        let fallback_enabled = enabled.unwrap_or_else(|| {
+                            host.inner
+                                .providers
+                                .instance(&instance_id)
+                                .is_none_or(|i| i.enabled)
+                        });
+                        let fallback_code_mode = code_mode.unwrap_or_else(|| {
+                            host.inner
+                                .providers
+                                .instance(&instance_id)
+                                .map_or(goat2_contracts::ProviderCodeMode::Auto, |i| {
+                                    crate::providers::settings::code_mode_of(&i.config)
+                                })
+                        });
+                        Ok((fallback_enabled, fallback_code_mode))
+                    }
+                }
+                Err(err) => Err(err),
+            };
+        }
+    }
+    let patch_res = host
+        .inner
+        .providers
+        .patch_existing_instance(host, &instance_id, enabled, code_mode)
+        .map_err(provider_refusal);
+    let mut reply: CommandReply = patch_res.as_ref().map(|_| CommandValue::default()).map_err(Clone::clone);
+    if box_record_command_receipt(host, &client_request_id, &args, reply.as_ref(), false)
+        .await
+        .is_err()
+    {
+        reply = Err(command_error(
+            Reason::UnknownOutcome,
+            "command completed but its receipt could not be stored",
+        ));
+    }
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        dedupe.insert(
+            client_request_id.clone(),
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun: false,
+            },
+        );
+        if let Ok(outcome) = patch_res {
+            dedupe.insert_patch_provider_outcome(client_request_id, outcome);
+        }
+    }
+    reply?;
+    let (next_enabled, effective_code_mode) = patch_res?;
+    if next_enabled && enabled == Some(true) {
+        let probing = host.clone();
+        let id = instance_id;
+        let task = tokio::spawn(async move {
+            let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
+        });
+        host.track(&task);
+    }
+    Ok((next_enabled, effective_code_mode))
+}
 
 fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::CommandError {
     use crate::providers::ProviderRefusal as R;

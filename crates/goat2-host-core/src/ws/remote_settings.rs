@@ -10,10 +10,10 @@
 use std::cmp::Reverse;
 
 use goat2_contracts::{
-    ClientFrame, CommandError, HostSettings, ProviderAuthInteraction, ProviderCodeMode,
-    ProviderConfigPatch, ProviderInstanceId, ProviderOptionDescriptor,
+    ClientFrame, CommandError, GoatBotAlerts, HostSettings, McpSecretSlot, McpServerConfig,
+    ProviderAuthInteraction, ProviderCodeMode, ProviderInstanceId, ProviderOptionDescriptor,
     ProviderOptionSelectionValue, ServerProviderEntry, ServerProviderSkill,
-    ServerProviderSlashCommand,
+    ServerProviderSlashCommand, SnoozePreset, SnoozePresetDay, WorktreeCleanup, WorktreeKeepWhen,
 };
 use serde_json::{Value, json};
 
@@ -81,6 +81,9 @@ impl<'a> PeerSecretFilter<'a> {
     }
 
     fn sanitize_settings(&self, settings: &mut HostSettings) {
+        if let GoatBotAlerts::Unknown(raw) = &mut settings.goat_bot_alerts {
+            *raw = self.redact_str(raw);
+        }
         settings.thread_title_instructions = self.redact_str(&settings.thread_title_instructions);
         for skill in &mut settings.disabled_global_skills {
             *skill = self.redact_str(skill);
@@ -104,6 +107,57 @@ impl<'a> PeerSecretFilter<'a> {
                 }
                 true
             });
+        }
+        let mut sanitized_mcp = std::collections::BTreeMap::new();
+        for (key, mut cfg) in std::mem::take(&mut settings.mcp_servers) {
+            if !self.is_identifier_safe(&key) {
+                continue;
+            }
+            let sanitize_slots = |slots: &mut std::collections::BTreeMap<String, McpSecretSlot>| {
+                let mut next = std::collections::BTreeMap::new();
+                for (slot_key, mut slot) in std::mem::take(slots) {
+                    if !self.is_identifier_safe(&slot_key) {
+                        continue;
+                    }
+                    self.redact_opt(&mut slot.reference_provider);
+                    next.insert(slot_key, slot);
+                }
+                *slots = next;
+            };
+            match &mut cfg {
+                McpServerConfig::Stdio {
+                    command, args, env, ..
+                } => {
+                    *command = self.redact_str(command);
+                    for arg in args {
+                        *arg = self.redact_str(arg);
+                    }
+                    sanitize_slots(env);
+                }
+                McpServerConfig::Http { url, headers, .. } => {
+                    *url = self.redact_str(url);
+                    sanitize_slots(headers);
+                }
+            }
+            sanitized_mcp.insert(key, cfg);
+        }
+        settings.mcp_servers = sanitized_mcp;
+        if let WorktreeKeepWhen::Unknown(raw) = &mut settings.storage_cleanup.worktree_keep_when {
+            *raw = self.redact_str(raw);
+        }
+        if let Some(WorktreeCleanup::Custom { rules }) = &mut settings.worktree_cleanup
+            && let WorktreeKeepWhen::Unknown(raw) = &mut rules.worktree_keep_when
+        {
+            *raw = self.redact_str(raw);
+        }
+        for preset in &mut settings.snooze_presets {
+            if let SnoozePreset::At {
+                day: SnoozePresetDay::Unknown(raw),
+                ..
+            } = preset
+            {
+                *raw = self.redact_str(raw);
+            }
         }
     }
 
@@ -452,10 +506,10 @@ pub(crate) async fn execute_peer_settings_frame(
     result.map_err(|err| filter.redact_error(err))
 }
 
-/// Target-side partial patch of an existing provider instance (`enabled` and/or `code_mode`),
-/// reading the target host's authoritative `ProviderInstance` locally so `driver`,
-/// `acp_agent_id`, `display_name`, secrets, and unrelated config keys are never overwritten by
-/// sanitized peer snapshots.
+/// Target-side atomic partial patch of an existing provider instance (`enabled` and/or
+/// `code_mode`), serialized under `command_lock`, deduplicated by `client_request_id`, and
+/// applied under the providers writer lock so concurrent renames, enables, or deletes are never
+/// clobbered or undone.
 pub(crate) async fn execute_peer_patch_provider_instance(
     host: &Host,
     client_request_id: String,
@@ -464,60 +518,19 @@ pub(crate) async fn execute_peer_patch_provider_instance(
     code_mode: Option<ProviderCodeMode>,
 ) -> Result<Value, CommandError> {
     let filter = PeerSecretFilter::new(host);
+    let id = instance_id.as_str().to_owned();
     let result: Result<Value, CommandError> = async {
-        if enabled.is_none() && code_mode.is_none() {
-            return Err(command_error(
-                Reason::InvalidRequest,
-                "at least one of enabled or codeMode must be provided",
-            ));
-        }
-        let id = instance_id.as_str();
-        let existing = match host.inner.providers.instance(id) {
-            Some(inst) => inst,
-            None => {
-                let _ = host
-                    .providers_ready(crate::providers::FIRST_LIST_WAIT)
-                    .await;
-                host.inner.providers.instance(id).ok_or_else(|| {
-                    goat2_contracts::CommandError {
-                        code: goat2_contracts::AgentSurfaceErrorCode::NotFound,
-                        reason: "provider_not_found".into(),
-                        message: format!("No provider instance named '{id}'."),
-                        retryable: false,
-                        details: None,
-                    }
-                })?
-            }
-        };
-        let next_enabled = enabled.unwrap_or(existing.enabled);
-        let mut config = ProviderConfigPatch::default();
-        if let Some(mode) = code_mode {
-            let val = match mode {
-                ProviderCodeMode::Auto => "auto",
-                ProviderCodeMode::Off => "off",
-            };
-            config.0.insert(
-                crate::providers::settings::CODE_MODE.to_owned(),
-                Some(val.to_owned()),
-            );
-        }
-        let frame = ClientFrame::SetProviderInstance {
-            req_id: "mcp".to_owned(),
-            client_request_id,
-            instance_id: ProviderInstanceId::new(existing.instance_id.clone()),
-            driver: existing.driver.clone(),
-            acp_agent_id: existing.acp_agent_id.clone(),
-            enabled: next_enabled,
-            display_name: existing.display_name.clone(),
-            config,
-            environment: Vec::new(),
-            machine: None,
-        };
-        WsHost::command(host, frame).await?;
-        let effective_code_mode =
-            code_mode.unwrap_or_else(|| crate::providers::settings::code_mode_of(&existing.config));
+        let (next_enabled, effective_code_mode) =
+            crate::core::commands::patch_existing_provider_instance_idempotent(
+                host,
+                client_request_id,
+                id.clone(),
+                enabled,
+                code_mode,
+            )
+            .await?;
         let mut out = json!({
-            "instanceId": existing.instance_id,
+            "instanceId": id,
             "enabled": next_enabled,
             "codeMode": effective_code_mode,
         });
@@ -526,4 +539,347 @@ pub(crate) async fn execute_peer_patch_provider_instance(
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use goat2_contracts::{
+        McpSecretInput, McpServerInput, ProviderConfigPatch, ProviderEnvironmentPatch,
+        ProviderProbeResult,
+    };
+    use serde_json::json;
+
+    use crate::core::HostOptions;
+    use crate::engine::EngineFactory;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    async fn open_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            grant_wait: Duration::ZERO,
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = LaneAStore::open(&path).unwrap();
+        let stall = StallRecorder::open(&path).unwrap();
+        let codex = FakeEngine::new(FakeScript::default());
+        let probe: ProviderProbeResult = serde_json::from_value(json!({
+            "installed": true,
+            "version": "1.0.0",
+            "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [{ "slug": "gpt-test", "name": "gpt-test", "isCustom": false, "isDefault": true, "capabilities": null }],
+            "checkedAt": "2026-12-04T00:00:00Z"
+        }))
+        .unwrap();
+        codex.set_probe(Ok(probe));
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
+            BTreeMap::from([("codex".to_owned(), Arc::new(codex.clone()) as Arc<dyn EngineFactory>)]);
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.start(&[]).await.unwrap();
+        (host, codex, dir)
+    }
+
+    #[tokio::test]
+    async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets() {
+        let (host, _codex, dir) = open_test_host().await;
+        const LONG_SECRET: &str = "targetOnlyLongSecret887766";
+        const SHORT_SECRET: &str = "q9z2";
+        const APPROVAL_SECRET: &str = "liveApprovalCanary554433";
+
+        WsHost::command(
+            &host,
+            ClientFrame::SetProviderInstance {
+                req_id: "s1".into(),
+                client_request_id: "s1".into(),
+                machine: None,
+                instance_id: ProviderInstanceId::new("codex-sec"),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some("Sec".into()),
+                config: Default::default(),
+                environment: vec![ProviderEnvironmentPatch {
+                    name: "LONG_KEY".into(),
+                    value: Some(LONG_SECRET.into()),
+                    sensitive: Some(true),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+        // Inject a legacy short secret directly into provider-secrets.json and reload.
+        host.shutdown().await;
+        drop(host);
+        let secrets_path = dir.path().join("provider-secrets.json");
+        let mut on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(&secrets_path).unwrap()).unwrap();
+        on_disk["codex-sec"]["LEGACY_SHORT"] = json!(SHORT_SECRET);
+        std::fs::write(&secrets_path, serde_json::to_string(&on_disk).unwrap()).unwrap();
+
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            grant_wait: Duration::ZERO,
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = LaneAStore::open(&path).unwrap();
+        let stall = StallRecorder::open(&path).unwrap();
+        let codex2 = FakeEngine::new(FakeScript::default());
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
+            BTreeMap::from([("codex".to_owned(), Arc::new(codex2) as Arc<dyn EngineFactory>)]);
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.start(&[]).await.unwrap();
+
+        let _approval_guard = host.register_approval_value(APPROVAL_SECRET).unwrap();
+
+        WsHost::command(
+            &host,
+            ClientFrame::UpsertMcpServer {
+                req_id: "m1".into(),
+                client_request_id: "m1".into(),
+                name: "stdio-srv".into(),
+                server: McpServerInput::Stdio {
+                    enabled: true,
+                    command: format!("/opt/{LONG_SECRET}/bin"),
+                    args: vec![
+                        SHORT_SECRET.into(),
+                        format!("--token={APPROVAL_SECRET}"),
+                        format!("--key={LONG_SECRET}"),
+                    ],
+                    env: BTreeMap::from([(
+                        "API_TOKEN".into(),
+                        McpSecretInput::Value {
+                            value: "env-val-123456".into(),
+                        },
+                    )]),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        WsHost::command(
+            &host,
+            ClientFrame::UpsertMcpServer {
+                req_id: "m2".into(),
+                client_request_id: "m2".into(),
+                name: "http-srv".into(),
+                server: McpServerInput::Http {
+                    enabled: true,
+                    url: format!("https://mcp.example.com/{LONG_SECRET}/{APPROVAL_SECRET}"),
+                    headers: BTreeMap::new(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        WsHost::command(
+            &host,
+            ClientFrame::UpsertMcpServer {
+                req_id: "m3".into(),
+                client_request_id: "m3".into(),
+                name: SHORT_SECRET.into(),
+                server: McpServerInput::Stdio {
+                    enabled: true,
+                    command: SHORT_SECRET.into(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        let raw = execute_peer_settings_frame(
+            &host,
+            Box::new(ClientFrame::SubscribeSettings {
+                sub_id: "raw-peer".into(),
+                machine: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let text = raw.to_string();
+        assert!(
+            !text.contains(LONG_SECRET),
+            "raw peer settings leaked long secret: {text}"
+        );
+        assert!(
+            !text.contains(APPROVAL_SECRET),
+            "raw peer settings leaked approval secret: {text}"
+        );
+        assert!(
+            !text.contains(SHORT_SECRET),
+            "raw peer settings leaked short secret: {text}"
+        );
+        let decoded: HostSettings = serde_json::from_value(raw["settings"].clone()).unwrap();
+        assert!(!decoded.mcp_servers.contains_key(SHORT_SECRET));
+    }
+
+    #[tokio::test]
+    async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_enable_and_never_recreates_deleted() {
+        let (host, _codex, _dir) = open_test_host().await;
+
+        WsHost::command(
+            &host,
+            ClientFrame::SetProviderInstance {
+                req_id: "seed-1".into(),
+                client_request_id: "seed-1".into(),
+                machine: None,
+                instance_id: ProviderInstanceId::new("codex-race"),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: false,
+                display_name: Some("Original".into()),
+                config: Default::default(),
+                environment: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Concurrent rename + enable while command_lock is held.
+        let lock = host.inner.command_lock.lock("test-interleave").await;
+        let host_bg = host.clone();
+        let patch_task = tokio::spawn(async move {
+            execute_peer_patch_provider_instance(
+                &host_bg,
+                "race-patch-1".into(),
+                ProviderInstanceId::new("codex-race"),
+                None,
+                Some(ProviderCodeMode::Off),
+            )
+            .await
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        host.inner
+            .providers
+            .set_instance(
+                &host,
+                crate::providers::ProviderInstance {
+                    instance_id: "codex-race".into(),
+                    driver: "codex".into(),
+                    acp_agent_id: None,
+                    enabled: true,
+                    display_name: Some("Renamed By Person".into()),
+                    ..Default::default()
+                },
+                &ProviderConfigPatch::default(),
+                &[],
+            )
+            .unwrap();
+        drop(lock);
+        let patch_res = patch_task.await.unwrap().expect("patch must succeed");
+        assert_eq!(patch_res["enabled"], true, "must preserve concurrent enable");
+        assert_eq!(patch_res["codeMode"], "off");
+        let after = host.inner.providers.instance("codex-race").unwrap();
+        assert_eq!(
+            after.display_name.as_deref(),
+            Some("Renamed By Person"),
+            "concurrent rename must not be overwritten by stale snapshot"
+        );
+        assert!(after.enabled, "concurrent enable must not be undone");
+        assert_eq!(
+            crate::providers::settings::code_mode_of(&after.config),
+            ProviderCodeMode::Off
+        );
+
+        // 2. Idempotent replay does NOT overwrite a person's subsequent edit, and mismatched
+        // args with the same client_request_id fail with idempotency_conflict.
+        let first_disable = execute_peer_patch_provider_instance(
+            &host,
+            "patch-idem-1".into(),
+            ProviderInstanceId::new("codex-race"),
+            Some(false),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_disable["enabled"], false);
+        // Person turns it back on.
+        host.inner
+            .providers
+            .set_instance(
+                &host,
+                crate::providers::ProviderInstance {
+                    instance_id: "codex-race".into(),
+                    driver: "codex".into(),
+                    acp_agent_id: None,
+                    enabled: true,
+                    display_name: Some("Renamed By Person".into()),
+                    ..Default::default()
+                },
+                &ProviderConfigPatch::default(),
+                &[],
+            )
+            .unwrap();
+        // Replay with identical client_request_id and args must NOT re-disable it.
+        let replay = execute_peer_patch_provider_instance(
+            &host,
+            "patch-idem-1".into(),
+            ProviderInstanceId::new("codex-race"),
+            Some(false),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay["enabled"], false);
+        assert!(
+            host.inner.providers.instance("codex-race").unwrap().enabled,
+            "replayed client_request_id must not re-apply old disable over person's later enable"
+        );
+        // Reusing patch-idem-1 with different args fails with idempotency_conflict.
+        let conflict = execute_peer_patch_provider_instance(
+            &host,
+            "patch-idem-1".into(),
+            ProviderInstanceId::new("codex-race"),
+            Some(true),
+            None,
+        )
+        .await
+        .expect_err("reusing clientRequestId with different args must fail");
+        assert_eq!(conflict.reason, "idempotency_conflict", "{conflict:?}");
+
+        // 3. Concurrent delete while command_lock is held -> MUST return provider_not_found and
+        // NEVER recreate the deleted instance.
+        let lock = host.inner.command_lock.lock("test-interleave-del").await;
+        let host_bg = host.clone();
+        let del_patch_task = tokio::spawn(async move {
+            execute_peer_patch_provider_instance(
+                &host_bg,
+                "race-patch-del".into(),
+                ProviderInstanceId::new("codex-race"),
+                Some(true),
+                None,
+            )
+            .await
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        host.inner
+            .providers
+            .delete_instance(&host, "codex-race")
+            .unwrap();
+        drop(lock);
+        let del_err = del_patch_task
+            .await
+            .unwrap()
+            .expect_err("patch against concurrently deleted provider must fail");
+        assert_eq!(del_err.reason, "provider_not_found", "{del_err:?}");
+        assert!(
+            host.inner.providers.instance("codex-race").is_none(),
+            "deleted provider must NEVER be recreated by concurrent patch"
+        );
+    }
 }
