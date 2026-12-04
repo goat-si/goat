@@ -1887,6 +1887,100 @@ fn script(dir: &std::path::Path, steps: &[Value]) -> std::path::PathBuf {
     path
 }
 
+#[tokio::test]
+async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
+    use goat2_engine_acp::agents::grok::Grok;
+    use goat2_engine_api::{LaunchSpec, ProviderTarget};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release-wake");
+    let steps = script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {"command": "build"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "bg-1", "status": "completed", "rawOutput": {"type": "BackgroundTaskStarted", "task_id": "call-1-0"}}}),
+            json!({"notify": "_x.ai/session/prompt_complete", "params": {"sessionId": "$SESSION", "stopReason": "end_turn"}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+            json!({"notify": "x.ai/task_completed", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": "call-1-0", "output": "done", "exit_code": 0, "kind": "bash"}}}}),
+            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "wake answer"}}}}),
+        ],
+    );
+    let mut session_spec = spec(dir.path(), RuntimeMode::FullAccess);
+    session_spec.instance = Some(ProviderTarget {
+        instance_id: "mock".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into()),
+            args: vec![],
+            env: BTreeMap::from([(
+                "GOAT_ACP_SCRIPT".into(),
+                steps.to_string_lossy().into_owned(),
+            )]),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    });
+    let mut handle = AcpEngineFactory::new(Arc::new(Grok::default()))
+        .with_mcp_bridge(McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()))
+        .with_deferred_finalize(Duration::from_secs(60))
+        .start(session_spec)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    // The child proves it started by emitting the tool before the release is written.
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::ItemStarted { .. }) {
+            break;
+        }
+    }
+    std::fs::write(release, "go").unwrap();
+    let (_, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("wake continuation requested");
+    let turn_id = match handle
+        .session
+        .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+        .await
+    {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("continuation declined: {other:?}"),
+    };
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::TextDelta {
+                turn_id: id, text, ..
+            } if id == &turn_id => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
+    );
+    handle.session.shutdown().await;
+}
+
 fn started_items(events: &[EngineEvent]) -> Vec<(usize, goat2_contracts::TurnItem)> {
     events
         .iter()
