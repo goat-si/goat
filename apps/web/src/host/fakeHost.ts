@@ -1661,6 +1661,7 @@ export class FakeHost implements Transport {
       case "git_run_action":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_init":
       case "git_delete_branch":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_list": {

@@ -405,6 +405,7 @@ export class HostClient {
     "git_create_branch",
     "git_checkout_branch",
     "git_delete_branch",
+    "git_init",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
@@ -3497,6 +3498,12 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_checkout_branch", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  /** Initialize a Git repository in the workspace. */
+  gitInit(input: Omit<CommandBody<"git_init">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "git_init", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Delete a local Git branch (safe delete by default, force when requested). */
