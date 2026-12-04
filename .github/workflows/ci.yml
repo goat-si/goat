@@ -2,7 +2,7 @@
 # * A push to goat2/main and a pull request run only the fast subset: Repo Hygiene, "Fast TypeScript checks"
 #   (pnpm -r typecheck, check:ratchets) and "Fast Rust check" (cargo fmt --check, cargo check). Desks gate every
 #   landing locally first (scripts/lane-merge.sh), so post-merge CI is a smoke check.
-# * The full suite (Rust lint and test shards, Pen, Web & Desktop, Web browser, Mobile) runs only on a manual
+# * The full suite (Rust lint and test shards, Pen, Web & Desktop, Web browser, Mobile, Linux release artifacts) runs only on a manual
 #   workflow_dispatch with lane=full (or one narrower lane) on the SHA to check. A release needs a green lane=full
 #   run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and goat2-release.yml prepare require those job
 #   names, which a push run does not have. Routine: docs/RELEASE.md "Full CI before a release" (scripts/ci-full.sh <sha>).
@@ -210,6 +210,140 @@ jobs:
         run: |
           echo "Rust lint: $LINT_RESULT; Rust test shards: $TESTS_RESULT"
           [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
+  # Linux release artifacts: the release's Linux build (cargo zigbuild at the glibc 2.28 floor, the Pen 2 node, the
+  # pinned server runtime) plus the ELF floor and presence check, so a release-only link failure (gettid, release run
+  # 47367001889) or a missing goat2-pen shows up here before a tag. x64 follows the release's runner rule (the lidge
+  # pool when LIDGE_RUNNERS is on); the lidge box is x64 only, so arm64 builds natively on ubuntu-24.04-arm like the
+  # release. Hosted legs mirror goat2-release-cache.yml (same env, RUSTFLAGS, toolchain set and shared-key) and
+  # restore the cache it saves on goat2, read-only; only the release binaries are built.
+  linux-release:
+    name: Linux release artifacts (${{ matrix.arch }})
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'full' }}
+    runs-on: ${{ matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            key: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
+            goarch: amd64
+            runner_default: ubuntu-24.04
+          - arch: arm64
+            key: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            goarch: arm64
+            runner_default: ubuntu-24.04-arm
+    env:
+      # The only rust-cache-hashed variable (prefixes CARGO, CC, CFLAGS, CXX, CMAKE, RUST) besides RUSTFLAGS/CFLAGS/
+      # CXXFLAGS from rust-path-remap.sh, as in goat2-release-cache.yml, so the hosted legs hit the release's cache.
+      RUST_TARGET: ${{ matrix.rust_target }}
+      ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      # Hosted only: a lidge slot's HOME (and its rustup) persists across jobs, so a job never deletes toolchains there.
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Restore the release Rust build cache
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-v2-${{ matrix.key }}
+          save-if: false
+
+      - name: Rust build cache (lidge)
+        if: ${{ runner.environment == 'self-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-release-lidge
+          cache-on-failure: true
+
+      - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
+        run: bash scripts/release/setup-zigbuild.sh
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: pen/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+
+      # The release workflow's "Build Rust host binaries" Linux command, then its "Build Pen 2 node" step.
+      - name: Build the release binaries
+        run: |
+          set -euo pipefail
+          GOAT2_BUILD_VERSION="goat2-v0.0.0-ci" GOAT2_BUILD_COMMIT="$GITHUB_SHA" cargo zigbuild --release --locked \
+            --target "${RUST_TARGET}.2.28" \
+            -p goat2-host \
+            --features goat2-host/semantic-onnx-dynamic \
+            -p goat2-acp-mcp-bridge \
+            -p goat2-screen-cell
+          bash scripts/release/build-pen.sh --goos linux --goarch "${{ matrix.goarch }}" --version 0.0.0-ci \
+            --out "target/${RUST_TARGET}/release/goat2-pen"
+
+      - name: Fetch the pinned server runtime
+        run: |
+          set -euo pipefail
+          node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" \
+            --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
+
+      # Staged as the server archive lays them out; every ELF must pass the floor and the arch, and every shipped
+      # binary (release-types.ts) must be there.
+      - name: Verify the glibc floor and the shipped binaries
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/linux-release"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp -R "$RUNNER_TEMP/server-runtime/." "$stage/"
+          for bin in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen; do
+            cp "target/${RUST_TARGET}/release/$bin" "$stage/$bin"
+          done
+          node scripts/release/verify-linux-floor.ts --dir "$stage" --arch "$ARCH"
+
+      - name: Smoke the release binaries
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/linux-release"
+          "$stage/goat2-host" version
+          "$stage/goat2" --version
+          test "$("$stage/goat2-pen" version)" = "pen 0.0.0-ci"
+          "$stage/hc" --version
+
   # Pen runs like GOAT 1's test-pen (origin/dev goat-ci.yml:445-474, picked by path in goat-ci-scope.cjs:107-110 on a
   # pull request): on a push or pull request that changes Pen's Go code, the phone's Go module that imports it, or this
   # file; and in lane=full or lane=pen. The scope check stays off the lidge pool, as GOAT 1 kept its gate jobs hosted
