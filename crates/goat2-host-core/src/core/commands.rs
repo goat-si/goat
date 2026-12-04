@@ -6355,6 +6355,14 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             let mut next_memory_settings = None;
+            // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
+            // carry memory to finish and holds new ones until the change is stored and the
+            // memory policy generation moved, so none gathered before it is written after it.
+            let _memory_fence = if memory_enabled == Some(false) {
+                host.inner.memory.send_fence_pause().await
+            } else {
+                None
+            };
             host.inner
                 .settings
                 .update(|s| {
