@@ -6,6 +6,7 @@ import {
 } from "@goat/contracts";
 import type { AgentSurfaceErrorCode } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import {
   getGoat2PullRequestDetail,
   getGoat2PullRequestFilterOptions,
@@ -451,4 +452,69 @@ it("ends a refresh-everything request once its memory is full instead of refresh
   const refreshed = host.sent.map((frame) => "refresh" in frame && frame.refresh === true);
   expect(refreshed.slice(0, 513).every(Boolean)).toBe(true);
   expect(refreshed[513]).toBe(false);
+});
+
+describe("GOAT 2 pull request refresh after an invalidation", () => {
+  const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 };
+  const ok = (reqId: string) => ({ type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY }, reqId });
+
+  it("matches host and repository regardless of case, as routing does", async () => {
+    const { registerGoat2PrMethods } = await import("./prMethods.ts");
+    const { WS_METHODS } = await import("@goat/contracts");
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+    await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+      yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, {
+        reference: { ...ref, host: "GitHub.com", repository: "Acme/App" },
+      });
+      yield* getGoat2PullRequestSummary(wire, ref);
+    })));
+    expect(host.sent[0]).toMatchObject({ refresh: true });
+  });
+
+  it("holds a concurrent read until the refreshing read has answered", async () => {
+    const { registerGoat2PrMethods } = await import("./prMethods.ts");
+    const { WS_METHODS } = await import("@goat/contracts");
+    const host = makeHostDouble({ command: (frame) => (frame.type === "pull_request_get" && "refresh" in frame ? undefined : { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+    const sentWhileRefreshing = await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+      yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, { reference: ref });
+      const first = yield* Effect.forkChild(getGoat2PullRequestSummary(wire, ref));
+      yield* Effect.sleep("10 millis");
+      const second = yield* Effect.forkChild(getGoat2PullRequestSummary(wire, ref));
+      yield* Effect.sleep("10 millis");
+      const sent = host.sent.length;
+      const refreshing = host.sent[0];
+      if (refreshing?.type !== "pull_request_get") throw new Error("expected the refreshing read first");
+      host.push(ok(refreshing.reqId));
+      yield* Fiber.join(first);
+      yield* Fiber.join(second);
+      return sent;
+    })));
+    expect(sentWhileRefreshing).toBe(1);
+    expect(host.sent.map((frame) => "refresh" in frame)).toEqual([true, false]);
+  });
+
+  it("keeps the refresh for the next read when the refreshing read fails", async () => {
+    const { registerGoat2PrMethods } = await import("./prMethods.ts");
+    const { WS_METHODS } = await import("@goat/contracts");
+    let calls = 0;
+    const host = makeHostDouble({ command: () => (++calls === 1
+      ? { type: "command_result", ok: false, error: { code: "unavailable", reason: "timeout", message: "Forge lookup timed out", retryable: true } }
+      : { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }) });
+    await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+      yield* registerGoat2PrMethods()[WS_METHODS.pullRequestsInvalidate](wire, { reference: ref });
+      yield* Effect.flip(getGoat2PullRequestSummary(wire, ref));
+      yield* getGoat2PullRequestSummary(wire, ref);
+      yield* getGoat2PullRequestSummary(wire, ref);
+    })));
+    expect(host.sent.map((frame) => "refresh" in frame)).toEqual([true, true, false]);
+  });
 });
