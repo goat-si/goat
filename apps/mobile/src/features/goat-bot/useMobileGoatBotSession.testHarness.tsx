@@ -31,6 +31,8 @@ const harness = vi.hoisted(() => ({
   itemReads: [] as Array<string | null>,
   /** Where the conversation's history stands, as the thread store reports it. */
   historyStatus: "live" as string,
+  /** The error the thread store keeps for the conversation's stream, or null. */
+  historyError: null as unknown,
   openAsks: false,
   workerShell: null as object | null,
   shellReads: [] as Array<string | null>,
@@ -77,7 +79,9 @@ vi.mock("@effect/atom-react", () => ({
         ? connection
         : atom === historyStatusAtom
           ? harness.historyStatus
-          : listAnswer(threadsAtoms.get(atom as Atom.Atom<unknown>)),
+          : atom === historyErrorAtom
+            ? harness.historyError
+            : listAnswer(threadsAtoms.get(atom as Atom.Atom<unknown>)),
   useAtomSet: () => harness.save,
   useAtomRefresh: () => harness.refresh,
 }));
@@ -95,7 +99,11 @@ vi.mock("../../state/atom-registry", () => ({
 }));
 // One stand-in detail atom for every worker ref, so a test can play the screen that loads it.
 vi.mock("../../state/threads", () => ({
-  environmentThreadDetails: { threadAtom: () => detailAtom, statusAtom: () => historyStatusAtom },
+  environmentThreadDetails: {
+    threadAtom: () => detailAtom,
+    statusAtom: () => historyStatusAtom,
+    errorAtom: () => historyErrorAtom,
+  },
 }));
 vi.mock("../../state/channels", () => ({
   channelEnvironment: {
@@ -150,6 +158,7 @@ const permissionAtom = Atom.make(true);
 const connectionAtom = Atom.make(connection);
 const detailAtom = Atom.make<unknown>(null);
 const historyStatusAtom = Atom.make<unknown>("live");
+const historyErrorAtom = Atom.make<unknown>(null);
 const threadsAtoms = new Map<Atom.Atom<unknown>, string>();
 const threadsByScope = new Map<string, Atom.Atom<unknown>>();
 function threadsAtomFor(scope: string) {
@@ -230,6 +239,7 @@ export function setupSession() {
   harness.items = [];
   harness.itemReads.length = 0;
   harness.historyStatus = "live";
+  harness.historyError = null;
   harness.shellReads.length = 0;
   harness.workerShell = null;
   harness.refresh.mockReset();

@@ -239,6 +239,8 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     updatedAt: now,
     state: archived ? "deleted" : "active",
     ...(color !== undefined ? { color } : {}),
+    // The host leaves the key out while the bot shares memory.
+    ...(bot.excludeSharedMemory === true ? { excludeSharedMemory: true } : {}),
   });
 }
 
@@ -419,6 +421,9 @@ export function updateGoat2Bot(
       ...(face !== undefined ? { face } : {}),
       ...(defaultModelSelection !== undefined ? { defaultModelSelection } : {}),
       ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+      ...(input.excludeSharedMemory !== undefined
+        ? { excludeSharedMemory: input.excludeSharedMemory }
+        : {}),
     });
     const bot = value?.bot;
     if (!bot) {

@@ -268,6 +268,54 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     expect(res.sent).toHaveLength(0);
   });
 
+  it("sends excludeSharedMemory in update_bot only when given and reads it back from the host's bot", async () => {
+    expect(toV1BotProfile(MEMBER_BOT, "machine")).not.toHaveProperty("excludeSharedMemory");
+    expect(
+      toV1BotProfile({ ...MEMBER_BOT, excludeSharedMemory: true }, "machine").excludeSharedMemory,
+    ).toBe(true);
+    const res = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "update_bot"
+                ? {
+                    type: "command_result",
+                    ok: true,
+                    value: {
+                      bot: {
+                        ...MEMBER_BOT,
+                        ...(frame.excludeSharedMemory === true ? { excludeSharedMemory: true } : {}),
+                      },
+                    },
+                  }
+                : { type: "command_result", ok: true },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const isolated = yield* updateGoat2Bot(wire, {
+            botId: BotId.make("bot-ops"),
+            excludeSharedMemory: true,
+          });
+          const shared = yield* updateGoat2Bot(wire, {
+            botId: BotId.make("bot-ops"),
+            excludeSharedMemory: false,
+          });
+          const renamed = yield* updateGoat2Bot(wire, { botId: BotId.make("bot-ops"), name: "Ops" });
+          return { isolated, shared, renamed, sent: host.sent.filter((f) => f.type === "update_bot") };
+        }),
+      ),
+    );
+    expect(res.isolated.bot.excludeSharedMemory).toBe(true);
+    expect(res.shared.bot).not.toHaveProperty("excludeSharedMemory");
+    expect(res.sent.map((frame) => (frame as { excludeSharedMemory?: boolean }).excludeSharedMemory)).toEqual([
+      true,
+      false,
+      undefined,
+    ]);
+    expect(res.sent[2]).not.toHaveProperty("excludeSharedMemory");
+  });
+
   it("maps archivedAt to state: 'deleted' and wires channel.deleteBot / channel.restoreBot to archive_bot / restore_bot", async () => {
     const active = toV1BotProfile(MEMBER_BOT, "machine");
     expect(active.state).toBe("active");

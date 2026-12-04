@@ -64,6 +64,11 @@ export const BotProfile = Schema.Struct({
   state: Schema.optionalKey(Schema.Literals(["active", "deleted"])),
   /** A member's accent. Absent means the theme's neutral; the main bot has none. */
   color: Schema.optionalKey(BotColor),
+  /**
+   * Kept apart from shared memory: the bot reads neither USER.md nor the shared MEMORY.md. Absent
+   * means it shares; only servers with `goatBotMemoryIsolation` report it.
+   */
+  excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
 });
 export type BotProfile = typeof BotProfile.Type;
 
