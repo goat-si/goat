@@ -1957,7 +1957,7 @@ async fn handle_merge_back_inner(
             answered: Some(answered),
             unknown_on_drop: false,
         };
-        let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
+        let executed = Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let mut reply = executed.map_err(|refused| refused.error);
@@ -2061,13 +2061,13 @@ async fn handle_merge_back_inner(
                     Box::pin(execute_send_for(&task_host, frame, caller)).await
                 }
                 _ => {
-                    execute(
+                    Box::pin(execute(
                         &task_host,
                         frame,
                         arrived,
                         conn_id,
                         task_conn_alive.as_ref(),
-                    )
+                    ))
                     .await
                 }
             }
@@ -2308,7 +2308,7 @@ async fn handle_merge_back_inner(
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
                 Box::pin(execute_send_for(host, frame, caller)).await
             }
-            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
+            _ => Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await,
         }
     };
     let _guard = match guard {
@@ -3482,6 +3482,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
+        Command::GitRunAction { .. } => 14,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
         | Command::SubscribeFleetSummary { .. }
@@ -3519,7 +3520,6 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
-        | Command::GitRunAction { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
         | Command::GitInit { .. }
@@ -3607,6 +3607,7 @@ fn execute_boxed<'a>(
         11 => Box::pin(execute_11(host, frame)),
         12 => Box::pin(execute_12(host, frame)),
         13 => Box::pin(execute_13(host, frame)),
+        14 => Box::pin(execute_14(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -6495,40 +6496,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
-#[allow(unused_variables)]
-async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
-    let store = host.inner.store.clone();
+/// Isolated partition for [Command::GitRunAction] so its deep git-action future chain does not
+/// share [execute_10]'s debug stack frame on 2 MiB Linux test threads.
+async fn execute_14(host: &Host, frame: Command) -> Executed {
     match frame {
-        Command::RemoveGlobalSkill { name, .. } => {
-            let skills = host.inner.skills.clone();
-            let target = name.clone();
-            tokio::task::spawn_blocking(move || skills.remove(&target))
-                .await
-                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-                .map_err(global_skill_refusal)?;
-            // Best-effort: prune the removed skill name from disabled_global_skills if present.
-            let _ = host.inner.settings.update(|s| {
-                s.disabled_global_skills.retain(|entry| entry != &name);
-            });
-            let skills = host.inner.skills.clone();
-            let settings = host.inner.settings.get();
-            let home_dir = host.inner.opts.skills_home_dir.clone();
-            let inventory = tokio::task::spawn_blocking(move || {
-                skills.list_unified(&crate::skills::SkillListOptions {
-                    disabled_global_skills: &settings.disabled_global_skills,
-                    disabled_built_in_skills: &settings.disabled_built_in_skills,
-                    cwd: None,
-                    home_dir: home_dir.as_deref(),
-                    include_built_in: false,
-                })
-            })
-            .await
-            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-            Ok(CommandValue {
-                global_skills: Some(inventory),
-                ..Default::default()
-            })
-        }
         Command::GitRunAction {
             cwd,
             action,
@@ -6597,11 +6568,12 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 Some(lock) => Some(lock.lock_owned().await),
                 None => None,
             };
-            match host
-                .inner
-                .forge
-                .git_run_action_guarded(input, thread_id.clone(), repo_guard.as_ref())
-                .await
+            match Box::pin(host.inner.forge.git_run_action_guarded(
+                input,
+                thread_id.clone(),
+                repo_guard.as_ref(),
+            ))
+            .await
             {
                 Ok(result) => {
                     if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
@@ -6641,6 +6613,44 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     }
                 }
             }
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        Command::RemoveGlobalSkill { name, .. } => {
+            let skills = host.inner.skills.clone();
+            let target = name.clone();
+            tokio::task::spawn_blocking(move || skills.remove(&target))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(global_skill_refusal)?;
+            // Best-effort: prune the removed skill name from disabled_global_skills if present.
+            let _ = host.inner.settings.update(|s| {
+                s.disabled_global_skills.retain(|entry| entry != &name);
+            });
+            let skills = host.inner.skills.clone();
+            let settings = host.inner.settings.get();
+            let home_dir = host.inner.opts.skills_home_dir.clone();
+            let inventory = tokio::task::spawn_blocking(move || {
+                skills.list_unified(&crate::skills::SkillListOptions {
+                    disabled_global_skills: &settings.disabled_global_skills,
+                    disabled_built_in_skills: &settings.disabled_built_in_skills,
+                    cwd: None,
+                    home_dir: home_dir.as_deref(),
+                    include_built_in: false,
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+            Ok(CommandValue {
+                global_skills: Some(inventory),
+                ..Default::default()
+            })
         }
         Command::GitCreateBranch {
             cwd,

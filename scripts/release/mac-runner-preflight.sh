@@ -135,6 +135,9 @@ fi
 os_name="$(uname -s 2>/dev/null || echo unknown)"
 if [ "$os_name" = "Darwin" ]; then
   pass "running on macOS (Darwin)"
+  macos_version="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+  sdk_version="$(xcrun --show-sdk-version 2>/dev/null || echo unknown)"
+  printf '  info  macOS %s (SDK %s)\n' "$macos_version" "$sdk_version"
 else
   fail "running on '$os_name'" "macOS (Darwin) is required for GOAT 2 Mac release signing and notarization."
 fi

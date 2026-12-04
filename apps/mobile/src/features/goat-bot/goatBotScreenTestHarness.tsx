@@ -37,6 +37,8 @@ const screenSession = vi.hoisted(() => ({
   sending: undefined as { environmentId: string; threadId: string } | null | undefined,
   // Whether the bot can take messages now; Home opens either way.
   availability: "ready" as string,
+  // The conversation's history is still on its way, so an empty chat is not yet known to be empty.
+  historyLoading: false,
   // Whether the bot's computer, which Home and task screens read, is connected.
   homeConnected: true,
   // The computer GOAT Bot waits on, whether this app knows it, and whether it refused this device.
@@ -566,6 +568,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
     screenSession.requestedTaskId = taskId;
     return {
       availability: screenSession.availability,
+      historyLoading: screenSession.historyLoading,
       rows: screenSession.rows,
       canSend: composer.canSend,
       attachmentSupport: composer.support,

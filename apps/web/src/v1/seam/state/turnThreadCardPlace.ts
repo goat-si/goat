@@ -1,0 +1,86 @@
+// Which store card a turn's thread card names (TurnThreadCards): a thread on this machine, or a thread on another
+// machine whose card the host relays under its machine-scoped key (L1 S2). A host label resolves the way the host
+// resolves a host argument (extra_dispatch.rs select_ssh_host_match): an exact node id, else one machine by name in any
+// case; a name two machines share resolves to none.
+import { useSyncExternalStore } from "react";
+import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
+import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
+import { useMachineInterest, useOptionalHostClient } from "../../../host/HostProvider.tsx";
+
+/** Where a turn's tool call said a thread runs: no host for this machine, else the host label and the peer's node id. */
+export interface TurnThreadPlace {
+  readonly threadId: string;
+  readonly host: string | null;
+  readonly nodeId: string | null;
+}
+
+/** The card a place names: its store key (null when this app holds none) and the other machine it runs on. */
+export interface TurnThreadCardLookup {
+  readonly key: string | null;
+  readonly machine: MachineRef | null;
+  /** The host label names more than one machine here, so the card names none of them. */
+  readonly ambiguous: boolean;
+}
+
+type Cards = Readonly<Record<string, ThreadCard>>;
+
+const NONE: TurnThreadCardLookup = { key: null, machine: null, ambiguous: false };
+
+/** The machine a place names, as the cards this app holds know it. */
+function placeMachine(cards: Cards, place: TurnThreadPlace): MachineRef | "ambiguous" | null {
+  const byNode = new Map<string, MachineRef>();
+  for (const key in cards) {
+    const machine = cards[key]?.machine;
+    if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
+  }
+  if (place.nodeId !== null) return byNode.get(place.nodeId) ?? { nodeId: place.nodeId, name: place.host ?? place.nodeId };
+  if (place.host === null) return null;
+  const exact = byNode.get(place.host);
+  if (exact) return exact;
+  const wanted = place.host.trim().toLowerCase();
+  const named = [...byNode.values()].filter((machine) => machine.name.trim().toLowerCase() === wanted);
+  return named.length === 1 ? named[0]! : named.length > 1 ? "ambiguous" : null;
+}
+
+export function lookupTurnThreadCard(cards: Cards, place: TurnThreadPlace): TurnThreadCardLookup {
+  if (place.host === null && place.nodeId === null) {
+    const card = findThreadCard(cards, place.threadId);
+    return card ? { key: threadKey(card.id, card.machine), machine: card.machine ?? null, ambiguous: false } : NONE;
+  }
+  // A place on another machine resolves on that machine only: never to a same-id card here.
+  const machine = placeMachine(cards, place);
+  if (machine === "ambiguous") return { key: null, machine: null, ambiguous: true };
+  if (machine === null) return NONE;
+  const key = threadKey(place.threadId, machine);
+  return { key: cards[key] ? key : null, machine, ambiguous: false };
+}
+
+const NO_SUBSCRIBE = () => () => {};
+
+export interface TurnThreadCardPlace extends TurnThreadCardLookup {
+  /** The ref useQuietThreadShell reads, or null when this app holds no card for the thread. */
+  readonly ref: ScopedThreadRef | null;
+}
+
+export function useTurnThreadCardPlace(place: TurnThreadPlace, localEnvironmentId: EnvironmentId): TurnThreadCardPlace {
+  const client = useOptionalHostClient();
+  const { threadId, host, nodeId } = place;
+  // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
+  const token = useSyncExternalStore(
+    client?.subscribe ?? NO_SUBSCRIBE,
+    () => (client ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId })) : null),
+    () => null,
+  );
+  // Fresh objects each render are fine: useQuietThreadShell and useMachineInterest compare by value.
+  const lookup: TurnThreadCardLookup = token === null ? NONE : (JSON.parse(token) as TurnThreadCardLookup);
+  // Another machine's card stays live only while this connection holds interest in it: at summary the host drops the
+  // link (pen_links.rs), so hold it while the card is shown, and while it has not arrived so the host links it.
+  useMachineInterest(lookup.machine, "visible", { open: true });
+  const ref =
+    lookup.key === null
+      ? null
+      : scopeThreadRef(lookup.machine !== null ? EnvironmentId.make(lookup.machine.nodeId) : localEnvironmentId, ThreadId.make(threadId));
+  return { ...lookup, ref };
+}

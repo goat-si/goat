@@ -17,6 +17,331 @@ use super::rules::{self, MessageMatcher, build_search_snippet};
 use super::{SearchIndex, SearchRequest, SearchingStore};
 use crate::store::{Appended, CardsAfter, LaneAStore, StoreResult, ThreadStore};
 
+/// Hold the same mutex used by index writes. The bounded wait releases the lock even if the
+/// test fails before sending its release, preventing a stranded worker.
+fn hold_index_write(
+    index: Arc<SearchIndex>,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = index.write.lock().unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(20));
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    (release_tx, holder)
+}
+
+fn eventually_searches(index: &SearchIndex, needle: &str, id: &ThreadId) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let found = index
+            .search(&SearchRequest {
+                query: needle.into(),
+                limit: 50,
+                ..SearchRequest::default()
+            })
+            .unwrap()
+            .matches
+            .iter()
+            .any(|hit| &hit.thread_id == id);
+        if found {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{needle} was not indexed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn index_lock_and_overflow_do_not_block_appends_and_reconcile_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*inner).unwrap();
+    let a = ThreadId::from("blocked-index-a");
+    let b = ThreadId::from("blocked-index-b");
+    inner.create(&a, created("first", None)).unwrap();
+    inner.create(&b, created("second", None)).unwrap();
+    let store = Arc::new(SearchingStore::new(inner, index.clone()));
+    let (release, holder) = hold_index_write(index.clone());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (overflow_tx, overflow_rx) = std::sync::mpsc::channel();
+    let writer = {
+        let store = store.clone();
+        let a = a.clone();
+        let b = b.clone();
+        std::thread::spawn(move || {
+            store
+                .append(
+                    &a,
+                    vec![
+                        input("overflow-input", "overflowuniquephrase"),
+                        run_started("overflow-run", &["overflow-input"]),
+                    ],
+                )
+                .unwrap();
+            store
+                .append(
+                    &b,
+                    vec![
+                        input("other-input", "otheruniquephrase"),
+                        run_started("other-run", &["other-input"]),
+                    ],
+                )
+                .unwrap();
+            done_tx.send(()).unwrap();
+            for n in 0..super::wrapper::INDEX_QUEUE_CAPACITY + 2 {
+                store
+                    .append(&a, vec![title(&format!("title {n}"))])
+                    .unwrap();
+            }
+            overflow_tx.send(()).unwrap();
+        })
+    };
+    // Well under the 20 s the holder keeps the lock: appends that waited for it miss this.
+    let result = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+    let overflowed = overflow_rx.recv_timeout(std::time::Duration::from_secs(14));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    writer.join().unwrap();
+    assert!(result.is_ok(), "durable appends waited on the index lock");
+    overflowed.expect("the writes used to overflow the bounded queue did not finish");
+    eventually_searches(&index, "overflowuniquephrase", &a);
+    eventually_searches(&index, "otheruniquephrase", &b);
+}
+
+#[test]
+fn late_append_after_incomplete_backfill_queue_is_reconciled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let store = SearchingStore::new(inner.clone(), index.clone());
+    // Keep one item queued so the incomplete pass stays open after capturing its snapshot.
+    inner
+        .create(&ThreadId::from("backfill-seed"), created("seed", None))
+        .unwrap();
+    index
+        .backfill_step(&*inner, &super::backfill::NoPressure, 0)
+        .unwrap();
+    assert!(!index.is_complete());
+    let id = ThreadId::from("late-backfill-thread");
+    store.create(&id, created("late", None)).unwrap();
+    store
+        .append(
+            &id,
+            vec![
+                input("late-input", "latebackfillunique"),
+                run_started("late-run", &["late-input"]),
+            ],
+        )
+        .unwrap();
+    index
+        .backfill_step(&*inner, &super::backfill::NoPressure, 1)
+        .unwrap();
+    eventually_searches(&index, "latebackfillunique", &id);
+    let (release, holder) = hold_index_write(index.clone());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let rebuild = {
+        let index = index.clone();
+        let inner = inner.clone();
+        std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            index.rebuild(&*inner).unwrap();
+        })
+    };
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    store
+        .append(
+            &id,
+            vec![
+                run_finished("late-run"),
+                input("rebuild-input", "rebuilduniquephrase"),
+                run_started("rebuild-run", &["rebuild-input"]),
+            ],
+        )
+        .unwrap();
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    rebuild.join().unwrap();
+    eventually_searches(&index, "latebackfillunique", &id);
+    eventually_searches(&index, "rebuilduniquephrase", &id);
+}
+
+#[test]
+fn restart_catches_a_durable_write_without_a_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*inner).unwrap();
+    let id = ThreadId::from("unnotified-thread");
+    inner.create(&id, created("unnotified", None)).unwrap();
+    inner
+        .append(
+            &id,
+            vec![
+                input("restart-input", "restartuniquephrase"),
+                run_started("restart-run", &["restart-input"]),
+            ],
+        )
+        .unwrap();
+    drop(index);
+    drop(inner);
+
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let report = index.catch_up(&lane).unwrap();
+    assert_eq!(report.failed, 0);
+    eventually_searches(&index, "restartuniquephrase", &id);
+}
+
+/// A store over a temp folder, counted, wrapped for search; the index starts complete.
+fn counted_world() -> (
+    tempfile::TempDir,
+    Arc<dyn ThreadStore>,
+    Arc<Counting>,
+    Arc<SearchIndex>,
+    SearchingStore,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let counting = Arc::new(Counting::new(inner.clone()));
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*counting).unwrap();
+    let store = SearchingStore::new(counting.clone(), index.clone());
+    (dir, inner, counting, index, store)
+}
+
+fn reads_of(counting: &Counting, id: &str) -> usize {
+    counting.reads.lock().unwrap().get(id).copied().unwrap_or(0)
+}
+
+#[test]
+fn a_thread_that_keeps_failing_to_index_is_retried_a_few_times_then_left_for_the_next_start() {
+    let (_dir, inner, counting, index, store) = counted_world();
+    let good = ThreadId::from("good");
+    let bad = ThreadId::from("bad");
+    store.create(&good, created("good plover", None)).unwrap();
+    store.create(&bad, created("bad", None)).unwrap();
+    assert!(index.wait_indexed(std::time::Duration::from_secs(10)));
+    let lists = counting.card_lists.load(Ordering::SeqCst);
+    // Lines the index never heard of, then a read failure that lasts: the next write's gap read
+    // fails, and so does every retry.
+    inner.append(&bad, vec![title("bad unannounced")]).unwrap();
+    *counting.fail.lock().unwrap() = Some("bad".into());
+    store.append(&bad, vec![title("bad sanderling")]).unwrap();
+    // The live write's read and one read per retry, then nothing more.
+    let expected = 1 + 3;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reads_of(&counting, "bad") < expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "retries stopped early: {} reads",
+            reads_of(&counting, "bad")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(
+        reads_of(&counting, "bad"),
+        expected,
+        "the retries are capped"
+    );
+    assert_eq!(
+        counting.card_lists.load(Ordering::SeqCst),
+        lists,
+        "a failed thread never makes the indexer list every thread"
+    );
+    assert_eq!(reads_of(&counting, "good"), 0);
+    // Other threads keep indexing live.
+    store.append(&good, vec![title("good dunlin")]).unwrap();
+    eventually_searches(&index, "dunlin", &good);
+    // The next start's catch-up indexes the thread once its log reads again.
+    *counting.fail.lock().unwrap() = None;
+    index.catch_up(&*counting).unwrap();
+    eventually_searches(&index, "sanderling", &bad);
+}
+
+#[test]
+fn a_missed_write_during_the_backfill_reads_only_its_own_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+    let inner: Arc<dyn ThreadStore> = Arc::new(lane);
+    let waiting = ThreadId::from("waiting");
+    let busy = ThreadId::from("busy");
+    inner.create(&waiting, created("waiting", None)).unwrap();
+    inner.create(&busy, created("busy", None)).unwrap();
+    let counting = Arc::new(Counting::new(inner.clone()));
+    // A new index over existing threads: incomplete, both threads left to the backfill.
+    let index = SearchIndex::open(dir.path()).unwrap();
+    index.catch_up(&*counting).unwrap();
+    assert!(!index.is_complete());
+    let store = SearchingStore::new(counting.clone(), index.clone());
+    let (release, holder) = hold_index_write(index.clone());
+    for n in 0..super::wrapper::INDEX_QUEUE_CAPACITY + 2 {
+        store
+            .append(&busy, vec![title(&format!("busy {n}"))])
+            .unwrap();
+    }
+    store.append(&busy, vec![title("busy grebe")]).unwrap();
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    eventually_searches(&index, "grebe", &busy);
+    assert_eq!(
+        reads_of(&counting, "waiting"),
+        0,
+        "a thread the backfill still has is not read for another thread's missed write"
+    );
+    assert!(!index.is_complete());
+}
+
+#[test]
+fn searches_do_not_wait_for_an_indexer_that_stopped() {
+    let (_dir, inner, counting, index, store) = counted_world();
+    let bad = ThreadId::from("bad");
+    let good = ThreadId::from("good");
+    store.create(&bad, created("bad", None)).unwrap();
+    store.create(&good, created("good", None)).unwrap();
+    assert!(index.wait_indexed(std::time::Duration::from_secs(10)));
+    inner.append(&bad, vec![title("bad unannounced")]).unwrap();
+    *counting.panic.lock().unwrap() = Some("bad".into());
+    // The indexer panics on this write's gap read.
+    store.append(&bad, vec![title("bad knot")]).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reads_of(&counting, "bad") == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the indexer never read"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    store.append(&good, vec![title("good godwit")]).unwrap();
+    let started = std::time::Instant::now();
+    index
+        .search(&SearchRequest {
+            query: "godwit".into(),
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "a search waited {:?} for an indexer that is gone",
+        started.elapsed()
+    );
+}
+
 fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     ThreadCreated {
         kind: ThreadKind::User,
@@ -129,8 +454,20 @@ impl World {
         world
     }
 
+    /// Closes the store once its writes are indexed (a host that went quiet before it stopped:
+    /// dropping the store stops the indexer without finishing queued writes).
+    fn close(&mut self) {
+        if let Some(store) = self.store.take() {
+            assert!(
+                store
+                    .index()
+                    .wait_indexed(std::time::Duration::from_secs(10))
+            );
+        }
+    }
+
     fn open(&mut self) -> Arc<SearchIndex> {
-        self.store = None;
+        self.close();
         let (lane, _) = LaneAStore::open(self.dir.path()).unwrap();
         let index = SearchIndex::open(self.dir.path()).unwrap();
         self.store = Some(Arc::new(SearchingStore::new(Arc::new(lane), index.clone())));
@@ -450,6 +787,10 @@ struct Counting {
     fail: Mutex<Option<String>>,
     /// A thread whose card read fails (a failed first-touch read).
     fail_card: Mutex<Option<String>>,
+    /// A thread whose log read panics.
+    panic: Mutex<Option<String>>,
+    /// Calls listing every card (a whole-host pass).
+    card_lists: AtomicUsize,
 }
 
 impl Counting {
@@ -461,6 +802,8 @@ impl Counting {
             total: AtomicUsize::new(0),
             fail: Mutex::new(None),
             fail_card: Mutex::new(None),
+            panic: Mutex::new(None),
+            card_lists: AtomicUsize::new(0),
         }
     }
     fn count(&self, id: &ThreadId) {
@@ -506,6 +849,7 @@ impl ThreadStore for Counting {
         self.inner.fold(id)
     }
     fn cards(&self) -> Vec<ThreadCard> {
+        self.card_lists.fetch_add(1, Ordering::SeqCst);
         self.inner.cards()
     }
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
@@ -533,6 +877,9 @@ impl ThreadStore for Counting {
         self.count(id);
         if self.fail.lock().unwrap().as_deref() == Some(id.as_str()) {
             return Err(crate::store::StoreError::ThreadMissing(id.to_string()));
+        }
+        if self.panic.lock().unwrap().as_deref() == Some(id.as_str()) {
+            panic!("test store: reading {id} panics");
         }
         self.inner.read_after(id, after)
     }
@@ -621,7 +968,7 @@ fn world_with_lost_index() -> World {
         let t = w.thread(id, &format!("{word} notes"), None);
         w.say(&t, &format!("a {word} flock"), Some("seen"));
     }
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1134,7 +1481,7 @@ fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
         .append(&q, vec![input("late", "queued shearwater call")])
         .unwrap();
     // The index file is lost; the queued input is in the log only.
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1178,7 +1525,7 @@ fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_las
     w.say(&new, "새 검색 기능", Some("확인했습니다"));
     // The old thread is updated last (renamed), so the backfill reads it first.
     w.store().append(&old, vec![title("old renamed")]).unwrap();
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1244,7 +1591,7 @@ fn review_4_a_lost_table_recreates_the_file_as_incomplete() {
     w.say(&t, "a curlew", None);
     w.index().catch_up(&**w.store().inner()).unwrap();
     let path = w.index().path().to_owned();
-    w.store = None;
+    w.close();
     {
         let raw = rusqlite::Connection::open(&path).unwrap();
         raw.execute_batch("DROP TABLE message_search").unwrap();
@@ -1376,7 +1723,7 @@ fn review_5_stop_joins_a_backfill_reading_a_thread_and_the_store_reopens() {
     stopper.join().unwrap();
     drop(blocking);
     drop(index);
-    w.store = None;
+    w.close();
     // Nothing holds the store lock any more.
     w.open();
 }
@@ -1515,7 +1862,7 @@ fn review2_2_a_backfill_reading_an_old_blob_does_not_hold_up_appends_of_other_th
     let long = "kittiwake ".repeat(8_000);
     w.say(&big, "a long one", Some(&long));
     let other = w.thread("other", "other", None);
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1629,7 +1976,7 @@ fn world_with_a_queued_prompt_and_a_lost_index() -> World {
     w.store()
         .append(&q, vec![input("p", "queued oystercatcher question")])
         .unwrap();
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1715,7 +2062,7 @@ fn review3_3_a_page_of_unknown_event_types_does_not_end_the_read() {
     let t = w.thread("t", "t", None);
     w.say(&t, "an early sanderling", None);
     let head = w.store().last_seq(&t).unwrap();
-    w.store = None;
+    w.close();
     // Forward-compatible lines of an event type this build does not know (readers skip them).
     let log = w.dir.path().join("threads").join("t").join("goat.jsonl");
     let mut text = std::fs::read_to_string(&log).unwrap();
@@ -1820,7 +2167,7 @@ fn review4_1_an_unknown_event_after_the_indexed_head_does_not_stop_indexing() {
     let t = w.thread("t", "t", None);
     w.say(&t, "before the gap", None);
     let head = w.store().last_seq(&t).unwrap();
-    w.store = None;
+    w.close();
     append_unknown_line(&w, "t", head + 1);
     let index = w.open();
     index.catch_up(&**w.store().inner()).unwrap();
@@ -1843,7 +2190,7 @@ fn review4_1_a_backfilled_thread_ending_in_unknown_events_is_up_to_date() {
     let t = w.thread("t", "t", None);
     w.say(&t, "a backfilled knot", None);
     let head = w.store().last_seq(&t).unwrap();
-    w.store = None;
+    w.close();
     append_unknown_line(&w, "t", head + 1);
     append_unknown_line(&w, "t", head + 2);
     for suffix in ["", "-wal", "-shm"] {
@@ -1912,7 +2259,7 @@ fn review5_1_a_backfill_with_an_older_card_writes_the_live_title() {
     let mut w = World::new();
     let t = w.thread("t", "old egret title", None);
     w.say(&t, "hello", None);
-    w.store = None;
+    w.close();
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
     }
@@ -1941,7 +2288,7 @@ fn review5_1_a_row_whose_card_columns_fell_behind_is_read_again_at_start() {
     w.say(&t, "hello", None);
     // The card columns lag (an old title, an older meta_seq) while the messages are current.
     let path = w.index().path().to_owned();
-    w.store = None;
+    w.close();
     {
         let raw = rusqlite::Connection::open(&path).unwrap();
         raw.execute(
@@ -1982,6 +2329,8 @@ fn review6_2_completeness_comes_from_the_same_snapshot_as_the_rows() {
     let mut w = World::new();
     let t = w.thread("t", "t", None);
     w.say(&t, "a ruddy turnstone", None);
+    // The indexer wrote the row before another connection takes the file.
+    assert!(w.index().wait_indexed(std::time::Duration::from_secs(10)));
     // Another connection empties the index the way a rebuild's first transaction does, while
     // this index still believes it is complete.
     {
@@ -2375,6 +2724,7 @@ fn search_index_enables_incremental_auto_vacuum_and_checkpoints_wal() {
         let id = ThreadId::from(format!("t-{i}"));
         w.store().delete(&id).unwrap();
     }
+    assert!(w.index().wait_indexed(std::time::Duration::from_secs(10)));
 
     let freelist_before: i64 = {
         let conn = super::lock(&w.index().write);

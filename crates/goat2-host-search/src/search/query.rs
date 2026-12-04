@@ -22,6 +22,11 @@ impl SearchIndex {
     /// Search titles and finished messages (v1 `ThreadSearch.search` hit rules, `matchThreads`
     /// order): one best match per thread, threads newest first, at most 1,000 threads.
     pub fn search(&self, req: &SearchRequest) -> SearchResult<SearchResults> {
+        // Writes made before this search are found: their index writes run on the indexer
+        // thread, so wait for them (bounded; a timeout searches what is indexed).
+        if !self.wait_indexed(super::SEARCH_WAITS_FOR_WRITES) {
+            tracing::warn!("search ran before earlier index writes finished");
+        }
         let conn = lock(&self.read);
         // One read transaction: completeness and every row come from the same snapshot, so a
         // rebuild emptying the index (one write transaction that also clears `complete`) is seen

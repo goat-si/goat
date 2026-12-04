@@ -12,6 +12,8 @@ export interface Goat2SubagentRecord {
   readonly childThreadId: string | null;
   readonly runId: string | null;
   readonly childActiveRunId?: string | null;
+  readonly active?: boolean;
+  readonly title?: string | null;
 }
 
 export interface Goat2ThreadContext {
@@ -398,6 +400,14 @@ export function getGoat2Subagent(
   subagentId: string,
 ): Goat2SubagentRecord | undefined {
   return wireRegistries.get(wire)?.threads.get(threadId)?.subagents.get(subagentId);
+}
+
+export function getGoat2Subagents(
+  wire: Goat2Wire,
+  threadId: string,
+): ReadonlyArray<Goat2SubagentRecord> {
+  const map = wireRegistries.get(wire)?.threads.get(threadId)?.subagents;
+  return map ? Array.from(map.values()) : [];
 }
 
 export function recordGoat2OpenRequest(

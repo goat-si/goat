@@ -13,9 +13,8 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::{panel_machine, panel_thread_id};
 use crate::api::{Reason, command_error};
-use crate::mcp::remote_dispatch::PeerDialer;
-use crate::remote_links::{HelloCheck, read_hello, ws_config};
-use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_CARDS_PATH, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
 type TerminalInputMap =
@@ -522,36 +521,6 @@ pub(super) enum StreamKind {
     PullRequest,
 }
 
-async fn open_panel_stream(
-    dialer: &dyn PeerDialer,
-    machine: &MachineRef,
-    path: &str,
-) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
-    let opened = dialer
-        .open_rpc_stream(&machine.node_id)
-        .await
-        .map_err(|_| ())?;
-    if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
-        return Err(());
-    }
-    let (mut socket, _) = tokio_tungstenite::client_async_with_config(
-        format!("ws://goat2{path}"),
-        opened.stream,
-        Some(ws_config()),
-    )
-    .await
-    .map_err(|_| ())?;
-    let hello = read_hello(
-        &mut socket,
-        &HelloCheck {
-            expect_device: opened.expect_device,
-        },
-    )
-    .await
-    .map_err(|_| ())?;
-    Ok((socket, hello))
-}
-
 async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(10), socket.send(msg)).await,
@@ -593,35 +562,16 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     };
-    let setup = async {
-        let (cards, hello) = open_panel_stream(&*dialer, &machine, PEER_CARDS_PATH)
-            .await
-            .map_err(|_| false)?;
-        drop(cards);
-        if !hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
-        {
-            return Err(true);
-        }
-        open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
-            .await
-            .map_err(|_| false)
-    };
+    // One dial: the panel stream's own hello says whether the owner serves remote panels.
+    let setup = open_capable(
+        &*dialer,
+        &machine,
+        PEER_PANEL_STREAM_PATH,
+        MESH_CAP_UI_REMOTE_PANELS,
+    );
     let (mut socket, _hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
-        Ok(Ok(result))
-            if result
-                .1
-                .hello
-                .capabilities
-                .iter()
-                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
-        {
-            result
-        }
-        Ok(Err(true)) => {
+        Ok(Ok(opened)) => (opened.socket, opened.hello),
+        Ok(Err(OpenRefusal::Outdated)) => {
             fail(
                 "remote_outdated",
                 format!(

@@ -241,6 +241,7 @@ const reactTests = [
   "src/features/voice-input/useVoiceInputController.test.tsx",
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
+  "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
