@@ -20,7 +20,10 @@ import { AutomationHold } from "../automationHold.ts";
 import { forkParked } from "../serverActivation.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  isTerminalRunStatus,
+  ThreadManagementService,
+} from "../orchestration-v2/ThreadManagementService.ts";
 import { makeRoomStore, type RoomWork } from "./RoomStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistryService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -47,6 +50,7 @@ export class SuperRoomService extends Context.Service<
   }
 >()("goat/superRoom/SuperRoomService") {}
 const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
+const deliveryId = (j: RoomWork) => "super:" + j.seq + ":" + j.handle + ":" + j.attempt;
 const stopCommandId = (run: string) => CommandId.make("super:interrupt:" + run);
 const isRoomError = Schema.is(SuperRoomError);
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -118,7 +122,7 @@ export const layer = Layer.effect(
         return yield* new SuperRoomError({
           message: "Open the member thread and restore Supervised mode before retrying.",
         });
-      const id = "super:" + j.seq + ":" + j.handle + ":" + j.attempt;
+      const id = deliveryId(j);
       const prompt = yield* store.prepare(
         j,
         providers.map((p) => p.handle),
@@ -230,7 +234,31 @@ export const layer = Layer.effect(
         (j) =>
           Effect.gen(function* () {
             yield* store.checked(j);
-            if (j.run) yield* observe(j, RunId.make(j.run));
+            if (j.stopping) {
+              let run = j.run;
+              if (!run) {
+                run = yield* store.dispatchedRun(j, deliveryId(j));
+                if (run) yield* store.sent(j, run);
+              }
+              if (run) {
+                const runId = RunId.make(run);
+                const records = yield* threads.getThreadRecords(j.thread, ["runs"], {
+                  runIds: [runId],
+                });
+                const current = records.runs.find((r) => r.id === runId);
+                if (current && !isTerminalRunStatus(current.status)) {
+                  yield* threads.interruptThread({
+                    projectId: j.project,
+                    threadId: j.thread,
+                    runId,
+                    commandId: stopCommandId(run),
+                    cancelIfQueued: true,
+                  });
+                  return;
+                }
+              }
+              yield* store.recordInterrupted({ ...j, run });
+            } else if (j.run) yield* observe(j, RunId.make(j.run));
             else yield* start(j).pipe(Effect.catch((e) => store.fail(j, describe(e))));
           }).pipe(
             Effect.catchCause((c) =>

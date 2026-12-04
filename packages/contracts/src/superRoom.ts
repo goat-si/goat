@@ -51,6 +51,7 @@ export type RoomReference = typeof RoomReference.Type;
 const RoomMessage = Schema.Struct({
   seq: NonNegativeInt,
   author: Schema.NullOr(Handle),
+  worktreePath: Schema.optionalKey(Schema.NullOr(Schema.String)),
   postedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   question: Schema.optionalKey(Schema.Struct({ seq: NonNegativeInt, number: NonNegativeInt })),
   parentSeq: Schema.optionalKey(NonNegativeInt),
@@ -96,6 +97,7 @@ export const SuperRoomView = Schema.Struct({
       }),
     ),
   ),
+  canEditQueued: Schema.optionalKey(Schema.Boolean),
   turnActive: Schema.optionalKey(Schema.Boolean),
 });
 export type SuperRoomView = typeof SuperRoomView.Type;
@@ -134,6 +136,14 @@ export const SuperRoomChange = Schema.Union([
     ordered: Schema.optionalKey(Schema.Boolean),
     beforeQueued: Schema.optionalKey(RequestId),
     requestId: RequestId,
+    text: Text,
+    reference: Schema.optionalKey(RoomReference),
+    mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("editQueued"),
+    requestId: RequestId,
+    previousText: Text,
     text: Text,
     reference: Schema.optionalKey(RoomReference),
     mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
@@ -198,12 +208,40 @@ export const SuperRoomRpcs = RpcGroup.make(
   }),
 );
 
-/** The instance id is the address. Prefer an exact spelling if two accounts differ only by case. */
+/** Apply mention handling to prose, leaving Markdown code and scoped package names literal. */
+export function mapRoomProse(text: string, transform: (prose: string) => string): string {
+  const protectedText =
+    /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)|(`+)|@[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+/gm;
+  let output = "";
+  let start = 0;
+  for (let match; (match = protectedText.exec(text));) {
+    let end = protectedText.lastIndex;
+    if (match[1]) {
+      const fence = match[1];
+      const close = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*\\r?$", "gm");
+      close.lastIndex = end;
+      end = close.exec(text) ? close.lastIndex : text.length;
+    } else if (match[2]) {
+      const ticks = match[2];
+      const close = new RegExp("(?<!`)" + ticks + "(?!`)", "g");
+      close.lastIndex = end;
+      if (!close.exec(text)) continue;
+      end = close.lastIndex;
+    }
+    output += transform(text.slice(start, match.index)) + text.slice(match.index, end);
+    protectedText.lastIndex = start = end;
+  }
+  return output + transform(text.slice(start));
+}
+
 export function roomMentionTokens(text: string) {
   const tokens = new Set<string>();
-  for (const match of text.matchAll(/(?:^|[^a-zA-Z0-9_.@+-])@([a-zA-Z][a-zA-Z0-9_-]*)/gu)) {
-    if (match[1]) tokens.add(match[1]);
-  }
+  mapRoomProse(text, (prose) => {
+    for (const match of prose.matchAll(/(?:^|[^a-zA-Z0-9_.@+-])@([a-zA-Z][a-zA-Z0-9_-]*)/gu)) {
+      if (match[1]) tokens.add(match[1]);
+    }
+    return prose;
+  });
   return [...tokens];
 }
 /** Explicit recipients override the room preference for this post. Notes never dispatch. */

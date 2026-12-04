@@ -1,3 +1,4 @@
+import { roomMentionTokens } from "@goat/contracts";
 import { expect, it } from "vite-plus/test";
 import { roomAddresses } from "./roomAddresses";
 
@@ -23,4 +24,22 @@ it("keeps distinct accounts addressable when their names match or shadow another
   ]);
   expect(addresses.name("second")).toBe("second");
   expect(addresses.encode("@first @second @third")).toBe("@first @second @third");
+});
+
+it("leaves package names and example addresses literal in both directions", () => {
+  const addresses = roomAddresses([{ handle: "test", label: "Test Agent" }]);
+  const code = [
+    "@test/package",
+    "`@test @goat/contracts`",
+    "``x ` @test``",
+    "~~~ts",
+    "@test",
+    "~~~",
+    "```",
+    "@another",
+  ].join("\n");
+  const message = "@Test Agent review " + code;
+  expect(addresses.encode(message)).toBe("@test review " + code);
+  expect(addresses.format("@test review " + code)).toBe(message);
+  expect(roomMentionTokens(addresses.encode(message))).toEqual(["test"]);
 });

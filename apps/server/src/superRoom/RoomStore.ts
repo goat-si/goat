@@ -39,6 +39,8 @@ export interface RoomWork {
   seq: number;
   root: number;
   generation: number;
+  wave: number;
+  stopping: number;
   handle: string;
   attempt: number;
   run: string | null;
@@ -110,7 +112,10 @@ export const makeRoomStore = Effect.gen(function* () {
           FROM super_room_messages WHERE project=${p} AND author IS NULL
           AND seq <= (SELECT MAX(root) FROM page)
         )
-        SELECT page.*, questions.ordinal FROM page LEFT JOIN questions ON questions.seq=page.root
+        SELECT page.*, questions.ordinal,json_extract(t.payload_json,'$.worktreePath') AS worktreePath
+        FROM page LEFT JOIN questions ON questions.seq=page.root
+        LEFT JOIN super_room_members author ON author.project=${p} AND author.handle=page.author
+        LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=author.thread
         ORDER BY page.seq DESC
       `;
     const messages = yield* Effect.forEach(rows, ({ request, reference, root, ordinal, ...row }) =>
@@ -128,9 +133,11 @@ export const makeRoomStore = Effect.gen(function* () {
     const answers =
       before !== undefined && messages.length
         ? yield* sql<RoomMessage>`
-          SELECT a.seq,a.author,a.body AS text,a.posted_at AS postedAt,a.activity_at AS activityAt,d.seq AS parentSeq
+          SELECT a.seq,a.author,a.body AS text,a.posted_at AS postedAt,a.activity_at AS activityAt,d.seq AS parentSeq,json_extract(t.payload_json,'$.worktreePath') AS worktreePath
           FROM super_room_messages q JOIN super_room_deliveries d ON d.seq=q.seq AND d.state='done'
           JOIN super_room_messages a ON a.project=q.project AND a.request=('reply:' || d.seq || ':' || d.handle)
+          LEFT JOIN super_room_members author ON author.project=q.project AND author.handle=a.author
+          LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=author.thread
           WHERE q.project=${p} AND q.author IS NULL AND a.seq>${messages[0]?.seq ?? 0} AND q.seq BETWEEN ${messages.at(-1)?.seq ?? 0} AND ${messages[0]?.seq ?? 0}
           ORDER BY d.seq,a.seq
         `
@@ -167,6 +174,7 @@ export const makeRoomStore = Effect.gen(function* () {
           modelSelection,
         })),
       ),
+      canEditQueued: true,
       turnActive: (yield* activeTurn(p)).length > 0,
       outbox: yield* Effect.forEach(
         yield* sql<{
@@ -203,7 +211,11 @@ export const makeRoomStore = Effect.gen(function* () {
       ),
     } satisfies Omit<SuperRoomView, "providers">;
   });
-  const join = Effect.fn("SuperRoom.join")(function* (p: string, provider: RoomProvider, selection?: ModelSelection) {
+  const join = Effect.fn("SuperRoom.join")(function* (
+    p: string,
+    provider: RoomProvider,
+    selection?: ModelSelection,
+  ) {
     const handle = provider.handle;
     const model = yield* encodeModel(selection ?? provider.modelSelection);
     const [existing] = yield* sql<{
@@ -215,11 +227,16 @@ export const makeRoomStore = Effect.gen(function* () {
         return yield* refused("This address belongs to a different provider in the existing room.");
       if (selection)
         yield* sql`UPDATE super_room_members SET model=${model},pinned=1 WHERE project=${p} AND handle=${handle}`;
-      else if (!existing.pinned && provider.selectionSource !== "manual" && existing.model !== model)
+      else if (
+        !existing.pinned &&
+        provider.selectionSource !== "manual" &&
+        existing.model !== model
+      )
         yield* sql`UPDATE super_room_members SET model=${model} WHERE project=${p} AND handle=${handle}`;
       return;
     }
-    if (!selection && provider.selectionSource === "manual") return yield* refused("Choose an available model.");
+    if (!selection && provider.selectionSource === "manual")
+      return yield* refused("Choose an available model.");
     const thread = roomMemberThreadId(yield* randomUuidV4);
     yield* sql`INSERT INTO super_room_members(project,handle,thread,model,pinned)
       VALUES (${p},${handle},${thread},${model},${selection ? 1 : 0})`;
@@ -344,7 +361,10 @@ export const makeRoomStore = Effect.gen(function* () {
       if (!input.active && room.default_handle === input.handle)
         yield* sql`UPDATE super_rooms SET default_handle=NULL WHERE project=${p}`;
       if (!input.active)
-        yield* sql`UPDATE super_room_deliveries SET state='stopped',attempt=attempt+1,prompt=NULL
+        yield* sql`UPDATE super_room_deliveries SET
+          stopping=1,
+          attempt=attempt+CASE WHEN state='failed' OR (state='queued' AND checked=0) THEN 1 ELSE 0 END,
+          state=CASE WHEN state='running' OR (state='queued' AND checked!=0) THEN state ELSE 'stopped' END
         WHERE handle=${input.handle} AND state IN ('queued','running','failed') AND seq IN
         (SELECT seq FROM super_room_messages WHERE project=${p})`;
       return;
@@ -358,7 +378,7 @@ export const makeRoomStore = Effect.gen(function* () {
       if (!input.enabled)
         yield* sql`
           UPDATE super_room_deliveries
-          SET state='stopped',prompt=NULL
+          SET state=CASE WHEN checked=0 THEN 'stopped' ELSE 'queued' END,stopping=CASE WHEN checked=0 THEN stopping ELSE 1 END,prompt=NULL
           WHERE state='queued'
           AND seq IN (SELECT seq
           FROM super_room_messages
@@ -406,7 +426,19 @@ export const makeRoomStore = Effect.gen(function* () {
       reply_mode: string | null;
     }>`SELECT body,reply_mode,reference FROM super_room_messages WHERE project=${p} AND request=${request}
       UNION ALL SELECT body,reply_mode,reference FROM super_room_outbox WHERE project=${p} AND request=${request}`;
-    if (existing) {
+    if (input.kind === "editQueued") {
+      const [queued] = yield* sql<{
+        body: string;
+      }>`SELECT body FROM super_room_outbox WHERE project=${p} AND request=${request}`;
+      if (!queued) return yield* refused("This message is no longer queued.");
+      if (
+        queued.body !== input.previousText &&
+        (queued.body !== input.text ||
+          existing?.reference !== reference ||
+          existing?.reply_mode !== (input.mode ?? null))
+      )
+        return yield* refused("The queued message has changed.");
+    } else if (existing) {
       if (
         existing.body !== input.text ||
         existing.reply_mode !== (input.mode ?? null) ||
@@ -461,6 +493,12 @@ export const makeRoomStore = Effect.gen(function* () {
       targets.add(provider);
     }
     for (const target of targets) yield* join(p, target);
+    if (input.kind === "editQueued") {
+      yield* sql`UPDATE super_room_outbox SET body=${input.text},reply_mode=${input.mode ?? null},
+        reference=${reference},targets=${yield* encodeTargets([...targets].map((t) => t.handle))}
+        WHERE project=${p} AND request=${request}`;
+      return;
+    }
     if (
       input.ordered &&
       ((yield* activeTurn(p)).length ||
@@ -498,14 +536,17 @@ export const makeRoomStore = Effect.gen(function* () {
     if (!target) return yield* refused("This handoff is no longer running.");
     return target;
   });
-  const runnable = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.attempt,d.run,d.prompt,r.thread,COALESCE(d.model,r.model) AS model,r.cursor,s.thread AS sender
+  const runnable = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.wave,d.stopping,d.attempt,d.run,d.prompt,r.thread,COALESCE(d.model,r.model) AS model,r.cursor,s.thread AS sender
     FROM super_room_deliveries d JOIN super_room_messages m USING(seq)
     JOIN super_rooms room ON room.project=m.project
-    JOIN super_room_members r ON r.project=m.project AND r.handle=d.handle AND r.active=1
+    JOIN super_room_members r ON r.project=m.project AND r.handle=d.handle AND (r.active=1 OR d.stopping=1)
     LEFT JOIN super_room_members s ON s.project=m.project AND s.handle=m.author
-    WHERE d.state IN ('queued','running') AND NOT EXISTS (
+    WHERE d.state IN ('queued','running')
+    AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
+      SELECT 1 FROM super_room_deliveries peer WHERE peer.root=d.root AND peer.wave<d.wave AND peer.state IN ('queued','running','failed')))
+    AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
       SELECT 1 FROM super_room_deliveries prev JOIN super_room_messages pm ON pm.seq=prev.seq
-      WHERE prev.handle=d.handle AND prev.state IN ('queued','running') AND pm.project=m.project AND prev.seq<d.seq)
+      WHERE prev.handle=d.handle AND prev.state IN ('queued','running') AND pm.project=m.project AND (prev.root,prev.seq)<(d.root,d.seq)))
     ORDER BY d.checked,d.seq,d.handle LIMIT 16`;
   // Publish one turn per room once all deliveries (including handoffs) have settled.
   const pending = sql.withTransaction(
@@ -549,7 +590,13 @@ export const makeRoomStore = Effect.gen(function* () {
       : yield* sql<RoomMessage>`
         SELECT seq,author,body AS text
         FROM super_room_messages
-        WHERE project=${job.roomKey} AND seq>${Math.min(job.cursor, job.seq - 1)} AND seq<=${job.seq}
+        WHERE project=${job.roomKey} AND (
+          (seq>${Math.min(job.cursor, job.seq - 1)} AND seq<=${job.seq})
+          OR (${job.wave}>0 AND (seq=${job.root} OR (root=${job.root} AND EXISTS (
+            SELECT 1 FROM super_room_deliveries parent WHERE parent.root=${job.root}
+              AND parent.wave<${job.wave} AND super_room_messages.request=('reply:' || parent.seq || ':' || parent.handle)
+          ))))
+        )
         ORDER BY seq DESC LIMIT 101
       `;
     const invited = (yield* members(job.roomKey))
@@ -564,7 +611,7 @@ export const makeRoomStore = Effect.gen(function* () {
       SELECT 1
       FROM super_room_deliveries d
       JOIN super_rooms r ON r.project=${j.roomKey}
-      WHERE d.seq=${j.seq} AND d.handle=${j.handle} AND d.state='queued' AND d.attempt=${j.attempt} AND r.enabled=1 AND r.generation=d.generation
+      WHERE d.seq=${j.seq} AND d.handle=${j.handle} AND d.state='queued' AND d.attempt=${j.attempt} AND d.stopping=0 AND r.enabled=1 AND r.generation=d.generation
     `.pipe(Effect.map((rows) => rows.length === 1));
   const sent = (j: RoomWork, run: string) =>
     sql.withTransaction(
@@ -582,7 +629,7 @@ export const makeRoomStore = Effect.gen(function* () {
     sql`
       UPDATE super_room_deliveries
       SET state='failed',detail=${reason.slice(0, 400)}
-      WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND state IN ('queued','running')
+      WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND stopping=0 AND state IN ('queued','running')
     `;
   const finish = Effect.fn("SuperRoom.finish")(function* (
     j: RoomWork,
@@ -593,7 +640,7 @@ export const makeRoomStore = Effect.gen(function* () {
     const updated = yield* sql`
         UPDATE super_room_deliveries
         SET state='done',prompt=NULL,tokens=${tokens}
-        WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND state='running' AND run=${j.run}
+        WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND state='running' AND stopping=0 AND run=${j.run}
         RETURNING seq
       `;
     if (!updated.length) return;
@@ -626,8 +673,8 @@ export const makeRoomStore = Effect.gen(function* () {
       assigned.add(target);
       if (remaining > 0) yield* join(j.roomKey, provider);
       yield* sql`
-        INSERT INTO super_room_deliveries(seq,handle,root,generation,state)
-        VALUES(${message.seq},${target},${j.root},${room.generation},${remaining-- > 0 ? "queued" : "limited"})
+        INSERT INTO super_room_deliveries(seq,handle,root,generation,wave,state)
+        VALUES(${message.seq},${target},${j.root},${room.generation},${j.wave + 1},${remaining-- > 0 ? "queued" : "limited"})
       `;
     }
   });
@@ -679,9 +726,14 @@ export const makeRoomStore = Effect.gen(function* () {
       roomId?: string,
     ) => sql.withTransaction(change(p, c, providers, roomId)),
     runningHandoff,
+    dispatchedRun: (j: RoomWork, messageId: string) =>
+      sql<{ run_id: string }>`SELECT run_id FROM orchestration_v2_projection_messages
+        WHERE thread_id=${j.thread} AND message_id=${messageId} AND run_id IS NOT NULL`.pipe(
+        Effect.map((rows) => rows[0]?.run_id ?? null),
+      ),
     recordInterrupted: (j: RoomWork) =>
       sql`UPDATE super_room_deliveries SET state='stopped',prompt=NULL
-        WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND run=${j.run} AND state='running'`,
+        WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND ((run=${j.run} AND state='running') OR (stopping=1 AND run IS NULL AND state='queued'))`,
     pending,
     hasReadyOutbox,
     prepare,

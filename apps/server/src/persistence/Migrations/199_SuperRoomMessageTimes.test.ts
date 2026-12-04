@@ -98,6 +98,11 @@ it.effect.each([
           "SuperRoomTitle",
           "SuperRoomArchive",
           "SuperRoomReferences",
+          "SuperRoomOutbox",
+          "SuperRoomQueueOrder",
+          "RemoveSuperRoomReplayMember",
+          "SuperRoomMemberModels",
+          "SuperRoomDeliveryWaves",
         ],
       );
       assert.isEmpty(yield* runMigrations());

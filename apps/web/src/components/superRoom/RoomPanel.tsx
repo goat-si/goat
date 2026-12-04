@@ -1,3 +1,5 @@
+import { RoomOutbox } from "./RoomOutbox";
+import { RoomAudiencePicker } from "./RoomAudiencePicker";
 import { RoomMemberModels } from "./RoomMemberModels";
 import type { RoomProvider } from "@goat/contracts";
 import { roomErrorText } from "./roomText";
@@ -24,14 +26,7 @@ import { readRoom, changeRoom } from "./roomCommands";
 import { randomUUID } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  ArrowUpIcon,
-  LoaderCircleIcon,
-  SquareIcon,
-  GripVerticalIcon,
-  PencilIcon,
-  TrashIcon,
-} from "../solar";
+import { ArrowUpIcon, LoaderCircleIcon, SquareIcon } from "../solar";
 import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
@@ -79,9 +74,14 @@ export default function RoomPanel(props: Target) {
 
 function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const panel = useExecutionPanel();
-  const [file, setFile] = useState<{ path: string; line?: number | undefined; revision: number }>();
-  function previewFile(path: string, line: number | undefined) {
-    setFile((previous) => ({ path, line, revision: (previous?.revision ?? 0) + 1 }));
+  const [file, setFile] = useState<{
+    cwd: string;
+    path: string;
+    line?: number | undefined;
+    revision: number;
+  }>();
+  function previewFile(cwd: string, path: string, line: number | undefined) {
+    setFile((previous) => ({ cwd, path, line, revision: (previous?.revision ?? 0) + 1 }));
     panel.select("file");
   }
   const gt = useGT();
@@ -110,9 +110,8 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const [operation, setOperation] = useState<SuperRoomChange["kind"] | null>(null);
   const busy = operation !== null;
   const lock = useRef(false);
-  const [queuedMode, setQueuedMode] = useState<"note" | "auto" | undefined>(undefined);
-  const beforeQueued = useRef<string | undefined>(undefined);
-  const draggedRequest = useRef<string | null>(null);
+  const [queuedMode, setQueuedMode] = useState<"note" | "auto" | "all" | undefined>(undefined);
+  const [editing, setEditing] = useState<{ requestId: string; text: string } | null>(null);
   const [text, setText] = useState("");
   const [reference, setReference] = useState<RoomReference | null>(null);
   const [hasNewReplies, setHasNewReplies] = useState(false);
@@ -126,7 +125,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const followLatest = useRef(true);
   const loadedPage = useRef<number | undefined>(undefined);
   function startReview(seqs: number[], handle: string, instruction: string) {
-    beforeQueued.current = undefined;
+    setEditing(null);
     setQueuedMode(undefined);
     setReference({ seqs, handle });
     if (instruction) setText((draft) => (draft ? draft + "\n" + instruction : instruction));
@@ -236,7 +235,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const editingNote = queuedMode === "note" && !reference;
   const encoded = editingNote || reference ? text.trim() : addresses.encode(text.trim());
   const mentions = editingNote || reference ? [] : roomMentionTokens(encoded);
-  const mode = reference || mentions.length ? "auto" : (queuedMode ?? "all");
+  const mode = reference || mentions.length ? "auto" : (queuedMode ?? "auto");
   const audience = reference
     ? [reference.handle]
     : roomAudienceTokens(mentions, routing ? mode : undefined, members, data?.defaultHandle);
@@ -251,7 +250,13 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const turnActive = data?.turnActive ?? active.length > 0;
   const willQueue = turnActive || outbox.length > 0;
   const queueUnavailable = willQueue && data?.outbox === undefined;
-  const sendLabel = operation === "post" ? gt("Loading…") : willQueue ? gt("Queue") : gt("Post");
+  const sendLabel = busy
+    ? gt("Loading…")
+    : editing
+      ? gt("Save changes")
+      : willQueue
+        ? gt("Queue")
+        : gt("Post");
   const stopping = operation === "stopHandoff" || operation === "cancelHandoff";
   function stopDelivery(d: SuperRoomView["deliveries"][number]) {
     if ((d.state === "running" || d.state === "queued") && d.runningAttempt != null)
@@ -317,12 +322,10 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
       {panel.selected === "file" &&
         file &&
         panel.host &&
-        project?.workspaceRoot &&
         createPortal(
           <Suspense fallback={<p role="status">{gt("Loading…")}</p>}>
             <RoomFilePreview
               environmentId={environmentId}
-              cwd={project.workspaceRoot}
               {...file}
               onClose={() => panel.select(null)}
             />
@@ -508,6 +511,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
               );
 
               const prev = data.messages[index - 1];
+              const cwd = m.worktreePath ?? project?.workspaceRoot;
               return (
                 <Fragment key={m.seq}>
                   {day && day !== dayLabel(prev?.postedAt ?? prev?.activityAt) && (
@@ -547,9 +551,9 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       </div>
                     )}
                     <ChatMarkdown
-                      onPreviewFile={project?.workspaceRoot ? previewFile : undefined}
+                      onPreviewFile={cwd ? (path, line) => previewFile(cwd, path, line) : undefined}
                       text={addresses.format(m.text)}
-                      cwd={project?.workspaceRoot ?? undefined}
+                      cwd={cwd ?? undefined}
                       environmentId={environmentId}
                       lineBreaks={m.author === null || shouldPreserveAssistantLineBreaks(m.text)}
                       parseRawHtml={m.author !== null}
@@ -569,7 +573,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                     )}
                     {answers.length >= 2 && (
                       <RoomAnswerComparison
-                        onPreviewFile={project?.workspaceRoot ? previewFile : undefined}
+                        onPreviewFile={previewFile}
                         answers={answers}
                         members={availableMembers}
                         defaultHandle={data.defaultHandle}
@@ -685,113 +689,21 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
             </div>
           )}
           {before === undefined && outbox.length > 0 && (
-            <ol
-              aria-label={gt("Queued")}
-              aria-live="polite"
-              className="mx-3 -mb-6 max-h-36 shrink-0 overflow-y-auto rounded-xl border border-border bg-card px-3 pt-1 pb-4"
-            >
-              {outbox.map((item, index) => (
-                <li
-                  key={item.requestId}
-                  onDragOver={(event) => {
-                    if (draggedRequest.current && !disabled) event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    const source = draggedRequest.current;
-                    draggedRequest.current = null;
-                    if (source && source !== item.requestId && !disabled)
-                      void submit({
-                        kind: "moveQueued",
-                        requestId: source,
-                        target: item.requestId,
-                        after: outbox.findIndex((q) => q.requestId === source) < index,
-                      });
-                  }}
-                  className="flex h-8 items-center gap-2 text-xs text-muted-foreground"
-                >
-                  {outbox.length > 1 && (
-                    <button
-                      type="button"
-                      draggable={!disabled}
-                      disabled={disabled}
-                      aria-label={gt("Sort")}
-                      title={gt("Sort")}
-                      className="cursor-grab text-muted-foreground hover:text-foreground active:cursor-grabbing"
-                      onDragStart={(event) => {
-                        draggedRequest.current = item.requestId;
-                        event.dataTransfer.setData("text/plain", item.requestId);
-                        event.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragEnd={() => {
-                        draggedRequest.current = null;
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                        event.preventDefault();
-                        const after = event.key === "ArrowDown";
-                        const target = outbox[index + (after ? 1 : -1)];
-                        if (target)
-                          void submit({
-                            kind: "moveQueued",
-                            requestId: item.requestId,
-                            target: target.requestId,
-                            after,
-                          });
-                      }}
-                    >
-                      <GripVerticalIcon className="size-3.5" />
-                    </button>
-                  )}
-                  <span className="w-4 shrink-0 text-end tabular-nums">{index + 1}</span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-sm text-foreground/80"
-                    title={addresses.format(item.text)}
-                  >
-                    {addresses.format(item.text)}
-                  </span>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={gt("Edit")}
-                    title={gt("Edit")}
-                    disabled={disabled || !!text || !!reference}
-                    onClick={async () => {
-                      const successor = outbox[index + 1]?.requestId;
-                      if (!(await submit({ kind: "removeQueued", requestId: item.requestId })))
-                        return;
-                      beforeQueued.current = successor;
-                      request.current = null;
-                      setQueuedMode(
-                        item.mode === "note" ||
-                          (item.mode === "auto" &&
-                            !item.reference &&
-                            !roomMentionTokens(item.text).length)
-                          ? item.mode
-                          : undefined,
-                      );
-                      setReference(item.reference ?? null);
-                      setText(addresses.format(item.text));
-                      requestAnimationFrame(() =>
-                        composer.current?.querySelector("textarea")?.focus(),
-                      );
-                    }}
-                  >
-                    <PencilIcon className="size-3.5" />
-                  </Button>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={gt("Remove")}
-                    title={gt("Remove")}
-                    disabled={disabled}
-                    onClick={() => void submit({ kind: "removeQueued", requestId: item.requestId })}
-                  >
-                    <TrashIcon className="size-3.5" />
-                  </Button>
-                </li>
-              ))}
-            </ol>
+            <RoomOutbox
+              outbox={outbox}
+              disabled={disabled}
+              canEdit={!!data.canEditQueued && !text && !reference && !editing}
+              format={addresses.format}
+              submit={submit}
+              onEdit={(item) => {
+                setEditing({ requestId: item.requestId, text: item.text });
+                request.current = null;
+                setQueuedMode(item.mode);
+                setReference(item.reference ?? null);
+                setText(addresses.format(item.text));
+                requestAnimationFrame(() => composer.current?.querySelector("textarea")?.focus());
+              }}
+            />
           )}
           {before === undefined && (
             <form
@@ -813,16 +725,23 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                 request.current = requestId;
                 if (
                   await submit({
-                    kind: "post",
-                    ...(data.outbox ? { ordered: true } : {}),
-                    ...(beforeQueued.current ? { beforeQueued: beforeQueued.current } : {}),
-                    requestId,
+                    ...(editing
+                      ? {
+                          kind: "editQueued" as const,
+                          requestId: editing.requestId,
+                          previousText: editing.text,
+                        }
+                      : {
+                          kind: "post" as const,
+                          requestId,
+                          ...(data.outbox ? { ordered: true } : {}),
+                        }),
                     text: encoded,
                     ...(routing ? { mode } : {}),
                     ...(reference ? { reference } : {}),
                   })
                 ) {
-                  beforeQueued.current = undefined;
+                  setEditing(null);
                   setQueuedMode(undefined);
                   setText("");
                   setReference(null);
@@ -860,42 +779,61 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                 placeholder={
                   reference
                     ? gt("Reply to {member}", { member: addresses.name(reference.handle) })
-                    : routing
-                      ? gt("Message everyone, or @mention a member to message them directly.")
-                      : undefined
+                    : undefined
                 }
                 disabled={disabled || (!data.enabled && !editingNote)}
                 providers={availableMembers}
                 mentionsEnabled={!editingNote && !reference}
                 address={addresses.name}
                 onChange={(value) => {
-                  if (!value) {
-                    setQueuedMode(undefined);
-                    beforeQueued.current = undefined;
-                  }
                   setText(value);
                   request.current = null;
                 }}
               />
               <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0">
-                  {(queuedMode || unknown || unavailable || !routing || mentions.length > 0) && (
-                    <p className="text-xs text-muted-foreground" role="status">
-                      {editingNote
-                        ? gt("Note only")
-                        : unknown
-                          ? gt("Unknown provider @{handle}", { handle: unknown })
-                          : offline.length
-                            ? gt("Unavailable: {members}", {
-                                members: offline.map(addresses.name).join(", "),
-                              })
-                            : unavailable
-                              ? gt("No providers available")
-                              : targets.length
-                                ? directedLabel
-                                : gt("No members will be woken")}
-                    </p>
+                  {routing && !reference && (
+                    <RoomAudiencePicker
+                      value={queuedMode ?? "auto"}
+                      disabled={disabled}
+                      onChange={(value) => {
+                        setQueuedMode(value);
+                        request.current = null;
+                      }}
+                    />
                   )}
+                  {editing && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditing(null);
+                        setText("");
+                        setReference(null);
+                        setQueuedMode(undefined);
+                        request.current = null;
+                      }}
+                    >
+                      {gt("Cancel")}
+                    </Button>
+                  )}
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {editingNote
+                      ? gt("Note only")
+                      : unknown
+                        ? gt("Unknown provider @{handle}", { handle: unknown })
+                        : offline.length
+                          ? gt("Unavailable: {members}", {
+                              members: offline.map(addresses.name).join(", "),
+                            })
+                          : unavailable
+                            ? gt("No providers available")
+                            : targets.length
+                              ? directedLabel
+                              : gt("No members will be woken")}
+                  </p>
                 </div>
                 {!encoded && active.length > 1 && operation !== "post" ? (
                   <Popover>
@@ -952,10 +890,10 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                   <Button
                     aria-label={sendLabel}
                     title={sendLabel}
-                    aria-busy={operation === "post"}
+                    aria-busy={operation === "post" || operation === "editQueued"}
                     type="submit"
                     className="h-8 rounded-full"
-                    size={willQueue ? "sm" : "icon"}
+                    size={willQueue || editing ? "sm" : "icon"}
                     disabled={
                       disabled ||
                       (!data.enabled && !editingNote) ||
@@ -966,10 +904,10 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       Boolean(unknown)
                     }
                   >
-                    {operation === "post" ? (
+                    {operation === "post" || operation === "editQueued" ? (
                       <LoaderCircleIcon className="size-4 animate-spin" />
-                    ) : willQueue ? (
-                      gt("Queue")
+                    ) : editing || willQueue ? (
+                      sendLabel
                     ) : (
                       <ArrowUpIcon className="size-4" />
                     )}

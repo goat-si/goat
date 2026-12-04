@@ -8,7 +8,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 
 type Props = {
-  onPreviewFile?: ((path: string, line: number | undefined) => void) | undefined;
+  onPreviewFile?: ((cwd: string, path: string, line: number | undefined) => void) | undefined;
   answers: readonly RoomMessage[];
   members: readonly { handle: string }[];
   defaultHandle?: string | null | undefined;
@@ -57,43 +57,52 @@ function ComparisonBody({
         ))}
       </div>
       <div className="my-3 grid min-h-0 flex-1 sm:grid-cols-2 sm:divide-x sm:divide-border">
-        {pair.map((answer, slot) => (
-          <section
-            key={answer.seq}
-            className={`min-h-0 min-w-0 flex-col px-4 sm:flex ${visible === slot ? "flex" : "hidden"}`}
-          >
-            <select
-              className="mb-2 w-full rounded-md border border-border bg-background p-2 text-sm"
-              aria-label={slot === 0 ? gt("First answer") : gt("Second answer")}
-              value={answer?.seq ?? ""}
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                setSelection(
-                  selection.map((seq, i) => (i === slot ? next : seq === next ? answer.seq : seq)),
-                );
-              }}
+        {pair.map((answer, slot) => {
+          const root = answer.worktreePath ?? cwd;
+          return (
+            <section
+              key={answer.seq}
+              className={`min-h-0 min-w-0 flex-col px-4 sm:flex ${visible === slot ? "flex" : "hidden"}`}
             >
-              {answers.map((a) => (
-                <option key={a.seq} value={a.seq}>
-                  {a.author && name(a.author)} · #{a.seq}
-                </option>
-              ))}
-            </select>
-            {answer && (
-              <article className="min-h-0 overflow-auto break-words">
-                <ChatMarkdown
-                  onPreviewFile={onPreviewFile}
-                  text={format(answer.text)}
-                  cwd={cwd}
-                  environmentId={environmentId}
-                  lineBreaks={shouldPreserveAssistantLineBreaks(answer.text)}
-                  parseRawHtml
-                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                />
-              </article>
-            )}
-          </section>
-        ))}
+              <select
+                className="mb-2 w-full rounded-md border border-border bg-background p-2 text-sm"
+                aria-label={slot === 0 ? gt("First answer") : gt("Second answer")}
+                value={answer?.seq ?? ""}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setSelection(
+                    selection.map((seq, i) =>
+                      i === slot ? next : seq === next ? answer.seq : seq,
+                    ),
+                  );
+                }}
+              >
+                {answers.map((a) => (
+                  <option key={a.seq} value={a.seq}>
+                    {a.author && name(a.author)} · #{a.seq}
+                  </option>
+                ))}
+              </select>
+              {answer && (
+                <article className="min-h-0 overflow-auto break-words">
+                  <ChatMarkdown
+                    onPreviewFile={
+                      onPreviewFile && root
+                        ? (path, line) => onPreviewFile(root, path, line)
+                        : undefined
+                    }
+                    text={format(answer.text)}
+                    cwd={root}
+                    environmentId={environmentId}
+                    lineBreaks={shouldPreserveAssistantLineBreaks(answer.text)}
+                    parseRawHtml
+                    headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                  />
+                </article>
+              )}
+            </section>
+          );
+        })}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
         <select
@@ -142,9 +151,9 @@ export function RoomAnswerComparison(props: Props) {
             {...props}
             onPreviewFile={
               props.onPreviewFile &&
-              ((path, line) => {
+              ((root, path, line) => {
                 setOpen(false);
-                props.onPreviewFile?.(path, line);
+                props.onPreviewFile?.(root, path, line);
               })
             }
             onReview={(seqs, handle, instruction) => {

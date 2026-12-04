@@ -4682,6 +4682,7 @@
   "3a339f0cc105d248": "Room unavailable.",
   "a30a7bd05d2dfd9c": "A room ID is required.",
   "e6ff5731c390e04f": "No room delivery to retry.",
+  "7e96c978b1b0e84a": "The queued message has changed.",
   "d8c28f4c34f5b637": "This message is no longer queued.",
   "6d2cafafdca6bec8": "Choose an available room member.",
   "366ee56a09324377": "Provider is unavailable.",

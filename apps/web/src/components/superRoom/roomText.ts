@@ -33,6 +33,8 @@ export function roomErrorText(gt: Translate, raw: string) {
       return gt("A room ID is required.");
     case "No room delivery to retry.":
       return gt("No room delivery to retry.");
+    case "The queued message has changed.":
+      return gt("The queued message has changed.");
     case "This message is no longer queued.":
       return gt("This message is no longer queued.");
     case "Choose an available room member.":

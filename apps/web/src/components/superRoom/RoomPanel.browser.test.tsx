@@ -197,7 +197,7 @@ it("chooses a default responder by keyboard inside the members popup", async () 
   });
 });
 
-it("broadcasts by default even with a saved note preference, with no audience picker", async () => {
+it("uses the default responder for unaddressed posts and ignores obsolete preferences", async () => {
   const provider = {
     handle: "codex",
     label: "Codex",
@@ -229,21 +229,14 @@ it("broadcasts by default even with a saved note preference, with no audience pi
   localStorage.setItem(key, JSON.stringify("note"));
   await using screen = await render(room());
   localStorage.removeItem(key);
-  await expect
-    .element(screen.getByRole("combobox", { name: "Reply mode" }))
-    .not.toBeInTheDocument();
-  await expect
-    .element(screen.getByRole("textbox"))
-    .toHaveAttribute(
-      "placeholder",
-      "Message everyone, or @mention a member to message them directly.",
-    );
+  await expect.element(screen.getByRole("combobox", { name: "Reply mode" })).toHaveValue("auto");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Will wake @Codex");
   for (const text of ["First question", "Follow-up"]) {
     await screen.getByRole("textbox").fill(text);
     await screen.getByRole("button", { name: "Post", exact: true }).click();
     expect(change).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        input: expect.objectContaining({ change: expect.objectContaining({ mode: "all", text }) }),
+        input: expect.objectContaining({ change: expect.objectContaining({ mode: "auto", text }) }),
       }),
     );
   }
@@ -276,6 +269,7 @@ it("routes mentions to named members and identifies offline or unknown recipient
   );
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
+  await screen.getByRole("combobox", { name: "Reply mode" }).selectOptions("all");
   await draft.fill("Everyone?");
   await expect.element(screen.getByRole("status")).toHaveTextContent("Unavailable: offline");
   await expect.element(send).toBeDisabled();
@@ -552,6 +546,7 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
   for (const handle of handles) await expect.element(group.getByTitle(handle)).toBeVisible();
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
+  await screen.getByRole("combobox", { name: "Reply mode" }).selectOptions("all");
   await draft.fill(question.text);
   await send.click();
   await expect.element(screen.getByText("Already public")).toBeVisible();
@@ -686,6 +681,7 @@ it("restores a queued draft to the composer with its audience and queue position
       messages: [],
       deliveries: [],
       turnActive: true,
+      canEditQueued: true,
       outbox,
     },
   });
@@ -711,12 +707,17 @@ it("restores a queued draft to the composer with its audience and queue position
   await row.getByRole("button", { name: "Edit" }).click();
   const draft = screen.getByRole("textbox");
   await expect.element(draft).toHaveValue("First queued");
+  await draft.fill("Discard this");
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(row.getByText("First queued")).toBeVisible();
+  expect(change).toHaveBeenCalledTimes(1);
+  await row.getByRole("button", { name: "Edit" }).click();
   await draft.fill("First edited");
   await userEvent.keyboard("{Enter}");
   expect(change.mock.lastCall?.[0].input.change).toMatchObject({
-    kind: "post",
-    ordered: true,
-    beforeQueued: "two",
+    kind: "editQueued",
+    requestId: "one",
+    previousText: "First queued",
     mode: "all",
     text: "First edited",
   });
@@ -732,10 +733,10 @@ it("restores a queued draft to the composer with its audience and queue position
     mode: "note",
     text: "Legacy note @tester",
   });
-  await draft.fill("New broadcast");
+  await draft.fill("New question");
   await userEvent.keyboard("{Enter}");
   expect(change.mock.lastCall?.[0].input.change).toMatchObject({
-    mode: "all",
-    text: "New broadcast",
+    mode: "auto",
+    text: "New question",
   });
 });

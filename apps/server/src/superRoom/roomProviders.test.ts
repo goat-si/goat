@@ -1,5 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProjectId, ServerProvider } from "@goat/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ServerProvider,
+} from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { roomProviders } from "./roomProviders.ts";
 
@@ -44,12 +49,23 @@ it("suggests only project-enabled accounts with a usable model and honors their 
         [project]: { providerInstances: { [off.instanceId]: { enabled: false } } },
       },
     },
-    [snapshot("devReplay", "Ready replay account"), work, personal, off, { ...work, installed: false }],
+    [
+      snapshot("devReplay", "Ready replay account"),
+      work,
+      personal,
+      off,
+      { ...work, installed: false },
+    ],
   );
-  const [acp] = roomProviders(project, null, {
-    ...DEFAULT_SERVER_SETTINGS,
-    defaultModelSelection: { instanceId: personal.instanceId, model: "review" },
-  }, [{ ...personal, driver: "acpRegistry" }]);
+  const [acp] = roomProviders(
+    project,
+    null,
+    {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: personal.instanceId, model: "review" },
+    },
+    [{ ...personal, driver: ProviderDriverKind.make("acpRegistry") }],
+  );
   assert.equal(acp?.selectionSource, "client");
   assert.equal(acp?.modelSelection.model, "hidden");
   assert.deepEqual(

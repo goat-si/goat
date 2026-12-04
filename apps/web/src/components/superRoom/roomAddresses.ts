@@ -1,3 +1,4 @@
+import { mapRoomProse } from "@goat/contracts";
 type Provider = { handle: string; label: string };
 
 /** Users type display names. The saved message and dispatcher keep the stable instance address. */
@@ -34,22 +35,24 @@ export function roomAddresses(
   const convert = (text: string, forDisplay: boolean) =>
     tokens.length === 0
       ? text
-      : text.replace(pattern, (original: string, prefix: string, token: string) => {
-          const exact = aliases.get(token);
-          const matching = exact
-            ? [exact]
-            : [
-                ...new Set(
-                  tokens
-                    .filter((s) => s.toLowerCase() === token.toLowerCase())
-                    .map((s) => aliases.get(s)),
-                ),
-              ];
-          if (matching.length !== 1) return original;
-          const handle = matching[0];
-          if (handle === undefined) return original;
-          return prefix + "@" + (forDisplay ? (display.get(handle) ?? handle) : handle);
-        });
+      : mapRoomProse(text, (prose) =>
+          prose.replace(pattern, (original: string, prefix: string, token: string) => {
+            const exact = aliases.get(token);
+            const matching = exact
+              ? [exact]
+              : [
+                  ...new Set(
+                    tokens
+                      .filter((s) => s.toLowerCase() === token.toLowerCase())
+                      .map((s) => aliases.get(s)),
+                  ),
+                ];
+            if (matching.length !== 1) return original;
+            const handle = matching[0];
+            if (handle === undefined) return original;
+            return prefix + "@" + (forDisplay ? (display.get(handle) ?? handle) : handle);
+          }),
+        );
   return {
     name: (id: string) => display.get(id) ?? id,
     encode: (text: string) => convert(text, false),
