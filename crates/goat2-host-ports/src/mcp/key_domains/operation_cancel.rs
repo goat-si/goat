@@ -3,8 +3,8 @@ use crate::mcp::keys::{KEY_LIFETIME_MS, KeyDomain, KeyStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-pub(in crate::mcp) static DOMAIN: CancelDomain = CancelDomain;
-pub(in crate::mcp) struct CancelDomain;
+pub static DOMAIN: CancelDomain = CancelDomain;
+pub struct CancelDomain;
 
 impl KeyDomain for CancelDomain {
     fn schema(&self) -> &'static str {
@@ -25,7 +25,7 @@ impl KeyDomain for CancelDomain {
 }
 
 /// Bind a normalized request before invoking any cooperative cancel. No result is cached.
-pub(in crate::mcp) fn admit(
+pub fn admit(
     store: &KeyStore,
     caller: &str,
     key: &str,

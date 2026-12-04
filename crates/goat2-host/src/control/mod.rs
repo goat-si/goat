@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::api::{Caller, CommandError, SurfaceError, SurfaceResult};
 use crate::core::Host;
-use crate::secrets::approval_values::ApprovalValues;
+// Moved to goat2-host-secrets (PART_HOT Wave 2 W2-ports); callers keep `crate::control::redact_value`.
+pub(crate) use crate::secrets::redact::redact_value;
+use crate::secrets::redact::{redact_text_with_sorted, redact_value_with_sorted};
 
 pub(crate) mod gate;
 pub mod machine;
@@ -21,59 +23,6 @@ pub use machine::{
     DrainRegistryError, MachineDrainRegistry, admit_placement_for_host, complete_drain_machine,
     cordon_machine, drain_machine, machine_drain_state, select_placement_target, uncordon_machine,
 };
-
-/// Recursively redacts all strings in `value` using longest-first replacement of `extra_secrets`
-/// (with `crate::secrets::redact::replacement()`) followed by `crate::secrets::redact::redact_text`.
-pub(crate) fn redact_value(value: &mut Value, extra_secrets: &[String]) {
-    let mut sorted: Vec<&str> = extra_secrets
-        .iter()
-        .map(String::as_str)
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    sorted.sort_unstable_by_key(|secret| Reverse(secret.len()));
-    redact_value_with_sorted(value, None, &sorted);
-}
-
-fn redact_text_with_sorted(
-    text: &str,
-    approval_values: Option<&ApprovalValues>,
-    sorted_secrets: &[&str],
-) -> String {
-    let mut result = match approval_values {
-        Some(values) => values.redact(text),
-        None => text.to_owned(),
-    };
-    let replacement = crate::secrets::redact::replacement();
-    for secret in sorted_secrets {
-        if result.contains(secret) {
-            result = result.replace(secret, replacement);
-        }
-    }
-    crate::secrets::redact::redact_text(&result)
-}
-
-fn redact_value_with_sorted(
-    value: &mut Value,
-    approval_values: Option<&ApprovalValues>,
-    sorted_secrets: &[&str],
-) {
-    match value {
-        Value::String(text) => {
-            *text = redact_text_with_sorted(text, approval_values, sorted_secrets);
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_value_with_sorted(item, approval_values, sorted_secrets);
-            }
-        }
-        Value::Object(map) => {
-            for entry in map.values_mut() {
-                redact_value_with_sorted(entry, approval_values, sorted_secrets);
-            }
-        }
-        _ => {}
-    }
-}
 
 fn host_secret_values(host: &Host) -> Vec<String> {
     let mut secrets: Vec<String> = host

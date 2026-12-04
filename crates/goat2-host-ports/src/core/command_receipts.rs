@@ -7,8 +7,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-pub(crate) struct Domain;
-pub(crate) static DOMAIN: Domain = Domain;
+pub struct Domain;
+pub static DOMAIN: Domain = Domain;
 impl KeyDomain for Domain {
     fn schema(&self) -> &'static str {
         "CREATE TABLE IF NOT EXISTS command_receipts (
@@ -24,7 +24,7 @@ impl KeyDomain for Domain {
     }
 }
 
-pub(crate) fn is_durable_receipt_command(command: &Command) -> bool {
+pub fn is_durable_receipt_command(command: &Command) -> bool {
     matches!(
         command,
         Command::ForkThread { .. }
@@ -35,7 +35,7 @@ pub(crate) fn is_durable_receipt_command(command: &Command) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) enum Found {
+pub enum Found {
     Replay(Box<CommandReply>),
     Conflict,
 }
@@ -55,11 +55,7 @@ fn store(keys: &KeysHandle) -> Result<Option<std::sync::Arc<crate::mcp::keys::Ke
     }
 }
 
-pub(crate) async fn lookup(
-    keys: &KeysHandle,
-    key: &str,
-    args: &Value,
-) -> Result<Option<Found>, ()> {
+pub async fn lookup(keys: &KeysHandle, key: &str, args: &Value) -> Result<Option<Found>, ()> {
     let Some(store) = store(keys)? else {
         return Ok(None);
     };
@@ -82,7 +78,7 @@ pub(crate) async fn lookup(
     }).await.map_err(|_| ())?.map_err(|_| ())
 }
 
-pub(crate) async fn record_parts(
+pub async fn record_parts(
     keys: &KeysHandle,
     key: &str,
     args: &Value,
@@ -107,7 +103,7 @@ pub(crate) async fn record_parts(
 }
 
 #[cfg(test)]
-pub(crate) async fn record(
+pub async fn record(
     keys: &KeysHandle,
     key: &str,
     args: &Value,

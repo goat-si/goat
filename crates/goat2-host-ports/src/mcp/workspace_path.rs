@@ -2,19 +2,19 @@
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub(crate) enum AgentPathError {
+pub enum AgentPathError {
     Invalid,
     Io(std::io::Error),
 }
 
 #[derive(Debug)]
-pub(crate) struct AgentPath {
-    pub(crate) root: PathBuf,
-    pub(crate) path: PathBuf,
-    pub(crate) exists: bool,
+pub struct AgentPath {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub exists: bool,
 }
 
-pub(crate) fn valid_agent_relative_path(value: &str, allow_root: bool) -> bool {
+pub fn valid_agent_relative_path(value: &str, allow_root: bool) -> bool {
     if (value.is_empty() && !allow_root)
         || value.contains(['\0', '\\'])
         || value.starts_with('~')
@@ -34,7 +34,7 @@ pub(crate) fn valid_agent_relative_path(value: &str, allow_root: bool) -> bool {
     })
 }
 
-pub(crate) fn agent_workspace_path(
+pub fn agent_workspace_path(
     root: &Path,
     relative: &str,
     allow_missing: bool,
@@ -97,7 +97,7 @@ pub(crate) fn agent_workspace_path(
 /// files::file_io::read_anchored refuses it). On Unix both folders are recognised by identity
 /// (device and inode), so another spelling, a link or a case-insensitive file system cannot slip
 /// past; elsewhere by their canonical paths.
-pub(crate) struct PrivateData {
+pub struct PrivateData {
     #[cfg(not(unix))]
     data: PathBuf,
     #[cfg(not(unix))]
@@ -122,7 +122,7 @@ fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
 
 impl PrivateData {
     /// Resolves the data folder; an error means the check cannot be made, so callers refuse.
-    pub(crate) fn new(data_dir: &Path) -> std::io::Result<Self> {
+    pub fn new(data_dir: &Path) -> std::io::Result<Self> {
         let data = std::fs::canonicalize(data_dir)?;
         let worktrees = data.join("worktrees");
         #[cfg(unix)]
@@ -187,7 +187,7 @@ impl PrivateData {
 
     /// True when the canonical path real, reached from the workspace root (canonical), is in the
     /// data folder: anywhere in it, except inside a managed worktree that is itself the root's home.
-    pub(crate) fn contains(&self, root: &Path, real: &Path) -> bool {
+    pub fn contains(&self, root: &Path, real: &Path) -> bool {
         match self.place(real) {
             Place::Outside => false,
             Place::Data => true,

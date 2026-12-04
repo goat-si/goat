@@ -12,10 +12,7 @@ use crate::store::ThreadStore;
 
 // Follow-up (P2, fresh review of ac75b680): collection holds the whole lineage in memory before rendering; bounded streaming must keep oldest-first rendering, blob omission markers and source-point adjacency identical.
 /// Read complete history in chronological order. Call off the async runtime.
-pub(crate) fn read_source_lines(
-    store: &dyn ThreadStore,
-    id: &ThreadId,
-) -> ForkResult<Vec<LogLine>> {
+pub fn read_source_lines(store: &dyn ThreadStore, id: &ThreadId) -> ForkResult<Vec<LogLine>> {
     const PAGE_SIZE: usize = 128;
     let mut before = u64::MAX;
     let mut pages = Vec::new();
@@ -47,7 +44,7 @@ fn supports_portable(caps: &ProviderCapabilities) -> bool {
 }
 
 /// Only Unsupported guarantees the native operation had no effect. Preserve all other errors.
-pub(crate) fn native_fork_fallback(
+pub fn native_fork_fallback(
     error: EngineError,
     caps: &ProviderCapabilities,
 ) -> Result<ForkStrategy, Box<EngineError>> {
@@ -59,21 +56,21 @@ pub(crate) fn native_fork_fallback(
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SourcePoint {
-    pub(crate) forked_from: ForkedFrom,
-    pub(crate) engine_ref: Option<EngineRef>,
-    pub(crate) engine_turn_ref: Option<EngineTurnRef>,
-    pub(crate) outcome: RunOutcome,
-    pub(crate) native_head: bool,
+pub struct SourcePoint {
+    pub forked_from: ForkedFrom,
+    pub engine_ref: Option<EngineRef>,
+    pub engine_turn_ref: Option<EngineTurnRef>,
+    pub outcome: RunOutcome,
+    pub native_head: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ForkStrategy {
+pub enum ForkStrategy {
     Native,
     Portable,
 }
 
-pub(crate) fn resolve_source_point(
+pub fn resolve_source_point(
     card: &ThreadCard,
     lines: &[LogLine],
     requested: Option<&RunId>,
@@ -153,7 +150,7 @@ pub(crate) fn resolve_source_point(
     })
 }
 
-pub(crate) fn choose_strategy(
+pub fn choose_strategy(
     card: &ThreadCard,
     point: &SourcePoint,
     source_busy: bool,

@@ -73,7 +73,7 @@ pub fn compute_next_run_ms(schedule: &StoredSchedule, now_ms: i64) -> Option<i64
 
 /// Timezone-parameterized fixed-time next-run calculation (allows deterministic unit testing
 /// across fixed offsets and UTC, while production uses `chrono::Local`).
-pub(crate) fn compute_next_fixed_time_in_tz<Tz: TimeZone>(
+pub fn compute_next_fixed_time_in_tz<Tz: TimeZone>(
     tz: &Tz,
     hour: u32,
     minute: u32,

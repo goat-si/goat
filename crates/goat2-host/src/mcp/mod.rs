@@ -24,9 +24,9 @@ use tokio::sync::{Mutex, watch};
 
 #[cfg(test)]
 use goat2_host_mcp_catalog::catalog;
-pub mod cell_recover;
+pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
-pub mod code_mode;
+pub use goat2_host_ports::mcp::code_mode;
 pub(crate) mod code_run;
 pub(crate) mod control_extended;
 mod describe;
@@ -35,13 +35,15 @@ pub(crate) mod docs;
 pub(crate) mod environment;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
-pub(crate) mod outbound;
+pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
 pub mod remote_dispatch;
 pub mod schedule;
-pub(crate) mod workspace_path;
+pub(crate) use goat2_host_ports::mcp::workspace_path;
 
 use describe::describe;
+// `invalid` and `signature` live in goat2-host-ports (the router and the host halves both answer with them).
+use goat2_host_ports::mcp::{invalid, signature};
 #[cfg(test)]
 use outbound::{
     ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
@@ -133,10 +135,9 @@ fn resolve_call_args(args: &Value) -> Result<(String, Value), String> {
 }
 
 mod failure_classes;
-pub(crate) mod key_domains;
+pub(crate) use goat2_host_ports::mcp::key_domains;
 mod operations;
-// Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
-#[cfg_attr(windows, allow(dead_code))]
+// The shared MCP model moved to goat2-host-ports (Wave 2 W2-ports); the shim keeps the host test.
 pub mod keys;
 use keys::{Keys, now_ms};
 
@@ -903,20 +904,6 @@ fn router_with_service_challenges_and_breaker(
         )
         .layer(middleware::from_fn_with_state(auth_state, auth))
 }
-fn signature(e: &Value) -> String {
-    let schema = &e["inputSchema"];
-    let required = schema["required"].as_array();
-    let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
-    if let Some(props) = schema["properties"].as_object() {
-        for k in props.keys() {
-            let needed = required.is_some_and(|r| r.contains(&json!(k)));
-            s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
-        }
-    }
-    s.push(')');
-    s
-}
-
 fn compact_signature(e: &Value, max_optional: usize) -> String {
     let schema = &e["inputSchema"];
     let required = schema["required"].as_array();
@@ -941,12 +928,6 @@ fn compact_signature(e: &Value, max_optional: usize) -> String {
     }
     s.push(')');
     s
-}
-fn invalid(e: &Value, message: String) -> SurfaceResult {
-    let mut err =
-        api::SurfaceError::new(ErrorCode::InvalidRequest, "invalid_params", message, false);
-    err.details = Some(json!({"expectedSignature":signature(e)}));
-    err.into()
 }
 macro_rules! decode {
     ($args:expr,$entry:expr,$ty:ty) => {

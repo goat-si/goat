@@ -15,13 +15,13 @@ use crate::store::ThreadStore;
 
 use super::{ForkResult, command_error};
 
-pub(crate) const PORTABLE_CONTEXT_MAX_BYTES: usize = 64_000;
+pub const PORTABLE_CONTEXT_MAX_BYTES: usize = 64_000;
 const TRUNCATED: &str = "\n[history truncated]";
 const MAX_ANCESTORS: usize = 64;
 
 const INCOMPLETE_DETAIL: &str = "Inherited history is unavailable or incomplete";
 
-pub(crate) fn pending_history() -> InheritedHistory {
+pub fn pending_history() -> InheritedHistory {
     InheritedHistory {
         status: InheritedHistoryStatus::Pending,
         detail: None,
@@ -30,7 +30,7 @@ pub(crate) fn pending_history() -> InheritedHistory {
     }
 }
 
-pub(crate) fn incomplete_history() -> InheritedHistory {
+pub fn incomplete_history() -> InheritedHistory {
     InheritedHistory {
         status: InheritedHistoryStatus::Incomplete,
         detail: Some(INCOMPLETE_DETAIL.into()),
@@ -40,7 +40,7 @@ pub(crate) fn incomplete_history() -> InheritedHistory {
 }
 
 /// Read one bounded page without modifying the child's log or invoking an engine.
-pub(crate) fn inherited_page(
+pub fn inherited_page(
     store: &dyn ThreadStore,
     child: &ThreadId,
     cursor: Option<&InheritedHistoryCursor>,
@@ -329,7 +329,7 @@ fn bounded(text: &str, budget: usize) -> String {
 /// for example `1 < seq && seq <= selected` when merging a fork back to its parent.
 /// Oversized blob references are not opened, so their backing files are not validated.
 #[cfg(test)]
-pub(crate) fn render_items(
+pub fn render_items(
     store: &dyn ThreadStore,
     thread_id: &ThreadId,
     lines: &[LogLine],
@@ -520,7 +520,7 @@ fn render_segment(
 }
 
 /// Render source history through the lineage boundary, including the source identity in the budget.
-pub(crate) fn portable_context(
+pub fn portable_context(
     store: &dyn ThreadStore,
     lineage: &ForkedFrom,
     lines: &[LogLine],
