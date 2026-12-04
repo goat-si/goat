@@ -1779,3 +1779,62 @@ async fn a_failed_log_read_decides_nothing_until_a_retry_reads_it() {
     });
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_stopped_run_behind_an_ended_runs_idle_card_is_kept_live_and_on_reconcile() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let mut cards = Vec::new();
+    for title in ["Live path", "Reconcile path"] {
+        let (b, _, card) = worker(&host, title);
+        watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
+        tick_ms().await;
+        // Run 1 ends without a report: watched as Ended during its grace.
+        whole_run(
+            &host,
+            &card.id,
+            "run-1",
+            finished("run-1", RunOutcome::Failed, false),
+        );
+        watchdog::observe(&host, &host.store().card(&card.id).unwrap(), now + 1);
+        let state = work_ledger::with(&host, |l| l.entry_for_thread(&card.id).map(|e| e.state));
+        assert_eq!(state, Some(WorkState::Ended));
+        // Inside the grace and a forwarder gap: run 2 starts and the person stops it.
+        whole_run(
+            &host,
+            &card.id,
+            "run-2",
+            finished("run-2", RunOutcome::Interrupted, true),
+        );
+        cards.push((b, card));
+    }
+    let (b, live) = &cards[0];
+    watchdog::observe(&host, &host.store().card(&live.id).unwrap(), now + 2);
+    let (_, rec) = &cards[1];
+    watchdog::reconcile(&host, now + 2);
+    work_ledger::with(&host, |l| {
+        for (key, card) in [("live path", live), ("reconcile path", rec)] {
+            assert!(
+                l.stopped_until(b, key, now + 2).is_some(),
+                "{key}: run 2's stop"
+            );
+            assert!(l.run_end_seen(&card.id, "run-2"));
+            let e = l.entry_for_thread(&card.id).expect("run 1 still waits");
+            assert_eq!(e.state, WorkState::Ended);
+        }
+    });
+    // Run 1's missing report is still reported.
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    assert_eq!(
+        alerts
+            .iter()
+            .filter(|a| matches!(a, WatchdogAlert::SilentDeath { .. }))
+            .count(),
+        2,
+        "{alerts:?}"
+    );
+    host.shutdown().await;
+}

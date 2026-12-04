@@ -815,9 +815,10 @@ impl WorkLedger {
     }
 
     /// The person stopped work: its key is blocked for `config.stop_cooldown_ms`. With
-    /// `thread`, only that worker leaves the ledger (another worker on the same key stays
-    /// tracked); without, every queued or running piece of the key does. Each lane freed goes
-    /// to the next queued piece.
+    /// `thread`, only that worker's queued or running entry leaves the ledger (another worker
+    /// on the same key stays tracked, and an earlier run of this worker that ended and still
+    /// waits for its report keeps waiting: its silent-death watch is not the stopped run's);
+    /// without, every piece of the key does. Each lane freed goes to the next queued piece.
     pub fn stop_by_person(
         &mut self,
         bot: &BotId,
@@ -837,7 +838,7 @@ impl WorkLedger {
         });
         let before = self.running(bot);
         self.entries.retain(|e| match thread {
-            Some(t) => e.thread_id.as_ref() != Some(t),
+            Some(t) => e.thread_id.as_ref() != Some(t) || e.state == WorkState::Ended,
             None => !(&e.bot_id == bot && e.work_key == key),
         });
         let freed = before.saturating_sub(self.running(bot));

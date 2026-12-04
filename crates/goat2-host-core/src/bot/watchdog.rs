@@ -522,7 +522,9 @@ fn observe_checked(host: &Host, card: &ThreadCard, now_ms: i64) -> (bool, bool) 
     let since = match (&entry, &card.active_run_id) {
         (None, _) => cursor_at,
         (Some((Some(run), since, _)), Some(now_run)) if run != &now_run.to_string() => Some(*since),
-        (Some((_, since, WorkState::Running)), None) => Some(*since),
+        // A tracked worker's idle card, whether its run was still running or already ended
+        // and waiting for its report: runs may have come and gone behind it.
+        (Some((_, since, WorkState::Running | WorkState::Ended)), None) => Some(*since),
         _ => None,
     };
     if let Some(since) = since
