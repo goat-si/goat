@@ -989,23 +989,36 @@ unsafe fn spawn_with_fork_fchdir(
     pid: &mut libc::pid_t,
 ) -> libc::c_int {
     let mut fds = [-1 as libc::c_int; 2];
-    // SAFETY: `fds` points to a valid 2-element stack array.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return last_raw_errno();
-    }
-    let (pipe_r, mut pipe_w) = (fds[0], fds[1]);
-    let set_cloexec = |fd: libc::c_int| -> libc::c_int {
-        // SAFETY: `fd` is an open pipe descriptor owned by this call.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            last_raw_errno()
+    #[cfg(target_os = "linux")]
+    let mut err = {
+        // SAFETY: `fds` points to a valid 2-element stack array.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return last_raw_errno();
+        }
+        0
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut err = {
+        // SAFETY: `fds` points to a valid 2-element stack array.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return last_raw_errno();
+        }
+        let set_cloexec = |fd: libc::c_int| -> libc::c_int {
+            // SAFETY: `fd` is an open pipe descriptor owned by this call.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                last_raw_errno()
+            } else {
+                0
+            }
+        };
+        let r_err = set_cloexec(fds[0]);
+        if r_err == 0 {
+            set_cloexec(fds[1])
         } else {
-            0
+            r_err
         }
     };
-    let mut err = set_cloexec(pipe_r);
-    if err == 0 {
-        err = set_cloexec(pipe_w);
-    }
+    let (pipe_r, mut pipe_w) = (fds[0], fds[1]);
     if err == 0 && pipe_w <= 2 {
         // SAFETY: `pipe_w` is open; `F_DUPFD_CLOEXEC` duplicates it to >= 3 so 0/1/2 dup2 cannot clobber it.
         let moved = unsafe { libc::fcntl(pipe_w, libc::F_DUPFD_CLOEXEC, 3) };
@@ -1058,10 +1071,16 @@ unsafe fn spawn_with_fork_fchdir(
             } else if libc::fcntl(2, libc::F_SETFD, 0) < 0 {
                 write_errno_and_exit(pipe_w, last_raw_errno());
             }
-            let devnull_in = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
-            if devnull_in < 0 {
-                write_errno_and_exit(pipe_w, last_raw_errno());
-            }
+            let mut devnull_in = loop {
+                let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+                if fd >= 0 {
+                    break fd;
+                }
+                let e = last_raw_errno();
+                if e != libc::EINTR {
+                    write_errno_and_exit(pipe_w, e);
+                }
+            };
             if devnull_in != 0 {
                 while libc::dup2(devnull_in, 0) < 0 {
                     let e = last_raw_errno();
@@ -1070,11 +1089,19 @@ unsafe fn spawn_with_fork_fchdir(
                     }
                 }
                 close_no_eintr(devnull_in);
+                devnull_in = 0;
             }
-            let devnull_out = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
-            if devnull_out < 0 {
-                write_errno_and_exit(pipe_w, last_raw_errno());
-            }
+            let _ = devnull_in;
+            let mut devnull_out = loop {
+                let fd = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                if fd >= 0 {
+                    break fd;
+                }
+                let e = last_raw_errno();
+                if e != libc::EINTR {
+                    write_errno_and_exit(pipe_w, e);
+                }
+            };
             if devnull_out != 1 {
                 while libc::dup2(devnull_out, 1) < 0 {
                     let e = last_raw_errno();
@@ -1083,7 +1110,9 @@ unsafe fn spawn_with_fork_fchdir(
                     }
                 }
                 close_no_eintr(devnull_out);
+                devnull_out = 1;
             }
+            let _ = devnull_out;
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = libc::SIG_DFL;
             libc::sigemptyset(&mut sa.sa_mask);

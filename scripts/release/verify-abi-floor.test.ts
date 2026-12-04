@@ -13,6 +13,8 @@ import {
   LINUX_MAX_GLIBCXX_VERSION_STRING,
   MACOS_MAX_MINOS_VERSION,
   MACOS_MAX_MINOS_VERSION_STRING,
+  MACOS_SERVER_NODE_MAX_MINOS_VERSION,
+  MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING,
   WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS,
   WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS,
   auditLinuxTreeElfFloors,
@@ -344,6 +346,52 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
       await writeFile(truncPath, hdr);
       const res = await inspectMachOAbi(truncPath);
       assert.equal(res.ok, false);
+    });
+  });
+
+  it("applies perPathMaxMinos only to the named path (e.g. bundled node/bin/node <= 13.5) and keeps others at 13.0", async () => {
+    assert.deepEqual(MACOS_SERVER_NODE_MAX_MINOS_VERSION, [13, 5]);
+    assert.equal(MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, "13.5");
+    await withTempDir(async (dir) => {
+      await mkdir(join(dir, "node", "bin"), { recursive: true });
+      await writeFile(join(dir, "goat2-host"), buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.0" }));
+      await writeFile(join(dir, "node", "bin", "node"), buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.5" }));
+      const passProblems: string[] = [];
+      await auditMacTreeMachOFloors({
+        rootDir: dir,
+        label: "mac-server",
+        perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
+        problems: passProblems,
+        checks: [],
+      });
+      assert.deepEqual(passProblems, []);
+
+      // GOAT binary at 13.5 must still fail (default 13.0)
+      await writeFile(join(dir, "goat2-host"), buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.5" }));
+      const hostProblems: string[] = [];
+      await auditMacTreeMachOFloors({
+        rootDir: dir,
+        label: "mac-server",
+        perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
+        problems: hostProblems,
+        checks: [],
+      });
+      assert.equal(hostProblems.length, 1);
+      assert.match(hostProblems[0] ?? "", /goat2-host: slice arm64 minos 13\.5 exceeds max 13\.0/u);
+
+      // Bundled node above 13.5 must still fail closed
+      await writeFile(join(dir, "goat2-host"), buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.0" }));
+      await writeFile(join(dir, "node", "bin", "node"), buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "14.0" }));
+      const nodeProblems: string[] = [];
+      await auditMacTreeMachOFloors({
+        rootDir: dir,
+        label: "mac-server",
+        perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
+        problems: nodeProblems,
+        checks: [],
+      });
+      assert.equal(nodeProblems.length, 1);
+      assert.match(nodeProblems[0] ?? "", /node\/bin\/node: slice arm64 minos 14\.0 exceeds max 13\.5/u);
     });
   });
 });

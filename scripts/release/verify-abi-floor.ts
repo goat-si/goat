@@ -15,6 +15,10 @@ export const LINUX_MAX_CXXABI_VERSION: readonly [number, number, number] = [1, 3
 export const LINUX_MAX_CXXABI_VERSION_STRING = "1.3.11";
 export const MACOS_MAX_MINOS_VERSION: readonly [number, number] = [13, 0];
 export const MACOS_MAX_MINOS_VERSION_STRING = "13.0";
+// Upstream Node.js v26.x darwin-arm64 official binary ships with LC_BUILD_VERSION minos 13.5 (sdk 15.5);
+// GOAT's own macOS binaries and Electron .app remain strictly <= 13.0.
+export const MACOS_SERVER_NODE_MAX_MINOS_VERSION: readonly [number, number] = [13, 5];
+export const MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING = "13.5";
 
 export const WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS: readonly string[] = [
   "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll",
@@ -128,6 +132,7 @@ const PT_LOAD = 1;
 const PT_DYNAMIC = 2;
 const SHT_STRTAB = 3;
 const SHT_DYNAMIC = 6;
+const SHT_NOBITS = 8;
 const SHT_GNU_VERNEED = 0x6ffffffe;
 const DT_NULL = 0n;
 const DT_NEEDED = 1n;
@@ -248,10 +253,12 @@ async function parseElfFromSections(handle: FileHandle, fileSize: number, shoff:
   const sections: Array<{ readonly shType: number; readonly shOffset: number; readonly shSize: number; readonly shLink: number; readonly shInfo: number }> = [];
   for (let i = 0; i < realShnum; i += 1) {
     const off = i * shentsize;
+    const shType = shTable.buf.readUInt32LE(off + 4);
     const shOffset = toSafeOffset(shTable.buf.readBigUInt64LE(off + 24), fileSize);
-    const shSize = toSafeOffset(shTable.buf.readBigUInt64LE(off + 32), fileSize);
+    const rawSize = shTable.buf.readBigUInt64LE(off + 32);
+    const shSize = shType === SHT_NOBITS ? 0 : toSafeOffset(rawSize, fileSize);
     if (shOffset === null || shSize === null) return { ok: false as const, error: `ELF section ${i} offset/size exceeds file size` };
-    sections.push({ shType: shTable.buf.readUInt32LE(off + 4), shOffset, shSize, shLink: shTable.buf.readUInt32LE(off + 40), shInfo: shTable.buf.readUInt32LE(off + 44) });
+    sections.push({ shType, shOffset, shSize, shLink: shTable.buf.readUInt32LE(off + 40), shInfo: shTable.buf.readUInt32LE(off + 44) });
   }
   const strtabCache = new Map<number, Buffer>();
   const loadStrtab = async (idx: number, ctx: string) => {
@@ -573,13 +580,15 @@ function isMachOCandidateHeader(hdr: Buffer, size: number): boolean {
 /** Walk a macOS bundle/directory and fail closed on minos > limit, missing minos, non-system dylibs, or 0 Mach-Os. */
 export async function auditMacTreeMachOFloors(params: {
   readonly rootDir: string; readonly label: string; readonly maxMinos?: readonly number[] | undefined;
+  readonly perPathMaxMinos?: Readonly<Record<string, readonly number[]>> | undefined;
   readonly problems: string[]; readonly checks: string[];
 }): Promise<readonly MachOFloorAuditEntry[]> {
   const candidates = await collectMatchingFiles(params.rootDir, params.label, params.problems, 8, 40, isMachOCandidateHeader);
   if (candidates === null) return [];
-  const maxLimit = params.maxMinos ?? MACOS_MAX_MINOS_VERSION;
+  const defaultMaxLimit = params.maxMinos ?? MACOS_MAX_MINOS_VERSION;
   const entries: MachOFloorAuditEntry[] = [];
   for (const { filePath, relPath } of candidates) {
+    const maxLimit = params.perPathMaxMinos?.[relPath] ?? defaultMaxLimit;
     const info = await inspectMachOAbi(filePath);
     if (!info.ok) {
       entries.push({ relPath, format: "macho64", maxMinos: null, dylibs: [], ok: false, error: info.error });

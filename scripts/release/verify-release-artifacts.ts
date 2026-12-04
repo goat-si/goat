@@ -18,7 +18,7 @@ import {
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
-import { auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
+import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
@@ -424,7 +424,11 @@ export async function verifyMacArtifacts(
               else checks.push(`${cliName}: ${binaryName} Mach-O arm64 (${machRes.format})`);
             }
           }
-          await auditMacTreeMachOFloors({ rootDir, label: cliName, problems, checks });
+          await auditMacTreeMachOFloors({
+            rootDir, label: cliName,
+            perPathMaxMinos: { [rt.serverNodeRelPath("darwin")]: MACOS_SERVER_NODE_MAX_MINOS_VERSION },
+            problems, checks,
+          });
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
