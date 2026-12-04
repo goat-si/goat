@@ -781,6 +781,12 @@ it("tells loading, offline, a failure and an empty chat apart, inviting a messag
     expect(failed.text).toContain("Couldn't load messages from GOAT Bot.");
     expect(failed.text).not.toContain(invite);
     expect(failed.loading).toBe(false);
+    // The bot is ready but its conversation failed to arrive: a failure, never an empty chat.
+    const historyFailed = await emptyChat({ availability: "ready", historyFailed: true });
+    expect(historyFailed.text).toContain("Couldn't load messages from GOAT Bot.");
+    expect(historyFailed.text).not.toContain(invite);
+    expect(historyFailed.loading).toBe(false);
+    screenSession.historyFailed = false;
     const ready = await emptyChat({ availability: "ready" });
     expect(ready.text).toContain(invite);
     expect(ready.loading).toBe(false);
@@ -788,6 +794,7 @@ it("tells loading, offline, a failure and an empty chat apart, inviting a messag
     Object.assign(screenSession, {
       availability: "ready",
       historyLoading: false,
+      historyFailed: false,
       homeConnected: true,
       rows: [],
     });

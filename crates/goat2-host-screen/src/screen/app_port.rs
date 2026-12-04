@@ -723,6 +723,8 @@ mod tests {
             "tab_fill_login",
             "tab_fill_card",
             "tab_fill_one_time_code",
+            "read_site_note",
+            "write_site_note",
         ];
         for name in &exported {
             assert!(
