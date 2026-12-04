@@ -11,6 +11,7 @@ import { newId } from "../host/client.ts";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
+  readonly activeRequestId: string | null;
   readonly drawer: ReactNode;
   readonly primary: ReactNode;
   readonly placeholder: string | null;
@@ -93,6 +94,7 @@ export function useComposerDock(input: {
   ) : null;
   return {
     active: dock.active,
+    activeRequestId: dock.activeRequestId,
     drawer,
     primary: wrap(dock.primary),
     placeholder: dock.placeholder,

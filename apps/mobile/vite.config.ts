@@ -224,6 +224,7 @@ const reactTests = [
   "src/native/GoatComposerEditor.ios.test.tsx",
   "src/native/useRetryingImageSource.test.tsx",
   "src/state/queries.debounce.test.tsx",
+  "src/state/session.reconcile.test.tsx",
   "src/state/use-selected-thread-git-state.test.tsx",
   "src/state/use-selected-thread-worktree.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",

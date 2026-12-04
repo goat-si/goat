@@ -1,7 +1,7 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { useEffect, useState } from "react";
 import { GlobeIcon, MonitorIcon, MousePointerClickIcon, PinIcon, SquareIcon, MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar/index.tsx";
-import { selectActiveRightPanel } from "../../../rightPanelStore.ts";
+import { selectThreadRightPanelState } from "../../../rightPanelStore.ts";
 import { PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
@@ -31,13 +31,14 @@ interface CardsProps {
   readonly cards: readonly PreviewCard[];
   readonly stopped: boolean;
   readonly desktopActive?: boolean | undefined;
+  readonly dockedHidden?: boolean | undefined;
   readonly onStop: (card: PreviewCard) => void;
   readonly onTakeOver: (card: PreviewCard) => void;
   readonly onResume: () => void;
   readonly threadId?: string | undefined;
 }
 
-export function PreviewSessionCards({ cards, stopped, desktopActive, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const t = useWebT();
   const hidden = usePreviewSessionStack((state) => threadId ? state.hidden[threadId] ?? EMPTY : EMPTY);
   const dismiss = usePreviewSessionStack((state) => state.dismiss);
@@ -49,7 +50,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, onStop, onT
   const [pinned, setPinned] = useState<ReadonlyMap<string, PreviewCard>>(new Map());
   const hasActiveDesktop = !stopped && (desktopActive ?? cards.some((item) => item.kind === "desktop" && item.status !== "stopped"));
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || dockedHidden) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (!hasActiveDesktop) {
@@ -60,7 +61,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, onStop, onT
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
-  }, [expanded, hasActiveDesktop, threadId, setStoredExpanded]);
+  }, [dockedHidden, expanded, hasActiveDesktop, threadId, setStoredExpanded]);
   useEffect(() => {
     setPinned((old) => {
       let changed = false;
@@ -120,7 +121,7 @@ const EMPTY: readonly string[] = [];
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
   const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
-  const panelOpen = useRightPanelStore((state) => ref ? selectActiveRightPanel(state.byThreadKey, ref) !== null : false);
+  const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => threadId ? state.shown[threadId] !== false : true);
   const takeOver = () => {
     if (!client) return;
@@ -128,6 +129,6 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
   };
   const desktopActive = hostDesktopActive ?? (!stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? cards.filter((card) => card.threadId === threadId) : cards;
-  if (panelOpen || !shown) return null;
-  return <PreviewSessionStackSurface anchorKey={threadId}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
+  const dockedHidden = panelOpen || !shown;
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={(card) => { if (client && card.threadId) void client.command({ type: "stop_thread", threadId: card.threadId }); }} onTakeOver={takeOver} onResume={() => { void client?.resumeComputerUse(); }} /></PreviewSessionStackSurface>;
 }

@@ -18,6 +18,9 @@ import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarL
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { setSidebarRowLayout } from "./sidebarRowLayout.ts";
 
+const menu = vi.hoisted(() => vi.fn());
+vi.mock("../../../contextMenuFallback.ts", () => ({ showContextMenuFallback: menu }));
+
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const REMOTE = { nodeId: "peer-b", name: "Mac Studio" } as const;
@@ -94,7 +97,7 @@ function installJsdomMocks() {
   Element.prototype.scrollIntoView = () => {};
 }
 
-function renderSidebar(cards: Record<string, Goat2SidebarCard>) {
+function renderSidebar(cards: Record<string, Goat2SidebarCard>, overrides: Partial<ThreadSidebarListProps> = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -123,6 +126,7 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>) {
     onError: noop,
     onMarkRead: async () => true,
     providers: null,
+    ...overrides,
   };
   act(() => {
     root.render(
@@ -143,11 +147,12 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>) {
     container.remove();
     cleanup = null;
   };
-  return container;
+  return { container, hostClient };
 }
 
 /** The row's visible status: its status text and whether it draws the working spinner. */
-function rowStatus(container: HTMLElement, id: string) {
+function rowStatus(view: ReturnType<typeof renderSidebar>, id: string) {
+  const { container } = view;
   const row = container.querySelector<HTMLElement>('[data-sidebar-row$=":' + id + '"]');
   expect(row, "row " + id).not.toBeNull();
   const statuses = [...row!.querySelectorAll('[role="status"]')].map((el) => el.textContent?.trim() ?? "");
@@ -168,6 +173,31 @@ afterEach(() => {
 });
 
 describe("sidebar row of a thread whose turn ended while its children run (GOAT 1 Waiting)", () => {
+  it.each([[true, true], [true, false], [false, true], [false, false]])("routes delegated child menu actions to the row's machine (remote=%s, running=%s)", async (remote, running) => {
+    const owner = makeCard("owner", "Owner", 0, remote ? { machine: REMOTE } : {});
+    const child = subagent("shared", owner, 1, running ? {} : { status: "idle", activeRunId: undefined });
+    const local = subagent("shared", makeCard("local-owner", "Local owner", 2), 3, { status: "running" });
+    const opened = vi.fn();
+    const archived = vi.fn();
+    const view = renderSidebar(keyed(local, owner, child), { activeThreadId: threadKey(child.id, child.machine), onOpenThread: opened, onArchive: archived });
+    const command = vi.spyOn(view.hostClient, "command").mockResolvedValue({ ok: true });
+    const button = view.container.querySelector<HTMLButtonElement>('[aria-label^="Risk sweep shared,"]');
+    expect(button).not.toBeNull();
+    const expected = threadKey(child.id, child.machine);
+    await act(async () => { button!.click(); });
+    expect(opened).toHaveBeenCalledWith(expected);
+    opened.mockClear();
+    for (const pick of ["open", running ? "stop" : "archive"]) {
+      menu.mockResolvedValueOnce(pick);
+      await act(async () => { button!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+      const items = menu.mock.lastCall?.[0] as ReadonlyArray<{ id: string; disabled?: boolean }>;
+      expect(items.find((item) => item.id === pick)).toMatchObject({ id: pick });
+      expect(items.find((item) => item.id === pick)?.disabled).not.toBe(true);
+    }
+    expect(opened).toHaveBeenCalledWith(expected);
+    if (running) expect(command).toHaveBeenCalledWith({ type: "stop_thread", threadId: expected });
+    else expect(archived).toHaveBeenCalledWith(expected);
+  });
   it("shows Waiting for an idle local thread with running subagents, and nothing for an idle thread without", () => {
     const parent = makeCard("thr-sweeps", "Risk sweeps", 0, { children: { running: 4, total: 4 } });
     const kids = [1, 2, 3, 4].map((i) => subagent("sweep-" + i, parent, i));

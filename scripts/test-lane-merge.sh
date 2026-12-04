@@ -48,7 +48,18 @@ fixture() {
   (
     cd "$d/seed"
     git checkout -q -b goat2
-    echo base > base.txt; git add base.txt; git commit -q -m base
+    echo base > base.txt; mkdir -p apps/web crates/k/src; printf '1
+2
+3
+4
+5
+' > apps/web/shared.ts
+    printf '1
+2
+3
+4
+5
+' > crates/k/src/lib.rs; git add base.txt apps crates; git commit -q -m base
     git push -q origin goat2
     lane() { git checkout -q -b "$1" goat2; shift; "$@"; git push -q origin HEAD; }
     lane goat2_a sh -c 'echo a > a.txt && git add a.txt && git commit -q -m a1 && echo a2 >> a.txt && git commit -qam a2'
@@ -59,6 +70,11 @@ fixture() {
     lane goat2_y sh -c 'echo y > base.txt && git commit -qam y'
     lane goat2_late sh -c 'echo ok > late.txt && git add late.txt && git commit -q -m approved && echo unreviewed > late2.txt && git add late2.txt && git commit -q -m unreviewed'
     lane goat2_done true
+    lane goat2_tsm sh -c "sed -i.bak 's/^1\$/one/' apps/web/shared.ts && rm apps/web/shared.ts.bak && git commit -qam tsm"
+    lane goat2_rsm sh -c "sed -i.bak 's/^1\$/one/' crates/k/src/lib.rs && rm crates/k/src/lib.rs.bak && git commit -qam rsm"
+    # Not pushed: each lands on goat2 later, while a train gated on the older goat2 (overlap re-gate cases).
+    git checkout -q -b goat2_tst goat2; sed -i.bak 's/^5$/five/' apps/web/shared.ts; rm apps/web/shared.ts.bak; git commit -qam tst
+    git checkout -q -b goat2_rst goat2; sed -i.bak 's/^5$/five/' crates/k/src/lib.rs; rm crates/k/src/lib.rs.bak; git commit -qam rst
     git checkout -q -b goat2_other goat2
     echo other > other.txt; git add other.txt; git commit -q -m other
   )
@@ -192,6 +208,26 @@ expect "batch: origin moved without overlap -> cherry-pick the whole train" 0 "f
 [ "$(git -C "$D/origin.git" rev-list --count "$G2..goat2")" = 2 ] && [ "$(sha "$D" goat2~2)" = "$G2" ] &&
   git -C "$D/origin.git" cat-file -e goat2:other.txt &&
   ok "batch: fast path keeps both squashes on top of the new goat2" || fail "batch: fast path result"
+
+# Overlap re-gate. land_on_goat2 <branch>: a lane lands <branch> (rebased onto the current goat2) after the train's round 1.
+land_on_goat2() {
+  git -C "$D/seed" fetch -q origin goat2 && git -C "$D/seed" rebase -q origin/goat2 "$1" && git -C "$D/seed" push -q origin "$1:goat2"
+  git -C "$D/desk" fetch -q origin
+}
+# TS-only: the train and the newer goat2 both edit apps/web/shared.ts (other lines). goat2 moved only in TS paths since
+# the round-1 gate, so round 2 re-gates without cargo and the train lands on the new goat2.
+TSM=$(sha "$D" goat2_tsm); G4=$(sha "$D" goat2); land_on_goat2 goat2_tst; G5=$(sha "$D" goat2)
+GOAT2_MERGE_TEST_BASE=$G4 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm@$TSM" "tsm"
+expect "overlap: TS-only goat2 move re-gates without cargo" 0 "re-gating on the new goat2 without cargo \(goat2 moved only in TS/docs paths since cargo passed on ${G4:0:11}\)"
+expect "overlap: TS-only re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_tsm@$TSM\)"
+[ "$(sha "$D" goat2~1)" = "$G5" ] && [ "$(git -C "$D/origin.git" show goat2:apps/web/shared.ts | tr '\n' ' ')" = "one 2 3 4 five " ] &&
+  ok "overlap: TS-only train sits on the new goat2 with both edits" || fail "overlap: TS-only result"
+# Rust: the same with crates/k/src/lib.rs re-gates in full (cargo runs again).
+RSM=$(sha "$D" goat2_rsm); G6=$(sha "$D" goat2); land_on_goat2 goat2_rst
+GOAT2_MERGE_TEST_BASE=$G6 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rsm@$RSM" "rsm"
+expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crates/k/src/lib.rs \): re-gating on the new goat2$"
+expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
+grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
