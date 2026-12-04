@@ -243,3 +243,39 @@ async fn malformed_success_after_pr_mutation_is_unknown_outcome() {
     host.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
+    let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
+    let thread = start_thread(&host, &work).await;
+    for (kind, payload, field) in [
+        (
+            "pull_request_capabilities",
+            json!({"expectedAccountId":"42"}),
+            "pullRequestCapabilities",
+        ),
+        (
+            "pull_request_reviewer_candidates",
+            json!({"input":{"query":"a"}}),
+            "pullRequestReviewerCandidates",
+        ),
+        (
+            "pull_request_label_candidates",
+            json!({"input":{}}),
+            "pullRequestLabelCandidates",
+        ),
+    ] {
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(payload.as_object().unwrap().clone());
+        send_json(&mut ws, frame).await;
+        let reply = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["value"].get(field).is_some(), "{reply}");
+    }
+    assert!(backend.calls.lock().unwrap().is_empty());
+    host.shutdown().await;
+    server.abort();
+}
