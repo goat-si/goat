@@ -418,6 +418,7 @@ it("preserves provider slashCommands, skills, workspaceSnapshots, showInteractio
   const entry: ServerProviderEntry = {
     ...makeProviderEntry("codex", "codex"),
     showInteractionModeToggle: true,
+    planMode: { supported: true },
     catalogDigest: "digest-abc-123",
     probe: {
       ...makeProviderEntry("codex", "codex").probe,
