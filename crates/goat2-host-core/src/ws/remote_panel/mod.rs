@@ -113,6 +113,35 @@ pub(crate) async fn execute_peer_panel_frame(
     }
 }
 
+/// The owner side of a person's `workspace_asset_url` for one of this host's threads from another
+/// machine (H3): the thread and its workspace are checked as for any peer panel read, then the file
+/// is resolved and minted with the Files viewer's asset rules.
+pub(crate) async fn mint_peer_workspace_asset(
+    host: &Host,
+    thread_id: &ThreadId,
+    cwd: &str,
+    relative_path: String,
+) -> Result<goat2_contracts::mcp_app::AssetUrl, CommandError> {
+    let ws = validate_peer_thread_cwd(host, thread_id, Some(cwd), WorkspaceAccess::Read)
+        .await?
+        .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
+    let canonical = ws.canonical_cwd;
+    let internal = host.files_internal_dir();
+    let assets = host.inner.assets.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
+            .map_err(|failure| failure.to_command_error())?;
+        assets
+            .mint(crate::assets::AssetSource::WorkspaceFile {
+                cwd: canonical,
+                relative_path,
+            })
+            .map_err(|_| crate::files::file_io::FileFailure::OperationFailed.to_command_error())
+    })
+    .await
+    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+}
+
 async fn execute_workspace_panel(
     host: &Host,
     thread_id: &ThreadId,

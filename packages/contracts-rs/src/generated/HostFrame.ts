@@ -109,6 +109,13 @@ softDeleteReceipts?: boolean,
  */
 remoteSecretAnswers?: boolean,
 /**
+ * This host serves images, files and pages of a thread on another machine
+ * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+ * this host streams its bytes over the direct peer link. Clients send `machine` on them only
+ * when this is true. Omitted when false.
+ */
+remoteAssets?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

@@ -851,6 +851,85 @@ async fn steer_and_queue_reach_a_running_thread_on_another_machine() {
     mesh.close().await;
 }
 
+/// Serves `host`'s own asset URLs (`/api/assets/...`) on a local port; returns its address.
+async fn serve_assets(host: &Host) -> std::net::SocketAddr {
+    let assets = host.assets().expect("asset service");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(assets))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+/// H3 (ui_assets/1): an image a thread on B keeps opens from A. B mints the URL, A answers a URL of
+/// its own and serves B's bytes in chunks (whole and by range, across a chunk boundary); the URL A
+/// gives carries no token of B's, and a member B does not let read its threads gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_image_opens_through_the_person_s_host() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+    image.extend((0..1_500_000u32).map(|i| (i % 251) as u8));
+    mesh.b
+        .host
+        .assets()
+        .unwrap()
+        .put_thread_blob(&id, "shot_1", "image/png", &image)
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"url","clientRequestId":"url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let minted = command_result(&mut ws, "url").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .expect("relative url")
+        .to_owned();
+    assert!(url.starts_with("/api/assets/"), "{url}");
+
+    let a_http = serve_assets(&mesh.a.host).await;
+    let b_http = serve_assets(&mesh.b.host).await;
+    let whole = reqwest::get(format!("http://{a_http}{url}")).await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "image/png");
+    assert_eq!(whole.bytes().await.unwrap().as_ref(), image.as_slice());
+    let start = 1_048_570u64;
+    let end = 1_048_600u64;
+    let part = reqwest::Client::new()
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(
+        part.headers()["content-range"],
+        format!("bytes {start}-{end}/{}", image.len()).as_str()
+    );
+    assert_eq!(
+        part.bytes().await.unwrap().as_ref(),
+        &image[start as usize..=end as usize]
+    );
+    // A's token means nothing to B: the URL carries none of B's.
+    assert_eq!(
+        reqwest::get(format!("http://{b_http}{url}"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // A member B lets only work cannot open B's thread files.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"w-url","clientRequestId":"w-url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let refused = command_result(&mut ws, "w-url").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]

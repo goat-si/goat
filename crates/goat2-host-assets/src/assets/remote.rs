@@ -80,9 +80,7 @@ impl AssetService {
         let (owner_token, name) =
             split_asset_url(&owner.relative_url).ok_or(AssetError::InvalidId)?;
         let now = now_ms();
-        let expires_at_ms = owner
-            .expires_at
-            .min(now + TOKEN_TTL.as_millis() as u64);
+        let expires_at_ms = owner.expires_at.min(now + TOKEN_TTL.as_millis() as u64);
         if expires_at_ms <= now {
             return Err(AssetError::NotFound);
         }
@@ -259,7 +257,10 @@ pub(super) async fn serve_remote(
         }
     }
     let headers = response.headers_mut();
-    headers.insert(axum::http::header::CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(
+        axum::http::header::CONTENT_LENGTH,
+        HeaderValue::from(length),
+    );
     headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
     if let Some(tag) = probe.etag.as_deref()
         && let Ok(value) = HeaderValue::from_str(tag)

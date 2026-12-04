@@ -268,6 +268,18 @@ pub trait WsHost: Send + Sync + 'static {
             "remote panels are not available on this host",
         ))
     }
+    /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
+    /// `create_asset_url` with `machine`): that machine mints it, this host serves its bytes (H3).
+    async fn remote_asset_url(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> CommandReply {
+        Err(command_error(
+            Reason::NotAvailable,
+            "files of another machine are not available on this host",
+        ))
+    }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].
