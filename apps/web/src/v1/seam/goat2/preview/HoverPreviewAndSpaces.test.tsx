@@ -10,6 +10,7 @@ import { demoWorld } from "../../../../host/demoWorld";
 import { FakeHost } from "../../../../host/fakeHost";
 import { HostProvider } from "../../../../host/HostProvider";
 import { memoryStorage } from "../../../../host/outbox";
+import { threadKey } from "../../../../host/threadIdentity";
 import { setWebLocaleForTest } from "../../../../i18n";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { V1Boundary } from "../../V1Boundary";
@@ -287,6 +288,26 @@ describe("SidebarThreadHoverPreview", () => {
 });
 
 describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
+  it("keeps spaces from different environments with the same thread id distinct", () => {
+    const remote = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
+    openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");
+    openGoat2BrowserTab(remote, "remote-tab", "https://remote.example.test/");
+    cleanups.push(() => removeGoat2BrowserTabs(scopedThreadKey(remote), ["remote-tab"]));
+    const input = {
+      currentThreadId: THREAD_A,
+      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+      thumbnailsByKey: {},
+      cards: {
+        [THREAD_B]: { title: "Local", status: "running" as const },
+        [threadKey(THREAD_B, { nodeId: "peer" })]: { title: "Remote", status: "running" as const },
+      },
+    };
+    const pairs = (spaces: ReturnType<typeof collectActiveSpaces>) => spaces.map((s) => [s.environmentId, s.threadTitle]).sort();
+    const expected = [["goat2-local", "Local"], ["peer", "Remote"]];
+    expect(pairs(collectManageableSpaces(input))).toEqual(expected);
+    expect(pairs(collectActiveSpaces(input))).toEqual(expected);
+  });
   it("expires inactive spaces at the idle deadline without closing their tabs", () => {
     const nowMs = Date.parse("2026-12-02T12:00:00Z");
     openGoat2BrowserTab(refB, "tab-expired", "https://docs.example.test/");
