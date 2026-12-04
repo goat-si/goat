@@ -272,6 +272,7 @@ pub(crate) fn run_finished(
     last_answer: &str,
 ) {
     if card_kind == ThreadKind::Bot {
+        brief::note_activity(host, thread, chrono::Utc::now());
         guards::run_finished(host, thread, run, outcome, last_answer);
     }
 }

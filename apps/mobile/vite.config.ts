@@ -39,6 +39,7 @@ const reactTests = [
   "src/features/threads/work-shimmer-arbiter.test.tsx",
   "src/features/threads/ComposerSlot.test.tsx",
   "src/features/threads/ComposerStatusBanners.test.tsx",
+  "src/features/threads/FloatingWorkingControl.screen.test.tsx",
   "src/features/review/ReviewCommentComposerSheet.test.tsx",
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/usePullRequestList.pending.test.tsx",
