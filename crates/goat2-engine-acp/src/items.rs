@@ -3712,6 +3712,79 @@ mod tests {
         }
     }
 
+    /// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER: a present PascalCase field
+    /// wins (`TargetContent > Target > target_content > target`, the same for the replacement),
+    /// a nullish alias is skipped, and the snake/lower-case aliases are read alone too (top-level
+    /// edit and ReplacementChunks).
+    #[test]
+    fn edit_aliases_follow_v1_precedence_and_accept_lowercase() {
+        let patch_of = |raw_input: Value| {
+            let mut p = projector();
+            let mut out = Vec::new();
+            p.apply(
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "ag-alias",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "status": "in_progress",
+                    "rawInput": raw_input
+                }),
+                &mut out,
+            );
+            let (started, _) = started_and_completed(&out);
+            match &started[0].body {
+                TurnItemBody::FileChange { patch, .. } => patch.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let all = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target": "lower old\n", "target_content": "snake old\n",
+            "Target": "short old\n", "TargetContent": "let a = 1;\n",
+            "replacement": "lower new\n", "replacement_content": "snake new\n",
+            "Replacement": "short new\n", "ReplacementContent": "let a = 2;\n"
+        }))
+        .expect("patch");
+        assert!(all.contains("-let a = 1;\n+let a = 2;"), "{all}");
+        assert!(!all.contains("short"), "{all}");
+
+        let nullish = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "TargetContent": null, "Target": "let b = 1;\n", "target": "lower old\n",
+            "ReplacementContent": null, "Replacement": "let b = 2;\n", "replacement": "lower new\n"
+        }))
+        .expect("patch");
+        assert!(nullish.contains("-let b = 1;\n+let b = 2;"), "{nullish}");
+
+        let lower = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target": "let c = 1;\n", "replacement": "let c = 2;\n"
+        }))
+        .expect("patch from lower-case aliases");
+        assert!(lower.contains("-let c = 1;\n+let c = 2;"), "{lower}");
+
+        let snake = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target_content": "let d = 1;\n", "replacement_content": "let d = 2;\n"
+        }))
+        .expect("patch from snake-case aliases");
+        assert!(snake.contains("-let d = 1;\n+let d = 2;"), "{snake}");
+
+        let chunks = patch_of(json!({
+            "TargetFile": "/repo/a.rs",
+            "replacement_chunks": [
+                {"start_line": 4, "target_content": "let e = 1;\n", "replacement_content": "let e = 2;\n"},
+                {"StartLine": 9, "target": "let f = 1;\n", "replacement": "let f = 2;\n",
+                 "TargetContent": "let g = 1;\n", "ReplacementContent": "let g = 2;\n"}
+            ]
+        }))
+        .expect("patch from chunk aliases");
+        assert!(chunks.contains("-let e = 1;\n+let e = 2;"), "{chunks}");
+        assert!(chunks.contains("-let g = 1;\n+let g = 2;"), "{chunks}");
+        assert!(!chunks.contains("let f"), "{chunks}");
+    }
+
     #[test]
     fn in_progress_write_file_synthesizes_new_file_patch_mid_turn() {
         let mut p = projector();
