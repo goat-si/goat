@@ -688,7 +688,7 @@ export function V1AgentsDetailsSection({
   const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;
-  const parentCard = parentRef ? cards[parentRef.threadId] : undefined;
+  const parentCard = parentRef ? cards[threadKey(parentRef.threadId, card.machine)] : undefined;
   const delegatedFrom = readDelegatedFrom(card);
   const delegatedFromCard = delegatedFrom ? cards[delegatedFrom.threadId] : undefined;
   const delegatedFromTitle =
@@ -822,7 +822,7 @@ export function V1AgentsDetailsSection({
               disabled={!parentCard}
               title={!parentCard ? "This related thread is unavailable" : undefined}
               aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(parentRef.threadId)}
+              onClick={() => openThreadAndClose(threadKey(parentRef.threadId, card.machine))}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}
