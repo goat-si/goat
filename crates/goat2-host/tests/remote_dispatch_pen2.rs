@@ -1304,6 +1304,77 @@ async fn remote_send_respects_mode_and_worker_scope() {
     let log = b.host.store().read_after(&target, 0).unwrap();
     assert!(log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains("from full") && input.text.contains("Peer A (peer-a)") && input.text.contains(full.thread_id.as_str()))));
 
+    // A peer thread that did not launch the target never undoes a person's Stop there
+    // (docs/lanes/MCP-T3.md section 1).
+    // First, a keyed retry finds a first delivery recorded under the older 'remote:' spelling
+    // (a lost reply, then the receiving host upgraded).
+    b.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-legacy".into(),
+            client_request_id: format!("remote:peer-a:{}:send:legacy-1", full.thread_id),
+            thread_id: target.clone(),
+            text: "legacy delivery".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let retry = unwrap_ok(
+        a.host
+            .thread_send(
+                &full,
+                ThreadSendArgs {
+                    client_request_id: Some("legacy-1".into()),
+                    ..send(target.clone(), "legacy delivery")
+                },
+            )
+            .await,
+    );
+    assert_eq!(retry["deduplicated"], true, "{retry}");
+    b.host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "r-stop-target".into(),
+            client_request_id: "stop-target".into(),
+            thread_id: target.clone(),
+        })
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while b.fake.active_turn(&target).is_some() {
+        assert!(std::time::Instant::now() < deadline, "target never stopped");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let after_stop = a
+        .host
+        .thread_send(&full, send(target.clone(), "after stop"))
+        .await;
+    assert!(
+        matches!(after_stop, SurfaceResult::Error { ref error } if error.reason == "thread_not_sendable"),
+        "{after_stop:?}"
+    );
+    assert!(b.fake.active_turn(&target).is_none());
+    // A person's own request id that happens to start with the peer prefix is still a person's input.
+    b.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-person".into(),
+            client_request_id: "remote-other-person-1".into(),
+            thread_id: target.clone(),
+            text: "person after stop".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let log = b.host.store().read_after(&target, 0).unwrap();
+    assert!(log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == "remote-other-person-1")));
+
     // Legacy send frames omit the mode and must take the most restrictive ceiling.
     let peer = Peer {
         node_id: "peer-a".into(),
@@ -2792,21 +2863,26 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
     assert!(listed_ids.contains(&launched_1.as_str()), "{listed}");
     assert_eq!(listed["running"], 1, "{listed}");
 
-    // Unrelated caller is refused on wait, interrupt, and stop.
+    // An unrelated caller may watch launched_1 (docs/lanes/MCP-T3.md section 1, GOAT 1 parity) but
+    // not interrupt or stop it.
+    let watched = peer_a
+        .host
+        .thread_wait(
+            &other_caller,
+            ThreadWaitArgs {
+                thread_id: launched_1.clone(),
+                timeout_ms: Some(50),
+                host: None,
+                run_id: None,
+                until_delegated_work_settled: None,
+            },
+        )
+        .await;
+    match &watched {
+        SurfaceResult::Ok { value, .. } => assert_eq!(value["released"], "timeout", "{value}"),
+        other => panic!("expected a watch, got {other:?}"),
+    }
     for res in [
-        peer_a
-            .host
-            .thread_wait(
-                &other_caller,
-                ThreadWaitArgs {
-                    thread_id: launched_1.clone(),
-                    timeout_ms: Some(1_000),
-                    host: None,
-                    run_id: None,
-                    until_delegated_work_settled: None,
-                },
-            )
-            .await,
         peer_a
             .host
             .thread_interrupt(
@@ -4062,6 +4138,96 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
     peer_b.host.shutdown().await;
     peer_a.server.abort();
     peer_b.server.abort();
+}
+
+#[tokio::test]
+async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "placer",
+        "Placer",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let launch = |cwd: Option<String>, strategy: Option<goat2_contracts::WorkspaceStrategy>| {
+        ThreadLaunchArgs {
+            title: "remote placement".into(),
+            host: Some("peer-b".into()),
+            project_id: None,
+            cwd,
+            scratch: None,
+            generate_title: None,
+            model_selection: None,
+            runtime_mode: None,
+            workspace_strategy: strategy,
+            message: None,
+            notify_on_completion: None,
+            report_delivery: None,
+            client_request_id: None,
+        }
+    };
+    // No cwd, no projectId, a worktree asked for, and peer-b's default folder (/tmp) is no repository.
+    let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
+        base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+        branch: None,
+        start_from_origin: None,
+        submodules: None,
+    };
+    let refused = a
+        .host
+        .thread_launch(&caller, launch(None, Some(worktree)))
+        .await;
+    assert!(
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "target_required" && error.message.contains("cwd or projectId")),
+        "{refused:?}"
+    );
+
+    // A cwd inside a project registered on peer-b files the thread under that project there.
+    let repos = tempfile::tempdir().unwrap();
+    let root = repos.path().join("svc");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let project_id = b
+        .host
+        .command(ClientFrame::CreateProject {
+            req_id: "r-svc".into(),
+            client_request_id: "p-svc".into(),
+            title: ProjectText::parse("svc").unwrap(),
+            workspace_root: Some(ProjectText::parse(&root.display().to_string()).unwrap()),
+            create_workspace_root_if_missing: Some(false),
+            default_model_selection: None,
+            scripts: None,
+        })
+        .await
+        .unwrap()
+        .project_created
+        .unwrap()
+        .project
+        .id;
+    let placed = unwrap_ok(
+        a.host
+            .thread_launch(
+                &caller,
+                launch(Some(root.join("src").display().to_string()), None),
+            )
+            .await,
+    );
+    let remote_id = ThreadId::new(placed["threadId"].as_str().unwrap());
+    assert_eq!(
+        b.host.store().card(&remote_id).unwrap().project_id,
+        Some(project_id)
+    );
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
 }
 
 // goat2_engine_spawn_path: cc-09's review tasks to mac-studio and macmini sent

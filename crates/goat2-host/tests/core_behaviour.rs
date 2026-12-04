@@ -4,8 +4,12 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "core_behaviour/cross_thread.rs"]
+mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
+#[path = "core_behaviour/launch_placement.rs"]
+mod launch_placement;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
 #[path = "core_behaviour/restart_durability.rs"]
@@ -206,6 +210,9 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
         max_children: goat2_contracts::limits::MAX_CHILDREN_PER_BOT,
         pressure_sampler: Some(Arc::new(QuietMachine)),
+        // Provider probes list skills from this home; the real $HOME made probe timing depend on
+        // the machine's own skill folders (as providers/host_tests.rs does).
+        skills_home_dir: Some(dir.join("no-home")),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,

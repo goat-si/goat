@@ -1484,5 +1484,103 @@ async fn keyed_outside_client_calls_preserve_grant_mode_caps_and_deduplicate() {
         "runtime_mode_escalation_denied"
     );
 
+    // An agent's send never reaches an archived thread (docs/lanes/MCP-T3.md section 1): the
+    // target's actor refuses it under the card lock, with no check before it on this path.
+    running
+        .host
+        .command(ClientFrame::ArchiveThread {
+            req_id: "r-archive".into(),
+            client_request_id: "archive-approval".into(),
+            thread_id: approval_thread.clone(),
+            archived: true,
+        })
+        .await
+        .expect("archive");
+    let to_archived = mcp_call(
+        &client,
+        &mcp_url,
+        &default_token,
+        "thread.send",
+        json!({ "threadId": approval_thread, "text": "anyone there" }),
+    )
+    .await;
+    assert_eq!(to_archived["status"], "error", "{to_archived}");
+    assert_eq!(
+        to_archived["error"]["reason"], "thread_not_sendable",
+        "{to_archived}"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let running = goat2_host::server::start(cfg(dir.path()))
+        .await
+        .expect("start host");
+    let mcp_url = format!("http://127.0.0.1:{}/mcp", running.ready.port);
+    let client = reqwest::Client::new();
+    let (_, token, _) = create_client_token_cli(
+        dir.path(),
+        &[
+            "auth",
+            "client",
+            "create",
+            "--label",
+            "Shapes",
+            "--mode",
+            "full-access",
+            "--json",
+        ],
+    );
+
+    // Path detail spells the nested model choice (docs/lanes/MCP-T3.md S3).
+    let launch = mcp_describe(
+        &client,
+        &mcp_url,
+        &token,
+        json!({ "path": "thread.launch" }),
+    )
+    .await;
+    let selection = launch["value"]["entry"]["argumentShapes"]["modelSelection"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(selection.contains("options?: [{id, value}]"), "{launch}");
+
+    // A wrong nested shape names the argument and the shape it needs.
+    let wrong = mcp_call(
+        &client,
+        &mcp_url,
+        &token,
+        "thread.launch",
+        json!({
+            "title": "shape",
+            "modelSelection": {"instanceId": "codex", "model": "m", "options": {"reasoningEffort": "xhigh"}},
+        }),
+    )
+    .await;
+    assert_eq!(wrong["error"]["reason"], "invalid_params", "{wrong}");
+    assert_eq!(
+        wrong["error"]["details"]["argument"], "modelSelection.options",
+        "{wrong}"
+    );
+    assert_eq!(
+        wrong["error"]["details"]["expectedShape"], "[{id, value}]",
+        "{wrong}"
+    );
+
+    // An unknown detail says which ones exist.
+    let detail = mcp_describe(
+        &client,
+        &mcp_url,
+        &token,
+        json!({ "path": "thread.read", "detail": "deep" }),
+    )
+    .await;
+    let message = detail["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("names, summary or full"), "{detail}");
+
     running.shutdown().await;
 }

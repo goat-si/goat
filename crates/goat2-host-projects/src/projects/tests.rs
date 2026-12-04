@@ -1582,3 +1582,87 @@ fn goat_json_loads_symlink_directories_and_build_outputs() {
     .unwrap();
     assert!(load_goat_project_file(&root).is_none());
 }
+
+#[test]
+fn a_path_belongs_to_the_innermost_project_that_holds_it() {
+    let env = env();
+    let outer = env.repo("mono");
+    let inner = env.repo("mono/apps/web");
+    let other = env.repo("other");
+    std::fs::create_dir_all(inner.join("src")).unwrap();
+    let projects = env.open();
+    projects.create(create("outer", &outer)).unwrap();
+    projects.create(create("inner", &inner)).unwrap();
+    let id = |path: &Path| {
+        projects
+            .containing(&path.display().to_string())
+            .map(|p| p.id)
+    };
+    assert_eq!(id(&outer), Some(pid("outer")));
+    assert_eq!(id(&outer.join("apps")), Some(pid("outer")));
+    assert_eq!(id(&inner.join("src")), Some(pid("inner")));
+    assert_eq!(id(&other), None);
+    assert_eq!(id(&env.repos.join("missing")), None);
+    // A symlinked spelling resolves to the same project.
+    let link = env.repos.join("web-link");
+    std::os::unix::fs::symlink(&inner, &link).unwrap();
+    assert_eq!(id(&link), Some(pid("inner")));
+}
+
+#[test]
+fn a_linked_worktree_outside_every_root_belongs_to_its_main_checkout() {
+    let env = env();
+    let main = env.repo("app");
+    let worktree = env.repo("worktrees/app-feature");
+    let git_dir = main.join(".git/worktrees/app-feature");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::create_dir_all(worktree.join("crates")).unwrap();
+    let projects = env.open();
+    projects.create(create("app", &main)).unwrap();
+    let found = || {
+        let path = worktree.join("crates").display().to_string();
+        projects.containing(&path).map(|p| p.id)
+    };
+    // A pointer without the main checkout's link back is not trusted.
+    let pointer = format!("gitdir: {}\n", git_dir.display());
+    std::fs::write(worktree.join(".git"), pointer).unwrap();
+    assert_eq!(found(), None);
+    let back = format!("{}\n", worktree.join(".git").display());
+    std::fs::write(git_dir.join("gitdir"), back).unwrap();
+    assert_eq!(found(), Some(pid("app")));
+    // A relative pointer is read from the .git file's folder.
+    let relative = "gitdir: ../../app/.git/worktrees/app-feature\n";
+    std::fs::write(worktree.join(".git"), relative).unwrap();
+    assert_eq!(found(), Some(pid("app")));
+    // So is a relative link back (git worktree --relative-paths), from the admin folder.
+    let back_relative = "../../../../worktrees/app-feature/.git\n";
+    std::fs::write(git_dir.join("gitdir"), back_relative).unwrap();
+    assert_eq!(found(), Some(pid("app")));
+}
+
+#[test]
+fn an_explicit_project_must_hold_the_cwd() {
+    let env = env();
+    let app = env.repo("app");
+    let other = env.repo("other");
+    let loose = env.repo("loose");
+    let projects = env.open();
+    projects.create(create("app", &app)).unwrap();
+    projects.create(create("other", &other)).unwrap();
+    let place = |explicit: Option<&str>, cwd: Option<&Path>| {
+        let cwd = cwd.map(|c| c.display().to_string());
+        projects.place(explicit.map(pid), cwd.as_deref())
+    };
+    assert_eq!(place(Some("app"), Some(&app)), Ok(Some(pid("app"))));
+    assert_eq!(place(Some("app"), None), Ok(Some(pid("app"))));
+    assert_eq!(place(None, Some(&other)), Ok(Some(pid("other"))));
+    assert_eq!(place(None, Some(&loose)), Ok(None));
+    let clash = place(Some("app"), Some(&other)).unwrap_err();
+    assert!(
+        clash.contains("app") && clash.contains("project other"),
+        "{clash}"
+    );
+    let unheld = place(Some("app"), Some(&loose)).unwrap_err();
+    assert!(unheld.contains("no registered project"), "{unheld}");
+    assert!(place(Some("app"), Some(&env.repos.join("missing"))).is_err());
+}

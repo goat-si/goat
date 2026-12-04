@@ -73,6 +73,9 @@ fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value
             obj.entry("signature".to_owned())
                 .or_insert_with(|| json!(signature(e)));
             obj.insert("available".to_owned(), availability(e, caller));
+            if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
+                obj.insert("argumentShapes".to_owned(), shapes);
+            }
         }
         return out;
     }
@@ -90,6 +93,9 @@ fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value
                 if let Some(value) = e.get(key) {
                     result[key] = value.clone();
                 }
+            }
+            if let Some(shapes) = goat2_host_mcp_catalog::shapes::argument_shapes(e) {
+                result["argumentShapes"] = shapes;
             }
         }
     }
@@ -393,7 +399,10 @@ pub(super) fn describe(
     let detail = match args.get("detail") {
         None => "summary",
         Some(Value::String(s)) if matches!(s.as_str(), "names" | "summary" | "full") => s.as_str(),
-        _ => return invalid(describe_entry, "Invalid detail".into()),
+        _ => {
+            let message = "Invalid detail: use names, summary or full".into();
+            return invalid(describe_entry, message);
+        }
     };
     let host = match args.get("host") {
         None => None,

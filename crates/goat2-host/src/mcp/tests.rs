@@ -2232,7 +2232,11 @@ fn registry_schema_fields_match_structs() {
         );
     }
     fn fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
-        let value: T = serde_json::from_value(e["examples"][0]["args"].clone()).unwrap();
+        fields_of::<T>(e, e["examples"][0]["args"].clone());
+    }
+    /// Like [fields] for args that set every optional field a struct skips when absent.
+    fn fields_of<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value, args: Value) {
+        let value: T = serde_json::from_value(args).unwrap();
         let serialized = serde_json::to_value(value).unwrap();
         let actual: std::collections::BTreeSet<_> =
             serialized.as_object().unwrap().keys().cloned().collect();
@@ -2304,7 +2308,11 @@ fn registry_schema_fields_match_structs() {
                 args.extend(json!({"workspaceRoot":"/tmp/example", "defaultModelSelection":null, "autoPull":true, "projectIcon":null, "faviconPath":null, "defaultThreadEnvMode":null, "scripts":[], "pinned":true, "archived":true}).as_object().unwrap().clone());
                 fields::<api::ProjectUpdateArgs>(&full);
             }
-            "thread.read" => fields::<api::ThreadReadArgs>(e),
+            "thread.read" => fields_of::<api::ThreadReadArgs>(
+                e,
+                json!({"threadId": "t", "view": "messages", "tail": 1, "afterPosition": 1,
+                    "runLimit": 1, "maxCharsPerItem": 1}),
+            ),
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),

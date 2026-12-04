@@ -1925,11 +1925,19 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         );
     }
     let explicit_project = args.project_id.is_some();
-    let project_id = if args.scratch == Some(true) {
-        None
-    } else {
-        args.project_id
-            .or_else(|| caller_card.as_ref().and_then(|c| c.project_id.clone()))
+    // An explicit cwd files the thread under the project that holds it; the caller's project
+    // applies only without one (docs/lanes/MCP-T3.md S6).
+    let scratch = args.scratch == Some(true);
+    let placed = match scratch {
+        true => Ok(None),
+        false => place_project(host, args.project_id, args.cwd.as_deref()),
+    };
+    let project_id = match placed {
+        Ok(None) if args.cwd.is_none() && !scratch => {
+            caller_card.as_ref().and_then(|c| c.project_id.clone())
+        }
+        Ok(placed) => placed,
+        Err(refused) => return *refused,
     };
     let mut cwd = args.cwd.clone();
     if let Some(pid) = &project_id
@@ -2150,6 +2158,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     if let Some(pid) = project_id {
         out["projectId"] = json!(pid);
     }
+    launch_cwds(host, &card, &mut out);
     SurfaceResult::ok(out)
 }
 
@@ -3570,36 +3579,10 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
         };
     }
 
-    // Local authorization: own thread, direct child, or locally launched thread.
-    let card = match host.inner.store.card(&args.thread_id) {
-        Some(card) => card,
-        None => {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "thread not found",
-                false,
-            );
-        }
+    let card = match host.readable_local_thread(&args.thread_id) {
+        Ok(card) => card,
+        Err(e) => return *e,
     };
-    let is_outside_client = crate::core::mcp_ops::outside_client_for_caller(caller).is_some();
-    let is_self = card.id == caller.thread_id;
-    let is_child = card.parent.as_ref().map(|p| &p.thread_id) == Some(&caller.thread_id);
-    let is_launched = host
-        .inner
-        .remote_dispatch
-        .is_local_launch_of(&caller.thread_id, &card.id)
-        || card.launched_by.as_ref().is_some_and(|l| {
-            l.environment_id.is_none() && l.thread_id.as_str() == caller.thread_id.as_str()
-        });
-    if !is_outside_client && !is_self && !is_child && !is_launched {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_authorized",
-            "that thread is not owned by this caller",
-            false,
-        );
-    }
     SurfaceResult::ok(status_json(host, card))
 }
 
@@ -4919,6 +4902,39 @@ async fn handle_remote_launch(
     .await
 }
 
+/// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
+/// being prepared or failed.
+fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
+    let fresh = host
+        .inner
+        .store
+        .card(&card.id)
+        .unwrap_or_else(|| card.clone());
+    if let Ok(cwd) = crate::worktree::wiring::resolve_existing_thread_cwd(&fresh) {
+        out["cwd"] = json!(cwd);
+    }
+}
+
+/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6).
+pub(crate) fn place_project(
+    host: &Host,
+    explicit: Option<ProjectId>,
+    cwd: Option<&str>,
+) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
+    let Ok(projects) = &host.inner.projects else {
+        return Ok(explicit);
+    };
+    let refusal = |m| {
+        Box::new(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            m,
+            false,
+        ))
+    };
+    projects.place(explicit, cwd).map_err(refusal)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_remote_launch(
     host: &Host,
@@ -4944,11 +4960,30 @@ async fn execute_remote_launch(
     dedupe_key: Option<&str>,
     fingerprint: &str,
 ) -> SurfaceResult {
-    let bound_project_id = if scratch == Some(true) {
-        None
-    } else {
-        project_id.clone()
+    let bound_project_id = match scratch == Some(true) {
+        true => None,
+        false => match place_project(host, project_id.clone(), cwd.as_deref()) {
+            Ok(placed) => placed,
+            Err(refused) => return *refused,
+        },
     };
+    let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
+    let default_cwd = std::path::Path::new(&host.inner.opts.default_cwd);
+    if wants_worktree
+        && bound_project_id.is_none()
+        && cwd.is_none()
+        && !default_cwd.ancestors().any(|d| d.join(".git").exists())
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            format!(
+                "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
+                default_cwd.display()
+            ),
+            false,
+        );
+    }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
         && let Ok(projects) = &host.inner.projects
@@ -5155,6 +5190,7 @@ async fn execute_remote_launch(
     if let Some(pid) = bound_project_id {
         out["projectId"] = json!(pid);
     }
+    launch_cwds(host, &card, &mut out);
     if work_kind == RemoteWorkKind::Task {
         out["taskId"] = json!(card.id);
     }
@@ -5282,6 +5318,13 @@ async fn handle_remote_send(
         return e;
     }
     let own = authorize_peer_thread_with_ceiling(host, peer, &caller_thread_id, &thread_id);
+    // A peer thread that is not the target's launcher sends as another thread: its key prefix tells
+    // the target's actor so it never undoes a person's Stop (docs/lanes/MCP-T3.md section 1).
+    let prefix = if own.is_ok() {
+        "remote"
+    } else {
+        crate::core::actor::FOREIGN_PEER_SEND
+    };
     let (card, effective_ceiling) = match own {
         Ok((card, binding_ceiling)) => {
             if crate::bot::routing::exceeds(&binding_ceiling, &card.engine.runtime_mode) {
@@ -5367,15 +5410,27 @@ async fn handle_remote_send(
     }
     let key = client_request_id
         .as_deref()
-        .map(|k| format!("remote:{}:{}:send:{k}", peer.node_id, caller_thread_id));
+        .map(|k| format!("{prefix}:{}:{}:send:{k}", peer.node_id, caller_thread_id));
     if let Some(key) = &key {
+        // A retry finds its first delivery under either prefix (the sender's standing may have
+        // changed, or the first delivery came from a host before the prefix existed).
+        let rest = key.split_once(':').map_or("", |(_, rest)| rest);
+        let spellings = [
+            format!("remote:{rest}"),
+            format!(
+                "{FOREIGN}:{rest}",
+                FOREIGN = crate::core::actor::FOREIGN_PEER_SEND
+            ),
+        ];
         let store = host.inner.store.clone();
         let tid = card.id.clone();
         let read = tokio::task::spawn_blocking(move || store.read_after(&tid, 0)).await;
         match read {
             Ok(Ok(lines)) => {
                 if let Some(input_id) = lines.into_iter().find_map(|l| match l.event {
-                    LogEvent::InputAccepted(i) if i.client_request_id == *key => Some(i.input_id),
+                    LogEvent::InputAccepted(i) if spellings.contains(&i.client_request_id) => {
+                        Some(i.input_id)
+                    }
                     _ => None,
                 }) {
                     return SurfaceResult::ok(json!({
@@ -5440,7 +5495,7 @@ async fn handle_remote_send(
         mode,
         client_request_id: key.unwrap_or_else(|| {
             format!(
-                "remote:{}:{}:send:{}",
+                "{prefix}:{}:{}:send:{}",
                 peer.node_id,
                 caller_thread_id,
                 new_id("call")

@@ -878,6 +878,8 @@ struct ActiveRun {
     run_id: RunId,
     turn_id: String,
     permit: RunPermit,
+    /// The runtime mode this turn started with (a card change applies from the next run). Boxed: Phase stays small.
+    runtime_mode: Box<goat2_contracts::RuntimeMode>,
     /// Set when an engine request id must map back (key -> request).
     engine_requests: Vec<(String, RequestId)>,
     /// Inputs this run's turn accepted as steers and the engine has not settled yet: a later
@@ -2560,6 +2562,7 @@ impl Actor {
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
         let refused_watch = std::cell::Cell::new(false);
+        let refused_archived = std::cell::Cell::new(false);
         let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
             Default::default();
         let appended = self
@@ -2571,6 +2574,12 @@ impl Actor {
                     && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
                 {
                     *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
+                    return Vec::new();
+                }
+                // An agent's send (every ceiling admission) never reaches an archived thread
+                // (GOAT 1 ThreadManagementService.ts:1320, docs/lanes/MCP-T3.md section 1).
+                if runtime_mode_ceiling.is_some() && card.archived_at.is_some() {
+                    refused_archived.set(true);
                     return Vec::new();
                 }
                 if automatic
@@ -2615,6 +2624,8 @@ impl Actor {
                             ceiling_str
                         ),
                     )
+                } else if refused_archived.get() {
+                    Refusal::new(Reason::NotAllowed, "the thread is archived")
                 } else if refused_watch.get() {
                     Refusal::new(
                         Reason::NotAllowed,
@@ -2685,16 +2696,33 @@ impl Actor {
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if let Some(ref ceiling) = runtime_mode_ceiling
-            && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+            && let Some(above) = [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
+                .into_iter()
+                .flatten()
+                .find(|mode| crate::bot::routing::exceeds(ceiling, mode))
         {
             return Err(Refusal::new(
                 Reason::RuntimeModeEscalationDenied,
                 format!(
                     "Thread {} runs in {} mode, above caller ceiling {}.",
                     self.id,
-                    card.engine.runtime_mode.as_str(),
+                    above.as_str(),
                     ceiling.as_str()
                 ),
+            ));
+        }
+        // Only a parent, launcher or person undoes a person's Stop (GOAT 1
+        // ThreadManagementService.ts:1261, docs/lanes/MCP-T3.md section 1).
+        // The prefix counts only on the host's own agent input (a person's id is taken as sent).
+        let peer_foreign = matches!(input.from, InputSource::System)
+            && input.client_request_id.starts_with(FOREIGN_PEER_SEND);
+        let foreign = peer_foreign
+            || (input.sender_thread_id.as_ref())
+                .is_some_and(|sender| !self.host.is_owned_child_or_launch(sender, &card));
+        if foreign && (self.held || matches!(&self.phase, Phase::Running(run) if run.stopping)) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "a person stopped this thread",
             ));
         }
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
@@ -5715,6 +5743,7 @@ impl Actor {
                     run_id,
                     turn_id,
                     permit,
+                    runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),
                     signins: Vec::new(),
                     usage: None,
@@ -5850,6 +5879,7 @@ impl Actor {
                     run_id,
                     turn_id: String::new(),
                     permit,
+                    runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),
                     signins: Vec::new(),
                     usage: None,
@@ -7334,6 +7364,14 @@ impl Actor {
         self.interrupt_after_screen(hold, reason, stopped_by).await
     }
 
+    /// The runtime mode of the turn running now, if any.
+    fn turn_runtime_mode(&self) -> Option<&goat2_contracts::RuntimeMode> {
+        match &self.phase {
+            Phase::Running(run) => Some(&run.runtime_mode),
+            _ => None,
+        }
+    }
+
     fn check_runtime_mode_ceiling(
         &self,
         ceiling: &goat2_contracts::RuntimeMode,
@@ -8517,6 +8555,8 @@ const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";
 /// `clientRequestId` prefix of an engine continuation input (`continuation:<key>`).
 const CONTINUATION_PREFIX: &str = "continuation:";
+/// Key prefix of a peer thread's send to a thread it did not launch (`mcp/remote_dispatch.rs`).
+pub(crate) const FOREIGN_PEER_SEND: &str = "remote-other";
 
 /// Turns of one engine session remembered for late items.
 const TURN_RUNS_KEPT: usize = 64;

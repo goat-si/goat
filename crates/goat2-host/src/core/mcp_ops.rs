@@ -157,6 +157,14 @@ fn authorize_project_updater(caller: &Caller) -> Result<(), Box<SurfaceError>> {
     }
 }
 
+/// The error inside an ownership refusal (ownership checks only return errors).
+fn refusal(result: Box<SurfaceResult>) -> SurfaceError {
+    match *result {
+        SurfaceResult::Error { error } => error,
+        _ => unreachable!("ownership checks only return errors"),
+    }
+}
+
 fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     json!({
         "childThreadId": o.child_thread_id,
@@ -744,13 +752,7 @@ impl Host {
         caller: &Caller,
         child: &ThreadId,
     ) -> Result<ThreadCard, Box<SurfaceResult>> {
-        let card = self.inner.store.card(child).ok_or_else(|| {
-            Box::new(err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                format!("no thread {child}"),
-            ))
-        })?;
+        let card = self.readable_local_thread(child)?;
         if card.parent.as_ref().map(|p| &p.thread_id) != Some(&caller.thread_id) {
             return Err(Box::new(err(
                 ErrorCode::PermissionDenied,
@@ -782,13 +784,7 @@ impl Host {
         caller: &Caller,
         target: &ThreadId,
     ) -> Result<ThreadCard, Box<SurfaceResult>> {
-        let card = self.inner.store.card(target).ok_or_else(|| {
-            Box::new(err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                format!("no thread {target}"),
-            ))
-        })?;
+        let card = self.readable_local_thread(target)?;
         if outside_client_for_caller(caller).is_some() {
             return Ok(card);
         }
@@ -802,6 +798,75 @@ impl Host {
         Ok(card)
     }
 
+    /// Any local thread: reads (`thread.read/status/wait/turn_diff`) reach every thread on this host as
+    /// in GOAT 1 (docs/lanes/MCP-T3.md section 1); writes keep [Self::own_child_or_launch].
+    pub(crate) fn readable_local_thread(
+        &self,
+        target: &ThreadId,
+    ) -> Result<ThreadCard, Box<SurfaceResult>> {
+        self.inner.store.card(target).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("no thread {target}"),
+            ))
+        })
+    }
+
+    /// Waits for a run of `target` (`run`, else the active or next one) to end. Owned targets use
+    /// [Self::wait_child]; any other is only watched, so its parent keeps the wake (MCP-T3 S1).
+    async fn wait_run_end(
+        &self,
+        caller: &Caller,
+        target: &ThreadId,
+        run: Option<&goat2_contracts::RunId>,
+        timeout_ms: Option<u64>,
+    ) -> SurfaceResult {
+        let owner = |c: ThreadCard| self.is_owned_child_or_launch(&caller.thread_id, &c);
+        if outside_client_for_caller(caller).is_some()
+            || self.inner.store.card(target).is_some_and(owner)
+        {
+            return self.wait_child(caller, target, timeout_ms).await;
+        }
+        let max = self.inner.opts.max_wait;
+        let timeout = timeout_ms.map_or(max, |ms| Duration::from_millis(ms).min(max));
+        // Subscribe first: a finish written later is in `live`, an earlier or dropped one in the log.
+        let (mut live, _) = self.watch(target);
+        let active = || self.inner.store.fold(target)?.active_run_id;
+        let mut watch = crate::api::RunWatch::new(run.cloned().or_else(active));
+        let busy = || self.runtime_of(target).is_some_and(|rt| rt.busy);
+        let mut check_log = watch.run.is_some();
+        // Give up the run slot before any wait: the watched thread may need it to start.
+        let parked = self.park_caller(caller);
+        let ended = tokio::time::timeout(timeout, async {
+            loop {
+                let idle = !busy() && live.is_empty();
+                if std::mem::take(&mut check_log) || idle {
+                    let lines = self.whole_log(target).await.ok();
+                    let logged = lines.and_then(|l| watch.in_log(l));
+                    if logged.is_some() || idle {
+                        return logged;
+                    }
+                }
+                match live.recv().await {
+                    Ok(crate::api::ThreadLive::Line(line)) => match watch.line(&line.event) {
+                        Some(finished) => return Some(finished),
+                        None => continue,
+                    },
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => check_log = true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
+        .await;
+        if let Some(parked) = parked {
+            parked.resume().await;
+        }
+        let card = (self.inner.store.card(target)).map(|c| card_json(&self.with_fence(c)));
+        SurfaceResult::ok(crate::api::run_watch_reply(target, ended.ok(), card))
+    }
+
     fn mcp_fork_target(
         &self,
         caller: &Caller,
@@ -810,10 +875,8 @@ impl Host {
         if let Some(id) = id
             && id != &caller.thread_id
         {
-            self.own_child(caller, id).map_err(|result| match *result {
-                SurfaceResult::Error { error } => Box::new(error),
-                _ => unreachable!("ownership checks only return errors"),
-            })?;
+            self.own_child(caller, id)
+                .map_err(|r| Box::new(refusal(r)))?;
         }
         Ok(())
     }
@@ -843,13 +906,7 @@ impl Host {
                     "Pass threadId: this MCP client is not running inside a GOAT thread.",
                 )));
             };
-            let card = self.inner.store.card(id).ok_or_else(|| {
-                Box::new(err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    format!("no thread {id}"),
-                ))
-            })?;
+            let card = self.readable_local_thread(id)?;
             if client.runtime_mode_ceiling().is_none_or(|ceiling| {
                 crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode)
             }) {
@@ -1163,13 +1220,7 @@ impl Host {
                 known.push(root.clone().into());
                 root
             } else if let Some(tid) = thread {
-                let card = self.inner.store.card(tid).ok_or_else(|| {
-                    Box::new(err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        format!("no thread {tid}"),
-                    ))
-                })?;
+                let card = self.readable_local_thread(tid)?;
                 if card.workspace.is_some() || card.kind == ThreadKind::User {
                     card.resolved_cwd().to_owned()
                 } else {
@@ -4403,6 +4454,13 @@ impl McpHost for Host {
             },
         };
         let child_root = std::path::PathBuf::from(&child_cwd);
+        // An explicit cwd files the child under the project that holds it (MCP-T3 S6).
+        let child_project =
+            match crate::mcp::remote_dispatch::place_project(self, None, args.cwd.as_deref()) {
+                Ok(None) if args.cwd.is_none() => parent.project_id.clone(),
+                Ok(placed) => placed,
+                Err(refused) => return *refused,
+            };
         let child_strategy = (args.isolation
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
@@ -4410,7 +4468,7 @@ impl McpHost for Host {
             self,
             child_id,
             NewThread {
-                project_id: parent.project_id.clone(),
+                project_id: child_project,
                 kind: ThreadKind::Worker,
                 side_chat_of: None,
                 title,
@@ -4542,27 +4600,43 @@ impl McpHost for Host {
             return crate::mcp::remote_dispatch::thread_send_remote(self, caller, &peer_host, args)
                 .await;
         }
-        let child = match self.own_child_or_launch(caller, &args.thread_id) {
+        let child = match self.readable_local_thread(&args.thread_id) {
             Ok(c) => c,
             Err(e) => return *e,
         };
         let outside_client = outside_client_for_caller(caller);
-        if let Some(ref client) = outside_client
-            && client.runtime_mode_ceiling().is_none_or(|ceiling| {
-                crate::bot::routing::exceeds(&ceiling, &child.engine.runtime_mode)
-            })
-        {
-            return SurfaceResult::err(
+        // Any thread on this host takes a message from a thread whose runtime mode covers its own
+        // (GOAT 1 OrchestratorMcpService.ts:3428-3433, docs/lanes/MCP-T3.md section 1); the parent
+        // path (child budget, child round, scheduled mark) stays for the caller's own children.
+        let foreign =
+            outside_client.is_none() && !self.is_owned_child_or_launch(&caller.thread_id, &child);
+        if foreign && child.id == caller.thread_id {
+            return err(
                 ErrorCode::PermissionDenied,
-                "runtime_mode_escalation_denied",
-                format!(
-                    "Thread {} runs in {} mode, above this client token's {} mode.",
-                    child.id,
-                    child.engine.runtime_mode.as_str(),
-                    client.mode.as_str()
-                ),
-                false,
+                "not_allowed",
+                "a thread cannot send to itself",
             );
+        }
+        let escalated = |card: &ThreadCard| {
+            let client = outside_client.as_ref()?;
+            let mode = &card.engine.runtime_mode;
+            (client.runtime_mode_ceiling())
+                .is_none_or(|c| crate::bot::routing::exceeds(&c, mode))
+                .then(|| {
+                    err(
+                        ErrorCode::PermissionDenied,
+                        "runtime_mode_escalation_denied",
+                        format!(
+                            "Thread {} runs in {} mode, above this client token's {} mode.",
+                            card.id,
+                            mode.as_str(),
+                            client.mode.as_str()
+                        ),
+                    )
+                })
+        };
+        if let Some(refused) = escalated(&child) {
+            return refused;
         }
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
@@ -4584,25 +4658,13 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        if let Some(ref client) = outside_client {
+        if outside_client.is_some() {
             let fresh_child = match self.own_child_or_launch(caller, &args.thread_id) {
                 Ok(c) => c,
                 Err(e) => return *e,
             };
-            if client.runtime_mode_ceiling().is_none_or(|ceiling| {
-                crate::bot::routing::exceeds(&ceiling, &fresh_child.engine.runtime_mode)
-            }) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "Thread {} runs in {} mode, above this client token's {} mode.",
-                        fresh_child.id,
-                        fresh_child.engine.runtime_mode.as_str(),
-                        client.mode.as_str()
-                    ),
-                    false,
-                );
+            if let Some(refused) = escalated(&fresh_child) {
+                return refused;
             }
         }
         // Keyed per (parent thread, key): a retry after a lost reply or a host restart finds the
@@ -4627,7 +4689,7 @@ impl McpHost for Host {
             }));
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
-        let _reservation = if child_busy || outside_client.is_some() {
+        let _reservation = if child_busy || outside_client.is_some() || foreign {
             None
         } else {
             match self.reserve_child(&caller.thread_id) {
@@ -4701,6 +4763,7 @@ impl McpHost for Host {
             }
         }
         if outside_client.is_none()
+            && !foreign
             && self
                 .inner
                 .scheduled_tasks
@@ -4729,7 +4792,10 @@ impl McpHost for Host {
             target_boundary: None,
             text: args.text,
             attachments: Vec::new(),
-            mode: args.mode,
+            // Another thread's message steers once the turn is ready (GOAT 1 ThreadSendMode.ts:13).
+            mode: args
+                .mode
+                .or(foreign.then_some(goat2_contracts::InputMode::Steer)),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
         };
@@ -4742,6 +4808,20 @@ impl McpHost for Host {
                     false,
                 );
             };
+            ask(self, &child.id, |tx| {
+                Msg::InputWithCeiling(input, ceiling, tx)
+            })
+            .await
+        } else if foreign {
+            // The target actor rechecks the caller's runtime mode under its own lock.
+            let Some(mine) = self.inner.store.card(&caller.thread_id) else {
+                return err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "calling thread not found",
+                );
+            };
+            let ceiling = mine.engine.runtime_mode;
             ask(self, &child.id, |tx| {
                 Msg::InputWithCeiling(input, ceiling, tx)
             })
@@ -4772,25 +4852,12 @@ impl McpHost for Host {
     // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
     async fn thread_turn_diff(
         &self,
-        caller: &Caller,
+        _caller: &Caller,
         args: crate::api::ThreadTurnDiffArgs,
     ) -> SurfaceResult {
-        let card = if args.thread_id == caller.thread_id {
-            match self.inner.store.card(&caller.thread_id) {
-                Some(card) => card,
-                None => {
-                    return err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        format!("no thread {}", args.thread_id),
-                    );
-                }
-            }
-        } else {
-            match self.own_child_or_launch(caller, &args.thread_id) {
-                Ok(card) => card,
-                Err(e) => return *e,
-            }
+        let card = match self.readable_local_thread(&args.thread_id) {
+            Ok(card) => card,
+            Err(e) => return *e,
         };
         if args.from_turn_count > args.to_turn_count {
             return err(
@@ -4893,22 +4960,9 @@ impl McpHost for Host {
             return crate::mcp::remote_dispatch::thread_read_remote(self, caller, &peer_host, args)
                 .await;
         }
-        let card = if args.thread_id == caller.thread_id {
-            match self.inner.store.card(&caller.thread_id) {
-                Some(c) => c,
-                None => {
-                    return err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        format!("no thread {}", args.thread_id),
-                    );
-                }
-            }
-        } else {
-            match self.own_child_or_launch(caller, &args.thread_id) {
-                Ok(c) => c,
-                Err(e) => return *e,
-            }
+        let card = match self.readable_local_thread(&args.thread_id) {
+            Ok(c) => c,
+            Err(e) => return *e,
         };
         if view == ThreadReadView::Summary {
             let rt = self.runtime_of(&card.id);
@@ -5314,8 +5368,15 @@ impl McpHost for Host {
                 format!("Remote thread.wait on host '{peer_host}' is not available yet"),
             );
         }
-        let card = match self.own_child_or_launch(caller, &args.thread_id) {
-            Ok(c) => c,
+        let card = match self.readable_local_thread(&args.thread_id) {
+            Ok(c) if c.id != caller.thread_id => c,
+            Ok(_) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "cannot wait on itself",
+                );
+            }
             Err(e) => return *e,
         };
         let max_wait = self.inner.opts.max_wait;
@@ -5331,7 +5392,8 @@ impl McpHost for Host {
                 .as_ref()
                 == Some(wanted_run);
             if active_matches {
-                self.wait_child(caller, &card.id, Some(total_budget.as_millis() as u64))
+                let budget = Some(total_budget.as_millis() as u64);
+                self.wait_run_end(caller, &card.id, Some(wanted_run), budget)
                     .await
             } else {
                 let lines = match self.whole_log(&card.id).await {
@@ -5366,7 +5428,8 @@ impl McpHost for Host {
                 }
             }
         } else {
-            self.wait_child(caller, &card.id, args.timeout_ms).await
+            self.wait_run_end(caller, &card.id, None, args.timeout_ms)
+                .await
         };
 
         if args.until_delegated_work_settled == Some(true) {
@@ -5378,8 +5441,10 @@ impl McpHost for Host {
                     value["delegatedWorkSettled"] = json!(false);
                     return base_result;
                 }
+                // The caller never waits on its own run (it may be a busy child of the target).
                 let busy_child = self.inner.store.cards().into_iter().find(|c| {
-                    self.is_owned_child_or_launch(&card.id, c)
+                    c.id != caller.thread_id
+                        && self.is_owned_child_or_launch(&card.id, c)
                         && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
                 });
                 let wait_target = if let Some(child) = busy_child {
@@ -5404,7 +5469,12 @@ impl McpHost for Host {
                     }));
                 }
                 base_result = self
-                    .wait_child(caller, &next_target, Some(remaining.as_millis() as u64))
+                    .wait_run_end(
+                        caller,
+                        &next_target,
+                        None,
+                        Some(remaining.as_millis() as u64),
+                    )
                     .await;
             }
         }
@@ -5417,12 +5487,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: &crate::api::ThreadInterruptArgs,
     ) -> Result<(), SurfaceError> {
-        let card =
-            self.own_child_or_launch(caller, &args.thread_id)
-                .map_err(|result| match *result {
-                    SurfaceResult::Error { error } => error,
-                    _ => unreachable!("ownership checks only return errors"),
-                })?;
+        let card = self
+            .own_child_or_launch(caller, &args.thread_id)
+            .map_err(refusal)?;
         if let Some(client) = outside_client_for_caller(caller)
             && client.runtime_mode_ceiling().is_none_or(|ceiling| {
                 crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode)
@@ -6530,10 +6597,7 @@ impl McpHost for Host {
     ) -> Result<(), crate::api::SurfaceError> {
         self.organize_target(caller, args)
             .map(|_| ())
-            .map_err(|result| match *result {
-                SurfaceResult::Error { error } => error,
-                _ => unreachable!("ownership checks only return errors"),
-            })
+            .map_err(refusal)
     }
 
     /// v1 `goat_thread_organize` (apps/server/src/mcp/toolkits/thread/handlers.ts:452-491).
@@ -7272,10 +7336,7 @@ impl McpHost for Host {
     ) -> Result<(), SurfaceError> {
         self.own_child(caller, &args.thread_id)
             .map(|_| ())
-            .map_err(|result| match *result {
-                SurfaceResult::Error { error } => error,
-                _ => unreachable!("ownership checks only return errors"),
-            })
+            .map_err(refusal)
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -8718,22 +8779,13 @@ impl McpHost for Host {
                 other => other,
             };
         }
-        let card = if args.task_id == caller.thread_id {
-            match self.inner.store.card(&caller.thread_id) {
-                Some(c) => c,
-                None => {
-                    return err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        format!("no thread {}", args.task_id),
-                    );
-                }
-            }
+        let card = match if args.task_id == caller.thread_id {
+            self.readable_local_thread(&args.task_id)
         } else {
-            match self.own_child_or_launch(caller, &args.task_id) {
-                Ok(c) => c,
-                Err(e) => return *e,
-            }
+            self.own_child_or_launch(caller, &args.task_id)
+        } {
+            Ok(c) => c,
+            Err(e) => return *e,
         };
         let store = self.inner.store.clone();
         let id = card.id.clone();
@@ -11754,10 +11806,12 @@ mod mcp3b_contract_tests {
                 .is_error()
         );
         let other = make_top_level(&host, &dir, "other", None);
+        // Any local thread is readable (docs/lanes/MCP-T3.md section 1, GOAT 1 parity).
+        let other_diff = host.thread_turn_diff(&caller, args(&other, 0, 0)).await;
         assert!(
-            host.thread_turn_diff(&caller, args(&other, 0, 0))
-                .await
-                .is_error()
+            other_diff
+                .error()
+                .is_none_or(|e| e.reason != "not_your_child")
         );
         assert!(
             host.thread_turn_diff(&caller, args(&ThreadId::new("remote-only"), 0, 0))
