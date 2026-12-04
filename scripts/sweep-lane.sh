@@ -15,6 +15,8 @@
 # headless lane hosts (MERGE_BACKLOG 3B.2), so this script takes both. A worktree is removed through its own
 # repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cc hosts).
 set -euo pipefail
+# Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
+if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
 protected=" goat2 goat2_owner goat2_review goat2_devbuild goat2-design "
 # The target is resolved with pwd -P, so compare it with the physical HOME (macOS: /var is /private/var).
@@ -76,12 +78,31 @@ main_repo="$(git -C "$common/.." rev-parse --show-toplevel 2>/dev/null)" || refu
 [ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] ||
   refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2"
 [ -z "$(git -C "$path" status --porcelain)" ] || refuse "uncommitted or untracked files (git status)"
-if git -C "$path" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
-  [ -z "$(git -C "$path" rev-list '@{u}..HEAD')" ] || refuse "commits not pushed to its upstream"
-else
-  git -C "$path" fetch -q origin 2>/dev/null || true
-  [ -z "$(git -C "$path" rev-list HEAD --not --remotes)" ] || refuse "commits on no remote branch"
+# Pushed = HEAD (so every commit under it) is on some origin branch, read from origin now. The checkout's own
+# remote-tracking refs are not enough: the cc clones fetch +refs/heads/goat2 only, so a lane commit on its own
+# branch looked unpushed (owner 2026-12-04). origin's heads come from ls-remote (no objects; origin has ~470 heads,
+# fetching them all took minutes). HEAD is pushed when a head is HEAD, or a head already here contains it, or the
+# origin branch of the same name, fetched alone into a private ref that is dropped right after, contains it.
+heads="$(git -C "$path" ls-remote --heads origin 2>/dev/null)" || refuse "cannot reach origin to check that its commits are pushed"
+head_sha="$(git -C "$path" rev-parse HEAD)"
+pushed=""
+while read -r sha _; do
+  [ -n "$sha" ] || continue
+  if [ "$sha" = "$head_sha" ]; then pushed=1; break; fi
+  if git -C "$path" cat-file -e "$sha^{commit}" 2>/dev/null && git -C "$path" merge-base --is-ancestor HEAD "$sha"; then
+    pushed=1; break
+  fi
+done <<<"$heads"
+branch="$(git -C "$path" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+if [ -z "$pushed" ] && [ -n "$branch" ] && grep -q "	refs/heads/$branch$" <<<"$heads"; then
+  ns="refs/goat2-sweep/$$"
+  if git -C "$path" fetch -q --no-tags origin "+refs/heads/$branch:$ns" 2>/dev/null &&
+    git -C "$path" merge-base --is-ancestor HEAD "$ns"; then
+    pushed=1
+  fi
+  git -C "$path" update-ref -d "$ns" 2>/dev/null || true
 fi
+[ -n "$pushed" ] || refuse "commits on no origin branch"
 if command -v lsof >/dev/null 2>&1 && lsof -d cwd -Fn 2>/dev/null | grep -qF "n$path"; then
   refuse "a process is running inside it (lsof cwd)"
 fi

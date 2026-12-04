@@ -8,6 +8,8 @@
 # must stop its heavy command and report. This script never deletes anything. It only creates
 # empty `.metadata_never_index` markers so Spotlight skips build output.
 set -u
+# Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
+if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
 min_gb="${GOAT2_MIN_FREE_GB:-40}"
 warn_gb="${GOAT2_WARN_FREE_GB:-80}"

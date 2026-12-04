@@ -9,6 +9,8 @@
 # Called by scripts/disk-preflight.sh and by scripts/build-dev-app.sh on the build host. It only reads:
 # it never edits ~/.cargo/config.toml or the kache config (those are the owner's, AGENTS.md section 7).
 set -u
+# Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
+if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
 host="$(hostname -s 2>/dev/null || hostname)"
 if [ -n "${CI:-}" ]; then
