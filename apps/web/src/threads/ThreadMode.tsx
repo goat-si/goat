@@ -17,7 +17,7 @@ import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
-import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, deriveStopAgentsTargetsForChildren, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -965,10 +965,15 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const fenced = card?.fenced !== undefined && card?.fenced !== null;
   // P5-W: while the workspace preparation has failed nothing runs; the input waits for Retry (v1 failed run).
   const prepFailed = preparationFailed(card);
-  const running = !fenced && !prepFailed && thread.activeRunId !== null;
+  // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up with it, so the
+  // composer offers Stop whenever the sidebar says running (cardActiveRun).
+  const cardRun = fenced || prepFailed ? null : cardActiveRun(card, view?.lines ?? []);
+  const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
+  const running = !fenced && !prepFailed && (thread.activeRunId !== null || cardRun !== null);
+  const backgroundWork = card ? pendingBackgroundWorkHoldsTurn({ parentThreadId: card.id, cards: effectiveCards, agents: agents.entries, runningItems: fenced ? NO_RUNNING : (view?.running ?? null), isParentRunning: running, fenced }) : false;
   if (
     pendingStop !== null &&
-    (!card || !running || pendingStop.threadId !== card.id || pendingStop.runId !== thread.activeRunId)
+    (!card || !running || pendingStop.threadId !== card.id || pendingStop.runId !== activeRunId)
   ) {
     setPendingStop(null);
   }
@@ -1577,8 +1582,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   };
   const handleStopActiveRun = async () => {
     if (!card) return;
-    if (thread.activeRunId) {
-      setPendingStop({ threadId: card.id, runId: thread.activeRunId, requestedAt: new Date().toISOString() });
+    if (activeRunId) {
+      setPendingStop({ threadId: card.id, runId: activeRunId, requestedAt: new Date().toISOString() });
     }
     const r = await run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
     if (!r.ok && mounted.current) setPendingStop(null);
@@ -1626,7 +1631,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       });
   };
   const activeRunStop =
-    pendingStop !== null && card && running && pendingStop.threadId === card.id && pendingStop.runId === thread.activeRunId
+    pendingStop !== null && card && running && pendingStop.threadId === card.id && pendingStop.runId === activeRunId
       ? {
           state: "stopping" as const,
           runId: pendingStop.runId,
@@ -1665,7 +1670,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             cwd={effectiveThreadCwd(card) ?? undefined} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(viewId!) }}
             pending={pending}
-            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}
+            starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)} backgroundWork={backgroundWork}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
             onRetryWorkspacePreparation={card.machine ? undefined : retryPreparation} onSkipSetup={card.machine ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined} />
           </div>

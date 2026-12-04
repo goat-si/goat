@@ -1436,6 +1436,7 @@
   "fleet.status.updateAvailable": "Update available",
   "fleet.status.needsAttention": "Needs attention",
   "fleet.status.syncing": "Syncing…",
+  "fleet.status.unknown": "Status unknown",
   "fleet.status.runningCount": "{count} running",
   "fleet.status.checkingMachine": "Checking this machine…",
   "fleet.status.notConnected": "Not connected to GOAT host.",

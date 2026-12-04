@@ -763,6 +763,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   starting?: boolean;
   /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
   stopped?: boolean;
+  /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
+  backgroundWork?: boolean;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
@@ -969,6 +971,26 @@ export declare function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
+
+/** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
+ * background-work banner's tasks): the timeline keeps its working row. */
+export declare function pendingBackgroundWorkHoldsTurn(input: {
+  readonly parentThreadId: string;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly agents?: ReadonlyArray<import("../../../agents/model.ts").AgentEntry>;
+  readonly runningItems?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>> | null;
+  readonly isParentRunning: boolean;
+  readonly fenced: boolean;
+}): boolean;
+
+/** The run a thread's card says is active, when the card has folded at least as far as the newest loaded log line. */
+export declare function cardActiveRun(
+  card:
+    | Pick<import("@goat2/contracts-rs").ThreadCard, "status" | "activeRunId" | "activeRunStartedAt" | "appliedSeq" | "fenced">
+    | null
+    | undefined,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+): { readonly runId: string | null; readonly startedAt: string | null } | null;
 
 /** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)` or `thread:<host>:<id>`, W5-S3). */
 export declare function createV1ThreadChipInsertion(

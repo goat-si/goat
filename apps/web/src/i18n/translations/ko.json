@@ -1436,6 +1436,7 @@
   "fleet.status.updateAvailable": "업데이트 필요",
   "fleet.status.needsAttention": "확인 필요",
   "fleet.status.syncing": "동기화 중…",
+  "fleet.status.unknown": "상태 알 수 없음",
   "fleet.status.runningCount": "{count}개 실행 중",
   "fleet.status.checkingMachine": "이 기기 상태를 확인하는 중…",
   "fleet.status.notConnected": "GOAT 호스트에 연결되지 않았어요.",
