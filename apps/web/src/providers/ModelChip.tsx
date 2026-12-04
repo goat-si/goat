@@ -91,14 +91,14 @@ function useQueuedModelChange(
 }
 
 /** change_thread on a thread (null when there is no thread to change). */
-export function useThreadModelChange(threadId: string | null, current?: Selection) {
+export function useThreadModelChange(threadId: string | null, current?: Selection, machine?: { readonly nodeId: string; readonly name: string }) {
   const client = useClient();
   return useQueuedModelChange(
     threadId,
     current,
     threadId === null ? null : (selection) => client.command({
       type: "change_thread",
-      threadId,
+      threadId, ...(machine ? { machine } : {}),
       modelSelection: {
         instanceId: selection.instanceId,
         model: selection.model,

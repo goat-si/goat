@@ -1390,3 +1390,19 @@ describe("remote thread commands forwarded by a host with remoteThreadCommands",
   });
 });
 
+
+describe("remote rename through a host with remoteThreadCommands", () => {
+  it("renames a remote thread on its machine, and refuses a rename that also moves its worktree", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:thread-1");
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+      yield* dispatchGoat2Command(wire, { type: "thread.metadata.update", commandId: cid("rename-remote"), threadId: remoteId, title: "New name" } as Parameters<typeof dispatchGoat2Command>[1]);
+      const mixed = yield* Effect.flip(dispatchGoat2Command(wire, { type: "thread.metadata.update", commandId: cid("rename-move"), threadId: remoteId, title: "x", branch: "main" } as Parameters<typeof dispatchGoat2Command>[1]));
+      return { sent: host.sent, mixed };
+    })));
+    expect(result.sent.filter((f) => f.type === "rename_thread")).toEqual([expect.objectContaining({ threadId: "thread-1", machine: expect.objectContaining({ nodeId: "peer-1" }), title: "New name" })]);
+    expect(result.sent.some((f) => f.type === "change_thread_workspace")).toBe(false);
+    expect((result.mixed as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+  });
+});

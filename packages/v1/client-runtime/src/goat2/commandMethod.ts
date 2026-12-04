@@ -839,6 +839,8 @@ const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
   "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
   "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
   "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
+  // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.
+  "thread.metadata.update",
 ];
 
 export function dispatchGoat2Command(
@@ -894,6 +896,9 @@ export function dispatchGoat2Command(
     // With host status remoteThreadCommands the paired host also forwards these (REMOTE_THREAD_OPS since
     // "remoteThreadCommands"); the body check below still refuses anything the table does not route.
     const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
+    if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
+      return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
     if (![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }

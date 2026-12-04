@@ -101,9 +101,8 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
     )
     .await;
 
-    assert!(!crate::core::is_plan_mode_card(
-        &host.store().card(&non_plan_child_tid).unwrap()
-    ));
+    let non_plan_child = host.store().card(&non_plan_child_tid).unwrap();
+    assert!(!crate::core::is_plan_mode_card(&non_plan_child));
     host.command(ClientFrame::ChangeThread {
         machine: None,
         req_id: "r".into(),

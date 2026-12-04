@@ -473,7 +473,10 @@ async fn remote_thread_commands_run_on_the_owner() {
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":id,"machine":remote(),"title":"Renamed from A"})).await;
     let renamed = command_result(&mut ws, "rename").await;
     assert_eq!(renamed["ok"], true, "{renamed}");
-    assert_eq!(mesh.b.host.store().card(&id).unwrap().title, "Renamed from A");
+    assert_eq!(
+        mesh.b.host.store().card(&id).unwrap().title,
+        "Renamed from A"
+    );
 
     send(&mut ws, json!({"type":"change_thread","reqId":"mode","clientRequestId":"mode-key","threadId":id,"machine":remote(),"runtimeMode":"approval-required"})).await;
     let changed = command_result(&mut ws, "mode").await;
@@ -486,4 +489,3 @@ async fn remote_thread_commands_run_on_the_owner() {
     drop(ws);
     mesh.close().await;
 }
-

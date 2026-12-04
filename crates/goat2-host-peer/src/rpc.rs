@@ -582,17 +582,31 @@ mod tests {
             json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
         ] {
             let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
-            assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(), "{valid}");
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "{valid}"
+            );
             for field in ["machine", "unexpected"] {
                 let mut invalid = valid.clone();
                 invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
-                assert!(serde_json::from_value::<PeerRpcRequest>(invalid).is_err(), "{field} on {valid}");
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
             }
         }
         // Still closed: delete and archive are not forwarded by this surface.
-        for kind in ["delete_thread", "archive_thread", "fork_thread", "answer_secret_request"] {
+        for kind in [
+            "delete_thread",
+            "archive_thread",
+            "fork_thread",
+            "answer_secret_request",
+        ] {
             let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
-            assert!(serde_json::from_value::<PeerRpcRequest>(frame).is_err(), "{kind}");
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
+                "{kind}"
+            );
         }
     }
 }

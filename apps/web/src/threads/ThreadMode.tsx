@@ -877,6 +877,9 @@ export async function executeReturnToBotAction(args: {
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
+/** Writes a remote thread's machine runs for this view (REMOTE_THREAD_OPS owner); retried with the same key when lost. */
+const REMOTE_FORWARDED_WRITES = new Set<string>(["stop_thread", "change_thread", "edit_queued", "cancel_queued", "reorder_queued", "promote_to_steer", "resume_queue", "retry_thread", "stop_agents", "revert_checkpoint"]);
+
 export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onDeleteThread?: () => void;
@@ -1048,9 +1051,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const uncertainStop = useRef<{ body: string; key: string } | null>(null);
+  // Every thread command of this view names the card's machine: a bare id resolves to a local thread with the same
+  // id first (HostClient), and with the machine an older host refuses instead of acting here.
+  const threadMachine = card?.machine ? { machine: card.machine } : {};
   const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
-    const fingerprint = clientRequestId === undefined && body.type === "stop_thread" && card?.machine ? JSON.stringify(body) : null;
+    // A write forwarded to a remote thread's machine whose outcome is unknown is retried with the same request key, so
+    // the owner's dedupe answers it instead of applying it twice (remote_dispatch ui_thread_control).
+    const fingerprint = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type) ? JSON.stringify(body) : null;
     const key = clientRequestId ?? (fingerprint ? (uncertainStop.current?.body === fingerprint ? uncertainStop.current.key : newId()) : undefined);
     if (fingerprint && key) uncertainStop.current = { body: fingerprint, key };
     const r = await client.command(body, key);
@@ -1064,14 +1072,14 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const retryPreparation = (runId: string) => {
     if (!card || retryingPreparation.current.has(runId)) return;
     retryingPreparation.current.add(runId);
-    void run({ type: "retry_thread", threadId: card.id }).finally(() => retryingPreparation.current.delete(runId));
+    void run({ type: "retry_thread", threadId: card.id, ...threadMachine }).finally(() => retryingPreparation.current.delete(runId));
   };
   const skipSetup = async (expectedRunId: string) => {
     if (!card || card.machine) throw new Error(webT("worktree.setupRefusal.unavailable"));
     const retry = await run(setupSkipCommand(card.id, expectedRunId));
     if (!retry.ok) throw new Error(retry.error?.message ?? webT("worktree.setupRefusal.failed"));
   };
-  const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
+  const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
@@ -1118,7 +1126,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (mode === runtimeMode) return;
     const threadId = card.id;
     setModePending({ threadId, mode });
-    void run({ type: "change_thread", threadId, runtimeMode: mode }).then((r) => {
+    void run({ type: "change_thread", threadId, runtimeMode: mode, ...threadMachine }).then((r) => {
       if (!r.ok) setModePending((p) => (p?.threadId === threadId && p.mode === mode ? null : p));
     });
   };
@@ -1144,7 +1152,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (mode === interactionMode) return;
     const threadId = card.id;
     setInteractionPending({ threadId, mode });
-    void run({ type: "change_thread", threadId, interactionMode: mode }).then((r) => {
+    void run({ type: "change_thread", threadId, interactionMode: mode, ...threadMachine }).then((r) => {
       if (!r.ok) setInteractionPending((p) => p?.threadId === threadId && p.mode === mode ? null : p);
     });
   };
@@ -1300,7 +1308,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   ) => {
     if (editing && card) {
       // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
-      const r = await run({ type: "edit_queued", threadId: card.id, inputId: editing, text: lineComments.join(text, editingBlocks) });
+      const r = await run({ type: "edit_queued", threadId: card.id, ...threadMachine, inputId: editing, text: lineComments.join(text, editingBlocks) });
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
       return;
     }
@@ -1372,7 +1380,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   };
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} running={running} run={queueRun}
+      rows={queueOpen && card ? <QueuedMessages key={card.id} queued={queued} threadId={card.id} machine={card.machine} running={running} run={queueRun}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
         edit={(q) => { if (remoteQueueReason !== null) { setError(remoteQueueReason); return; } const reviewParts = lineComments.split(q.text); const annParts = previewAnnotations.split(reviewParts.text); setEditing(q.inputId); setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n")); setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text)); }} /> : null} />
   ) : null;
@@ -1431,7 +1439,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     onForkThread: () => {
       if (!card || card.sideChatOf) return;
-      void forkOperation({ client, threadId: card.id, open: onStarted });
+      // The machine-scoped key: a bare id would fork a local thread with the same id (fork_thread is not forwarded).
+      void forkOperation({ client, threadId: threadKey(card.id, card.machine), open: onStarted });
     },
   });
   // Close Prompt Stash menu automatically whenever a composer trigger popover opens so both never compete.
