@@ -3,6 +3,7 @@
 pub mod peer;
 pub mod phone;
 pub mod remote_panel;
+pub mod remote_settings;
 mod remote_thread;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
@@ -1009,6 +1010,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let mut files_conn = crate::files::ws::Conn::default();
     // Remote-thread Files, terminal and Git panel streams (lane N9).
     let mut remote_panel_conn = remote_panel::RemotePanelConn::default();
+    // Machine-scoped remote settings and providers streams/RPCs.
+    let mut remote_settings_conn = remote_settings::RemoteSettingsConn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     struct AbortOnDrop(JoinHandle<()>);
@@ -1106,6 +1109,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         let Some(frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
+                        // Machine-scoped settings and provider frames route to the named peer over Pen 2.
+                        let Some(frame) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
                         if matches!(
@@ -1326,7 +1331,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     drop(slot);
                                 });
                             }
-                            ClientFrame::SubscribeProviders { sub_id } => {
+                            ClientFrame::SubscribeProviders { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 let (flush_tx, flush_rx) = mpsc::unbounded_channel();
                                 providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
@@ -1374,7 +1379,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
                                 }
                             }
-                            ClientFrame::SubscribeSettings { sub_id } => {
+                            ClientFrame::SubscribeSettings { sub_id, .. } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_settings() {
                                     Some(rx) => { let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
@@ -1807,6 +1812,7 @@ async fn settings_feed(
             &tx,
             HostFrame::Settings {
                 sub_id: sub_id.clone(),
+                machine: None,
                 settings,
                 external_mcp_injection_enabled: Some(true),
             },
@@ -2305,6 +2311,7 @@ async fn providers(
                 &tx.unbounded(),
                 HostFrame::Providers {
                     sub_id: sub_id.clone(),
+                    machine: None,
                     providers,
                     provider_handoff,
                 },
@@ -2441,6 +2448,7 @@ async fn host_status(
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
+                        remote_settings: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,

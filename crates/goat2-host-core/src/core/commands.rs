@@ -1580,6 +1580,17 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    // Defense in depth: a settings/provider command targeting another machine must be routed via
+    // `remote_settings_rpc` (never silently applied to the local host).
+    if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(&frame)
+        && crate::api::WsHost::this_machine(host)
+            .is_none_or(|local| local.node_id != machine.node_id)
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "remote settings commands must be forwarded to the target machine",
+        ));
+    }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
@@ -7858,6 +7869,13 @@ impl WsHost for Host {
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
         crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
     }
+    async fn remote_settings_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        crate::mcp::remote_dispatch::ui_remote_settings(self, machine, frame).await
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
@@ -10530,6 +10548,7 @@ mod dedupe_tests {
                 value: value.map(str::to_owned),
                 sensitive: None,
             }],
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("tok-SECRET-1")));
         assert!(kept.is_string(), "a digest: {kept}");
@@ -10557,6 +10576,7 @@ mod dedupe_tests {
                 .into(),
             ),
             environment: Vec::new(),
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
         assert!(kept.is_string(), "expected keyed digest, got {kept}");
@@ -10590,6 +10610,7 @@ mod dedupe_tests {
                 .into(),
             ),
             environment: Vec::new(),
+            machine: None,
         };
         let kept = dedupe_args(&frame(Some("opencode-pw-SECRET-1")));
         assert!(kept.is_string(), "expected keyed digest, got {kept}");
@@ -10906,6 +10927,7 @@ mod dedupe_tests {
             client_request_id: "rp-sanitize".into(),
             instance_id: None,
             refresh_models: None,
+            machine: None,
         })
         .await
         .unwrap();

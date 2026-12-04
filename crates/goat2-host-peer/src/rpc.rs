@@ -69,6 +69,12 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
+    /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiSettings {
+        #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].

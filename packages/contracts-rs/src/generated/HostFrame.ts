@@ -101,6 +101,13 @@ remoteDeleteArchive?: boolean,
  */
 softDeleteReceipts?: boolean,
 /**
+ * This host routes machine-targeted settings and provider frames (`subscribe_settings`,
+ * `subscribe_providers`, `update_settings`, `set_provider_instance`,
+ * `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+ * false (older hosts drop unknown `machine` fields and would apply writes locally).
+ */
+remoteSettings?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -160,7 +167,11 @@ remoteThreadContext?: boolean,
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
-devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+devImport?: DevImportStatus, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+/**
+ * Present when this feed serves another Pen-linked machine; absent for the local host.
+ */
+machine?: MachineRef, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both
@@ -177,7 +188,11 @@ providerHandoff?: true, } | { "type": "inbox", subId: string, items: Array<Decis
  * ca59cd03b0 on (lane E), so absence means every thread was read; an older host never sends
  * it and may leave out a damaged thread silently. Absent-only; null is invalid.
  */
-unreadable?: InboxUnreadable, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string, settings: HostSettings,
+unreadable?: InboxUnreadable, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, gap?: AttentionGap, } | { "type": "settings", subId: string,
+/**
+ * Present when this feed serves another Pen-linked machine; absent for the local host.
+ */
+machine?: MachineRef, settings: HostSettings,
 /**
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.

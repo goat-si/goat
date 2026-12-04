@@ -1255,6 +1255,28 @@
       },
       "type": "object"
     },
+    "ClosedMachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -20941,6 +20963,10 @@
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
           "type": "boolean"
         },
+        "remoteSettings": {
+          "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "type": "boolean"
+        },
         "remoteThreadCommands": {
           "description": "This host forwards the thread commands that name another machine (change_thread, queue edits,\nretry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)\nto that machine. A host before this field ignores `machine` on the open frames and would act\non a same-id local thread, so clients send `machine` only when this is true. Omitted when false.",
           "type": "boolean"
@@ -21115,6 +21141,10 @@
     },
     {
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Present when this feed serves another Pen-linked machine; absent for the local host."
+        },
         "providerHandoff": {
           "const": true,
           "description": "True when this host can move a started thread to another provider instance (G16,\n`provider.switched`). A UI offers the switch only when this is true AND both\ninstances report `supportsProviderSwitchingViaHandoff`, never on the engine flag\nalone. Present only as `true`; absent on hosts before E2's handoff delivery (H2)."
@@ -21204,6 +21234,10 @@
         "externalMcpInjectionEnabled": {
           "description": "True when the host injects external MCP servers and `agentToolListing` into engine\nsessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Present when this feed serves another Pen-linked machine; absent for the local host."
         },
         "settings": {
           "$ref": "#/$defs/HostSettings"

@@ -1341,6 +1341,7 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
             client_request_id: "ref-1".into(),
             instance_id: None,
             refresh_models: Some(true),
+            machine: None,
         })
         .await
         .unwrap();

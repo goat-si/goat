@@ -183,6 +183,7 @@ async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::T
         client_request_id: "init-refresh".to_owned(),
         instance_id: None,
         refresh_models: Some(true),
+        machine: None,
     })
     .await
     .unwrap();
@@ -2012,6 +2013,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             agent_tool_listing,
             enable_agent_theme_writes,
             disabled_built_in_skills,
+            machine: _,
         } => {
             assert_eq!(req_id, "human-req-1");
             assert_eq!(client_request_id, "human-crid-1");

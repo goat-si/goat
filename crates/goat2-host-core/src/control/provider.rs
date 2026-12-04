@@ -99,6 +99,7 @@ pub(crate) async fn set_enabled(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -176,6 +177,7 @@ pub(crate) async fn update(
         display_name: entry.display_name.clone(),
         config,
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -255,6 +257,7 @@ pub(crate) async fn set_default(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, enable_frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -287,6 +290,7 @@ pub(crate) async fn set_default(
                     ),
                     instance_id: Some(entry.instance_id.clone()),
                     refresh_models: Some(false),
+                    machine: None,
                 };
                 if let Err(error) = WsHost::command(host, refresh_frame).await {
                     return crate::control::command_error_to_surface(host, error);
@@ -349,6 +353,7 @@ pub(crate) async fn set_default(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, update_frame).await {
         return crate::control::command_error_to_surface(host, error);
@@ -390,6 +395,7 @@ pub(crate) async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs)
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         instance_id: args.instance_id.as_deref().map(ProviderInstanceId::from),
         refresh_models: args.refresh_models,
+        machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);

@@ -806,15 +806,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
-        | ClientFrame::SubscribeProviders { .. }
-        | ClientFrame::RefreshProviders { .. }
+        | ClientFrame::SubscribeProviders { machine: None, .. }
+        | ClientFrame::RefreshProviders { machine: None, .. }
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
         | ClientFrame::OpenMachine { .. }
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
-        | ClientFrame::SubscribeSettings { .. }
+        | ClientFrame::SubscribeSettings { machine: None, .. }
         | ClientFrame::ComputerUsePermissions { .. }
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
@@ -983,6 +983,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Host-local native app icon URL minting (desktop-only)
         | ClientFrame::NativeAppIconUrl { .. }
         // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
+        //   (remote-machine settings/provider reads stay desktop-only so a phone never pivots via a hub)
+        | ClientFrame::SubscribeProviders { machine: Some(_), .. }
+        | ClientFrame::RefreshProviders { machine: Some(_), .. }
+        | ClientFrame::SubscribeSettings { machine: Some(_), .. }
         | ClientFrame::UpdateSettings { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }

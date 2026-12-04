@@ -268,6 +268,17 @@ pub trait WsHost: Send + Sync + 'static {
             "remote panels are not available on this host",
         ))
     }
+    /// Forward one machine-scoped remote settings or provider frame to `machine`.
+    async fn remote_settings_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "remote settings are not available on this host",
+        ))
+    }
     /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
     /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
     /// Wakes with [WsHost::watch_host_status].
