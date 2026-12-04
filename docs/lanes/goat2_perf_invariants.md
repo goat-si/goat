@@ -37,19 +37,19 @@ or decode a thread's whole log, or a whole table, when it needs only a few lines
 | Branch | Head | Desk | Contents |
 |---|---|---|---|
 | `goat2_perf_invariants` | `d905891a23` | crates desk, LANDED goat2 `25fbc362c05` | row 4 (scheduled firing reply) |
-| `goat2_perf_gate_log` | `549c223613` | crates desk (replayed as `goat2_perf_gate_log_desk@443fbf135c3`) | rows 1-2 (approval gate view, incarnation token) |
-| `goat2_perf_cua_desk` | `46c04c70a0` | crates desk, READY once the gate view lands | computer use desk (Open, first item) |
+| `goat2_perf_gate_log` | `549c223613` | crates desk (as `goat2_perf_gate_log_desk@443fbf135c3`), LANDED goat2 `04927114ea1` | rows 1-2 (approval gate view, incarnation token) |
+| `goat2_perf_cua_desk_next` | `9a0ad4a26a` (= `46c04c70a0`) | crates desk (as `goat2_perf_cua_desk_next_desk@f070127711e`), LANDED goat2 `494ec4a7d7f` | computer use desk (Open, first item) |
 | `goat2_perf_load_warnings` | `82e66d7530` | self-landed, LANDED goat2 `36a72822b84` | row + (load warnings) |
 
 Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`goat2-thread-store`, `goat2-host-store`,
 `goat2-host-search`, `goat2-host-core`), `cargo test` of those crates and `goat2-host`, `cargo check --workspace --all-targets
---locked`: all green. NOT RUN: macOS post-merge run (no Mac on this lane), release-build timings (debug numbers above).
+--locked`: all green. macOS: Desk B's gates on trains B14 and B16 (goat2-host-core, -search, -store, thread-store, goat2-host, goat2-parity) green, which covers the macOS post-merge run. NOT RUN: release-build timings (debug numbers above).
 
 ## Open
 
 Whole-log readers left after this lane's fixes, by how often they run:
 
-- Computer use: FIXED on `goat2_perf_cua_desk` @ `46c04c70a0` (stacked on the gate view). `HostDesk` decoded the whole log on
+- Computer use: FIXED, LANDED goat2 `494ec4a7d7f` (`goat2_perf_cua_desk` @ `46c04c70a0`). `HostDesk` decoded the whole log on
   every `answer` (every app call in full-access mode, goat2-host-cua `engine.rs` `approved()`), `always_allowed`,
   `person_started`, `always_allowed_apps` and `revoke`: 111.1 ms per `desk.answer` at 20,000 lines (debug), now 3.0 ms
   through the same incarnation-bound view (`gate_log.rs` made generic, `LogViews<S: Selector>`, desk selector `DeskEvents`).
