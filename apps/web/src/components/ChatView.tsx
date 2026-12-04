@@ -103,6 +103,7 @@ import {
 } from "@goat/client-runtime/state/threads";
 import {
   parseScopedThreadKey,
+  scopedProjectKey,
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
@@ -255,6 +256,7 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { ProjectSuperRoom } from "./superRoom/ProjectSuperRoom";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
@@ -3718,6 +3720,15 @@ export default function ChatView(props: ChatViewProps) {
                                 </p>
                               ) : null}
                               <ChatComposer
+                                placeholderAction={
+                                  isDraftHeroState && activeProjectRef && !isGlobalAgentActive ? (
+                                    <ProjectSuperRoom
+                                      key={scopedProjectKey(activeProjectRef)}
+                                      environmentId={activeProjectRef.environmentId}
+                                      projectId={activeProjectRef.projectId}
+                                    />
+                                  ) : undefined
+                                }
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

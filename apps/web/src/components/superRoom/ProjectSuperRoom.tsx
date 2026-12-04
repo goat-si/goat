@@ -1,3 +1,4 @@
+import { roomErrorText } from "./roomText";
 import {
   createEnvironmentRpcCommand,
   squashAtomCommandFailure,
@@ -12,8 +13,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { serverEnvironment } from "../../state/server";
-import { MessagesSquareIcon } from "../solar";
-import { Button } from "../ui/button";
 
 const RoomPanel = lazy(() => import("./RoomPanel"));
 type Target = { environmentId: EnvironmentId; projectId: ProjectId; roomId?: string | undefined };
@@ -96,21 +95,22 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
     lock.current = false;
     setBusy(false);
   }
+  if (!supported || !allowed) return null;
   return (
     <>
-      <Button
-        size="sm"
-        variant="ghost-muted"
-        className="pointer-events-auto mt-2"
-        disabled={!supported || !allowed || busy}
+      {gt(". Or ")}
+      <button
+        type="button"
+        className="pointer-events-auto cursor-pointer rounded-sm text-inherit underline decoration-muted-foreground/50 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        disabled={busy}
+        aria-busy={busy}
         onClick={() => void createRoom()}
       >
-        <MessagesSquareIcon aria-hidden="true" className="size-4" />
         {gt("New group chat")}
-      </Button>
+      </button>
       {error && (
         <p role="alert" className="w-full break-words text-center text-xs text-destructive">
-          {error}
+          {roomErrorText(gt, error)}
         </p>
       )}
     </>

@@ -1,7 +1,8 @@
 import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
-import { ProjectId } from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import { ProjectId, WS_METHODS } from "@goat/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -18,6 +19,7 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   installFakeEnvironment,
+  rpcRequests,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -42,6 +44,8 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 it("the new-thread project picker follows the manual sidebar project order", async () => {
   using _environment = installFakeEnvironment([], {
+    capabilities: { superRoomSessions: true },
+    rpc: { [WS_METHODS.superRoomChange]: () => Effect.void },
     extraProjects: [
       { id: ProjectId.make("project-alpha"), title: "alpha" },
       { id: ProjectId.make("project-beta"), title: "beta" },
@@ -107,4 +111,20 @@ it("the new-thread project picker follows the manual sidebar project order", asy
       expect.stringMatching(/alpha$/),
     ]);
   });
+  await userEvent.keyboard("{Escape}");
+  const editor = page.getByTestId("composer-editor");
+  await editor.fill("Test draft");
+  await expect.element(room).not.toBeInTheDocument();
+  await editor.fill("");
+  await expect.element(room).toBeVisible();
+  expect(room.element().parentElement?.textContent).toContain("/ commands. Or New group chat");
+  await room.click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toContain("/super-room/"));
+  expect(rpcRequests(WS_METHODS.superRoomChange)).toEqual([
+    {
+      projectId: PROJECT_ID,
+      roomId: new URLSearchParams(router.state.location.searchStr).get("roomId"),
+      change: { kind: "create" },
+    },
+  ]);
 });

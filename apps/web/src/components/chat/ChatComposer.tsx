@@ -74,7 +74,7 @@ import {
   extendReplacementRangeForTrailingSpace,
   replaceTextRange,
 } from "../../composer-logic";
-import { composerPlaceholder } from "../../composerPlaceholder";
+import { composerPlaceholder, DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import {
   attachmentUploadGate,
   composerSendWaitNotice,
@@ -440,6 +440,7 @@ export interface ChatComposerProps {
   onPageScrollKeyUp: (key: string) => void;
   onPageScrollRelease: () => void;
 
+  placeholderAction?: ReactNode;
   queuedRunsControl?: ReactNode;
   editingQueuedAttachments: ReadonlyArray<{
     readonly attachment: ContractChatAttachment;
@@ -3287,6 +3288,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const placeholderMessage = composerPlaceholder({
+    approval: isComposerApprovalState ? (activePendingApproval ?? {}) : null,
+    question: activePendingProgress?.activeQuestion ?? null,
+    planFollowUp: showPlanFollowUpPrompt && activeProposedPlan !== null,
+    projectSelectionRequired,
+    showProviderUnavailable,
+  });
   return (
     <form
       ref={composerReplyTargetRef}
@@ -3672,15 +3680,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationSubmitAndSend={submitCitationAndSendStable}
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     onPaste={onComposerPasteStable}
-                    placeholder={m(
-                      composerPlaceholder({
-                        approval: isComposerApprovalState ? (activePendingApproval ?? {}) : null,
-                        question: activePendingProgress?.activeQuestion ?? null,
-                        planFollowUp: showPlanFollowUpPrompt && activeProposedPlan !== null,
-                        projectSelectionRequired,
-                        showProviderUnavailable,
-                      }),
-                    )}
+                    placeholder={m(placeholderMessage)}
+                    placeholderAction={
+                      placeholderMessage === DEFAULT_COMPOSER_PLACEHOLDER
+                        ? props.placeholderAction
+                        : undefined
+                    }
                     disabled={
                       isConnecting ||
                       projectSelectionRequired ||
