@@ -5,8 +5,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "../host/wire.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
+import { taskListState } from "./taskListState.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -95,7 +97,10 @@ describe("BotOverviewTasks", () => {
     );
 
     const rows = [...host.querySelectorAll<HTMLButtonElement>("button[data-task]")];
-    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["need-1", "fail-1", "run-1", "done-1"]);
+    // Remote rows carry their machine-scoped store key (threadKey), as the store keys remote cards.
+    const FAIL_KEY = threadKey("fail-1", { nodeId: "peer-2" });
+    const RUN_KEY = threadKey("run-1", { nodeId: "peer-1" });
+    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["need-1", FAIL_KEY, RUN_KEY, "done-1"]);
     // All rows are native buttons with zero div[role="button"].
     expect(host.querySelectorAll('div[role="button"]')).toHaveLength(0);
     for (const row of rows) {
@@ -106,8 +111,8 @@ describe("BotOverviewTasks", () => {
     // Distinct status glyphs: NEVER show a checkmark path on failed or needs_you!
     const CHECKMARK_PATH = "M20 6 9 17l-5-5";
     const needGlyph = host.querySelector<HTMLElement>('[data-task="need-1"] [data-task-glyph="needs_you"]');
-    const failGlyph = host.querySelector<HTMLElement>('[data-task="fail-1"] [data-task-glyph="failed"]');
-    const runGlyph = host.querySelector<HTMLElement>('[data-task="run-1"] [data-task-glyph="running"]');
+    const failGlyph = host.querySelector<HTMLElement>(`[data-task='${FAIL_KEY}'] [data-task-glyph="failed"]`);
+    const runGlyph = host.querySelector<HTMLElement>(`[data-task='${RUN_KEY}'] [data-task-glyph="running"]`);
     const doneGlyph = host.querySelector<HTMLElement>('[data-task="done-1"] [data-task-glyph="done"]');
 
     expect(needGlyph).not.toBeNull();
@@ -125,14 +130,14 @@ describe("BotOverviewTasks", () => {
     // Remote tasks show quiet peer pill; local tasks show none.
     expect(host.querySelector('[data-task="need-1"] [data-task-peer]')).toBeNull();
     expect(host.querySelector('[data-task="done-1"] [data-task-peer]')).toBeNull();
-    expect(host.querySelector('[data-task="fail-1"] [data-task-peer]')?.textContent).toBe("Build Linux");
-    expect(host.querySelector('[data-task="run-1"] [data-task-peer]')?.textContent).toBe("Mac Studio");
+    expect(host.querySelector(`[data-task='${FAIL_KEY}'] [data-task-peer]`)?.textContent).toBe("Build Linux");
+    expect(host.querySelector(`[data-task='${RUN_KEY}'] [data-task-peer]`)?.textContent).toBe("Mac Studio");
 
-    // Clicking a task row invokes onOpenTask with its threadId.
+    // Clicking a task row invokes onOpenTask with its store key (machine-scoped for a remote task).
     act(() => {
       rows[1]!.click();
     });
-    expect(onOpenTask).toHaveBeenCalledWith("fail-1");
+    expect(onOpenTask).toHaveBeenCalledWith(FAIL_KEY);
   });
 
   it("collapses done rows after 5 behind 'Show N done' / 'Hide done' in EN and KO while keeping active rows visible", () => {
@@ -240,3 +245,69 @@ describe("BotOverviewTasks", () => {
     }
   });
 });
+
+describe("BotOverviewTasks list states (UX-STATE-01)", () => {
+  it("shows a loading skeleton while cards load instead of the empty state", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "loading" }));
+    const loading = host.querySelector('[data-tasks-loading][role="status"]');
+    expect(loading?.getAttribute("aria-label")).toBe("Loading tasks");
+    expect(host.querySelector("[data-tasks-empty]")).toBeNull();
+  });
+
+  it("says the host is out of reach when offline, and keeps saved tasks visible under an offline note", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(host.querySelector("[data-tasks-offline]")?.textContent).toBe("Can't reach your host. Tasks show here when it reconnects.");
+    expect(host.querySelector("[data-tasks-empty]")).toBeNull();
+    cleanup?.();
+    cleanup = null;
+
+    const withTasks = render(createElement(BotOverviewTasks, { tasks: [makeTask("a", { title: "Saved task" })], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(withTasks.querySelector("[data-tasks-offline]")?.textContent).toBe("Offline · showing saved tasks");
+    expect(withTasks.querySelector('[data-task="a"]')).not.toBeNull();
+  });
+
+  it("explains an empty list and names the next action, in EN and KO", () => {
+    setWebLocaleForTest("en");
+    const host = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "ready" }));
+    expect(host.querySelector("[data-tasks-empty]")?.textContent).toBe("No tasks yet.");
+    expect(host.querySelector("[data-tasks-empty-hint]")?.textContent).toBe("Ask in the chat; work the bot starts shows up here.");
+    cleanup?.();
+    cleanup = null;
+    setWebLocaleForTest("ko");
+    const ko = render(createElement(BotOverviewTasks, { tasks: [], now: new Date("2026-12-01T12:00:00Z"), onOpenTask: vi.fn(), listState: "offline" }));
+    expect(ko.querySelector("[data-tasks-offline]")?.textContent).toBe("호스트에 연결할 수 없어요. 다시 연결되면 작업이 여기에 표시돼요.");
+  });
+});
+
+describe("taskListState", () => {
+  it("is loading until the first connection settles the cards, offline once it drops, ready when settled", () => {
+    expect(taskListState({ connection: "connecting", everConnected: false, fromCache: false, settled: false })).toBe("loading");
+    expect(taskListState({ connection: "open", everConnected: true, fromCache: false, settled: false })).toBe("loading");
+    expect(taskListState({ connection: "open", everConnected: true, fromCache: false, settled: true })).toBe("ready");
+    expect(taskListState({ connection: "closed", everConnected: true, fromCache: false, settled: true })).toBe("offline");
+    expect(taskListState({ connection: "connecting", everConnected: true, fromCache: false, settled: true })).toBe("offline");
+    expect(taskListState({ connection: "connecting", everConnected: false, fromCache: true, settled: false })).toBe("offline");
+    expect(taskListState({ connection: "closed", everConnected: false, fromCache: false, settled: false })).toBe("offline");
+  });
+});
+
+describe("BotOverviewTasks remote tasks (terra P1)", () => {
+  it("opens a remote task by its machine-scoped key and keeps a same-id local task apart", () => {
+    setWebLocaleForTest("en");
+    const onOpenTask = vi.fn();
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    const host = render(createElement(BotOverviewTasks, {
+      tasks: [makeTask("t-same", { title: "Local twin" }), makeTask("t-same", { title: "Remote twin", machine })],
+      now: new Date("2026-12-01T12:00:00Z"),
+      onOpenTask,
+    }));
+    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-task]")];
+    expect(rows.map((r) => r.getAttribute("data-task"))).toEqual(["t-same", threadKey("t-same", machine)]);
+    act(() => rows[1]!.click());
+    act(() => rows[0]!.click());
+    expect(onOpenTask.mock.calls).toEqual([[threadKey("t-same", machine)], ["t-same"]]);
+  });
+});
+

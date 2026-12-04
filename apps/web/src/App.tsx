@@ -10,12 +10,12 @@ import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
-import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { botRows, cardsSettled, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
-import type { ThreadCard, TurnItem } from "./host/wire.ts";
+import type { TurnItem } from "./host/wire.ts";
 import { hiddenProps, plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
@@ -29,8 +29,7 @@ import { botChatRows } from "./bot-home/botChatRows.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
-import { NowStrip } from "./bot-home/NowStrip.tsx";
-import { nowItems } from "./bot-home/nowItems.ts";
+import { taskListState } from "./bot-home/taskListState.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
@@ -934,14 +933,12 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   const [dragging, setDragging] = useState<string | null>(null);
   const { now } = useHostContext();
   const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
-  // The 'Now' strip (owner 2026-11-30): what needs the person, then what runs, across every machine.
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
-  const providerEntries = useProviderEntries();
-  const now3 = useMemo(() => nowItems(cards), [cards]);
-  const openNow = (card: ThreadCard) => {
-    if (card.kind === "bot" && card.botId) select(card.botId);
-    else setUi({ mode: "threads", threadId: threadKey(card.id, card.machine) });
-  };
+  // The Bots rail lists bots only (owner D3/D4 2026-12-04): threads that need the person or run live in Inbox and Threads.
+  // A row says its state in words (accessible name, and "Running" in place of the time), never by the dot or the face's
+  // motion alone: reduced motion stills the face (useBotFace), color alone fails WCAG 1.4.1.
+  const stateLabel = (r: BotRowData): string | null =>
+    r.state === "needs-you" ? webT("botHome.tasks.statusNeedsYou") : r.state === "working" ? webT("botHome.tasks.statusRunning") : null;
+  const rowLabel = (r: BotRowData): string => { const label = stateLabel(r); return label ? r.name + ", " + label : r.name; };
   const drag = (id: string): P.El => ({
     draggable: true,
     onDragStart: (e) => { e.dataTransfer.setData("text/x-goat2-bot", id); e.dataTransfer.effectAllowed = "move"; setDragging(id); },
@@ -963,25 +960,25 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   };
   const row = (r: BotRowData) => {
     const selected = ui.mode === "bots" && ui.botId === r.botId;
-    const root = { ...btn(r.name, () => select(r.botId), { "data-selected": selected, "data-bot-row": r.botId }), ...drag(r.botId) };
+    const root = { ...btn(rowLabel(r), () => select(r.botId), { "data-selected": selected, "data-bot-row": r.botId, "data-bot-state": r.state }), ...drag(r.botId) };
     const face = <Face bot={r} size={32} />;
     if (r.state === "needs-you") {
       return selected
         ? <P.BotRowNeedsSelected key={r.botId} face={face} dot={<P.RowDotSelected />} name={r.name} line={r.line} root={root} />
         : <P.BotRowNeeds key={r.botId} face={face} dot={<P.RowDot />} name={r.name} line={r.line} root={root} />;
     }
-    return <P.BotRow key={r.botId} face={face} name={r.name} line={r.line} time={shortTime(r.updatedAt, now())} root={root} />;
+    const time = r.state === "working" ? <span data-bot-status="">{stateLabel(r)}</span> : shortTime(r.updatedAt, now());
+    return <P.BotRow key={r.botId} face={face} name={r.name} line={r.line} time={time} root={root} />;
   };
   const showTiles = pinned.length > 0 || dragging !== null;
   return (
     <P.Sidebar>
       <P.SidebarSearch search={btn(webT("nav.searchCommands"), onOpenPalette, { title: webT("nav.searchCommands"), "data-command-palette-trigger": "" })} compose={btn(webT("nav.newBot"), onNewBot, { title: webT("nav.newBot") })} />
-      <NowStrip items={now3} providers={providerEntries} onOpen={openNow} />
       {showTiles && (pinned.length > 0 ? (
         <P.PinnedGrid root={{ ...dropOnTiles(), "data-pinned-grid": "" }}>
           {pinned.map((r, i) => (
             <P.PinnedTile key={r.botId} face={<Face bot={r} size={32} />} dot={r.state === "needs-you" ? <P.TileDot /> : null} name={r.name}
-              root={{ ...btn(r.name, () => select(r.botId), { "data-selected": ui.mode === "bots" && ui.botId === r.botId, "data-tile": r.botId,
+              root={{ ...btn(rowLabel(r), () => select(r.botId), { "data-selected": ui.mode === "bots" && ui.botId === r.botId, "data-tile": r.botId, "data-bot-state": r.state,
                 onContextMenu: (e) => { e.preventDefault(); setUi((s) => ({ pinned: s.pinned.filter((x) => x !== r.botId) })); } }), ...drag(r.botId), ...dropOnTiles(i) }} />
           ))}
         </P.PinnedGrid>
@@ -1318,10 +1315,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
-      else if (e.kind === "child") {
-        const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
-        items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
-      } else if (e.kind === "ask") {
+      // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
+      else if (e.kind === "ask") {
         items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
       }
     }
@@ -1575,6 +1570,10 @@ function UserBubble({ text }: { text: string }) {
 
 function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onOpenMemory: () => void; onEdit: () => void }) {
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
+  const listState = useHostSelector(
+    (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
+    Object.is,
+  );
   const { now } = useHostContext();
   const parent = useThread(bot.threadId);
   const workers = bot.card
@@ -1589,7 +1588,7 @@ function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRo
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
       <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={btn(webTForLocale("nav.memory"), onOpenMemory)} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
-      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} />
+      <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
     </P.Panel>
   );
 }

@@ -7,6 +7,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +49,7 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   vi.useRealTimers();
+  setWebLocaleForTest(null);
   document.body.innerHTML = "";
 });
 
@@ -158,3 +162,217 @@ describe("WorkerPanel", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+function mountPanel(client: HostClient, threadId: string, handlers: { onBack?: () => void; onOpen?: () => void } = {}) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => {
+    root.render(
+      <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
+        <WorkerPanel threadId={threadId} onBack={handlers.onBack ?? vi.fn()} onOpen={handlers.onOpen ?? vi.fn()} />
+      </HostProvider>,
+    );
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+    client.close();
+  };
+  return host;
+}
+
+function setup() {
+  const transport = new TestTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const cardsSub = transport.sent.find(
+    (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
+  )!;
+  const threadSub = (threadId: string) =>
+    transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread" && f.threadId === threadId,
+    )!;
+  return { transport, client, cardsSub, threadSub };
+}
+
+// HostClient wakes listeners on a timer; these tests run on fake timers.
+function deliver(send: () => void) {
+  act(() => {
+    send();
+    vi.advanceTimersByTime(50);
+  });
+}
+
+// Work Peek (UX-AGENT-ACTION-01, owner D3/D4 2026-12-04): the bot chat no longer shows task cards, so the right panel says
+// what the task is for, where it is, how to stop it and what came of it, and never shows a loading view as an empty one.
+describe("WorkerPanel Work Peek", () => {
+  it("shows the goal, the latest step and a Stop that says what stays while the task runs", async () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub, threadSub } = setup();
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w1") });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-w1");
+    const subId = threadSub("t-w1").subId;
+    deliver(() => {
+      transport.emit({ type: "thread_event", subId, threadId: "t-w1", line: { v: 1, seq: 1, at: "2026-12-01T12:00:00Z", type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", text: "Build the release and attach the notes", mode: "followup", from: { kind: "user" } } });
+      transport.emit({ type: "thread_event", subId, threadId: "t-w1", line: { v: 1, seq: 2, at: "2026-12-01T12:00:01Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+      transport.emit({ type: "thread_event", subId, threadId: "t-w1", line: makeLine(3, "2026-12-01T12:00:01.500Z", { type: "input.delivered", inputId: "in-1", runId: "r-1", as: "turn", outcome: "accepted" }) });
+      transport.emit({ type: "thread_event", subId, threadId: "t-w1", line: makeLine(4, "2026-12-01T12:00:02.000Z", { type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem("t-w1", "r-1", "cmd-1", "2026-12-01T12:00:02.000Z", { type: "command_execution", input: "pnpm build", exitCode: 0, output: "ok" }) }) });
+      transport.emit({ type: "thread_caught_up", subId, threadId: "t-w1", cursor: { epoch: "e1", seq: 4 } });
+    });
+
+    expect(host.querySelector("[data-worker-goal]")?.textContent).toContain("Build the release and attach the notes");
+    // The goal shows once: the activity list leaves out the brief it already shows.
+    expect(host.querySelector("[data-worker-panel]")?.textContent ?? "").not.toContain("Build the release and attach the notes");
+    expect(host.querySelector("[data-worker-step]")?.textContent).toContain("Ran pnpm build");
+    const stop = host.querySelector<HTMLButtonElement>("button[data-worker-stop]");
+    expect(stop?.textContent).toBe("Stop");
+    expect(host.querySelector("[data-worker-stop-note]")?.textContent).toBe("Finished steps and changed files stay.");
+    expect(host.querySelector("[data-worker-result]")).toBeNull();
+
+    const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q1", ok: true } as never);
+    await act(async () => {
+      stop!.click();
+    });
+    expect(command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t-w1" });
+  });
+
+  it("says why Stop did not work instead of failing quietly", async () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w1") });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-w1");
+    vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q1", ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } } as never);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[data-worker-stop]")!.click();
+    });
+    expect(host.querySelector('[role="alert"][data-worker-stop-error]')?.textContent).toBe("Couldn't stop: Not connected to the host.");
+  });
+
+  it("shows the result first when the task is done, and the next step when it failed", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    const done = makeWorkerCard("t-done", { status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "v2.93 built; notes attached." });
+    delete done.activeRunStartedAt;
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: done });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-done");
+    expect(host.querySelector("button[data-worker-stop]")).toBeNull();
+    expect(host.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Done");
+    expect(host.querySelector("[data-worker-result]")?.textContent).toContain("v2.93 built; notes attached.");
+    cleanup?.();
+    cleanup = null;
+
+    const failed = makeWorkerCard("t-failed", { status: "failed", latestRunOutcome: "failed", latestAnswerExcerpt: "" });
+    delete failed.activeRunStartedAt;
+    const second = setup();
+    second.transport.emit({ type: "card_changed", subId: second.cardsSub.subId, card: failed });
+    second.transport.emit({ type: "cards_caught_up", subId: second.cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const failedHost = mountPanel(second.client, "t-failed");
+    expect(failedHost.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Failed");
+    expect(failedHost.querySelector("[data-worker-result]")?.textContent).toContain("Open the thread to see what went wrong.");
+  });
+
+  it("tells loading, a missing task and a failed load apart, with a way out of each", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub, threadSub } = setup();
+    const onBack = vi.fn();
+    const host = mountPanel(client, "t-w1", { onBack });
+    // Cards not caught up yet: loading, never an empty panel.
+    expect(host.querySelector('[data-worker-state="loading"][role="status"]')?.textContent).toBe("Loading task…");
+
+    // Caught up and the card is not there: the task is gone, with a way back.
+    deliver(() => {
+      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    });
+    const missing = host.querySelector('[data-worker-state="missing"]');
+    expect(missing?.textContent).toContain("This task is no longer available.");
+    act(() => {
+      missing!.querySelector<HTMLButtonElement>("button")!.click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    // The card arrives, its log is still loading: say so.
+    deliver(() => {
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w1", { cardSeq: 2 }) });
+    });
+    expect(host.querySelector('[data-worker-state="loading-activity"][role="status"]')?.textContent).toBe("Loading activity…");
+
+    // The thread subscription fails: an alert with the reason and a Retry that asks the host again.
+    const retry = vi.spyOn(client, "retryThreadView");
+    deliver(() => {
+      transport.emit({ type: "error", subId: threadSub("t-w1").subId, code: "unavailable", message: "Remote machine is unavailable." } as HostFrame);
+    });
+    const alert = host.querySelector('[data-worker-state="error"][role="alert"]');
+    expect(alert?.textContent).toContain("Couldn't load this task's activity.");
+    expect(alert?.textContent).toContain("Remote machine is unavailable.");
+    act(() => {
+      alert!.querySelector<HTMLButtonElement>("button")!.click();
+    });
+    expect(retry).toHaveBeenCalledWith("t-w1");
+  });
+});
+
+describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
+  it("shows the remote card under its machine key and stops it on its own machine, never the same-id local task", async () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    const machine = { nodeId: "peer-1", name: "Mac Studio" };
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-same", { title: "Local twin", status: "idle" }) });
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-same", { title: "Remote twin", machine }) });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, threadKey("t-same", machine));
+    expect(host.querySelector("[data-panel-title]")?.textContent).toBe("Remote twin");
+    const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q1", ok: true } as never);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[data-worker-stop]")!.click();
+    });
+    expect(command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t-same", machine });
+  });
+
+  it("keeps each task's stop state when a stop of another task settles later", async () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-a", { title: "A" }) });
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-b", { title: "B" }) });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const settle: Record<string, (r: unknown) => void> = {};
+    vi.spyOn(client, "command").mockImplementation(((body: { threadId: string }) => new Promise((resolve) => { settle[body.threadId] = resolve; })) as never);
+    const refused = (message: string) => ({ type: "command_result", reqId: "q", ok: false, error: { code: "refused", message } });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const show = (threadId: string) => act(() => {
+      root.render(
+        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
+          <WorkerPanel threadId={threadId} onBack={vi.fn()} onOpen={vi.fn()} />
+        </HostProvider>,
+      );
+    });
+    cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+    const stopButton = () => host.querySelector<HTMLButtonElement>("button[data-worker-stop]")!;
+
+    show("t-a");
+    act(() => stopButton().click());
+    show("t-b");
+    expect(stopButton().disabled).toBe(false);
+    act(() => stopButton().click());
+    expect(stopButton().textContent).toBe("Stopping…");
+
+    // A settles after B started: B stays pending and shows nothing of A's answer.
+    await act(async () => { settle["t-a"]!(refused("A refused")); });
+    expect(stopButton().disabled).toBe(true);
+    expect(host.querySelector("[data-worker-stop-error]")).toBeNull();
+
+    await act(async () => { settle["t-b"]!(refused("B refused")); });
+    expect(stopButton().disabled).toBe(false);
+    expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: B refused");
+
+    // Back on A: its own answer is still there.
+    show("t-a");
+    expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: A refused");
+  });
+});
+
