@@ -157,13 +157,16 @@ async fn two_machines_claiming_the_main_at_once_leave_one_winner_on_every_replic
             .filter(|n| n.id() != leader_id)
             .cloned()
             .collect();
-        let claim = |machine: &str| Command::PoolMainClaim {
+        // Formed by three voters together: no founder, so the first committed claim wins.
+        let claim = |machine: &str, node: NodeId| Command::PoolMainClaim {
             bot_id: "goat".into(),
             machine: machine.into(),
+            node,
         };
+        let (a_id, b_id) = (followers[0].id(), followers[1].id());
         let ((ia, ra), (ib, rb)) = tokio::join!(
-            propose(&followers[0], claim("m-a")),
-            propose(&followers[1], claim("m-b")),
+            propose(&followers[0], claim("m-a", a_id)),
+            propose(&followers[1], claim("m-b", b_id)),
         );
         let answers = [ra, rb];
         let winners: Vec<_> = answers
@@ -194,13 +197,17 @@ async fn two_machines_claiming_the_main_at_once_leave_one_winner_on_every_replic
         assert_eq!(&pools[0].main.as_ref().unwrap().machine, winner);
 
         // The winner's retry is still won; the loser's retry still loses.
-        let loser = if winner == "m-a" { "m-b" } else { "m-a" };
+        let (loser, loser_id, winner_id) = if winner == "m-a" {
+            ("m-b", b_id, a_id)
+        } else {
+            ("m-a", a_id, b_id)
+        };
         assert!(matches!(
-            propose(&nodes[0], claim(winner)).await.1,
+            propose(&nodes[0], claim(winner, winner_id)).await.1,
             Response::PoolMain { won: true, .. }
         ));
         assert!(matches!(
-            propose(&nodes[2], claim(loser)).await.1,
+            propose(&nodes[2], claim(loser, loser_id)).await.1,
             Response::PoolMain { won: false, .. }
         ));
 
@@ -250,6 +257,7 @@ async fn no_pool_entry_is_written_while_a_voter_cannot_read_it() {
     let claim = Command::PoolMainClaim {
         bot_id: "goat".into(),
         machine: "m-a".into(),
+        node: 1,
     };
     for n in &nodes {
         let err = n.propose_or_forward(claim.clone()).await.unwrap_err();
@@ -304,4 +312,40 @@ async fn no_pool_entry_is_written_while_a_voter_cannot_read_it() {
     for n in &nodes {
         n.shutdown().await;
     }
+}
+
+/// A record formed by one machine: it is the founder as soon as it records its format, before any
+/// machine can join; a machine it admits waits for it, then loses to it.
+#[tokio::test]
+async fn the_machine_that_formed_the_record_decides_the_main_first() {
+    let cluster = Arc::new(InMemCluster::default());
+    let founder = start_node(&cluster, 1).await;
+    founder
+        .initialize(BTreeMap::from([(1, BasicNode::new("m1"))]))
+        .await
+        .expect("initialize");
+    leader(std::slice::from_ref(&founder)).await;
+    record_format(&founder).await;
+    assert_eq!(founder.read(|s| s.pool_founder()).await, Some(1));
+
+    let joiner = start_node(&cluster, 2).await;
+    founder.add_learner(2, "m2").await.unwrap();
+    record_format(&joiner).await;
+    let claim = |machine: &str, node: NodeId| Command::PoolMainClaim {
+        bot_id: "goat".into(),
+        machine: machine.into(),
+        node,
+    };
+    // The joiner is faster than the founder's own claim: it waits, nothing is decided.
+    let (_, answer) = propose(&joiner, claim("m2", 2)).await;
+    assert_eq!(answer, Response::PoolMainWait { founder: 1 });
+    let (_, answer) = propose(&founder, claim("m1", 1)).await;
+    assert!(matches!(answer, Response::PoolMain { won: true, .. }));
+    let (index, answer) = propose(&joiner, claim("m2", 2)).await;
+    assert!(
+        matches!(answer, Response::PoolMain { won: false, ref machine, .. } if machine == "m1")
+    );
+    applied_everywhere(&[founder.clone(), joiner.clone()], index).await;
+    joiner.shutdown().await;
+    founder.shutdown().await;
 }

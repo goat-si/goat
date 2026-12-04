@@ -4,11 +4,27 @@
 use super::*;
 
 fn claim(bot_id: &str, machine: &str) -> ControlEntry {
+    claim_as(bot_id, machine, 1)
+}
+
+fn claim_as(bot_id: &str, machine: &str, node: u64) -> ControlEntry {
     ControlEntry::new(
         1_000,
         &Command::PoolMainClaim {
             bot_id: bot_id.into(),
             machine: machine.into(),
+            node,
+        },
+    )
+}
+
+fn desired(key: String, spec: &str) -> ControlEntry {
+    ControlEntry::new(
+        1,
+        &Command::DesiredSet {
+            key,
+            spec_json: spec.into(),
+            expected: None,
         },
     )
 }
@@ -356,4 +372,46 @@ fn a_node_s_entry_format_is_read_from_the_record() {
     assert_eq!(s.entry_format_of(4), 1);
     s.apply(6, &set("junk", Some(generation)));
     assert_eq!(s.entry_format_of(3), 1);
+}
+
+#[test]
+fn while_the_slot_is_empty_only_the_founder_may_claim_until_it_says_it_holds_no_main() {
+    let mut s = ControlState::default();
+    // Recorded with format-1 commands, so every build applies them alike.
+    assert_eq!(desired(POOL_FOUNDER_KEY.into(), "1").v, 1);
+    assert_eq!(desired(pool_no_main_key(1), "1").v, 1);
+    s.apply(1, &desired(POOL_FOUNDER_KEY.into(), "1"));
+    assert_eq!(s.pool_founder(), Some(1));
+
+    // A machine that joined claims first: it waits, nothing is decided.
+    assert_eq!(
+        s.apply(2, &claim_as("goat", "m-joiner", 2)),
+        Response::PoolMainWait { founder: 1 }
+    );
+    assert_eq!(s.pool.main, None);
+    // The founder claims later and wins; the joiner then loses to it.
+    assert!(matches!(
+        s.apply(3, &claim_as("goat", "m-founder", 1)),
+        Response::PoolMain { won: true, .. }
+    ));
+    assert!(matches!(
+        s.apply(4, &claim_as("goat", "m-joiner", 2)),
+        Response::PoolMain { won: false, ref machine, .. } if machine == "m-founder"
+    ));
+
+    // A founder that holds no main bot (a worker) lets the first other claim win.
+    let mut s = ControlState::default();
+    s.apply(1, &desired(POOL_FOUNDER_KEY.into(), "1"));
+    s.apply(2, &desired(pool_no_main_key(1), "1"));
+    assert!(matches!(
+        s.apply(3, &claim_as("goat", "m-joiner", 2)),
+        Response::PoolMain { won: true, .. }
+    ));
+
+    // A record with no founder (voters that formed it together): the first claim wins.
+    let mut s = ControlState::default();
+    assert!(matches!(
+        s.apply(1, &claim_as("goat", "m-any", 7)),
+        Response::PoolMain { won: true, .. }
+    ));
 }

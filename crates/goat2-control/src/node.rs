@@ -14,8 +14,8 @@ use openraft::{BasicNode, Config, Instant, ServerState};
 
 use crate::state::{
     Command, ControlEntry, ControlState, ENTRY_VERSION, LineageId, MAX_ENTRY_BYTES,
-    MAX_INLINE_PAYLOAD_BYTES, MAX_METADATA_STRING_BYTES, POOL_ENTRY_VERSION, Response,
-    entry_format_key,
+    MAX_INLINE_PAYLOAD_BYTES, MAX_METADATA_STRING_BYTES, POOL_ENTRY_VERSION, POOL_FOUNDER_KEY,
+    Response, entry_format_key,
 };
 use crate::store::StateMachineStore;
 use crate::transport::{
@@ -151,6 +151,9 @@ pub enum ProposeError {
     /// The voters are being changed: a newer-format entry waits until the change ends.
     #[error("the voters are changing; entry format {version} not written")]
     VotersChanging { version: u16 },
+    /// This node could not confirm it leads with every committed entry applied.
+    #[error("leadership not confirmed: {0}")]
+    NotConfirmed(String),
 }
 
 /// Control-plane operation requested by a peer via `ControlPropose` or `ControlWatch`.
@@ -263,6 +266,29 @@ pub struct ControlNode {
     /// pause's end switches elections back on.
     pauses: tokio::sync::watch::Sender<(u64, std::time::Duration)>,
     pause_task: Option<tokio::task::AbortHandle>,
+    /// Held across "check the voters' entry formats" and the write it allows: a newer-format
+    /// entry and a voter change never pass their checks at once on this leader.
+    format_gate: tokio::sync::Mutex<()>,
+    /// Tests: stop right after a gate check while holding the gate.
+    #[cfg(test)]
+    pub(crate) gate_pause: std::sync::Mutex<Option<GatePause>>,
+}
+
+/// Tests: where [`ControlNode`] stops while holding its format gate.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GateStep {
+    /// A newer-format proposal passed its voter check.
+    EntryChecked,
+    /// A voter change passed its check.
+    VotersChecked,
+}
+
+#[cfg(test)]
+pub(crate) struct GatePause {
+    pub step: GateStep,
+    pub reached: Arc<tokio::sync::Notify>,
+    pub resume: Arc<tokio::sync::Notify>,
 }
 
 impl ControlNode {
@@ -346,6 +372,9 @@ impl ControlNode {
             stopper,
             pauses,
             pause_task,
+            format_gate: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            gate_pause: std::sync::Mutex::new(None),
         })
     }
 
@@ -503,6 +532,9 @@ impl ControlNode {
     pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ProposeError> {
         self.writable()?;
         self.seal_seed(0).await?;
+        // A record formed by this machine alone: admitting the first other machine makes it the
+        // Pool's founder (kept if already recorded). Records formed by several voters have none.
+        self.mark_founder_if_alone().await?;
         self.raft
             .add_learner(id, BasicNode::new(machine), true)
             .await
@@ -522,12 +554,23 @@ impl ControlNode {
             return Err(ProposeError::VoterCount(voters.len()));
         }
         // Once the record holds Pool state, a voter that cannot apply Pool entries would read a
-        // different record (and, as leader, accept a second main): it may not vote.
+        // different record (and, as leader, accept a second main): it may not vote. Checked under
+        // the format gate, after every entry an earlier leader committed is applied here, so a
+        // Pool entry cannot land between the check and the change.
+        let _gate = self.format_gate.lock().await;
+        if self.raft.metrics().borrow_watched().state == ServerState::Leader {
+            self.raft
+                .ensure_linearizable(openraft::ReadPolicy::ReadIndex)
+                .await
+                .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        }
         let pool_used = self.state.read(|s| !s.pool.is_empty()).await;
         if pool_used {
             self.formats_at_least(voters.iter().copied(), POOL_ENTRY_VERSION)
                 .await?;
         }
+        #[cfg(test)]
+        self.gate_paused(GateStep::VotersChecked).await;
         self.raft
             .change_membership(ChangeMembers::ReplaceAllVoters(voters), true)
             .await
@@ -551,7 +594,7 @@ impl ControlNode {
                 })
                 .await;
             if current.0 >= ENTRY_VERSION {
-                return Ok(());
+                return self.mark_founder_if_alone().await;
             }
             let cmd = Command::DesiredSet {
                 key: key.clone(),
@@ -559,7 +602,7 @@ impl ControlNode {
                 expected: current.1,
             };
             match self.propose_or_forward(cmd).await? {
-                (_, Response::Desired { .. }) => return Ok(()),
+                (_, Response::Desired { .. }) => return self.mark_founder_if_alone().await,
                 // Written by an earlier try this replica has not applied yet: read again.
                 (index, Response::DesiredConflict { .. }) => self.wait_applied(index).await,
                 (_, _) => {
@@ -571,6 +614,63 @@ impl ControlNode {
             }
         }
         Ok(())
+    }
+
+    /// The record's only voter, with no learner, is the Pool's founder: recorded before anyone
+    /// can join.
+    async fn mark_founder_if_alone(&self) -> Result<(), ProposeError> {
+        let membership = self
+            .raft
+            .metrics()
+            .borrow_watched()
+            .membership_config
+            .membership()
+            .clone();
+        let alone = membership.voter_ids().eq([self.id])
+            && membership.non_write_voter_ids().next().is_none();
+        if alone {
+            self.mark_founder().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Records this node as the Pool's founder unless one is recorded (format-1 compare-and-set).
+    async fn mark_founder(&self) -> Result<(), ProposeError> {
+        if self.state.read(|s| s.pool_founder().is_some()).await {
+            return Ok(());
+        }
+        let cmd = Command::DesiredSet {
+            key: POOL_FOUNDER_KEY.to_owned(),
+            spec_json: self.id.to_string(),
+            expected: None,
+        };
+        // A new leader takes a moment to start its term: retry that briefly.
+        let limit = std::time::Duration::from_millis(3 * self.raft.config().election_timeout_max);
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            match self.propose_or_forward(cmd.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(e) if tokio::time::Instant::now() >= deadline => return Err(e),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            }
+        }
+    }
+
+    /// Tests: stops here while holding the gate if a test asked for this step.
+    #[cfg(test)]
+    async fn gate_paused(&self, step: GateStep) {
+        let pause = {
+            let mut slot = self.gate_pause.lock().expect("gate pause");
+            match slot.as_ref() {
+                Some(p) if p.step == step => slot.take(),
+                _ => None,
+            }
+        };
+        if let Some(p) = pause {
+            p.reached.notify_one();
+            p.resume.notified().await;
+        }
     }
 
     /// Waits (bounded) until this replica applied log index `index`.
@@ -733,7 +833,9 @@ impl ControlNode {
                     actual_bytes: decided_by.len(),
                 });
             }
-            Command::PoolMainClaim { bot_id, machine } => {
+            Command::PoolMainClaim {
+                bot_id, machine, ..
+            } => {
                 pool_fields_fit(&[bot_id, machine])?;
             }
             Command::PoolMemberImport {
@@ -746,10 +848,17 @@ impl ControlNode {
             }
             _ => {}
         }
+        // A newer-format entry is checked and written under the format gate (see set_voters).
         let version = cmd.entry_version();
-        if version > 1 {
+        let _gate = if version > 1 {
+            let gate = self.format_gate.lock().await;
             self.format_ready(version).await?;
-        }
+            #[cfg(test)]
+            self.gate_paused(GateStep::EntryChecked).await;
+            Some(gate)
+        } else {
+            None
+        };
         let entry = ControlEntry::new((self.clock)(), &cmd).from_lineage(origin);
         let entry_bytes = serde_json::to_vec(&entry).map_or(usize::MAX, |b| b.len());
         if entry_bytes > MAX_ENTRY_BYTES {
@@ -1344,3 +1453,7 @@ async fn build_status(v: StatusView) -> crate::status::ControlStatus {
         },
     }
 }
+
+#[cfg(test)]
+#[path = "node_pool_tests.rs"]
+mod pool_gate_tests;

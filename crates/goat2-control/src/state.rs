@@ -40,6 +40,16 @@ pub fn entry_format_key(node: u64) -> String {
     format!("control/format/{node}")
 }
 
+/// Desired-state key naming the node whose machine formed the Pool: the leader that admitted the
+/// first other machine (or a record's only voter). Its machine decides the main bot first.
+pub const POOL_FOUNDER_KEY: &str = "pool/founder";
+
+/// Desired-state key by which node `node` says its machine holds no main bot (a worker), so
+/// it does not hold up other machines' claims as founder.
+pub fn pool_no_main_key(node: u64) -> String {
+    format!("pool/no-main/{node}")
+}
+
 /// Snapshot format written by this build (v2 = `G2CS` binary zstd); a node reads snapshots up to
 /// this version (including legacy JSON v1) and refuses newer ones.
 pub const SNAPSHOT_VERSION: u16 = 2;
@@ -249,6 +259,8 @@ pub enum Command {
     PoolMainClaim {
         bot_id: String,
         machine: MachineId,
+        /// The claiming machine's node: a node other than the founder waits for the founder.
+        node: u64,
     },
     /// Add `machine`'s member bot `bot_id` to the Pool once; a repeat gets the first entry back.
     /// `name` is its name on the machine, `machine_label` the machine's name for a suffix.
@@ -358,6 +370,11 @@ pub enum Response {
         machine: MachineId,
         fence: u64,
         won: bool,
+    },
+    /// Nothing decided: the Pool's founder `founder` has neither claimed the main nor said it holds
+    /// none, and it decides first.
+    PoolMainWait {
+        founder: u64,
     },
     /// A member bot's Pool entry; `created` when this command made it.
     PoolMember {
@@ -1215,9 +1232,11 @@ impl ControlState {
                 self.adjust_budget(new_len, old_len);
                 Response::HomeSet
             }
-            Command::PoolMainClaim { bot_id, machine } => {
-                self.pool_main_claim(index, now, bot_id, machine)
-            }
+            Command::PoolMainClaim {
+                bot_id,
+                machine,
+                node,
+            } => self.pool_main_claim(index, now, bot_id, machine, *node),
             Command::PoolMemberImport {
                 machine,
                 machine_label,
@@ -1228,8 +1247,23 @@ impl ControlState {
         }
     }
 
-    /// Compare-and-set on the empty main slot ([`pool`]).
-    fn pool_main_claim(&mut self, index: u64, now: u64, bot_id: &str, machine: &str) -> Response {
+    /// The Pool's founder node ([`POOL_FOUNDER_KEY`]), if one is recorded.
+    pub fn pool_founder(&self) -> Option<u64> {
+        self.desired
+            .get(POOL_FOUNDER_KEY)
+            .and_then(|d| d.spec_json.trim().parse().ok())
+    }
+
+    /// Compare-and-set on the empty main slot ([`pool`]); while it is empty only the founder's
+    /// machine may take it, until the founder says it holds no main bot.
+    fn pool_main_claim(
+        &mut self,
+        index: u64,
+        now: u64,
+        bot_id: &str,
+        machine: &str,
+        node: u64,
+    ) -> Response {
         if let Some(actual_bytes) = pool::over_cap(&[bot_id, machine]) {
             return Response::PayloadTooLarge {
                 max_bytes: MAX_METADATA_STRING_BYTES,
@@ -1248,6 +1282,12 @@ impl ControlState {
                 fence: main.fence,
                 won: main.bot_id == bot_id && main.machine == machine,
             };
+        }
+        if let Some(founder) = self.pool_founder()
+            && founder != node
+            && !self.desired.contains_key(&pool_no_main_key(founder))
+        {
+            return Response::PoolMainWait { founder };
         }
         let main = PoolMain {
             bot_id: bot_id.to_owned(),

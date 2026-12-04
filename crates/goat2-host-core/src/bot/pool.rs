@@ -3,9 +3,9 @@
 //!
 //! A Pool is a control record (goat2-control) with more than one machine. Its one main bot is
 //! decided in the record by compare-and-set ([`Command::PoolMainClaim`]): a machine claims its
-//! main bot as soon as its record is active, so the machine that formed the Pool keeps its main
-//! bot and a machine that joins later loses the claim. A machine whose control record is off does
-//! nothing here (no file, no change).
+//! main bot as soon as its record is active, and the machine that formed the record alone decides
+//! first (below), so it keeps its main bot and a machine that joins later loses the claim. A
+//! machine whose control record is off does nothing here (no file, no change).
 //!
 //! On the machine that lost the claim:
 //! - A main bot with no conversation (no message, run or item in its thread; also no notes, no
@@ -25,6 +25,13 @@
 //! Before its first Pool entry the machine records in the control record that it applies them;
 //! the record refuses Pool entries while any voter has not (goat2-control `state::pool`), and the
 //! join retries later with nothing changed here.
+//!
+//! Off unless `GOAT2_POOL=1` ([`POOL_SWITCH_ENV`]): the Pool ships behind this switch until its
+//! remaining parts (W2-Pool-2) land; off, nothing here runs and no file is written.
+//!
+//! While the Pool's main is not decided, a machine that formed the record alone (its founder,
+//! goat2-control `POOL_FOUNDER_KEY`) decides first: a claim from any other machine waits, and
+//! that machine's main bot stays as it is, until the founder has claimed or said it holds none.
 //!
 //! Crash safety: every decision is written to `<dataDir>/pool/join.json` (atomic rename, fsync)
 //! before the change it decides, every change is idempotent, and the record's answers are the same
@@ -206,6 +213,9 @@ pub(crate) fn remember_role(data_dir: &Path, role: Option<PoolRole>) -> std::io:
 
 /// [`remember_role`] for the role in [`POOL_ROLE_ENV`] (host start).
 pub(crate) fn remember_role_from_env(host: &Host) {
+    if !enabled_from_env() {
+        return;
+    }
     let role = std::env::var(POOL_ROLE_ENV).ok();
     if let Err(err) = remember_role(
         &host.options().data_dir,
@@ -251,12 +261,27 @@ pub(crate) trait PoolRecord: Send + Sync {
     /// Records that this machine applies Pool entries (the record writes none while a voter
     /// has not).
     fn prepare(&self) -> impl Future<Output = Result<(), String>> + Send;
+    /// Records that node `node`'s machine holds no main bot (format-1, idempotent).
+    fn declare_no_main(&self, node: u64) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 /// The host's control node.
 pub(crate) struct NodeRecord(pub Arc<ControlNode>);
 
 impl PoolRecord for NodeRecord {
+    async fn declare_no_main(&self, node: u64) -> Result<(), String> {
+        let cmd = Command::DesiredSet {
+            key: goat2_control::state::pool_no_main_key(node),
+            spec_json: "1".into(),
+            expected: None,
+        };
+        match self.0.propose_or_forward(cmd).await {
+            Ok((_, Response::Desired { .. } | Response::DesiredConflict { .. })) => Ok(()),
+            Ok((_, other)) => Err(format!("no-main not recorded: {other:?}")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     async fn prepare(&self) -> Result<(), String> {
         self.0
             .record_entry_format()
@@ -288,6 +313,8 @@ impl PoolRecord for NodeRecord {
 #[derive(Debug, Clone)]
 pub(crate) struct JoinCtx {
     pub machine: String,
+    /// This machine's node in the record.
+    pub node: u64,
     /// The machine's name, the suffix of a renamed or archived bot.
     pub label: String,
     /// The record has more than one machine.
@@ -380,12 +407,29 @@ async fn decide_main(
     }
     let data_dir = host.options().data_dir.clone();
     let local = local_main_bot(host);
-    let winner = match (&local, j.role) {
-        (Some(main), PoolRole::Desktop) => {
+    let current = record.main().await;
+    // A machine that holds the Pool's main keeps it whatever its role now says: the main moves
+    // only by a fenced hand-over (W2-Pool-2), never by archiving the one the record names.
+    let holds = j.local_main == LocalMain::Kept
+        || current.as_ref().is_some_and(|m| m.machine == ctx.machine);
+    if holds && j.role == PoolRole::Worker {
+        tracing::warn!("pool: this machine holds the Pool's main bot; it keeps it as a worker");
+    }
+    let claimant = match &local {
+        Some(main) if j.role == PoolRole::Desktop || holds => Some(main),
+        _ => None,
+    };
+    if claimant.is_none() {
+        // A worker, or a machine without a main bot, says so: as founder it holds up no claim.
+        record.declare_no_main(ctx.node).await?;
+    }
+    let winner = match claimant {
+        Some(main) => {
             let answer = record
                 .propose(Command::PoolMainClaim {
                     bot_id: main.bot_id.to_string(),
                     machine: ctx.machine.clone(),
+                    node: ctx.node,
                 })
                 .await?;
             match answer {
@@ -407,13 +451,20 @@ async fn decide_main(
                     }
                     Some(winner)
                 }
+                Response::PoolMainWait { founder } => {
+                    // Nothing decided: this machine's main bot stays as it is until the founder
+                    // has claimed (or said it holds none).
+                    return Err(format!(
+                        "waiting for the Pool's founder (node {founder}) to decide the main bot"
+                    ));
+                }
                 Response::Unsupported => {
                     return Err("the control record's leader does not run Pool commands yet".into());
                 }
                 other => return Err(format!("unexpected answer to a main claim: {other:?}")),
             }
         }
-        _ => match record.main().await {
+        None => match current {
             Some(m) if m.machine != ctx.machine => Some(m),
             // A worker never holds the main: its own main bot goes whatever the record says.
             _ if j.role == PoolRole::Worker && local.is_some() => None,
@@ -762,6 +813,23 @@ async fn import_members(
 /// Hook (host start): runs the join whenever this machine's control record is active, at start
 /// and on each membership change, retrying failures with a growing pause.
 pub(crate) fn start(host: &Host) {
+    start_with(host, enabled_from_env());
+}
+
+/// Env that turns the Pool join on (`1` / `true` / `on`). Off by default until the Pool's
+/// remaining parts (W2-Pool-2: brain lease, fencing, replication) land.
+pub const POOL_SWITCH_ENV: &str = "GOAT2_POOL";
+
+pub(crate) fn enabled_from_env() -> bool {
+    std::env::var(POOL_SWITCH_ENV)
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+}
+
+/// [`start`] with the switch given: off starts nothing.
+pub(crate) fn start_with(host: &Host, enabled: bool) {
+    if !enabled {
+        return;
+    }
     let h = host.clone();
     let task = tokio::spawn(async move {
         let mut label: Option<String> = None;
@@ -800,6 +868,7 @@ pub(crate) fn start(host: &Host) {
             };
             let ctx = JoinCtx {
                 machine,
+                node: node.id(),
                 label,
                 pooled: health.voters + health.learners >= 2,
             };
