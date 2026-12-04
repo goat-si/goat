@@ -97,9 +97,11 @@ pub struct MemoryService {
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     tombstone_ack_lock: Mutex<()>,
     enabled: AtomicBool,
-    /// P0-01.8 (v1 #3973): bumped whenever memory is turned off or a thread's memory ceiling
-    /// changes, after the change is stored. Memory gathered for a provider send under one
-    /// generation is dropped from that send when the generation moved ([Self::policy_generation]).
+    /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
+    /// off: the host setting and this service are updated separately, so concurrent changes can
+    /// leave them apart) and whenever a thread's memory ceiling changes, after the change is
+    /// stored. Memory gathered for a provider send under one generation is dropped from that
+    /// send when the generation moved ([Self::policy_generation]).
     policy_generation: std::sync::atomic::AtomicU64,
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
@@ -1491,7 +1493,7 @@ impl MemoryService {
     /// Updates live settings from `HostSettings` changes and schedules a status broadcast.
     pub fn update_settings(&self, memory_enabled: bool, memory_sync_enabled: bool) {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
-        if prev_en && !memory_enabled {
+        if !memory_enabled {
             self.policy_generation.fetch_add(1, Ordering::SeqCst);
         }
         let prev_sync = self
@@ -2427,9 +2429,10 @@ mod tests {
         }
     }
 
-    /// P0-01.8: the policy generation moves when memory is turned off or a thread's ceiling
-    /// changes, and only then (turning memory on or re-setting the same ceiling withdraws nothing
-    /// already gathered).
+    /// P0-01.8: the policy generation moves on every turn-off of memory (also a repeated one:
+    /// review r1 P1, the host setting and the service can drift apart under concurrent updates)
+    /// and when a thread's ceiling changes, and only then (turning memory on or re-setting the
+    /// same ceiling withdraws nothing already gathered).
     #[tokio::test]
     async fn the_policy_generation_moves_only_when_memory_is_withdrawn_or_a_ceiling_changes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2443,8 +2446,11 @@ mod tests {
         let g1 = svc.policy_generation();
         assert_ne!(g1, g0, "turned off");
         svc.update_settings(false, false);
+        let g1b = svc.policy_generation();
+        assert_ne!(g1b, g1, "turned off again while it reads off");
         svc.update_settings(true, false);
-        assert_eq!(svc.policy_generation(), g1, "off again or on");
+        assert_eq!(svc.policy_generation(), g1b, "turned on");
+        let g1 = g1b;
         svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None);
         let g2 = svc.policy_generation();
         assert_ne!(g2, g1, "ceiling set");

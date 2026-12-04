@@ -5799,7 +5799,11 @@ impl Actor {
         } else {
             None
         };
-        let brief = (!native_compact)
+        // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
+        // block) is gathered under; checked again right before the send.
+        let turn_memory_generation = self.host.inner.memory.policy_generation();
+        let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
+        let mut brief = (!native_compact)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
@@ -5939,9 +5943,9 @@ impl Actor {
             crate::memory::recall::TurnRecallRequest,
             crate::memory::recall::TurnRecallOutput,
         )> = None;
-        // P0-01.8: what the recalled block was gathered under, and what to restore if memory was
-        // turned off (or the ceiling changed) before the send: (policy generation, ceiling, the
-        // input's text before the block, the session's recalled chunks before this turn).
+        // P0-01.8: what to restore if memory was turned off (or the ceiling changed) before the
+        // send: (the input's text before the recalled block, the session's recalled chunks
+        // before this turn).
         let mut recall_fence = None;
         if portable.is_ok() && continuation.is_none() {
             let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
@@ -5964,7 +5968,6 @@ impl Actor {
 
             if let Some(current_msg) = raw_user_query.as_deref() {
                 let bot_profile = resolve_owning_bot(&self.host, &card);
-                let memory_generation = self.host.inner.memory.policy_generation();
                 let memory_settings = self.host.inner.settings.get();
                 let is_slash = super::handoff::is_deferred_slash_command(&batch)
                     || crate::memory::recall::is_bare_slash_input(current_msg);
@@ -6003,12 +6006,7 @@ impl Actor {
                 .await
                     && let Some(last_input) = inputs.last_mut()
                 {
-                    recall_fence = Some((
-                        memory_generation,
-                        recall_req.ceiling,
-                        last_input.text.clone(),
-                        prior_chunks,
-                    ));
+                    recall_fence = Some((last_input.text.clone(), prior_chunks));
                     if last_input.text.is_empty() {
                         last_input.text = recalled.rendered_block.clone();
                     } else {
@@ -6028,22 +6026,31 @@ impl Actor {
             }
         }
         #[cfg(test)]
-        if recall_fence.is_some() {
-            super::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
-        }
-        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, while the
-        // block was recalled (an await of up to 120 ms): the turn goes without it, and nothing of
-        // it counts as delivered. Nothing awaits between this check and start_turn below.
-        if let Some((generation, ceiling, before, prior_chunks)) = recall_fence.take()
-            && !memory_send_allowed(&self.host, &self.id, generation, ceiling)
-        {
-            if let Some(last_input) = inputs.last_mut() {
-                last_input.text = before;
+        super::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
+        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, after this
+        // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
+        // to 120 ms): the turn goes without it, and nothing of it counts as delivered. Nothing
+        // awaits between this check and start_turn below.
+        if !memory_send_allowed(
+            &self.host,
+            &self.id,
+            turn_memory_generation,
+            turn_memory_ceiling,
+        ) {
+            if let Some((before, prior_chunks)) = recall_fence.take() {
+                if let Some(last_input) = inputs.last_mut() {
+                    last_input.text = before;
+                }
+                newly_recalled_keys.clear();
+                pending_recall_receipt = None;
+                if let Some(live) = self.session.as_mut() {
+                    live.recalled_chunks = prior_chunks;
+                }
             }
-            newly_recalled_keys.clear();
-            pending_recall_receipt = None;
-            if let Some(live) = self.session.as_mut() {
-                live.recalled_chunks = prior_chunks;
+            if let Some((_, pending)) = brief.as_mut()
+                && let Some(first) = inputs.first_mut()
+            {
+                pending.withhold_notes(&mut first.text);
             }
         }
         let result = match portable {
@@ -9353,6 +9360,7 @@ fn memory_send_allowed(
 ) -> bool {
     let memory = &host.inner.memory;
     memory.policy_generation() == generation
+        && memory.is_enabled()
         && host.inner.settings.get().memory_enabled
         && memory.thread_ceiling(thread) == ceiling
 }
@@ -11099,6 +11107,83 @@ mod switch_blocker_tests {
             None
         );
 
+        host.shutdown().await;
+    }
+
+    /// P0-01.8 review r1 P1: the bot brief's standing notes, gathered before the person turned
+    /// memory off, are taken out of the turn before it is sent.
+    #[tokio::test]
+    async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{ClientFrame, InputMode};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let main = host.bots_snapshot()[0].clone();
+        // A legacy standing note, not yet migrated: the session's L1 does not carry it, so the
+        // brief's Standing notes deliver it (the brief migrates it as it reads it).
+        let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
+        crate::bot::notes::append(&legacy, "NOTE_FENCED_BY_PAUSE", "2026-12-01", None, None)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("recall-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "bot-notes-pause-1".into(),
+            thread_id: tid.clone(),
+            text: "deploy now please".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("the turn was prepared")
+            .unwrap();
+        host.inner.memory.update_settings(false, false);
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn started");
+        let turn = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            !turn.contains("NOTE_FENCED_BY_PAUSE"),
+            "bot notes sent after memory was turned off: {turn}"
+        );
+        assert!(turn.contains("## Standing notes\n(none)"), "{turn}");
+        assert!(turn.contains("deploy now please"), "{turn}");
         host.shutdown().await;
     }
 
