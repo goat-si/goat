@@ -140,7 +140,7 @@ async fn fetch_remote_url(url: &url::Url, timeout: Duration) -> HttpGetResult {
     }
     let client = match reqwest::Client::builder()
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(goat2_host_service::update::release_source::redirect_policy())
         .user_agent("goat2-cli")
         .build()
     {
@@ -184,24 +184,16 @@ async fn fetch_remote_url(url: &url::Url, timeout: Duration) -> HttpGetResult {
     HttpGetResult::Response { status, body }
 }
 
-fn extract_manifest_version(manifest: &Value) -> Option<String> {
-    for key in ["version", "latestVersion", "latest", "tag"] {
-        if let Some(raw) = manifest.get(key).and_then(Value::as_str) {
-            let trimmed = raw.trim();
-            if valid_version(trimmed) {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
-}
-
+/// The newest release a release source names, resolved as the fleet updater and `goat2 update` do
+/// (goat2_host_service::update::release_source): a host feed's tag, else `latest`, then
+/// `manifest.json`, then `latest.json` under the base.
 async fn check_remote_release(
     base: &str,
     current_version: &str,
     requested_version: Option<&str>,
 ) -> Value {
-    let mut base_url = match url::Url::parse(base) {
+    use goat2_host_service::update::release_source::{self, VersionDocument};
+    let source = match url::Url::parse(base) {
         Ok(u) => u,
         Err(_) => {
             return json!({
@@ -211,39 +203,49 @@ async fn check_remote_release(
             });
         }
     };
-    if !base_url.path().ends_with('/') {
-        let with_slash = format!("{}/", base_url.path());
-        base_url.set_path(&with_slash);
-    }
-
-    let candidates = ["manifest.json", "latest.json"];
-    let mut last_url = base_url.to_string();
+    let mut last_url = source.to_string();
     let mut last_error = "no release manifest found".to_owned();
-
-    for file in candidates {
-        let Ok(target_url) = base_url.join(file) else {
-            continue;
-        };
+    for (target_url, document) in release_source::version_sources(&source) {
         last_url = target_url.to_string();
         match fetch_remote_url(&target_url, REMOTE_CHECK_TIMEOUT).await {
             HttpGetResult::Response { status: 200, body } => {
-                let Ok(manifest) = serde_json::from_slice::<Value>(&body) else {
-                    return json!({
-                        "reachable": false,
-                        "url": last_url,
-                        "error": "remote manifest is not valid JSON",
-                    });
+                let manifest = match document {
+                    VersionDocument::Named("latest") => None,
+                    _ => match serde_json::from_slice::<Value>(&body) {
+                        Ok(manifest) => Some(manifest),
+                        Err(_) => {
+                            return json!({
+                                "reachable": false,
+                                "url": last_url,
+                                "error": "remote manifest is not valid JSON",
+                            });
+                        }
+                    },
                 };
-                let latest = extract_manifest_version(&manifest);
+                let latest = release_source::version_from(document, &body);
+                match document {
+                    // A `latest` that names no version: try the manifests.
+                    VersionDocument::Named("latest") if latest.is_none() => {
+                        last_error = format!("no release version at {last_url}");
+                        continue;
+                    }
+                    VersionDocument::HostFeed if latest.is_none() => {
+                        return json!({
+                            "reachable": false,
+                            "url": last_url,
+                            "error": "release feed names no valid tag",
+                        });
+                    }
+                    _ => {}
+                }
                 let update_available = latest.as_deref().map(|v| v != current_version);
                 let requested_available = requested_version.map(|req| {
-                    if latest.as_deref() == Some(req) {
-                        return true;
-                    }
-                    manifest
-                        .get("versions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(req)))
+                    latest.as_deref() == Some(req)
+                        || manifest
+                            .as_ref()
+                            .and_then(|m| m.get("versions"))
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(req)))
                 });
                 return json!({
                     "reachable": true,
@@ -297,11 +299,8 @@ async fn execute_check(
         return CliOutcome::error("invalid_version", format!("invalid version: {ver}"));
     }
 
-    let resolved_base = base_url.map(str::to_owned).or_else(|| {
-        std::env::var("GOAT2_RELEASE_BASE_URL")
-            .ok()
-            .filter(|s| !s.is_empty())
-    });
+    // --base-url, else GOAT2_RELEASE_BASE_URL, else this build's channel default.
+    let resolved_base = goat2_host_service::update::release_source::release_base_here(base_url);
     let validated_base = match resolved_base {
         Some(ref raw) => match validate_base_url(raw) {
             Ok(url) => Some(url),
@@ -359,17 +358,14 @@ async fn execute_apply(
     let resolved_base = if archive.is_some() {
         None
     } else {
-        base_url.map(str::to_owned).or_else(|| {
-            std::env::var("GOAT2_RELEASE_BASE_URL")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
+        // --base-url, else GOAT2_RELEASE_BASE_URL, else this build's channel default.
+        goat2_host_service::update::release_source::release_base_here(base_url)
     };
 
     if archive.is_none() && resolved_base.is_none() {
         return CliOutcome::error(
             "missing_update_source",
-            "provide --archive <path> or --base-url <url> (or set GOAT2_RELEASE_BASE_URL)",
+            "provide --archive <path> or --base-url <url> (or set GOAT2_RELEASE_BASE_URL): this build has no default release source",
         );
     }
 
@@ -609,12 +605,16 @@ mod tests {
         let prefix = dir.path().join("prefix");
         fs::create_dir_all(&data_dir).unwrap();
 
-        // 1. manifest.json returns 200 OK with version and versions list.
-        let (addr1, srv1) = spawn_http_stub(vec![(
-            "/releases/manifest.json",
-            "200 OK",
-            r#"{"version":"3.1.0","versions":["3.0.0","3.1.0"]}"#,
-        )])
+        // 1. `latest` is tried first (404 here), then manifest.json returns 200 OK with version and
+        //    versions list.
+        let (addr1, srv1) = spawn_http_stub(vec![
+            ("/releases/latest", "404 Not Found", ""),
+            (
+                "/releases/manifest.json",
+                "200 OK",
+                r#"{"version":"3.1.0","versions":["3.0.0","3.1.0"]}"#,
+            ),
+        ])
         .await;
         let cmd1 = CliCommand::UpdateCheck {
             version: Some("3.0.0".into()),
@@ -630,8 +630,9 @@ mod tests {
         assert_eq!(out1["remote"]["updateAvailable"], true);
         assert_eq!(out1["remote"]["requestedAvailable"], true);
 
-        // 2. manifest.json returns 404 -> falls back to latest.json.
+        // 2. latest and manifest.json return 404 -> falls back to latest.json.
         let (addr2, srv2) = spawn_http_stub(vec![
+            ("/latest", "404 Not Found", ""),
             (
                 "/manifest.json",
                 "404 Not Found",
@@ -688,5 +689,73 @@ mod tests {
             panic!("expected Applied for offline check");
         };
         assert!(out4["remote"].is_null());
+    }
+
+    /// `goat2 update check` resolves a release as the fleet updater and `goat2 update` do
+    /// (goat2_host_service::update::release_source): a stable base's `latest` names the tag, also
+    /// behind GitHub's redirect, and a nightly host feed names it as its `tag`.
+    #[tokio::test]
+    async fn update_check_reads_latest_behind_a_redirect_and_the_nightly_host_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let prefix = dir.path().join("prefix");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let (addr, srv) = spawn_http_stub(vec![
+            (
+                "/releases/latest/download/latest",
+                // GitHub redirects to a signed asset URL with a query string.
+                "302 Found\r\nLocation: /releases/download/goat2-v0.3.0/latest?X-Amz-Signature=abc",
+                "",
+            ),
+            (
+                "/releases/download/goat2-v0.3.0/latest",
+                "200 OK",
+                "goat2-v0.3.0\n",
+            ),
+        ])
+        .await;
+        let stable = CliCommand::UpdateCheck {
+            version: None,
+            base_url: Some(format!("http://{addr}/releases/latest/download/")),
+            prefix: Some(prefix.clone()),
+        };
+        let CliOutcome::Applied(out) = execute(&data_dir, &stable).await else {
+            panic!("expected Applied for the stable check");
+        };
+        srv.await.unwrap();
+        assert_eq!(out["remote"]["reachable"], true, "{out}");
+        assert_eq!(out["remote"]["latestVersion"], "goat2-v0.3.0");
+        assert_eq!(out["remote"]["updateAvailable"], true);
+
+        let tag = "goat2-v0.3.0-nightly.20261204.1";
+        let feed: &'static str = Box::leak(
+            serde_json::json!({
+                "schemaVersion": 1,
+                "tag": tag,
+                "version": "0.3.0-nightly.20261204.1",
+                "channel": "nightly",
+                "commit": "0".repeat(40),
+                "shortSha": "0".repeat(12),
+                "sha256sumsUrl": format!("https://github.com/goat-si/goat2-releases/releases/download/{tag}/SHA256SUMS"),
+                "archives": {},
+            })
+            .to_string()
+            .into_boxed_str(),
+        );
+        let (addr, srv) =
+            spawn_http_stub(vec![("/main/feeds/host-nightly.json", "200 OK", feed)]).await;
+        let nightly = CliCommand::UpdateCheck {
+            version: Some(tag.into()),
+            base_url: Some(format!("http://{addr}/main/feeds/host-nightly.json")),
+            prefix: Some(prefix),
+        };
+        let CliOutcome::Applied(out) = execute(&data_dir, &nightly).await else {
+            panic!("expected Applied for the nightly feed check");
+        };
+        srv.await.unwrap();
+        assert_eq!(out["remote"]["reachable"], true, "{out}");
+        assert_eq!(out["remote"]["latestVersion"], tag);
+        assert_eq!(out["remote"]["requestedAvailable"], true);
     }
 }

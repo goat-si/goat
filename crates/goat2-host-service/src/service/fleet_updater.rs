@@ -1354,6 +1354,12 @@ fn is_update_available(current: Option<&str>, available: Option<&str>) -> bool {
     let Some(avail) = available.and_then(normalize_version_tag) else {
         return false;
     };
+    // An older GOAT 2 release tag is never an update (rollback; release_source::refuse_rollback).
+    if let (Some(curr), Some(avail)) = (current, available)
+        && crate::update::release_source::refuse_rollback(avail.trim(), curr.trim()).is_err()
+    {
+        return false;
+    }
     match current.and_then(normalize_version_tag) {
         Some(curr) => curr != avail,
         None => true,
@@ -2064,7 +2070,7 @@ async fn fetch_bounded_text(url: &url::Url, timeout: Duration) -> Option<(u16, V
     }
     let client = reqwest::Client::builder()
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(crate::update::release_source::redirect_policy())
         .user_agent("goat2-host-fleet-updater")
         .build()
         .ok()?;
@@ -2203,39 +2209,23 @@ impl LiveFleetBackend {
         guard.insert(cache_key, (std::time::Instant::now(), value));
     }
 
-    /// Fetches the latest `goat2-host` server version from `release_base_url` (`latest`,
-    /// `manifest.json`, or `latest.json`).
+    /// Fetches the latest `goat2-host` server version from `release_base_url`: a host feed's tag,
+    /// or `latest`, `manifest.json` or `latest.json` under a base, as `goat2 update` resolves it
+    /// (crate::update::release_source).
     pub async fn fetch_latest_server_version(&self) -> Option<String> {
         let base_raw = self.release_base_url.as_deref()?;
         let cache_key = format!("server:{base_raw}");
         if let Some(hit) = self.cached_version(&cache_key) {
             return hit;
         }
-        let mut base = crate::update::validate_release_base_url(base_raw).ok()?;
-        if !base.path().ends_with('/') {
-            let with_slash = format!("{}/", base.path());
-            base.set_path(&with_slash);
-        }
-
+        let source = crate::update::validate_release_base_url(base_raw).ok()?;
         let mut resolved = None;
-        for candidate in ["latest", "manifest.json", "latest.json"] {
-            let Ok(url) = base.join(candidate) else {
-                continue;
-            };
+        for (url, document) in crate::update::release_source::version_sources(&source) {
             let Some((200, body)) = fetch_bounded_text(&url, VERSION_FETCH_TIMEOUT).await else {
                 continue;
             };
-            if candidate == "latest" {
-                let text = String::from_utf8_lossy(&body);
-                let line = text.lines().next().unwrap_or("").trim();
-                if is_valid_version_string(line) {
-                    resolved = Some(line.to_owned());
-                    break;
-                }
-            } else if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body)
-                && let Some(ver) = extract_json_version_field(&json)
-            {
-                resolved = Some(ver);
+            if let Some(version) = crate::update::release_source::version_from(document, &body) {
+                resolved = Some(version);
                 break;
             }
         }
@@ -4361,5 +4351,96 @@ mod tests {
         assert!(err.contains("unknown"), "unexpected error: {err}");
 
         server_handle.abort();
+    }
+    /// The fleet finds the newest server release as `goat2 update` does: a nightly host feed names
+    /// it by tag, and a stable base's `latest` may answer with a redirect, as GitHub's
+    /// `releases/latest/download/latest` does.
+    #[tokio::test]
+    async fn the_server_release_comes_from_a_host_feed_or_a_redirecting_latest() {
+        use axum::routing::get;
+        let tag = "goat2-v0.2.0-nightly.20261204.1";
+        let feed = serde_json::json!({
+            "schemaVersion": 1,
+            "tag": tag,
+            "version": "0.2.0-nightly.20261204.1",
+            "channel": "nightly",
+            "commit": "0".repeat(40),
+            "shortSha": "0".repeat(12),
+            "sha256sumsUrl": "https://github.com/goat-si/goat2-releases/releases/download/x/SHA256SUMS",
+            "archives": {},
+        })
+        .to_string();
+        let app = axum::Router::new()
+            .route(
+                "/main/feeds/host-nightly.json",
+                get(move || {
+                    let feed = feed.clone();
+                    async move { feed }
+                }),
+            )
+            .route(
+                "/releases/latest/download/latest",
+                get(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [(
+                            axum::http::header::LOCATION,
+                            // GitHub redirects to a signed asset URL with a query string.
+                            "/releases/download/goat2-v0.3.0/latest?X-Amz-Signature=abc&response-content-disposition=attachment",
+                        )],
+                    )
+                }),
+            )
+            .route(
+                "/releases/download/goat2-v0.3.0/latest",
+                get(|| async { "goat2-v0.3.0\n" }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let nightly = LiveFleetBackend::new(
+            "Local Box",
+            "goat2-v0.1.0-nightly.20261201.1",
+            Some(format!("http://{addr}/main/feeds/host-nightly.json")),
+            Arc::new(Vec::new),
+        );
+        assert_eq!(
+            nightly.fetch_latest_server_version().await.as_deref(),
+            Some(tag)
+        );
+
+        let stable = LiveFleetBackend::new(
+            "Local Box",
+            "goat2-v0.2.0",
+            Some(format!("http://{addr}/releases/latest/download/")),
+            Arc::new(Vec::new),
+        );
+        assert_eq!(
+            stable.fetch_latest_server_version().await.as_deref(),
+            Some("goat2-v0.3.0")
+        );
+        server.abort();
+    }
+    /// An older GOAT 2 release is never offered as a server update (a stale feed or latest would
+    /// otherwise roll the host back through an explicit --version); other versions compare as before.
+    #[test]
+    fn an_older_release_is_not_an_update() {
+        let now = "goat2-v0.2.0-nightly.20261204.2";
+        assert!(!is_update_available(
+            Some(now),
+            Some("goat2-v0.2.0-nightly.20261204.1")
+        ));
+        assert!(!is_update_available(Some(now), Some("goat2-v0.1.9")));
+        assert!(!is_update_available(Some(now), Some(now)));
+        assert!(is_update_available(
+            Some(now),
+            Some("goat2-v0.2.0-nightly.20261205.1")
+        ));
+        assert!(is_update_available(Some(now), Some("goat2-v0.2.0")));
+        assert!(is_update_available(Some("0.0.0+dev"), Some("goat2-v0.1.0")));
+        assert!(is_update_available(Some("0.170.0"), Some("0.169.0")));
     }
 }

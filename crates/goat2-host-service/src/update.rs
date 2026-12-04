@@ -1,4 +1,5 @@
 //! Verified staging for host updates.
+pub mod release_source;
 mod server_archive;
 pub use server_archive::{required_entries, required_entries_here, write_test_server_pieces};
 
@@ -44,9 +45,8 @@ impl Options {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from),
-            base_url: std::env::var("GOAT2_RELEASE_BASE_URL")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            // GOAT2_RELEASE_BASE_URL, else this build's channel default (release_source).
+            base_url: release_source::release_base_here(None),
             version: "latest".into(),
             prefix,
             data_dir: crate::config::HostConfig::from_env_and_args(Vec::<String>::new())?.data_dir,
@@ -86,7 +86,10 @@ impl Options {
             return Err("choose --archive or --base-url".into());
         }
         if o.archive.is_none() && o.base_url.as_deref().is_none_or(str::is_empty) {
-            return Err("provide --archive or --base-url (or GOAT2_RELEASE_BASE_URL)".into());
+            return Err(
+                "provide --archive or --base-url (or GOAT2_RELEASE_BASE_URL): this build has no default release source"
+                    .into(),
+            );
         }
         if o.archive.is_none()
             && let Some(ref base) = o.base_url
@@ -994,7 +997,23 @@ pub fn verify_release_signature(
     verify_release_signature_bytes(&payload, &sig, &key)
 }
 
+/// The release public key the server archive ships at its root beside goat2-host
+/// (release-types.ts requiredServerArchiveEntries), so it sits in the version folder.
+pub const RELEASE_PUBLIC_KEY_FILE: &str = "release-public-key.pem";
+
 fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
+    let exe_dir = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_public_key_bytes_from(options, |name| std::env::var(name).ok(), exe_dir.as_deref())
+}
+
+fn resolve_public_key_bytes_from(
+    options: &Options,
+    env: impl Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+) -> Result<Vec<u8>, String> {
     if let Some(ref key_path) = options.public_key {
         return read_regular_bounded(
             key_path,
@@ -1002,7 +1021,7 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
             "trusted release public key file",
         );
     }
-    if let Ok(path) = std::env::var("GOAT2_RELEASE_PUBLIC_KEY_PATH")
+    if let Some(path) = env("GOAT2_RELEASE_PUBLIC_KEY_PATH")
         && !path.trim().is_empty()
     {
         return read_regular_bounded(
@@ -1011,7 +1030,7 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
             "trusted release public key file",
         );
     }
-    if let Ok(inline) = std::env::var("GOAT2_RELEASE_PUBLIC_KEY")
+    if let Some(inline) = env("GOAT2_RELEASE_PUBLIC_KEY")
         && !inline.trim().is_empty()
     {
         if inline.len() as u64 > MAX_PUBLIC_KEY_BYTES {
@@ -1019,56 +1038,104 @@ fn resolve_public_key_bytes(options: &Options) -> Result<Vec<u8>, String> {
         }
         return Ok(inline.into_bytes());
     }
-    Err(
-        "trusted release public key is required (--public-key or GOAT2_RELEASE_PUBLIC_KEY_PATH / GOAT2_RELEASE_PUBLIC_KEY)"
-            .into(),
-    )
+    // The key the server archive ships beside goat2-host: as trusted as the running binary.
+    if let Some(dir) = exe_dir {
+        let shipped = dir.join(RELEASE_PUBLIC_KEY_FILE);
+        match fs::symlink_metadata(&shipped) {
+            Ok(_) => {
+                return read_regular_bounded(
+                    &shipped,
+                    MAX_PUBLIC_KEY_BYTES,
+                    "release public key beside goat2-host",
+                );
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("release public key beside goat2-host is unreadable".into()),
+        }
+    }
+    Err(format!(
+        "trusted release public key is required: none beside goat2-host ({RELEASE_PUBLIC_KEY_FILE}); pass --public-key or set GOAT2_RELEASE_PUBLIC_KEY_PATH / GOAT2_RELEASE_PUBLIC_KEY"
+    ))
 }
 
-/// Builds strict `curl` arguments for a validated release URL.
-/// - HTTPS URLs disallow protocol downgrades and cap redirects at 3 hops.
-/// - Loopback HTTP URLs disable redirects (`--max-redirs 0`) so a loopback server can never
-///   redirect off-loopback to a remote cleartext HTTP host.
+/// The largest release file a download accepts (a full server archive is a few hundred MiB).
+const MAX_DOWNLOAD_BYTES: &str = "2147483648";
+
+/// Builds strict `curl` arguments for ONE request to a release URL (https, or http on loopback).
+/// curl follows no redirect itself: `-w` prints the status and the redirect target, and [fetch]
+/// checks each hop against the first URL ([release_source::target_allowed]) before requesting it,
+/// so a release URL can never lead the host to a service on its own loopback or to plain http.
+/// Every download stops past [MAX_DOWNLOAD_BYTES] (`--max-filesize`). `-q` (it must come first)
+/// keeps a `.curlrc` from turning redirects back on (`location`), and `--max-redirs 0` stops any
+/// that would still be followed.
 pub(crate) fn curl_args_for_url(url: &url::Url, output_path: &str) -> Result<Vec<String>, String> {
-    let validated = validate_release_base_url(url.as_str())?;
-    let args: Vec<&str> = if validated.scheme() == "https" {
-        vec![
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "3",
-            "-o",
-            output_path,
-            validated.as_str(),
-        ]
+    if !release_source::target_allowed(url, url) {
+        return Err("release URL must use https:// (http:// only on this machine)".into());
+    }
+    let proto = if url.scheme() == "https" {
+        "=https"
     } else {
-        vec![
-            "-fsSL",
-            "--proto",
-            "=http,https",
-            "--max-redirs",
-            "0",
-            "-o",
-            output_path,
-            validated.as_str(),
-        ]
+        "=http,https"
     };
+    let args = [
+        "-q",
+        "-fsS",
+        "--proto",
+        proto,
+        "--max-redirs",
+        "0",
+        "--max-filesize",
+        MAX_DOWNLOAD_BYTES,
+        "-w",
+        "%{http_code} %{redirect_url}",
+        "-o",
+        output_path,
+        url.as_str(),
+    ];
     Ok(args.into_iter().map(str::to_owned).collect())
+}
+
+/// What one curl request answered (`%{http_code} %{redirect_url}`): None when the body arrived, or
+/// the next URL to request when it is a redirect [release_source::target_allowed] from `origin`.
+fn next_hop(origin: &url::Url, written: &str) -> Result<Option<url::Url>, String> {
+    let written = written.trim();
+    let (code, location) = written.split_once(' ').unwrap_or((written, ""));
+    match code.parse::<u16>() {
+        Ok(200..=299) => Ok(None),
+        Ok(300..=399) => {
+            let next = url::Url::parse(location.trim())
+                .map_err(|_| "release download redirected without a target")?;
+            if !release_source::target_allowed(origin, &next) {
+                return Err(
+                    "release download redirected to a URL that is not https on another host".into(),
+                );
+            }
+            Ok(Some(next))
+        }
+        _ => Err(format!("release download answered HTTP {code}")),
+    }
 }
 
 fn fetch(url: &url::Url, output: &Path) -> Result<(), String> {
     use crate::service::systemd::{ManagerRunner, ProcessRunner};
     let path = output.to_str().ok_or("non-UTF-8 download path")?;
-    let owned_args = curl_args_for_url(url, path)?;
-    let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-    let timeout = std::time::Duration::from_secs(120);
-    ProcessRunner
-        .run("curl", &arg_refs, timeout)
-        .map(|_| ())
-        .map_err(|_| "release download failed (curl unavailable or failed)".into())
+    let origin = validate_release_base_url(url.as_str())?;
+    let mut current = origin.clone();
+    // The first request and at most 3 redirects.
+    for _ in 0..4 {
+        let owned_args = curl_args_for_url(&current, path)?;
+        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+        let timeout = std::time::Duration::from_secs(120);
+        let written = ProcessRunner
+            .run("curl", &arg_refs, timeout)
+            .map(|out| out.stdout)
+            .map_err(|_| "release download failed (curl unavailable or failed)".to_owned())?;
+        match next_hop(&origin, &written)? {
+            None => return Ok(()),
+            Some(next) => current = next,
+        }
+    }
+    Err("too many release redirects".into())
 }
 
 struct DownloadedRelease {
@@ -1077,6 +1144,71 @@ struct DownloadedRelease {
     version: String,
     sums_path: PathBuf,
     sig_path: PathBuf,
+}
+
+/// A private 0700 download folder under `versions` (removed with the [Stage]).
+fn download_stage(versions: &Path) -> Result<Stage, String> {
+    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
+    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
+    let mut mkdir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        mkdir.mode(0o700);
+    }
+    mkdir.create(&root).map_err(|e| e.to_string())?;
+    Ok(Stage {
+        root,
+        host_binary_sha256: None,
+    })
+}
+
+/// Download the release a host feed names (`host-<feed>.json`, [release_source]): the archive for
+/// this machine, SHA256SUMS and its signature (`SHA256SUMS.sig` beside it). The feed itself is not
+/// signed: the signed SHA256SUMS and the staged goat2-host reporting the tag are what is trusted.
+fn download_from_host_feed(
+    options: &Options,
+    versions: &Path,
+    feed_url: &url::Url,
+) -> Result<DownloadedRelease, String> {
+    let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
+    let stage = download_stage(versions)?;
+    let feed_path = stage.root.join("host-feed.json");
+    fetch(feed_url, &feed_path)?;
+    let feed_bytes = read_regular_bounded(
+        &feed_path,
+        release_source::MAX_HOST_FEED_BYTES,
+        "release feed",
+    )?;
+    let release = release_source::parse_host_feed(&feed_bytes, feed_url, Some((&key, &asset)))?;
+    if options.version != "latest" && options.version != release.tag {
+        return Err(format!(
+            "the release feed names {} only; for {} use a release base URL (--base-url https://github.com/goat-si/goat2-releases/releases/download/)",
+            release.tag, options.version
+        ));
+    }
+    let (file_name, archive_url) = release.archive.ok_or("release feed names no archive")?;
+    let archive = stage.root.join(&file_name);
+    fetch(&archive_url, &archive)?;
+    let sums = stage.root.join("SHA256SUMS");
+    fetch(&release.sums_url, &sums)?;
+    if fs::metadata(&sums).map_err(|e| e.to_string())?.len() > 1048576 {
+        return Err("release checksums are too large".into());
+    }
+    let sig_url = validate_release_base_url(&format!("{}.sig", release.sums_url))?;
+    let sig = stage.root.join("SHA256SUMS.sig");
+    fetch(&sig_url, &sig)?;
+    let sig_len = fs::metadata(&sig).map_err(|e| e.to_string())?.len();
+    if sig_len == 0 || sig_len > MAX_SIGNATURE_BYTES {
+        return Err("release signature is empty or too large".into());
+    }
+    Ok(DownloadedRelease {
+        _stage: stage,
+        archive,
+        version: release.tag,
+        sums_path: sums,
+        sig_path: sig,
+    })
 }
 
 /// Rewrites a GitHub Releases `.../releases/latest/download/` base URL to the immutable
@@ -1094,24 +1226,15 @@ fn release_tag_download_base(base_url: &url::Url) -> Result<url::Url, String> {
 fn download(options: &Options, versions: &Path) -> Result<DownloadedRelease, String> {
     let base = options.base_url.as_deref().ok_or("no release base URL")?;
     let mut url = validate_release_base_url(base)?;
+    if release_source::is_host_feed(&url) {
+        return download_from_host_feed(options, versions, &url);
+    }
     if !url.path().ends_with('/') {
         let path = format!("{}/", url.path());
         url.set_path(&path);
     }
     let download_base = release_tag_download_base(&url)?;
-    fs::create_dir_all(versions).map_err(|e| e.to_string())?;
-    let root = versions.join(format!(".update.{}", uuid::Uuid::new_v4().simple()));
-    let mut mkdir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        mkdir.mode(0o700);
-    }
-    mkdir.create(&root).map_err(|e| e.to_string())?;
-    let stage = Stage {
-        root,
-        host_binary_sha256: None,
-    };
+    let stage = download_stage(versions)?;
     let version = if options.version == "latest" {
         let path = stage.root.join("latest");
         fetch(
@@ -1226,6 +1349,11 @@ pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     } else {
         None
     };
+    if let Some(release) = &downloaded
+        && options.version == "latest"
+    {
+        release_source::refuse_rollback(&release.version, &goat2_host_kit::build_info::version())?;
+    }
     let archive = options
         .archive
         .as_ref()
@@ -1436,6 +1564,9 @@ fn restart_if_approved(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[path = "release_tests.rs"]
+    mod release_tests;
     use std::io::Write;
 
     fn archive(path: &Path, malicious: bool) {
@@ -2168,44 +2299,66 @@ mod tests {
         );
     }
 
+    /// curl makes one request and follows no redirect itself; every hop is checked against the
+    /// first URL (next_hop), so a remote release URL cannot redirect the host to its own loopback
+    /// or to plain http, while GitHub's signed asset redirects (with a query) are followed.
     #[test]
-    fn update_curl_args_enforce_https_redirects_and_disable_loopback_http_redirects() {
+    fn update_curl_follows_no_redirect_and_each_hop_is_checked() {
         let https_url = url::Url::parse("https://releases.example.com/1.2.0/SHA256SUMS").unwrap();
-        let https_args = curl_args_for_url(&https_url, "/tmp/out").unwrap();
         assert_eq!(
-            https_args,
+            curl_args_for_url(&https_url, "/tmp/out").unwrap(),
             vec![
-                "-fsSL",
+                "-q",
+                "-fsS",
                 "--proto",
                 "=https",
-                "--proto-redir",
-                "=https",
                 "--max-redirs",
-                "3",
+                "0",
+                "--max-filesize",
+                MAX_DOWNLOAD_BYTES,
+                "-w",
+                "%{http_code} %{redirect_url}",
                 "-o",
                 "/tmp/out",
                 "https://releases.example.com/1.2.0/SHA256SUMS",
             ]
         );
-
         let loopback_url = url::Url::parse("http://127.0.0.1:8080/1.2.0/SHA256SUMS").unwrap();
         let loopback_args = curl_args_for_url(&loopback_url, "/tmp/out").unwrap();
-        assert_eq!(
-            loopback_args,
-            vec![
-                "-fsSL",
-                "--proto",
-                "=http,https",
-                "--max-redirs",
-                "0",
-                "-o",
-                "/tmp/out",
-                "http://127.0.0.1:8080/1.2.0/SHA256SUMS",
-            ]
-        );
-
+        assert_eq!(loopback_args[0], "-q", "a .curlrc must not apply");
+        assert_eq!(loopback_args[3], "=http,https");
+        assert!(!loopback_args.iter().any(|a| a == "-L" || a == "-fsSL"));
         let remote_http = url::Url::parse("http://example.com/1.2.0/SHA256SUMS").unwrap();
         assert!(curl_args_for_url(&remote_http, "/tmp/out").is_err());
+
+        let remote = url::Url::parse(
+            "https://github.com/goat-si/goat2-releases/releases/download/goat2-v0.3.0/goat2-host-linux-x64.tar.gz",
+        )
+        .unwrap();
+        assert_eq!(next_hop(&remote, "200 ").unwrap(), None);
+        assert_eq!(
+            next_hop(
+                &remote,
+                "302 https://objects.githubusercontent.com/asset/1?X-Amz-Signature=abc"
+            )
+            .unwrap()
+            .map(|u| u.host_str().unwrap().to_owned()),
+            Some("objects.githubusercontent.com".to_owned())
+        );
+        for bad in [
+            "302 https://127.0.0.1:9999/admin",
+            "302 https://localhost/admin",
+            "301 http://evil.example/x",
+            "302 ",
+        ] {
+            assert!(next_hop(&remote, bad).is_err(), "{bad}");
+        }
+        assert!(next_hop(&remote, "404 ").is_err());
+        assert!(
+            next_hop(&loopback_url, "302 http://127.0.0.1:8080/other")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
