@@ -897,6 +897,12 @@ fn portable_fork_input(
     }))
 }
 
+/// Test-only fault injection: the next preparation task of each listed thread panics.
+#[cfg(test)]
+static PANIC_PREPARATION: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<ThreadId>>,
+> = std::sync::LazyLock::new(Default::default);
+
 enum Phase {
     Idle,
     WaitingPermit,
@@ -1159,6 +1165,9 @@ struct Actor {
     preparation_gen: u64,
     /// Stops the running preparation (Stop, task cancel): cooperative, see `prepare_cancellable`.
     preparation_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    /// Since when the card has read `preparing` with no preparation running and no input
+    /// ([Actor::watch_orphaned_preparation]).
+    orphan_since: Option<Instant>,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -1292,6 +1301,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         preparing: false,
         preparation_gen: 0,
         preparation_cancel: None,
+        orphan_since: None,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -2402,7 +2412,10 @@ impl Actor {
                     self.on_engine(event).await;
                 }
             }
-            Msg::Tick => self.maybe_start(),
+            Msg::Tick => {
+                self.watch_orphaned_preparation();
+                self.maybe_start();
+            }
             Msg::Settled => {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
@@ -3784,6 +3797,95 @@ impl Actor {
         }
     }
 
+    /// P0-03.3 (v1 #3595): a card that reads `preparing` with no preparation running and no
+    /// input queued or held: its first input never reached this actor (a start that stopped
+    /// after it created the thread), so nothing would ever prepare it or settle it while the host
+    /// runs. Startup covers a host stop ([Self::settle_interrupted_preparation]); this is the live
+    /// half, run on every Tick (the host's preparation watchdog Ticks such cards). Seen orphaned
+    /// for [ORPHANED_PREPARATION_GRACE] (a start delivers its input within moments), the card is
+    /// settled failed with Retry, and its parent (or a waiter) learns the child did not start,
+    /// as after a restart (settle.rs).
+    fn watch_orphaned_preparation(&mut self) {
+        let workspace = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing));
+        let orphaned = workspace.is_some()
+            && matches!(self.phase, Phase::Idle)
+            && !self.preparing
+            && self
+                .host
+                .inner
+                .store
+                .fold(&self.id)
+                .is_some_and(|f| f.queued_inputs.is_empty() && f.held_inputs.is_empty());
+        let Some(workspace) = workspace.filter(|_| orphaned) else {
+            self.orphan_since = None;
+            return;
+        };
+        let now = Instant::now();
+        let Some(since) = self.orphan_since else {
+            self.orphan_since = Some(now);
+            let tx = self.tx.clone();
+            let at = now + ORPHANED_PREPARATION_GRACE;
+            tokio::spawn(async move {
+                tokio::time::sleep_until(at.into()).await;
+                let _ = tx.send(Msg::Tick);
+            });
+            return;
+        };
+        if now.duration_since(since) < ORPHANED_PREPARATION_GRACE {
+            return;
+        }
+        self.orphan_since = None;
+        let events = crate::worktree::wiring::prepared_events(
+            &self.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error: "This thread's first message never reached it, so its worktree was not prepared. Retry prepares it."
+                    .into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+                setup_script_approval: None,
+            }),
+        );
+        if self.append(events).is_none() {
+            return;
+        }
+        let store = &self.host.inner.store;
+        let outcome = ChildOutcome {
+            child_thread_id: self.id.clone(),
+            child_run_id: None,
+            status: ChildResultStatus::NotStarted,
+            summary: "Child did not start: no input was accepted.".into(),
+            cursor: ThreadCursor {
+                epoch: store
+                    .thread_epoch(&self.id)
+                    .unwrap_or_else(|| goat2_contracts::Epoch::new("")),
+                seq: store.last_seq(&self.id).unwrap_or(0),
+            },
+        };
+        match &self.parent {
+            Some(parent) => {
+                self.host.send(
+                    parent,
+                    Msg::ChildResult {
+                        outcome,
+                        delivered_in_wait: false,
+                    },
+                );
+            }
+            None => {
+                self.host.deliver_to_waiters(&outcome);
+            }
+        }
+    }
+
     fn on_prepared(
         &mut self,
         result: Result<
@@ -3915,43 +4017,71 @@ impl Actor {
             .and_then(|c| c.project_id);
         let task = tokio::spawn(async move {
             let _activity = activity;
-            let result = match request {
-                Ok(request) => {
-                    if let Some(pid) = project_id.as_ref()
-                        && matches!(
-                            request.strategy,
-                            goat2_contracts::WorkspaceStrategy::Worktree {
-                                start_from_origin: Some(false),
-                                ..
-                            }
-                        )
-                    {
-                        let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
-                            &prep_host, pid,
-                        )
-                        .await;
-                    }
-                    let created_tx = tx.clone();
-                    let on_progress = move |progress: crate::worktree::prepare::PrepareProgress| {
-                        crate::worktree::wiring::record_progress(&data_dir, &id, &progress)?;
-                        if let crate::worktree::prepare::PrepareProgress::Created(created) =
-                            progress
-                        {
-                            let _ = created_tx.send(Msg::PreparationCreated(generation, created));
-                        }
-                        Ok(())
-                    };
-                    crate::worktree::prepare::prepare_cancellable(
-                        &crate::worktree::git::Git::default(),
-                        &request,
-                        &on_progress,
-                        cancel_rx,
-                    )
-                    .await
+            let done = tx.clone();
+            let work = async move {
+                #[cfg(test)]
+                if PANIC_PREPARATION.lock().unwrap().remove(&id) {
+                    panic!("injected preparation panic");
                 }
-                Err(failure) => Err(failure),
+                match request {
+                    Ok(request) => {
+                        if let Some(pid) = project_id.as_ref()
+                            && matches!(
+                                request.strategy,
+                                goat2_contracts::WorkspaceStrategy::Worktree {
+                                    start_from_origin: Some(false),
+                                    ..
+                                }
+                            )
+                        {
+                            let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
+                                &prep_host, pid,
+                            )
+                            .await;
+                        }
+                        let created_tx = tx.clone();
+                        let on_progress =
+                            move |progress: crate::worktree::prepare::PrepareProgress| {
+                                crate::worktree::wiring::record_progress(
+                                    &data_dir, &id, &progress,
+                                )?;
+                                if let crate::worktree::prepare::PrepareProgress::Created(created) =
+                                    progress
+                                {
+                                    let _ = created_tx
+                                        .send(Msg::PreparationCreated(generation, created));
+                                }
+                                Ok(())
+                            };
+                        crate::worktree::prepare::prepare_cancellable(
+                            &crate::worktree::git::Git::default(),
+                            &request,
+                            &on_progress,
+                            cancel_rx,
+                        )
+                        .await
+                    }
+                    Err(failure) => Err(failure),
+                }
             };
-            let _ = tx.send(Msg::Prepared(generation, result));
+            // P0-03.3 (v1 #3595): a preparation that panics still settles, as a failed
+            // preparation with Retry, instead of leaving the card `preparing` with nothing behind
+            // it. Caught in this task, so a shutdown abort still drops it (and its children).
+            let result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(crate::worktree::prepare::PreparationFailure {
+                        error:
+                            "Preparing this worktree stopped unexpectedly. Retry prepares it again."
+                                .into(),
+                        can_retry: true,
+                        reason: goat2_contracts::PreparationFailureReason::Add,
+                        log: None,
+                        created: None,
+                        setup_script_approval: None,
+                    })
+                });
+            let _ = done.send(Msg::Prepared(generation, result));
         });
         registry.insert(self.id.clone(), task);
     }
@@ -4215,6 +4345,19 @@ impl Actor {
         // Retry asks to continue the same queued input, also after a Stop ended the preparation.
         self.set_held(false);
         self.maybe_start();
+        // Nothing queued (a start whose first input never came, P0-03.3): Retry prepares the
+        // workspace itself, so the card does not sit `preparing` with nothing behind it.
+        if !self.preparing
+            && let Some(workspace) = self
+                .host
+                .inner
+                .store
+                .card(&self.id)
+                .and_then(|c| c.workspace)
+                .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing))
+        {
+            self.start_preparation(&workspace);
+        }
         Ok(())
     }
 
@@ -9241,6 +9384,9 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a card may read `preparing` with no preparation and no input before it is settled
+/// failed (P0-03.3); a start delivers its first input within moments of creating the thread.
+const ORPHANED_PREPARATION_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 /// Queued work held by the session's terminal UI looks again this often when no terminal event
 /// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
 const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -9721,6 +9867,207 @@ mod preparation_fence_tests {
             done_rx.await.unwrap(),
             (Some(WorktreePreparation::Ready), false, true)
         );
+        host.shutdown().await;
+    }
+
+    /// Records a preparing workspace on the card the way a start stages it (its strategy is
+    /// known to this process), without queueing any input or starting a preparation.
+    async fn stage_preparing(
+        host: &Host,
+        actor: &mpsc::UnboundedSender<Msg>,
+        dir: &std::path::Path,
+    ) {
+        let workspace = preparing_workspace(dir);
+        let strategy = crate::worktree::prepare::strategy_of(&workspace).unwrap();
+        let (tx, rx) = oneshot::channel();
+        let staged = workspace.clone();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor
+                    .host
+                    .inner
+                    .workspace_strategies
+                    .lock()
+                    .unwrap()
+                    .insert(actor.id.clone(), strategy);
+                actor
+                    .append(vec![crate::worktree::wiring::workspace_changed(staged)])
+                    .unwrap();
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        let _ = host;
+    }
+
+    /// The card's preparation state once it is no longer `preparing`, polled for up to 10 s.
+    async fn settled_preparation(host: &Host, id: &ThreadId) -> Option<WorktreePreparation> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let preparation = host
+                .inner
+                .store
+                .card(id)
+                .and_then(|c| c.workspace)
+                .and_then(|w| w.preparation);
+            if preparation != Some(WorktreePreparation::Preparing)
+                || tokio::time::Instant::now() >= deadline
+            {
+                return preparation;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// What the actor holds about an orphaned preparation: (card preparation, orphan watch on,
+    /// preparation attempt).
+    async fn orphan_state(
+        actor: &mpsc::UnboundedSender<Msg>,
+        backdate: bool,
+    ) -> (Option<WorktreePreparation>, bool, u64) {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                if backdate && let Some(since) = actor.orphan_since.as_mut() {
+                    *since -= ORPHANED_PREPARATION_GRACE;
+                }
+                tx.send((
+                    card_workspace(actor).preparation,
+                    actor.orphan_since.is_some(),
+                    actor.preparation_gen,
+                ))
+                .unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap()
+    }
+
+    /// P0-03.3 (v1 #3595): a card left `preparing` with no input and no preparation running
+    /// (its first input never reached the actor) stays so only for the grace a live start needs;
+    /// then it is settled failed with Retry, a waiter learns the child did not start, and Retry
+    /// prepares it although nothing is queued. Before the fix the card read `preparing` for as
+    /// long as the host ran.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_orphaned_preparing_card_settles_failed_and_reports_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-orphan");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        let waiter = host.add_waiter(&id, RunId::new("parent-run"));
+        // The watchdog's Tick: within the grace nothing is settled (a start may still deliver).
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Preparing), true, 0)
+        );
+        // The grace has passed: the next Tick settles it.
+        orphan_state(&actor, true).await;
+        actor.send(Msg::Tick).unwrap();
+        assert_eq!(
+            orphan_state(&actor, false).await,
+            (Some(WorktreePreparation::Failed), false, 0)
+        );
+        let outcome = waiter.await.unwrap();
+        assert_eq!(outcome.status, ChildResultStatus::NotStarted);
+        assert_eq!(outcome.child_run_id, None);
+        // Retry with nothing queued starts a preparation itself.
+        let (retry_tx, retry_rx) = oneshot::channel();
+        actor
+            .send(Msg::RetryPreparation(false, None, retry_tx))
+            .unwrap();
+        retry_rx.await.unwrap().unwrap();
+        assert_eq!(orphan_state(&actor, false).await.2, 1);
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: an input reaching the actor within the grace ends the orphan watch.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_preparing_card_whose_input_arrives_is_not_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-live-start");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        actor.send(Msg::Tick).unwrap();
+        assert!(orphan_state(&actor, false).await.1);
+        // The start's input arrives (its preparation starts), then the grace passes.
+        let (tx, rx) = oneshot::channel();
+        let workspace = preparing_workspace(dir.path());
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor.start_preparation(&workspace);
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        orphan_state(&actor, true).await;
+        actor.send(Msg::Tick).unwrap();
+        let (_, watching, generation) = orphan_state(&actor, false).await;
+        assert!(!watching);
+        assert_eq!(generation, 1);
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: the host watchdog wakes `preparing` cards that no preparation task serves.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_preparation_watchdog_wakes_only_unserved_preparing_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-watchdog");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        assert!(super::super::settle::wake_unprepared(&host).is_empty());
+        stage_preparing(&host, &actor, dir.path()).await;
+        assert_eq!(
+            super::super::settle::wake_unprepared(&host),
+            vec![id.clone()]
+        );
+        host.inner
+            .preparations
+            .lock()
+            .unwrap()
+            .insert(id.clone(), tokio::spawn(async {}));
+        assert!(super::super::settle::wake_unprepared(&host).is_empty());
+        host.inner.preparations.lock().unwrap().remove(&id);
+        host.shutdown().await;
+    }
+
+    /// P0-03.3: a preparation task that panics settles as a failed preparation with Retry (it
+    /// used to leave the card `preparing` and the actor waiting for a result that never came).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_preparation_settles_failed_with_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-panic");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        PANIC_PREPARATION.lock().unwrap().insert(id.clone());
+        let (tx, rx) = oneshot::channel();
+        let workspace = preparing_workspace(dir.path());
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor.start_preparation(&workspace);
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        let settled = settled_preparation(&host, &id).await;
+        assert_eq!(settled, Some(WorktreePreparation::Failed), "{settled:?}");
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let registered = actor
+                    .host
+                    .inner
+                    .preparations
+                    .lock()
+                    .unwrap()
+                    .contains_key(&actor.id);
+                done_tx.send((actor.preparing, registered)).unwrap();
+            })))
+            .unwrap();
+        let (preparing, registered) = done_rx.await.unwrap();
+        assert!(!preparing && !registered, "{preparing} {registered}");
         host.shutdown().await;
     }
 }
