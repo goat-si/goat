@@ -78,10 +78,6 @@ private final class AccountRoomBridgeListener: NSObject, PenbridgeAccountRoomLis
 }
 
 public class GoatPenModule: Module {
-  private static let batchWindowNs: UInt64 = 8_000_000
-  private static let maxBatchFrames = 64
-  private static let maxBatchBytes = 256 * 1024
-
   private let lock = NSLock()
   private let ioQueue = DispatchQueue(label: "si.goat.mobile.pen.io", qos: .utility, attributes: .concurrent)
   private let batchQueue = DispatchQueue(label: "si.goat.mobile.pen.batch", qos: .utility)
@@ -93,12 +89,13 @@ public class GoatPenModule: Module {
   private var sleepIngresses: [String: PenbridgeSleepIngress] = [:]
   private var mediaProxy: PenbridgeMediaProxy?
   private var destroyed = false
+  private let lanDiscovery = PenLANDiscovery()
 
-  // Inbound frame coalescing state; only accessed on `batchQueue`.
-  private var pendingTextsById: [String: [String]] = [:]
-  private var pendingBytesById: [String: Int] = [:]
-  private var flushWorkById: [String: DispatchWorkItem] = [:]
-  private var lastEmitNsById: [String: UInt64] = [:]
+  // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); only touched on `batchQueue`.
+  private lazy var batcher = InboundBatcher<String, String>(
+    schedule: InboundBatcher<String, String>.dispatch(on: batchQueue),
+    deliver: { [weak self] id, texts in self?.deliver(id: id, texts: texts) }
+  )
 
   private func isDestroyed() -> Bool {
     lock.lock(); defer { lock.unlock() }
@@ -166,14 +163,21 @@ public class GoatPenModule: Module {
       let service = options["service"] as? String else { throw failed("missing Pen node option") }
     let timeout = try intOption(options, "timeoutMs")
     let identity = try makeIdentity(decodeKey(secret))
+    // Direct candidates come from LAN discovery (the first call starts it); Go drops any that cannot be dialed and the
+    // relays stay in the race.
+    lanDiscovery.start()
+    let hints = lanDiscovery.candidates(for: nodeId)
     var error: NSError?
-    guard let target = MobileNewNode(nodeId, noise, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
+    guard let target = MobileNodeFromHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
     return (identity, target, service, timeout)
   }
 
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
+    OnCreate {
+      self.lanDiscovery.startIfUsedBefore()
+    }
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
     }
@@ -737,13 +741,8 @@ public class GoatPenModule: Module {
       let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
       let proxy = self.mediaProxy; self.mediaProxy = nil
       self.lock.unlock()
-      self.batchQueue.async {
-        for work in self.flushWorkById.values { work.cancel() }
-        self.flushWorkById.removeAll()
-        self.pendingTextsById.removeAll()
-        self.pendingBytesById.removeAll()
-        self.lastEmitNsById.removeAll()
-      }
+      self.lanDiscovery.stop()
+      self.batchQueue.async { self.batcher.reset() }
       for op in opens { op.cancel() }
       self.ioQueue.async {
         for socket in sockets { try? socket.close(1001, reason: "module destroyed") }
@@ -755,44 +754,19 @@ public class GoatPenModule: Module {
     }
   }
 
-  // Coalesces rapid inbound bursts within 8ms / 64 frames / 256 KiB; single idle frames pass through immediately.
+  // Inbound frames go through the batcher: an idle stream's frame reaches JS at once, a burst within 2 ms goes as one
+  // onSocketMessages event (InboundBatcher).
   private func enqueueMessage(id: String, text: String) {
     let byteCount = text.utf8.count
     batchQueue.async { [weak self] in
       guard let self, !self.isDestroyed() else { return }
-      let nowNs = DispatchTime.now().uptimeNanoseconds
-      let lastNs = self.lastEmitNsById[id] ?? 0
-      if self.pendingTextsById[id] == nil && (lastNs == 0 || nowNs - lastNs >= Self.batchWindowNs) {
-        self.lastEmitNsById[id] = nowNs
-        self.sendEvent("onSocketMessage", ["socketId": id, "text": text])
-        return
-      }
-      var texts = self.pendingTextsById[id] ?? []
-      texts.append(text)
-      let nextBytes = (self.pendingBytesById[id] ?? 0) + byteCount
-      self.pendingTextsById[id] = texts
-      self.pendingBytesById[id] = nextBytes
-      if texts.count >= Self.maxBatchFrames || nextBytes >= Self.maxBatchBytes {
-        self.flushPendingLocked(id: id)
-        return
-      }
-      if self.flushWorkById[id] == nil {
-        let work = DispatchWorkItem { [weak self] in
-          self?.flushPendingLocked(id: id)
-        }
-        self.flushWorkById[id] = work
-        self.batchQueue.asyncAfter(deadline: .now() + .milliseconds(8), execute: work)
-      }
+      self.batcher.enqueue(id, text, bytes: byteCount)
     }
   }
 
-  // Must be called on `batchQueue`.
-  private func flushPendingLocked(id: String) {
-    flushWorkById.removeValue(forKey: id)?.cancel()
-    pendingBytesById.removeValue(forKey: id)
-    guard let texts = pendingTextsById.removeValue(forKey: id), !texts.isEmpty else { return }
+  // On `batchQueue` (the batcher's deliver).
+  private func deliver(id: String, texts: [String]) {
     guard !isDestroyed() else { return }
-    lastEmitNsById[id] = DispatchTime.now().uptimeNanoseconds
     if texts.count == 1, let single = texts.first {
       sendEvent("onSocketMessage", ["socketId": id, "text": single])
     } else {
@@ -801,10 +775,7 @@ public class GoatPenModule: Module {
   }
 
   private func flushAndClearBatch(id: String) {
-    batchQueue.sync {
-      self.flushPendingLocked(id: id)
-      self.lastEmitNsById.removeValue(forKey: id)
-    }
+    batchQueue.sync { self.batcher.finish(id) }
   }
 
   private func read(_ socket: PenbridgeSocket, id: String) {

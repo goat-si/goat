@@ -46,19 +46,17 @@ private typealias GoatWebSocketEmitter = (_ event: String, _ payload: [String: A
 private final class GoatWebSocketConnections: NSObject, URLSessionWebSocketDelegate {
   // URLSession's default receive cap is 1 MB; thread snapshots can be larger.
   private static let maximumMessageSize = 128 * 1024 * 1024
-  private static let batchWindowNs: UInt64 = 8_000_000
-  private static let maxBatchFrames = 64
-  private static let maxBatchBytes = 256 * 1024
 
   private let queue = DispatchQueue(label: "si.goat.mobile.websocket")
   private var tasksById: [Int: URLSessionWebSocketTask] = [:]
   private var idsByTaskIdentifier: [Int: Int] = [:]
   private var emittersById: [Int: GoatWebSocketEmitter] = [:]
   private var requestedClosesById: [Int: (code: Int, reason: String)] = [:]
-  private var pendingFramesById: [Int: [[String: Any]]] = [:]
-  private var pendingBytesById: [Int: Int] = [:]
-  private var flushWorkById: [Int: DispatchWorkItem] = [:]
-  private var lastEmitNsById: [Int: UInt64] = [:]
+  // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); only touched on `queue`.
+  private lazy var batcher = InboundBatcher<Int, [String: Any]>(
+    schedule: InboundBatcher<Int, [String: Any]>.dispatch(on: queue),
+    deliver: { [weak self] id, frames in self?.deliverLocked(id: id, frames: frames) }
+  )
 
   // URLSession retains its delegate until invalidated, so teardown must
   // invalidate it or every module reload leaks this object. Only touched on `queue`.
@@ -115,13 +113,7 @@ private final class GoatWebSocketConnections: NSObject, URLSessionWebSocketDeleg
       for task in self.tasksById.values {
         task.cancel(with: .goingAway, reason: nil)
       }
-      for work in self.flushWorkById.values {
-        work.cancel()
-      }
-      self.flushWorkById.removeAll()
-      self.pendingFramesById.removeAll()
-      self.pendingBytesById.removeAll()
-      self.lastEmitNsById.removeAll()
+      self.batcher.reset()
       self.tasksById.removeAll()
       self.idsByTaskIdentifier.removeAll()
       self.emittersById.removeAll()
@@ -156,44 +148,24 @@ private final class GoatWebSocketConnections: NSObject, URLSessionWebSocketDeleg
     }
   }
 
-  // Must be called on `queue`. Single idle frames emit immediately; bursts within 8ms coalesce.
+  // Must be called on `queue`. An idle socket's frame reaches JS at once; a burst within 2 ms goes as one onMessages
+  // event (InboundBatcher).
   private func enqueueMessageLocked(id: Int, data: String, binary: Bool, byteCount: Int) {
-    let nowNs = DispatchTime.now().uptimeNanoseconds
-    let lastNs = lastEmitNsById[id] ?? 0
-    if pendingFramesById[id] == nil && (lastNs == 0 || nowNs - lastNs >= Self.batchWindowNs) {
-      lastEmitNsById[id] = nowNs
-      emitLocked(id: id, event: "onMessage", payload: ["data": data, "binary": binary])
-      return
-    }
-    var frames = pendingFramesById[id] ?? []
-    frames.append(["data": data, "binary": binary])
-    let nextBytes = (pendingBytesById[id] ?? 0) + byteCount
-    pendingFramesById[id] = frames
-    pendingBytesById[id] = nextBytes
-    if frames.count >= Self.maxBatchFrames || nextBytes >= Self.maxBatchBytes {
-      flushPendingLocked(id: id)
-      return
-    }
-    if flushWorkById[id] == nil {
-      let work = DispatchWorkItem { [weak self] in
-        self?.flushPendingLocked(id: id)
-      }
-      flushWorkById[id] = work
-      queue.asyncAfter(deadline: .now() + .milliseconds(8), execute: work)
-    }
+    batcher.enqueue(id, ["data": data, "binary": binary], bytes: byteCount)
   }
 
-  // Must be called on `queue`.
-  private func flushPendingLocked(id: Int) {
-    flushWorkById.removeValue(forKey: id)?.cancel()
-    pendingBytesById.removeValue(forKey: id)
-    guard let frames = pendingFramesById.removeValue(forKey: id), !frames.isEmpty else { return }
-    lastEmitNsById[id] = DispatchTime.now().uptimeNanoseconds
+  // Must be called on `queue` (the batcher's deliver).
+  private func deliverLocked(id: Int, frames: [[String: Any]]) {
     if frames.count == 1, let single = frames.first {
       emitLocked(id: id, event: "onMessage", payload: single)
     } else {
       emitLocked(id: id, event: "onMessages", payload: ["frames": frames])
     }
+  }
+
+  // Must be called on `queue`.
+  private func flushPendingLocked(id: Int) {
+    batcher.flush(id)
   }
 
   // Must be called on `queue`.
@@ -205,10 +177,7 @@ private final class GoatWebSocketConnections: NSObject, URLSessionWebSocketDeleg
   }
 
   private func remove(id: Int, taskIdentifier: Int) {
-    flushWorkById.removeValue(forKey: id)?.cancel()
-    pendingFramesById.removeValue(forKey: id)
-    pendingBytesById.removeValue(forKey: id)
-    lastEmitNsById.removeValue(forKey: id)
+    batcher.drop(id)
     tasksById.removeValue(forKey: id)
     idsByTaskIdentifier.removeValue(forKey: taskIdentifier)
     emittersById.removeValue(forKey: id)

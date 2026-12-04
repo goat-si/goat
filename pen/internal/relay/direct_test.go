@@ -89,6 +89,8 @@ func TestDirectCapsAnsweredSessionsAndGivesEverySlotBack(t *testing.T) {
 		if _, p, err := ws.Read(ctx); err != nil || string(p) != "m2" {
 			t.Fatalf("client read %q %v", p, err)
 		}
+		// The daemon authenticates a member's confirmed session, which gives its handshake token back (direct_rate_test).
+		c.(interface{ Authenticated() }).Authenticated()
 		live = append(live, pair{ws, c})
 	}
 	waitCounts(t, ds, 0, DirectMaxSessions)
@@ -397,7 +399,8 @@ func TestDirectWaitDoesNotWaitForABlockedRefusalLog(t *testing.T) {
 	go srv.Serve(ds.Listen(tcp))
 	defer srv.Close()
 	url := "ws://" + tcp.Addr().String() + "/v1/client/" + directTestNode
-	for range DirectMaxPending {
+	// One address holds at most DirectMaxPendingPerAddr pending sockets: the next one is refused and logged.
+	for range DirectMaxPendingPerAddr {
 		ws, _, err := websocket.Dial(ctx, url, nil)
 		if err != nil {
 			t.Fatal(err)

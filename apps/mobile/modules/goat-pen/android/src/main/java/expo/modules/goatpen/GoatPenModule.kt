@@ -51,12 +51,6 @@ private class SerialExecutor(private val delegate: Executor) : Executor {
 }
 
 class GoatPenModule : Module() {
-  companion object {
-    private const val BATCH_WINDOW_NS = 8_000_000L
-    private const val MAX_BATCH_FRAMES = 64
-    private const val MAX_BATCH_BYTES = 256 * 1024
-  }
-
   private val lock = Any()
   private val sockets = mutableMapOf<String, Socket>()
   private val sendExecutors = mutableMapOf<String, SerialExecutor>()
@@ -68,11 +62,17 @@ class GoatPenModule : Module() {
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
   private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
-  // Inbound frame coalescing state; accessed exclusively on `batchScheduler`.
-  private val pendingTextsById = mutableMapOf<String, MutableList<String>>()
-  private val pendingBytesById = mutableMapOf<String, Int>()
-  private val flushFutureById = mutableMapOf<String, ScheduledFuture<*>>()
-  private val lastEmitNsById = mutableMapOf<String, Long>()
+  // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); accessed exclusively on `batchScheduler`.
+  private val batcher = InboundBatcher<String, String>(
+    schedule = { delayNs, work ->
+      val future: ScheduledFuture<*> = batchScheduler.schedule({ work() }, delayNs, TimeUnit.NANOSECONDS)
+      val cancel: () -> Unit = { future.cancel(false) }
+      cancel
+    },
+    deliver = { id, texts -> if (!isDestroyed()) emitBatch(id, texts) },
+  )
+  // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context.
+  private val lanDiscovery: PenLanDiscovery? by lazy { appContext.reactContext?.let { PenLanDiscovery(it) } }
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -144,12 +144,21 @@ class GoatPenModule : Module() {
   }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
-    val node = Mobile.newNode(options["nodeId"] as String, options["noisePub"] as String, (options["relays"] as List<*>).joinToString("\n"))
+    val nodeId = options["nodeId"] as String
+    // Direct candidates come from LAN discovery (the first call starts it); Go drops any that cannot be dialed and the
+    // relays stay in the race.
+    val discovery = lanDiscovery
+    discovery?.start()
+    val hints = discovery?.candidates(nodeId) ?: ""
+    val node = Mobile.nodeFromHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
+    OnCreate {
+      lanDiscovery?.startIfUsedBefore()
+    }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
@@ -614,6 +623,7 @@ class GoatPenModule : Module() {
     }
 
     OnDestroy {
+      lanDiscovery?.stop()
       val all = synchronized(lock) {
         destroyed = true
         opens.values.forEach { it.cancel() }
@@ -628,13 +638,7 @@ class GoatPenModule : Module() {
         result
       }
       runCatching {
-        batchScheduler.execute {
-          flushFutureById.values.forEach { it.cancel(false) }
-          flushFutureById.clear()
-          pendingTextsById.clear()
-          pendingBytesById.clear()
-          lastEmitNsById.clear()
-        }
+        batchScheduler.execute { batcher.reset() }
       }
       batchScheduler.shutdown()
       ioExecutor.execute {
@@ -671,53 +675,21 @@ class GoatPenModule : Module() {
     return bytes
   }
 
+  // Inbound frames go through the batcher: an idle stream's frame reaches JS at once, a burst within 2 ms goes as one
+  // onSocketMessages event (InboundBatcher).
   private fun enqueueMessage(id: String, text: String) {
     val byteCount = utf8ByteLength(text)
     runCatching {
       batchScheduler.execute {
-        if (isDestroyed()) return@execute
-        val nowNs = System.nanoTime()
-        val lastNs = lastEmitNsById[id] ?: 0L
-        if (!pendingTextsById.containsKey(id) && (lastNs == 0L || nowNs - lastNs >= BATCH_WINDOW_NS)) {
-          lastEmitNsById[id] = nowNs
-          sendEvent("onSocketMessage", mapOf("socketId" to id, "text" to text))
-          return@execute
-        }
-        val texts = pendingTextsById.getOrPut(id) { ArrayList() }
-        texts.add(text)
-        val nextBytes = (pendingBytesById[id] ?: 0) + byteCount
-        pendingBytesById[id] = nextBytes
-        if (texts.size >= MAX_BATCH_FRAMES || nextBytes >= MAX_BATCH_BYTES) {
-          flushPendingOnBatchThread(id)
-          return@execute
-        }
-        if (!flushFutureById.containsKey(id)) {
-          flushFutureById[id] = batchScheduler.schedule(
-            { flushPendingOnBatchThread(id) },
-            8L,
-            TimeUnit.MILLISECONDS,
-          )
-        }
+        if (!isDestroyed()) batcher.enqueue(id, text, byteCount)
       }
     }
   }
 
-  // Must only run on `batchScheduler`, guaranteeing strict FIFO delivery before close.
-  private fun flushPendingOnBatchThread(id: String) {
-    flushFutureById.remove(id)?.cancel(false)
-    pendingBytesById.remove(id)
-    val texts = pendingTextsById.remove(id)
-    if (texts == null || texts.isEmpty() || isDestroyed()) return
-    lastEmitNsById[id] = System.nanoTime()
-    emitBatch(id, texts)
-  }
-
+  // Delivers what the socket holds before its close, on the batch thread, so frames keep their order.
   private fun flushAndClearBatch(id: String) {
     runCatching {
-      batchScheduler.submit {
-        flushPendingOnBatchThread(id)
-        lastEmitNsById.remove(id)
-      }.get()
+      batchScheduler.submit { batcher.finish(id) }.get()
     }
   }
 

@@ -129,6 +129,13 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	if err != nil {
 		return
 	}
+	if slot == nil {
+		// Confirmed, and not an account session (which any key may open): its key is one this node admits, so a
+		// direct listener gives the socket's handshake token back (relay.directConn.Authenticated).
+		if a, ok := c.(interface{ Authenticated() }); ok {
+			a.Authenticated()
+		}
+	}
 	if client != nil {
 		if d.opt.ClientEnded != nil {
 			defer d.opt.ClientEnded()

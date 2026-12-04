@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 )
 
 type mdnsState struct {
+	// update serializes record changes (setMDNSRecord), so a goodbye always withdraws the record peers last heard.
+	update  sync.Mutex
 	mux     *mdnsMux
 	adv     *mdns.Advertiser
 	browser *mdns.Browser
@@ -225,7 +228,7 @@ func (d *Daemon) mdnsRecord() mdns.Record {
 			break
 		}
 		ip := ifa.Addr.WithZone("").Unmap()
-		if !mdns.IsValidPeerAddr(ip) {
+		if !mdns.IsValidPeerAddr(ip) || !mdnsPrivateAddr(ip) {
 			continue
 		}
 		if _, dup := seen[ip]; dup {
@@ -251,11 +254,26 @@ func (d *Daemon) mdnsRecord() mdns.Record {
 		MeshID:    meshID,
 		HostName:  d.nodeID + ".local.",
 		Port:      port,
-		Version:   d.announce(),
 		Caps:      caps,
 		Addresses: addrs,
 		TTL:       mdns.DefaultTTL,
 	}
+}
+
+var (
+	linkLocalV4 = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6 = netip.MustParsePrefix("fe80::/10")
+)
+
+// mdnsPrivateAddr reports an address the node may advertise on the LAN (owner decision 2026-12-04): RFC 1918,
+// link-local, and Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48. A public address is never advertised; a node
+// with none of these advertises nothing (mdns.Advertiser sends no record without an address).
+func mdnsPrivateAddr(ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if ip.Is4() {
+		return ip.IsPrivate() || linkLocalV4.Contains(ip) || tailscaleV4.Contains(ip)
+	}
+	return linkLocalV6.Contains(ip) || tailscaleV6.Contains(ip)
 }
 
 func (d *Daemon) startMDNS(ctx context.Context) {
@@ -390,7 +408,42 @@ func (d *Daemon) mdnsBrowseLoop(ctx context.Context, st *mdnsState, browseEvery,
 		if ctx.Err() != nil {
 			return
 		}
+		// Interface addresses change without the signed addrs record changing (a host that started offline, a move
+		// to another LAN): re-check them every browse cycle.
+		d.refreshMDNSAddresses(st)
 		_, _ = st.browser.Browse(ctx, browseWindow, "")
+	}
+}
+
+// refreshMDNSAddresses re-advertises this node's mDNS record when its addresses, port or capabilities changed.
+func (d *Daemon) refreshMDNSAddresses(st *mdnsState) {
+	if st == nil || st.adv == nil {
+		return
+	}
+	d.setMDNSRecord(st, false)
+}
+
+// setMDNSRecord is the one path that changes the advertised record (and the cache's mesh filter). It reads the
+// node's current record under the update lock, so a slower refresh never applies an older record last. A record that
+// loses its last address is withdrawn (goodbye) before it is replaced, since the advertiser sends nothing for an empty
+// record; unless force, an unchanged record is left alone.
+func (d *Daemon) setMDNSRecord(st *mdnsState, force bool) {
+	st.update.Lock()
+	defer st.update.Unlock()
+	rec := d.mdnsRecord()
+	if st.cache != nil {
+		st.cache.SetMeshFilter(rec.MeshID)
+	}
+	old := st.adv.Current()
+	if !force && slices.Equal(old.Addresses, rec.Addresses) && old.Port == rec.Port && slices.Equal(old.Caps, rec.Caps) &&
+		old.MeshID == rec.MeshID {
+		return
+	}
+	if len(rec.Addresses) == 0 && len(old.Addresses) > 0 {
+		_ = st.adv.Goodbye()
+	}
+	if err := st.adv.SetRecord(rec); err != nil {
+		d.opt.Logf("mdns: refresh failed: %v", err)
 	}
 }
 
@@ -403,14 +456,10 @@ func (d *Daemon) refreshMDNS() {
 	if st == nil {
 		return
 	}
-	rec := d.mdnsRecord()
-	if st.cache != nil {
-		st.cache.SetMeshFilter(rec.MeshID)
-	}
 	if st.adv != nil {
-		if err := st.adv.SetRecord(rec); err != nil {
-			d.opt.Logf("mdns: refresh failed: %v", err)
-		}
+		d.setMDNSRecord(st, true)
+	} else if st.cache != nil {
+		st.cache.SetMeshFilter(d.mdnsRecord().MeshID)
 	}
 	if st.browser != nil {
 		_ = st.browser.QueryOnce()

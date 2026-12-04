@@ -27,6 +27,7 @@ This document is Pen's own specification of the Pen 2 protocol, written from its
 | Invite token prefix | `goat2pen1_` | `goat2devpen1_` |
 | Environment variable prefix | `GOAT2_PEN_` | `GOAT2_DEV_PEN_` |
 | Default state folder | `~/.goat2/pen` | `~/.goat2-dev/pen` |
+| Default direct listener port | `47021` | `47022` |
 
 ### Labels that are the same in both channels
 
@@ -848,7 +849,9 @@ The line states that the far end proved it holds that Noise key. In the exact fo
 
 ## Direct listener
 
-A node may also accept client sockets directly, without a relay (Options `DirectListen`, for example `:47021`). Its listener serves the client path of a relay for this node only, so a dialer reaches it exactly as it reaches a relay where the node is online: each WebSocket is one session, carrying Noise messages as binary messages. The Noise handshake authenticates; the listener admits sockets, never members.
+A node also accepts client sockets directly, without a relay (Options `DirectListen`). Its listener serves the client path of a relay for this node only, so a dialer reaches it exactly as it reaches a relay where the node is online: each WebSocket is one session, carrying Noise messages as binary messages. The Noise handshake authenticates; the listener admits sockets, never members.
+
+**Default.** `goat2-pen up` runs the listener on every interface at the channel's default port (`:47021`, Dev `:47022`) and then admits TCP connections only from peers on private networks: loopback, RFC 1918, link-local, `100.64.0.0/10` and `fc00::/7` (Tailscale's `fd7a:115c:a1e0::/48` included); any other peer is closed at accept, before a request is read. `GOAT2_PEN_DIRECT` (Dev `GOAT2_DEV_PEN_DIRECT`) names another address to listen on, which admits every peer, and `off`, `none`, `false` or `0` runs no listener. A port that is taken is logged once and the node runs on its relays. Every session still needs a Noise handshake with a key the node admits (a member, a listed service client, or a service invite's psk): any other key is closed 4401 before message 2 and reaches no service.
 
 **Endpoints.** `GET /healthz` answers `{"ok":true,"direct":true}`. `/v1/client/<this nodeId>` upgrades (a request without an `Upgrade` header gets 426). Every other path is 404. The listener does not follow the relay's `?channel=` parameter and sends no OPEN or CLOSE frames.
 
@@ -858,8 +861,10 @@ A node may also accept client sockets directly, without a relay (Options `Direct
 |---|---|---|
 | TCP connections in all | 64 | closed at accept |
 | TCP connections per address (IPv4 address, IPv6 /64) | 40 (32 + 8) | closed at accept |
-| Pending sockets (before the node's first message) | 8 | HTTP 429 |
+| Pending sockets (before the node's first message) | 8, at most 4 from one address (an IPv4 address, an IPv6 /64) | HTTP 429 |
+| Upgrades | 16 per address, refilling 4 per second; 64 in all, refilling 32 per second; a confirmed session of a member, a listed service client, or a pairing or join with its invite gives its token back (an account session does not) | HTTP 429 |
 | Active sockets | 32 | 4429 when the node answers |
+| Silence before the client's first message | 3 s | 4408 |
 | Pending time | 10 s | 4408 |
 | Idle time (any message resets it) | 90 s | 4408 |
 | One write | 10 s | 4408 |
@@ -872,7 +877,9 @@ Text `ping` is answered `pong`; acknowledgements are accepted and ignored (TCP p
 
 **addrs record.** A node with a direct listener publishes its stable addresses in an `addrs` record: the listener's port with its Tailscale addresses (`fd7a:115c:a1e0::/48`, or `100.64.0.0/10` on an interface named `tailscale*`, or on a macOS `utun` interface with MTU 1280 that also holds a Tailscale IPv6 address) and any addresses configured for it (Options `DirectAddrs`); a listener bound to one IP publishes only that IP. At most 8, sorted, each in canonical form: an IP literal without zone (IPv6 in brackets, IPv4-mapped IPv6 not allowed) and a port 1 to 65535, written exactly as the canonical `ip:port` text (`100.64.1.2:47021`, `[fd7a:115c:a1e0::1]:47021`). Changing addresses are left out on purpose: a lineage keeps a fixed number of records. The node checks every hour and when it joins another mesh, and signs a new record only when its published list differs (an empty record withdraws earlier addresses; none is signed when nothing was ever published and nothing would be).
 
-**Dialing.** A dialer takes a member's direct candidates from its view entry: `ws://<addr>` for each address that is not loopback, link-local, multicast or unspecified. It races them together with the relays: direct candidates start at once, relays join after 300 ms or as soon as every direct candidate failed. A direct dial follows no redirect and uses no HTTP proxy. A session that wins on a direct candidate is labelled `direct` (in traffic counts, the member's `relay` in `ls`, and phone slots).
+**LAN discovery.** A node also advertises itself on the LAN by mDNS as `<nodeId>._pen._tcp.local.`: its SRV names the direct listener's port (0 when none runs), its TXT holds `node`, `mesh` and `caps` (`direct,relay` with a listener, else `relay`), and its A/AAAA records hold only its addresses on private networks (RFC 1918, link-local, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`). A node with no such address sends no record. It re-reads its addresses on every browse cycle (30 s) and announces a changed record; a record that lost its last address is withdrawn with a goodbye. Members dial a peer's advertised addresses as direct candidates; a phone browses `_pen._tcp` and dials the record whose `node` is its paired node. An advertised address is a hint: only the Noise handshake with the node's key proves who answered.
+
+**Dialing.** A dialer takes a member's direct candidates from its view entry: `ws://<addr>` for each address that is not loopback, link-local, multicast or unspecified. It races them together with the relays: direct candidates start at once, relays join after 100 ms or as soon as every direct candidate failed. When a relay won the dialer's last race with direct candidates to the same node, the relays start together with the direct candidates (each dialing process remembers this per node, for at most 1024 nodes, until a direct candidate wins again). A direct dial follows no redirect and uses no HTTP proxy. A session that wins on a direct candidate is labelled `direct` (in traffic counts, the member's `relay` in `ls`, and phone slots).
 
 **Close codes on a direct path are not the node's.** The socket is plain `ws`, so anyone on the path could send a close. A close on a direct candidate before message 2 verifies is that candidate's failure only, never the race's answer; a close after a direct win carries no code into the result (`DirectPathError`). A push over a direct path reports a close as an error, never as the member's refusal. A joiner's first syncs hold a sync over a direct path to half the time left and retry it over the relays when it fails, so a refusal (4401) is only believed from a relay.
 

@@ -139,8 +139,7 @@ func envBool(names ...string) bool {
 func daemonOptions(st *state.Store) daemon.Options {
 	// GOAT2_PEN_SSH_USER overrides the published SSH login name; "none" publishes none.
 	opt := daemon.Options{Store: st, HostKeyGlob: os.Getenv(state.Env("HOSTKEYS")), SSHUser: os.Getenv(state.Env("SSH_USER"))}
-	// GOAT2_PEN_DIRECT is the direct listener's address (":47021", "192.168.1.5:47021"); unset runs none for now.
-	opt.DirectListen = os.Getenv(state.Env("DIRECT"))
+	opt.DirectListen, opt.DirectPrivatePeersOnly = directListen(os.Getenv(state.Env("DIRECT")))
 	// GOAT2_PEN_DIRECT_ADDRS adds stable IP addresses (comma separated, e.g. a fixed LAN address) to the addrs record.
 	for _, a := range strings.Split(os.Getenv(state.Env("DIRECT_ADDRS")), ",") {
 		if a = strings.TrimSpace(a); a != "" {
@@ -165,6 +164,29 @@ func daemonOptions(st *state.Store) daemon.Options {
 	}
 	opt.OnView = refreshSSHConfig
 	return opt
+}
+
+// DefaultDirectPort is the direct listener's port when GOAT2_PEN_DIRECT is unset (contract "Direct listener"): 47021
+// for release, 47022 for Dev, so the two channels' nodes on one machine each get one.
+func DefaultDirectPort() int {
+	if state.Channel == "dev" {
+		return 47022
+	}
+	return 47021
+}
+
+// directListen reads GOAT2_PEN_DIRECT: unset or blank listens on every interface at DefaultDirectPort and admits
+// peers from private networks only (privateOnly); "off", "none", "false" or "0" runs no listener; any other value is
+// the address to listen on, admitting any peer (as before the default existed).
+func directListen(v string) (addr string, privateOnly bool) {
+	v = strings.TrimSpace(v)
+	switch strings.ToLower(v) {
+	case "":
+		return fmt.Sprintf(":%d", DefaultDirectPort()), true
+	case "off", "none", "false", "0":
+		return "", false
+	}
+	return v, false
 }
 
 func knownHostsPath() string {
