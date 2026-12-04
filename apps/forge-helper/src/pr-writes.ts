@@ -20,6 +20,7 @@ export async function pullRequestHoldReason(detail: { isDraft: boolean; labels: 
 
 const fields = {
   "pr.capabilities": [],
+  "pr.routing_identity": [],
   "pr.merge_hold": [],
   "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary"],
   "pr.update": ["title", "body", "maintainerCanModify"],
@@ -37,7 +38,7 @@ const fields = {
 export type WriteMethod = keyof typeof fields;
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
-  return isWriteMethod(method) && !["pr.capabilities", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
+  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
 }
 // Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
 export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
@@ -50,6 +51,7 @@ export function isAdmittedGitLabReviewMutation(query: string, variables: unknown
 }
 export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (!isObject(result)) return false;
+  if (method === "pr.routing_identity") return hasOnlyKeys(result, ["accountId", "viewer"]) && nonempty(result.accountId) && nonempty(result.viewer);
   if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
   if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions);
   if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";

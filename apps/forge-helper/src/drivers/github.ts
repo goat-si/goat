@@ -188,6 +188,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }) };
       }
+      if (method === "pr.routing_identity") {
+        if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
+        return read(pr.getRoutingIdentity(key), key, credential, signal);
+      }
       if (method === "pr.merge_hold") {
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);

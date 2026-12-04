@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { applyGoat2PullRequestPermissions, commentOnGoat2PullRequest, getGoat2PullRequestLabelCandidates, getGoat2PullRequestReviewerCandidates, replyToGoat2PullRequestThread, requestGoat2PullRequestReviewers, runGoat2PullRequestAction, setGoat2PullRequestLabels, setGoat2PullRequestReaction, setGoat2PullRequestThreadResolution, submitGoat2PullRequestReview, toPullRequestWriteCommand, toV1WriteSummary, updateGoat2PullRequest, updateGoat2PullRequestComment } from "./prMethods.writes.ts";
+import { applyGoat2PullRequestPermissions, commentOnGoat2PullRequest, getGoat2PullRequestLabelCandidates, getGoat2PullRequestPermissions, getGoat2PullRequestReviewerCandidates, replyToGoat2PullRequestThread, requestGoat2PullRequestReviewers, runGoat2PullRequestAction, setGoat2PullRequestLabels, setGoat2PullRequestReaction, setGoat2PullRequestThreadResolution, submitGoat2PullRequestReview, toPullRequestWriteCommand, toV1WriteSummary, updateGoat2PullRequest, updateGoat2PullRequestComment } from "./prMethods.writes.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import { recordGoat2ProjectRoot } from "./threadRegistry.ts";
@@ -13,10 +13,10 @@ describe("GOAT 2 pull request write mapping", () => {
     })).toEqual({ type: "pull_request_comment", cwd: "/repo", pullRequest: { host: "github.com", repository: "org/repo", number: 7 }, input: { body: " hello " } });
   });
 
-  it("refuses to discard an expected account identity", () => {
-    expect(() => toPullRequestWriteCommand("pull_request_comment", "/repo", {
+  it("preserves an expected account identity for host verification", () => {
+    expect(toPullRequestWriteCommand("pull_request_comment", "/repo", {
       projectId: "p", repository: "org/repo", number: 7, body: "hello", expectedAccountId: "expected",
-    })).toThrow(/account/i);
+    }).input).toEqual({ body: "hello", expectedAccountId: "expected" });
   });
 
   it("converts the host summary returned by an action into the v1 shape", () => {
@@ -108,5 +108,18 @@ describe("GOAT 2 pull request write mapping", () => {
     })));
     expect(error.detail).toContain("may have been applied");
     expect(host.sent).toHaveLength(1);
+  });
+
+  it("passes the expected account to the capabilities command", async () => {
+    const permissions = { capabilities: { diff: true, comment: true, actions: [], mergeMethods: [], search: false,
+      review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } },
+      viewerPermissions: { actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false } };
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { pullRequestCapabilities: permissions } as never }) });
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { newId: (() => { let n = 0; return () => `id-${++n}`; })() });
+      recordGoat2ProjectRoot(wire, "p", "/repo");
+      yield* getGoat2PullRequestPermissions(wire, { projectId: "p", repository: "org/repo", number: 7, expectedAccountId: "42" } as never, { title: "Change" } as never);
+    })));
+    expect((host.sent[0] as unknown as { expectedAccountId: string }).expectedAccountId).toBe("42");
   });
 });

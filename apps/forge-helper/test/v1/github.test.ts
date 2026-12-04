@@ -92,6 +92,20 @@ test("GitHub comment write uses one mutation with the admitted credential", asyn
   } finally { await h.runtime.dispose(); }
 });
 
+test("GitHub routing identity is read with the admitted credential", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 42, login: "fixture-viewer" } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.writePullRequest!("pr.routing_identity", key, {}, credential("synthetic-write"), signal());
+    assert.deepEqual(result, { accountId: "42", viewer: "fixture-viewer" });
+    assert.equal(h.requests.length, 1);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+  } finally { await h.runtime.dispose(); }
+});
+
 type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {

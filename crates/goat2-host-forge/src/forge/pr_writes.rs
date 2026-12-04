@@ -160,7 +160,28 @@ impl ForgeHost {
         cwd: PathBuf,
         pr: goat2_contracts::PullRequestRef,
     ) -> Result<PullRequestPermissionsResult, ForgeHostError> {
+        self.pull_request_capabilities_for_account(cwd, pr, None)
+            .await
+    }
+
+    pub async fn pull_request_capabilities_for_account(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        expected_account: Option<&str>,
+    ) -> Result<PullRequestPermissionsResult, ForgeHostError> {
         let (service, request, source, snapshot) = self.pr_write_context(cwd, pr).await?;
+        if let Some(expected) = expected_account {
+            if expected.is_empty()
+                || expected.trim() != expected
+                || expected.encode_utf16().count() > 512
+            {
+                return Err(ForgeHostError::InvalidRequest(
+                    "Invalid expected account identity.".into(),
+                ));
+            }
+            verify_expected_account(service, &request, &snapshot, expected).await?;
+        }
         let result = service
             .dispatch_pr_write(
                 &request,
@@ -224,8 +245,29 @@ impl ForgeHost {
         method: &str,
         mut input: Value,
     ) -> Result<Value, ForgeHostError> {
+        let expected_account = match input
+            .as_object_mut()
+            .and_then(|object| object.remove("expectedAccountId"))
+        {
+            None => None,
+            Some(Value::String(value))
+                if !value.is_empty()
+                    && value.trim() == value
+                    && value.encode_utf16().count() <= 512 =>
+            {
+                Some(value)
+            }
+            Some(_) => {
+                return Err(ForgeHostError::InvalidRequest(
+                    "Invalid expected account identity.".into(),
+                ));
+            }
+        };
         validate_input(method, &input)?;
         let (service, request, source, snapshot) = self.pr_write_context(cwd, pr).await?;
+        if let Some(expected) = expected_account {
+            verify_expected_account(service, &request, &snapshot, &expected).await?;
+        }
         let raw = service
             .dispatch_pr_write(
                 &request,
@@ -365,6 +407,38 @@ impl ForgeHost {
         }
         Ok(result)
     }
+}
+
+async fn verify_expected_account(
+    service: &ForgeService,
+    request: &PullRequestRef,
+    snapshot: &CredentialSnapshot,
+    expected: &str,
+) -> Result<(), ForgeHostError> {
+    let denied =
+        || ForgeHostError::Precondition("The signed-in account could not be verified.".into());
+    let result = service
+        .dispatch_pr_write(
+            request,
+            snapshot,
+            "pr.routing_identity",
+            &serde_json::json!({}),
+        )
+        .await
+        .map_err(|_| denied())?;
+    let object = result
+        .as_object()
+        .filter(|o| {
+            o.len() == 2
+                && o.get("viewer")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .ok_or_else(denied)?;
+    if object.get("accountId").and_then(Value::as_str) != Some(expected) {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn select_default_method(

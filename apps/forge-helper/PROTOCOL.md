@@ -76,6 +76,7 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions}` |
+| `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
 | `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |
 | `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields | `{}` or `{summary}` for an action |
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction` | PR identity, credential and the v1 input fields | `{}` |

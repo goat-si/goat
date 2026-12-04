@@ -29,8 +29,7 @@ type Response = { readonly pullRequestAction?: { readonly summary?: unknown }; r
 
 export function toPullRequestWriteCommand<T extends Reference>(type: PullRequestWriteCommandName, cwd: string, input: T) {
   const { projectId: _projectId, host, repository, number, expectedAccountId, allowStale: _allowStale, ...fields } = input;
-  if (expectedAccountId !== undefined) throw new Error("The expected account cannot be verified by this host.");
-  return { type, cwd, pullRequest: { host: host ?? "github.com", repository, number }, input: fields };
+  return { type, cwd, pullRequest: { host: host ?? "github.com", repository, number }, input: { ...fields, ...(expectedAccountId === undefined ? {} : { expectedAccountId }) } };
 }
 
 function failure(operation: string, error: unknown): PullRequestOperationError {
@@ -115,8 +114,9 @@ export function applyGoat2PullRequestPermissions(detail: PullRequestDetail, raw:
 export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullRequestRef, detail: PullRequestDetail) {
   return Effect.suspend(() => {
     const cwd = getGoat2ProjectRoot(wire, input.projectId);
-    if (cwd === undefined || input.expectedAccountId !== undefined) return Effect.fail(failure("capabilities", new Error("Workspace or account identity cannot be verified.")));
-    const command = { type: "pull_request_capabilities", cwd, pullRequest: { host: input.host ?? "github.com", repository: input.repository, number: input.number } };
+    if (cwd === undefined) return Effect.fail(failure("capabilities", new Error("Workspace root is unknown.")));
+    const command = { type: "pull_request_capabilities", cwd, pullRequest: { host: input.host ?? "github.com", repository: input.repository, number: input.number },
+      ...(input.expectedAccountId === undefined ? {} : { expectedAccountId: input.expectedAccountId }) };
     return wire.command(command as unknown as Parameters<Goat2Wire["command"]>[0]).pipe(
       Effect.flatMap((value) => Effect.try({ try: () => applyGoat2PullRequestPermissions(detail, (value as unknown as Response)?.pullRequestCapabilities), catch: (error) => failure("capabilities", error) })),
       Effect.mapError((error) => failure("capabilities", error)),

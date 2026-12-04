@@ -325,6 +325,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     if (!write) operation = detail ? provider.getChangeRequest(params) : provider.getChangeRequestSummary!(params);
     else switch (write.method) {
       case "pr.capabilities": operation = provider.getViewerPermissions({ ...params, includeUpdateBranch: true }); break;
+      case "pr.routing_identity": if (!provider.getRoutingIdentity) throw new ForgeError("unavailable"); operation = provider.getRoutingIdentity(params); break;
       case "pr.merge_hold": operation = provider.getChangeRequest(params); break;
       case "pr.run_action": operation = provider.runAction(args as Parameters<typeof provider.runAction>[0]); break;
       case "pr.update": if (!provider.updateChangeRequest) throw new ForgeError("unavailable"); operation = provider.updateChangeRequest(args as Parameters<NonNullable<typeof provider.updateChangeRequest>>[0]); break;

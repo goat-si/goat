@@ -12,6 +12,7 @@ export async function runProviderWrite(
 ): Promise<unknown> {
   const args = { ...key, ...input };
   switch (method) {
+    case "pr.routing_identity": if (!api.getRoutingIdentity) throw new ForgeError("unavailable"); return invoke(api.getRoutingIdentity(key));
     case "pr.capabilities": {
       const viewer = await invoke(api.getViewerPermissions({ ...key, includeUpdateBranch: true }));
       // v1 Forgejo permits close/reopen exactly when its per-PR canEdit check passes.

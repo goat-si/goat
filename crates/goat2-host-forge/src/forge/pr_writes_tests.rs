@@ -723,6 +723,9 @@ impl ScopedForgeBackend for AllWrites {
         if method == "pr.capabilities" {
             return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true}})) }.boxed());
         }
+        if method == "pr.routing_identity" {
+            return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
+        }
         self.0.lock().unwrap().push(method.to_owned());
         let candidate = method == "pr.reviewer_candidates" || method == "pr.label_candidates";
         Ok(async move {
@@ -884,6 +887,80 @@ async fn host_refusal_never_dispatches_a_mutation() {
         Err(ForgeHostError::Precondition(_))
     ));
     assert_eq!(backend.0.load(Ordering::SeqCst), 1); // capabilities only, no mutation
+}
+
+#[tokio::test]
+async fn expected_account_mismatch_is_refused_before_write() {
+    let dir = scratch();
+    let backend = Arc::new(AllWrites(std::sync::Mutex::new(Vec::new())));
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    assert!(matches!(
+        host.pull_request_capabilities_for_account("/repo".into(), pr.clone(), Some("other"))
+            .await,
+        Err(ForgeHostError::Precondition(_))
+    ));
+    assert!(
+        host.pull_request_capabilities_for_account("/repo".into(), pr.clone(), Some("42"))
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        host.pull_request_comment(
+            "/repo".into(),
+            pr.clone(),
+            json!({"body":"hello","expectedAccountId":"other"})
+        )
+        .await,
+        Err(ForgeHostError::Precondition(_))
+    ));
+    assert!(
+        !backend
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|method| method == "pr.comment")
+    );
+    host.pull_request_comment(
+        "/repo".into(),
+        pr,
+        json!({"body":"hello","expectedAccountId":"42"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|method| *method == "pr.comment")
+            .count(),
+        1
+    );
 }
 
 #[test]

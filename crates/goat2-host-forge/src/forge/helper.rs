@@ -550,6 +550,7 @@ impl ScopedForgeBackend for HelperBackend {
         if !matches!(
             method,
             "pr.capabilities"
+                | "pr.routing_identity"
                 | "pr.merge_hold"
                 | "pr.run_action"
                 | "pr.update"
