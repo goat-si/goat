@@ -1439,14 +1439,30 @@ impl EngineSession for FakeSession {
         result
     }
 
-    /// Like a real driver: the gate is passed right before the continuation is written.
-    async fn start_continuation_gated(
+    async fn start_continuation(
         &self,
         key: &str,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.start_continuation_gated(key, inputs, settings, None)
+            .await
+    }
+
+    /// Like a real driver: the gate is passed after the start hold and the continuation delay,
+    /// right before the continuation is "written" (recorded); a refusal records nothing.
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        _settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
+        self.wait_turn_start_hold().await;
+        let delay = self.engine.shared.lock().expect("fake").continuation_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let _permit = match gate {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
@@ -1459,20 +1475,6 @@ impl EngineSession for FakeSession {
             },
             None => None,
         };
-        self.start_continuation(key, inputs, settings).await
-    }
-
-    async fn start_continuation(
-        &self,
-        key: &str,
-        inputs: Vec<EngineInput>,
-        _settings: &TurnSettings,
-    ) -> TurnStartResult {
-        self.wait_turn_start_hold().await;
-        let delay = self.engine.shared.lock().expect("fake").continuation_delay;
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
-        }
         let mut shared = self.engine.shared.lock().expect("fake");
         let result = if shared.decline_continuations {
             TurnStartResult::Declined {
