@@ -846,12 +846,9 @@ export class HostClient {
           type: "command_result",
           reqId,
           ok: false,
-          error: {
-            code: readOnly ? "unavailable" : "unknown_outcome",
-            reason: "disconnected",
-            message: "Lost the connection to the host before it answered.",
-            retryable: true,
-          },
+          error: readOnly
+            ? { code: "unavailable", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true }
+            : { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection before the host answered. The action may have completed; check its state before trying again.", retryable: false },
         });
       }
       this.pending.clear();
@@ -1613,7 +1610,8 @@ export class HostClient {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: deleteArchive.error });
     }
     body = this.scopeRemoteThreadBody(deleteArchive.body);
-    const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
+    const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread" ||
+      body.type === "git_run_action" || body.type === "remove_worktree" || body.type === "delete_thread";
     // This read also goes through the generic command path in the thread details panel.
     const readOnly = options?.readOnly === true || body.type === "list_computer_use_apps";
     const effectiveTimeoutMs =
@@ -1621,8 +1619,9 @@ export class HostClient {
         ? options.timeoutMs
         : this.commandTimeoutMs;
     return new Promise((resolve) => {
-      // Retained commands (fork_thread, start_thread, slow cold-start git_status) stay pending while connected;
-      // other commands time out after a bound (read-only: retryable timeout; writes: unknown_outcome).
+      // Retained commands (fork_thread, start_thread, git actions, worktree removal, thread deletion, slow cold-start
+      // git_status) stay pending while connected; other commands time out after a bound (read-only: retryable
+      // timeout; writes: unknown_outcome).
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
@@ -2360,8 +2359,34 @@ export class HostClient {
     return current.pending;
   }
 
+  /** Identical pending mutations share one request; after an unknown outcome the same action is refused, because a
+   * reconnected host cannot prove whether the first request applied. */
+  private mutationAttempts = new Map<string, { id: string; pending: Promise<CommandResult> | null; uncertain: boolean }>();
+
+  private trackedMutation(body: CommandBody, requestedId?: string): Promise<CommandResult> {
+    const fingerprint = JSON.stringify(body);
+    const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
+    if (attempt.pending) return attempt.pending;
+    if (attempt.uncertain) {
+      return Promise.resolve({ type: "command_result", reqId: newId(), ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`, retryable: false } });
+    }
+    this.mutationAttempts.set(fingerprint, attempt);
+    const pending = this.command(body, attempt.id).then((result) => {
+      attempt.pending = null;
+      if (!result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome")) attempt.uncertain = true;
+      else this.mutationAttempts.delete(fingerprint);
+      return result;
+    });
+    attempt.pending = pending;
+    return pending;
+  }
+
+  deleteThread(threadId: string, machine?: { nodeId: string; name: string }): Promise<CommandResult> {
+    return this.trackedMutation({ type: "delete_thread", threadId, ...(machine ? { machine } : {}) });
+  }
+
   removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
-    return this.command({ type: "remove_worktree", ...target, ...opts });
+    return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
 
   restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> {
@@ -3285,10 +3310,10 @@ export class HostClient {
   /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
-    clientRequestId = newId(),
+    clientRequestId?: string,
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    return this.trackedMutation({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Read the pull request linked to a thread (P3-G / S12). */
