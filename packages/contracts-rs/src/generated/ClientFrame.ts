@@ -70,6 +70,7 @@ import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
+import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
@@ -206,7 +207,7 @@ newWorktreesStartFromOrigin?: boolean,
  * Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
  * invalid.
  */
-textGenerationModelSelection?: ModelSelection,
+textGenerationModelSelection?: ModelSelection, sourceControlWritingStyle?: SourceControlWritingStyle, sourceControlCustomInstructions?: string, followChangeRequestTemplates?: boolean,
 /**
  * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
  * clears it). Absent leaves it; null is invalid.

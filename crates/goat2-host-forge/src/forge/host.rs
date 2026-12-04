@@ -30,10 +30,11 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
 use super::credentials::{CredentialSource, CredentialStore};
+use super::git_actions::text_generation::GitTextGenerator;
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
-    GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
-    read_git_status, resolve_common_dir, run_stacked_action,
+    GitActionError, GitTextOptions, StackedActionInput, checkout_branch, create_branch,
+    delete_branch, read_git_status, resolve_common_dir, run_stacked_action_with_text_options,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -203,6 +204,7 @@ pub struct ForgeHostConfig {
     pub helper: Option<Arc<HelperBackend>>,
     pub pr_driver: Option<Arc<dyn ForgePrDriver>>,
     pub credential_source: Option<Arc<dyn CredentialSource>>,
+    pub text_generator: Option<Arc<dyn GitTextGenerator>>,
     pub poll: ForgePollCadence,
     pub git: Git,
 }
@@ -214,6 +216,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("helper", &self.helper.is_some())
             .field("pr_driver", &self.pr_driver.is_some())
             .field("credential_source", &self.credential_source.is_some())
+            .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
             .finish()
     }
@@ -394,6 +397,7 @@ pub struct ForgeHost {
     credential_source: Option<Arc<dyn CredentialSource>>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
+    text_generator: Option<Arc<dyn GitTextGenerator>>,
     git: Git,
     poll: ForgePollCadence,
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -415,6 +419,16 @@ impl ForgeHost {
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,
         secret_reader: Option<Arc<dyn ReferenceReader>>,
+    ) -> Arc<Self> {
+        Self::open_with_text_generator(data_dir, config, secret_reader, None)
+    }
+
+    /// Configure host text generation without changing the default helper discovery behavior.
+    pub fn open_with_text_generator(
+        data_dir: PathBuf,
+        config: Option<ForgeHostConfig>,
+        secret_reader: Option<Arc<dyn ReferenceReader>>,
+        text_generator: Option<Arc<dyn GitTextGenerator>>,
     ) -> Arc<Self> {
         let allow_env_helper = config.is_none();
         let cfg = config.unwrap_or_default();
@@ -448,6 +462,7 @@ impl ForgeHost {
             credential_source: cfg.credential_source,
             secret_reader,
             pr_driver,
+            text_generator: cfg.text_generator.or(text_generator),
             git: cfg.git,
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
@@ -971,6 +986,16 @@ impl ForgeHost {
         input: StackedActionInput,
         thread_id: Option<ThreadId>,
     ) -> Result<GitActionResult, GitRunActionError> {
+        self.git_run_action_with_text_options(input, thread_id, &GitTextOptions::default())
+            .await
+    }
+
+    pub async fn git_run_action_with_text_options(
+        &self,
+        input: StackedActionInput,
+        thread_id: Option<ThreadId>,
+        options: &GitTextOptions,
+    ) -> Result<GitActionResult, GitRunActionError> {
         let cwd = input.cwd.clone();
         let lock = resolve_common_dir(&self.git, &cwd)
             .await
@@ -984,7 +1009,15 @@ impl ForgeHost {
             Some(l) => Some(l.lock().await),
             None => None,
         };
-        match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
+        match run_stacked_action_with_text_options(
+            &self.git,
+            self.pr_driver.as_ref(),
+            self.text_generator.as_deref(),
+            input,
+            options,
+        )
+        .await
+        {
             Ok(result) => {
                 if let Some(summary) = result.pr.summary.clone() {
                     self.invalidate_discovery_cache(&cwd, Some(&summary.head_branch));

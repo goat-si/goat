@@ -27,6 +27,8 @@ pub mod engine;
 pub mod files;
 pub mod forge;
 pub mod gateway;
+mod git_text;
+mod git_text_history;
 pub mod grants;
 pub mod html_render;
 pub mod keep_awake;

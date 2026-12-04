@@ -2384,6 +2384,9 @@ async fn host_status(
     tx: Tx,
     sub_id: String,
 ) {
+    let mut providers = host.watch_providers();
+    let mut settings = host.watch_settings();
+    let mut providers_open = true;
     let mut last: Option<(
         crate::api::HostStatusValue,
         Option<goat2_contracts::DevImportStatus>,
@@ -2399,6 +2402,7 @@ async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        git_text_generation: value.git_text_generation,
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
@@ -2442,8 +2446,10 @@ async fn host_status(
                 last = Some(current);
             }
         }
-        if rx.changed().await.is_err() {
-            return;
+        tokio::select! {
+            change = rx.changed() => if change.is_err() { return; },
+            change = providers.changed(), if providers_open => if change.is_err() { providers_open = false; },
+            change = async { match &mut settings { Some(s) => s.changed().await, None => std::future::pending().await } } => if change.is_err() { settings = None; },
         }
     }
 }

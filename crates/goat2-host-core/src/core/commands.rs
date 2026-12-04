@@ -6213,6 +6213,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             goat_bot_alerts,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
+            source_control_writing_style,
+            source_control_custom_instructions,
+            follow_change_request_templates,
             thread_title_instructions,
             disabled_global_skills,
             agent_tool_listing,
@@ -6248,6 +6251,15 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(style) = source_control_writing_style {
+                        s.source_control_writing_style = style;
+                    }
+                    if let Some(instructions) = source_control_custom_instructions {
+                        s.source_control_custom_instructions = instructions;
+                    }
+                    if let Some(follow) = follow_change_request_templates {
+                        s.follow_change_request_templates = follow;
                     }
                     if let Some(text) = thread_title_instructions {
                         s.thread_title_instructions = text;
@@ -6533,7 +6545,43 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
+            let settings = host.inner.settings.get();
+            let claude_writer = host
+                .inner
+                .providers
+                .factory_for_start(
+                    settings
+                        .text_generation_model_selection
+                        .instance_id
+                        .as_str(),
+                )
+                .is_ok_and(|(_, _, driver)| driver == "claudeAgent");
+            let context = match &thread_id {
+                Some(id)
+                    if matches!(
+                        action,
+                        goat2_contracts::GitStackedAction::CreatePr
+                            | goat2_contracts::GitStackedAction::CommitPushPr
+                    ) =>
+                {
+                    crate::git_text::thread_context(host, id).await
+                }
+                _ => None,
+            };
+            let options = crate::forge::git_actions::GitTextOptions {
+                style: settings.source_control_writing_style,
+                custom_instructions: settings.source_control_custom_instructions,
+                follow_templates: settings.follow_change_request_templates,
+                thread_context: context,
+                claude_writer,
+                ..Default::default()
+            };
+            match host
+                .inner
+                .forge
+                .git_run_action_with_text_options(input, thread_id, &options)
+                .await
+            {
                 Ok(result) => Ok(CommandValue {
                     git_action: Some(Box::new(result)),
                     ..Default::default()
@@ -8169,6 +8217,7 @@ impl WsHost for Host {
             },
             screen_relay_ready: self.inner.screen_relay.serves()
                 && self.inner.screen_relay.is_attached(),
+            git_text_generation: crate::git_text::ready(self),
         })
     }
 

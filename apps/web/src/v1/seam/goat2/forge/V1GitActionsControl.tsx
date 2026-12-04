@@ -1,5 +1,6 @@
 import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
+import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
 // `GitStackedAction`, and `GitActionResult`. Provides the split quick-action button,
@@ -124,6 +125,7 @@ function LocalGitActionsControl({
   onOpenProjectSettings,
 }: V1GitActionsControlProps) {
   const client = useOptionalHostClient();
+  const gitTextGeneration = useGitTextGeneration(client);
   const { port, enabled, version } = useForgePort(client);
   const draftWorkspace = useNewThreadDraft().workspace;
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
@@ -145,6 +147,7 @@ function LocalGitActionsControl({
   }>({ scope: currentScope, loading: false });
   const [isBusy, setIsBusy] = useState(false);
   const [activeDialog, setActiveDialog] = useState<GitDialogAction | null>(null);
+  const [dialogCommitAction, setDialogCommitAction] = useState<GitStackedAction>("commit");
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
@@ -169,6 +172,7 @@ function LocalGitActionsControl({
       setStatusEntry({ scope: currentScope, status: null, error: null });
       setPrLoadingState({ scope: currentScope, loading: false });
       setActiveDialog(null);
+      setDialogCommitAction("commit");
       setCommitMessage("");
       setPrTitle("");
       setPrBody("");
@@ -341,6 +345,7 @@ function LocalGitActionsControl({
   const noneSelected = selectedFiles.length === 0;
   const resetDialogState = () => {
     setActiveDialog(null);
+    setDialogCommitAction("commit");
     setCommitMessage("");
     setPrTitle("");
     setPrBody("");
@@ -446,19 +451,34 @@ function LocalGitActionsControl({
   function handleQuickActionClick() {
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
-    if (quickAction.kind === "run_action" && quickAction.action) void executeGitAction({ action: quickAction.action });
+    if (quickAction.kind === "run_action" && quickAction.action) {
+      if (!gitTextGeneration && quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
+      if (!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) {
+        setDialogCommitAction(quickAction.action);
+        setActiveDialog("commit");
+        return;
+      }
+      void executeGitAction({ action: quickAction.action });
+    }
   }
   function handleMenuSelect(item: GitActionMenuItem) {
-    if (!item.disabled && !draftWriteBlocked) setActiveDialog(item.dialogAction);
+    if (item.disabled || draftWriteBlocked) return;
+    setDialogCommitAction("commit");
+    setActiveDialog(item.dialogAction);
   }
   function handleDialogSubmit(featureBranch: boolean) {
     if (activeDialog === "commit") {
+      if (!gitTextGeneration && !commitMessage.trim()) return;
+      if (!gitTextGeneration && dialogCommitAction === "commit_push_pr" && !prTitle.trim()) return;
       const filePaths = !allSelected ? selectedFiles.map((file) => file.path) : undefined;
       const message = commitMessage;
+      const title = prTitle;
+      const action = dialogCommitAction;
       resetDialogState();
       void executeGitAction({
-        action: "commit",
+        action,
         ...(message.trim() ? { commitMessage: message } : {}),
+        ...(action === "commit_push_pr" && title.trim() ? { prTitle: title } : {}),
         ...(featureBranch ? { featureBranch: true } : {}),
         ...(filePaths ? { filePaths } : {}),
       });
@@ -470,6 +490,7 @@ function LocalGitActionsControl({
       return;
     }
     if (activeDialog === "create_pr") {
+      if (!gitTextGeneration && !prTitle.trim()) return;
       const prDraft = isDraftPr;
       const title = prTitle;
       const body = prBody;
@@ -838,39 +859,17 @@ function LocalGitActionsControl({
               ) : null}
             </div>
             {activeDialog === "commit" ? (
-              <div className="mt-3 space-y-1">
-                <p className="text-sm font-medium">Commit message (optional)</p>
-                <Textarea
-                  aria-label="Commit message"
-                  value={commitMessage}
-                  onChange={(event) => setCommitMessage(event.target.value)}
-                  placeholder="Leave empty to auto-generate"
-                  size="sm"
-                />
-              </div>
+              <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">Title (optional)</p>
-                  <Textarea
-                    aria-label="Pull request title"
-                    value={prTitle}
-                    onChange={(event) => setPrTitle(event.target.value)}
-                    placeholder="Leave empty to auto-generate from commits"
-                    rows={1}
-                    size="sm"
-                  />
+                  <p className="text-sm font-medium">{gitTextGeneration ? "Title (optional)" : "Title"}</p>
+                  <Textarea aria-label="Pull request title" value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? "Leave empty to auto-generate from commits" : "Describe your changes"} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm font-medium">Description (optional)</p>
-                  <Textarea
-                    aria-label="Pull request description"
-                    value={prBody}
-                    onChange={(event) => setPrBody(event.target.value)}
-                    placeholder="Summarize your changes"
-                    size="sm"
-                  />
+                  <Textarea aria-label="Pull request description" value={prBody} onChange={(event) => setPrBody(event.target.value)} placeholder="Summarize your changes" size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <Checkbox
@@ -892,14 +891,14 @@ function LocalGitActionsControl({
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={noneSelected || isBusy}
+                  disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
                   Commit on new branch
                 </Button>
                 <Button
                   size="sm"
-                  disabled={noneSelected || isBusy}
+                  disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
                   Commit
@@ -910,7 +909,7 @@ function LocalGitActionsControl({
                 Push
               </Button>
             ) : (
-              <Button size="sm" disabled={isBusy} onClick={() => handleDialogSubmit(false)}>
+              <Button size="sm" disabled={isBusy || (!gitTextGeneration && !prTitle.trim())} onClick={() => handleDialogSubmit(false)}>
                 {isDraftPr ? `Create draft ${shortLabel}` : `Create ${shortLabel}`}
               </Button>
             )}

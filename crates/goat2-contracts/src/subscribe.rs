@@ -1218,6 +1218,30 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::ModelSelection")]
         text_generation_model_selection: Option<crate::ModelSelection>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::SourceControlWritingStyle")]
+        source_control_writing_style: Option<crate::SourceControlWritingStyle>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::source_control_instructions::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        source_control_custom_instructions: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        follow_change_request_templates: Option<bool>,
         /// Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
         /// clears it). Absent leaves it; null is invalid.
         #[serde(
@@ -6196,6 +6220,10 @@ pub enum HostFrame {
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
+        /// True when the selected source-control text generator is ready.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        git_text_generation: bool,
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,
