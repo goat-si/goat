@@ -130,13 +130,22 @@ impl AssetService {
     ) -> Result<RemoteAssetChunk, AssetError> {
         use std::io::{Read, Seek, SeekFrom};
         let len = len.min(MAX_REMOTE_CHUNK);
-        let range = (len > 0).then(|| format!("bytes={offset}-{}", offset + u64::from(len) - 1));
-        let opened = self.open_for_http(token, range.as_deref(), None)?;
-        if opened.enforce_workspace_cap && opened.total > MAX_WORKSPACE_FILE {
-            return Err(AssetError::TooLarge);
-        }
+        // Always a range, as a local Range GET: a file past the whole-file cap (a long video) is
+        // still read by range; the person's host refuses a whole read of it (serve_remote). The
+        // probe (len 0) asks for the first byte only to learn the size, type and ETag.
+        let probe = len == 0;
+        let range = if probe {
+            "bytes=0-0".to_owned()
+        } else {
+            format!("bytes={offset}-{}", offset + u64::from(len) - 1)
+        };
+        let opened = match self.open_for_http(token, Some(&range), None) {
+            // An empty file has no first byte; its whole read is empty.
+            Err(AssetError::Unsatisfiable(0)) if probe => self.open_for_http(token, None, None)?,
+            other => other?,
+        };
         let mut bytes = Vec::new();
-        if let Some((start, end)) = opened.range {
+        if let Some((start, end)) = opened.range.filter(|_| !probe) {
             let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
             let mut file = opened.file;
             file.seek(SeekFrom::Start(start))
@@ -152,6 +161,14 @@ impl AssetService {
             etag: opened.etag,
         })
     }
+}
+
+/// Cache lifetime of a remote claim's response: what is left of the URL, and checked again after.
+fn cache_control(expires_at_ms: u64, now_ms: u64) -> String {
+    format!(
+        "private, max-age={}, must-revalidate",
+        expires_at_ms.saturating_sub(now_ms) / 1000
+    )
 }
 
 fn status_for(error: &AssetError) -> Response {
@@ -272,12 +289,28 @@ pub(super) async fn serve_remote(
             headers.insert(name, value);
         }
     }
+    // A browser keeps the bytes no longer than this host's URL lives (GOAT 1 http.ts:260-267).
+    if let Ok(value) = HeaderValue::from_str(&cache_control(claim.expires_at_ms, now_ms())) {
+        headers.insert(axum::http::header::CACHE_CONTROL, value);
+    }
     Some(with_cors(response))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_response_is_cached_no_longer_than_its_url_lives() {
+        assert_eq!(
+            cache_control(1_000_000 + 30_500, 1_000_000),
+            "private, max-age=30, must-revalidate"
+        );
+        assert_eq!(
+            cache_control(1_000_000, 1_000_000 + 5),
+            "private, max-age=0, must-revalidate"
+        );
+    }
 
     #[test]
     fn only_this_crate_s_asset_urls_become_remote_claims() {

@@ -930,6 +930,62 @@ async fn a_remote_thread_s_image_opens_through_the_person_s_host() {
     mesh.close().await;
 }
 
+/// A workspace file past the whole-file cap (a long video) of a thread on B still plays from A by
+/// range, as it does locally; a whole read of it is refused; the response is cached no longer than
+/// A's URL lives.
+#[tokio::test]
+async fn a_large_remote_workspace_file_is_read_by_range() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let dir = tempfile::Builder::new()
+        .prefix("goat2-h3-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let total: u64 = 65 * 1024 * 1024;
+    let tail = b"end-of-a-long-video";
+    {
+        let mut file = std::fs::File::create(dir.path().join("long.mp4")).unwrap();
+        file.set_len(total).unwrap();
+        file.seek(SeekFrom::Start(total - tail.len() as u64))
+            .unwrap();
+        file.write_all(tail).unwrap();
+    }
+    let relative = format!(
+        "{}/long.mp4",
+        dir.path().file_name().unwrap().to_str().unwrap()
+    );
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"workspace_asset_url","reqId":"big","clientRequestId":"big-key","cwd":"/tmp","relativePath":relative,"threadId":id,"machine":remote()})).await;
+    let minted = command_result(&mut ws, "big").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let a_http = serve_assets(&mesh.a.host).await;
+    let client = reqwest::Client::new();
+    let start = total - tail.len() as u64;
+    let part = client
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{}", total - 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    let cache = part.headers()["cache-control"].to_str().unwrap().to_owned();
+    assert!(cache.contains("must-revalidate"), "{cache}");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), tail);
+    let whole = client
+        .get(format!("http://{a_http}{url}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whole.status(), 413);
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
