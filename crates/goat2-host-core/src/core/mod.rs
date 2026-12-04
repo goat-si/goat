@@ -10,6 +10,8 @@ pub mod card_forward;
 pub(crate) mod child_preparation;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
+#[cfg(test)]
+mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;
@@ -4562,9 +4564,15 @@ impl Host {
 /// Read resident set size (bytes) summed by process group id in one O(1) `/bin/ps` invocation.
 #[cfg(unix)]
 fn read_os_group_rss_snapshot() -> Option<HashMap<u32, u64>> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .output()
+    let mut ps = std::process::Command::new("/bin/ps");
+    ps.args(["-A", "-o", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+    // the wait runs outside it.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -4912,6 +4920,7 @@ mod shutdown_tests {
             request_hash: None,
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            bot_work_kind: None,
         };
         let source = ThreadId::new("cleanup-source");
         store.create(&source, created.clone()).unwrap();
@@ -5186,6 +5195,7 @@ mod shutdown_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -5620,6 +5630,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -5919,6 +5930,7 @@ mod tool_output_seal_tests {
                     request_hash: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
                 },
             )
             .unwrap();
@@ -6123,6 +6135,7 @@ mod tool_output_seal_tests {
                 request_hash: None,
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
             }
         };
         let t1 = ThreadId::new("thr-restore-1");

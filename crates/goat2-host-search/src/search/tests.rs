@@ -368,6 +368,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
     }
 }
 

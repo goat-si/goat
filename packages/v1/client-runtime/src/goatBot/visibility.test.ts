@@ -165,6 +165,27 @@ describe("goatBotObservationThreadKeys", () => {
     expect(hidden(threads, [launchRow("channel-child-work:chore", "chore")])).toEqual(all);
   });
 
+  it("hides general work by the thread's own bot work kind and keeps coding visible", () => {
+    const withKind = (
+      id: string,
+      botWorkKind: string,
+      options: Parameters<typeof thread>[1] = {},
+    ): GoatBotVisibilityThread => {
+      const base = thread(id, options);
+      return { ...base, source: { ...base.source, botWorkKind } };
+    };
+    const threads = [
+      // A launch in a worktree with no launcher work kind stays people's work today.
+      withKind("general-launch", "general", { launchedBy: SESSION, worktreePath: "/wt/general" }),
+      thread("general-subagent", { subagentOf: "general-launch" }),
+      withKind("coding-launch", "coding", { launchedBy: SESSION, worktreePath: "/wt/coding" }),
+      // A kind a newer host writes is neither coding nor general: today's rules decide.
+      withKind("newer-launch", "review", { launchedBy: SESSION, worktreePath: "/wt/newer" }),
+      withKind("promoted-general", "general", { launchedBy: SESSION, promoted: true }),
+    ];
+    expect(hidden(threads)).toEqual([key("general-launch"), key("general-subagent")].toSorted());
+  });
+
   it("regression: hides a bot launch recorded before work kinds when it ran outside a worktree", () => {
     const threads = [
       thread("channel-child-work:old-chore", { launchedBy: SESSION }),

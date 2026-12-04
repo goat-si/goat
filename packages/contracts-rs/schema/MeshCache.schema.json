@@ -4,6 +4,20 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "coding",
+            "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ChildCounts": {
       "description": "Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five\ncounts are wire-only, rebuilt from the index at open and recomputed when a child card is\npublished; the parent is republished only when its counts change, and all five are stripped\nfrom persisted cards, checkpoints and the index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nThe parent log's child.started/reported lines remain the bot's record, used by the host for\nunreported children (Fold.runningChildIds), including restart reporting; they do not count here.",
       "properties": {
@@ -872,6 +886,10 @@
               "type": "null"
             }
           ]
+        },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
         },
         "cardSeq": {
           "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",

@@ -1,0 +1,96 @@
+/* "Bots · N running" (threads/BotCodingFold.tsx): a neutral surface with a 1px border, no side accent and no gradient;
+   state is told by text (the count) and aria-expanded / aria-current, never by color alone. */
+.goat2-bot-coding-fold {
+  margin: 0 8px 8px;
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 8px;
+  background-color: var(--goat2-surface, #FFFFFF);
+  overflow: hidden;
+  font-family: "SF Pro", system-ui, sans-serif;
+}
+
+/* :where keeps this reset at one class of weight, so the part classes below set font size, padding and layout. */
+.goat2-bot-coding-fold :where(button) {
+  display: flex;
+  width: 100%;
+  border: 0;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.goat2-bot-coding-fold button:hover {
+  background-color: var(--goat2-row-selected, #EAEAEA);
+}
+
+.goat2-bot-coding-fold button:focus-visible {
+  outline: 2px solid var(--goat2-ink, #0D0D0D);
+  outline-offset: -2px;
+}
+
+.goat2-bot-coding-fold__toggle {
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--goat2-ink-secondary, #3C3C3C);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.goat2-bot-coding-fold__chevron {
+  flex-shrink: 0;
+  color: var(--goat2-muted, #5D5D5D);
+  transition: transform 120ms ease-out;
+}
+
+.goat2-bot-coding-fold__toggle[aria-expanded="true"] .goat2-bot-coding-fold__chevron {
+  transform: rotate(90deg);
+}
+
+.goat2-bot-coding-fold__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--goat2-border, #ECECEC);
+}
+
+.goat2-bot-coding-fold__row {
+  flex-direction: column;
+  gap: 2px;
+  min-height: 40px;
+  padding: 6px 10px 6px 28px;
+}
+
+.goat2-bot-coding-fold__row[aria-current="true"] {
+  background-color: var(--goat2-row-selected, #EAEAEA);
+}
+
+.goat2-bot-coding-fold__title {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--goat2-ink, #0D0D0D);
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat2-bot-coding-fold__meta {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--goat2-muted, #5D5D5D);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat2-bot-coding-fold__chevron {
+    transition: none;
+  }
+}

@@ -267,6 +267,7 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                 sub_id: "mesh-observer".into(),
                 after: None,
                 include_remote: Some(true),
+                options: None,
             })
             .map_err(|e| e.to_string())?,
         ))

@@ -125,6 +125,8 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SetProviderInstance { .. } => "SetProviderInstance",
         crate::api::Command::DeleteProviderInstance { .. } => "DeleteProviderInstance",
         crate::api::Command::SubscribeCards { .. } => "SubscribeCards",
+        crate::api::Command::SetPush { .. } => "SetPush",
+        crate::api::Command::SetCardsOpen { .. } => "SetCardsOpen",
         crate::api::Command::SubscribeThread { .. } => "SubscribeThread",
         crate::api::Command::Unsubscribe { .. } => "Unsubscribe",
         crate::api::Command::ReadPage { .. } => "ReadPage",
