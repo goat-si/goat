@@ -43,7 +43,6 @@ import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
-import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { toServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
@@ -170,7 +169,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const workspacePath = effectiveThreadCwd(card);
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
   const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
-  const branchName = !card.machine && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
+  const branchName = gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
@@ -199,11 +198,14 @@ function Details({ card, threadId, agents, density, stamp }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
-        <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
-      ) : <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
-      {/* Linked PRs read on their own (v1 ThreadDetailsPanel.tsx:226-231 shows them without a repository too). */}
+      {/* A thread on another machine gets the same controls: the host sends its git, diff and PR frames to the machine
+       * that owns the thread (remoteThreadOps.ts OWNER), as v1 asked the thread's own environment. */}
+      <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
+      {/* Linked PRs read on their own, also without a usable folder (v1 ThreadDetailsPanel.tsx:96-104,226-231). */}
       <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
+      {writable.disabledReason ? (
+        <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
+      ) : <>
       {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : branchName ? (
         // GOAT 2: v1 offers Git only inside a project, where the branch selector names the branch; a thread without one
         // keeps its branch visible in the selector's place, read-only.
@@ -214,7 +216,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         onOpenProjectSettings={!card.machine && project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
         onOpenChanges={() => openChangesFromThreadPanel(threadId)}
-        onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
+        onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
@@ -240,7 +242,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
-    {!open && !card.machine && effectiveWritableThreadCwd(card).cwd && <div hidden data-thread-pr-background=""><V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
+    {!open && effectiveWritableThreadCwd(card).cwd && <div hidden data-thread-pr-background=""><V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
     <ChatCanvas composerOverlayElement={null}>
       <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
       {children}

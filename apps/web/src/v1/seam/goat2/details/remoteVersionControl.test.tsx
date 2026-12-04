@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+// Lane goat2_right_panel_git_pr S2: the details card of a thread on another machine reads its git, diff and PRs on the
+// owner through the host (packages/contracts-rs/src/remoteThreadOps.ts OWNER); the transport harness follows
+// remote/RemoteSurfaceNotice.test.tsx.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import { HostClient } from "../../../../host/client";
+import type { ConnectionState, Transport } from "../../../../host/transport";
+import { memoryStorage } from "../../../../host/outbox";
+import { demoWorld } from "../../../../host/demoWorld";
+import { HostProvider } from "../../../../host/HostProvider";
+import { threadKey } from "../../../../host/threadIdentity";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { V1I18n } from "../i18n";
+import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+}
+if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList;
+}
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "closed";
+  sent: ClientFrame[] = [];
+  private frameCbs = new Set<(frame: HostFrame) => void>();
+  private stateCbs = new Set<(state: ConnectionState) => void>();
+  constructor(private readonly handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {}
+  send(frame: ClientFrame) { this.sent.push(frame); this.handler(frame, (reply) => this.emit(reply)); }
+  onFrame(cb: (frame: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+  onState(cb: (state: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+}
+
+const machine = { nodeId: "remote-node", name: "mac-studio" };
+const base = Object.values(demoWorld().threads)[0]!.card;
+const remoteCard: ThreadCard = { ...base, id: "remote-thread", machine, engine: { ...base.engine, cwd: "/repo" } };
+const remoteCards = { [threadKey(remoteCard.id, machine)]: remoteCard };
+
+function makeClient(cards: Record<string, ThreadCard>, handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
+  const transport = new ScriptedTransport((frame, emit) => {
+    if (frame.type === "subscribe_host_status") emit({ type: "host_status", subId: frame.subId, forge: true, remotePanels: true } as HostFrame);
+    handler(frame, emit);
+  });
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines: {} }), save: () => {} }, demo: "test" });
+  transport.open();
+  return { client, transport };
+}
+
+afterEach(() => {
+  useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+});
+
+describe("Thread details card Version Control on another machine (lane goat2_right_panel_git_pr S2)", () => {
+  const STATUS = {
+    isRepo: true, refName: "feat/remote", isDefaultRef: false, hasUpstream: true, hasPrimaryRemote: true,
+    aheadCount: 1, behindCount: 0, aheadOfDefaultCount: 1, hasWorkingTreeChanges: false,
+    workingTree: { rootPath: "/repo", files: [], insertions: 0, deletions: 0 }, pr: null,
+  };
+  async function renderDetails(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
+    const { client, transport } = makeClient(remoteCards, handler);
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    const root = createRoot(box);
+    useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef(remoteCard.id), "inline", true);
+    await act(async () => {
+      root.render(
+        <V1I18n>
+          <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+            <V1StartedThreadDetailsProvider>
+              <V1ThreadDetailsPopover threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }} />
+              <V1StartedThreadCanvas threadId={remoteCard.id} card={remoteCard} cards={{ [remoteCard.id]: remoteCard }}>
+                <div />
+              </V1StartedThreadCanvas>
+            </V1StartedThreadDetailsProvider>
+          </HostProvider>
+        </V1I18n>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+    if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    return { box, transport, cleanup: () => { act(() => root.unmount()); client.close(); box.remove(); } };
+  }
+
+  it("shows GOAT 1's Version Control and sends every git, diff and PR read to the owner machine", async () => {
+    const { transport, cleanup } = await renderDetails((frame, emit) => {
+      if (!("reqId" in frame)) return;
+      if (frame.type === "git_status") {
+        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: STATUS } } as HostFrame));
+      } else if (frame.type === "vcs_diff") {
+        queueMicrotask(() => emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, machine, diff: {
+          scope: "branch", state: "ready", baseRef: "origin/main", headRef: "feat/remote", from: "a", to: "b", turns: [],
+          files: [{ path: "src/a.ts", previousPath: null, additions: 7, deletions: 1 }], totals: { count: 1, additions: 7, deletions: 1 } } } as HostFrame));
+      } else if (frame.type === "thread_pull_request") {
+        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
+      }
+    });
+    try {
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(document.body.textContent).not.toContain("isn't available yet");
+      expect(document.body.querySelector("[data-changes-action]")?.textContent).toContain("Changes (vs origin/main)");
+      expect(document.body.querySelector('[aria-label="Git action options"]')).not.toBeNull();
+      expect(document.body.querySelector("[data-thread-details-branch]")?.textContent).toContain("feat/remote");
+      for (const type of ["git_status", "vcs_diff", "thread_pull_request"] as const) {
+        const frames = transport.sent.filter((f) => f.type === type);
+        expect(frames.length, type).toBeGreaterThan(0);
+        for (const frame of frames) expect(frame, type).toMatchObject({ threadId: "remote-thread", machine });
+      }
+    } finally { cleanup(); }
+  });
+
+  it("says the owner machine needs an update instead of reading locally", async () => {
+    const message = "mac-studio needs an update to open this panel.";
+    const { transport, cleanup } = await renderDetails((frame, emit) => {
+      if ("reqId" in frame && (frame.type === "git_status" || frame.type === "thread_pull_request")) {
+        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: false,
+          error: { code: "failed_precondition", reason: "remote_outdated", message, retryable: false } } as HostFrame));
+      }
+    });
+    try {
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(document.body.textContent).toContain(message);
+      expect(transport.sent.filter((f) => f.type === "git_status").every((f) => (f as { machine?: unknown }).machine !== undefined)).toBe(true);
+    } finally { cleanup(); }
+  });
+});
