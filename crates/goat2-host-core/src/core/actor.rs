@@ -5341,7 +5341,42 @@ impl Actor {
                                 first_message_preamble: None,
                             });
                         }
-                        let started = factory.start(spec).await.map_err(|e| start_failure(&e));
+                        // Still allowed: the driver passes its write of these instructions through a
+                        // gate that checks the policy again under the memory send fence.
+                        let started = if frozen_l1.is_some() {
+                            let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
+                                host: host.clone(),
+                                thread: spec.thread_id.clone(),
+                                generation: memory_generation,
+                                ceiling: memory_ceiling_at_build,
+                            });
+                            match factory.start_gated(spec.clone(), Some(gate)).await {
+                                // P0-01.8: memory was turned off after the check above, before the
+                                // driver wrote the instructions; nothing was started: start
+                                // without that memory, as the check above would have.
+                                Err(crate::engine::EngineError::NotAllowed(reason))
+                                    if crate::engine::is_send_refused(&reason) =>
+                                {
+                                    frozen_l1 = None;
+                                    resumed_memory_state = None;
+                                    instr_ctx.memory_block = None;
+                                    spec.instructions = Some(crate::engine::Instructions {
+                                        append_system_prompt: Some(
+                                            super::instructions::compose_session_instructions(
+                                                &instr_ctx,
+                                                crate::mcp::listed,
+                                            ),
+                                        ),
+                                        first_message_preamble: None,
+                                    });
+                                    factory.start(spec).await
+                                }
+                                other => other,
+                            }
+                        } else {
+                            factory.start(spec).await
+                        }
+                        .map_err(|e| start_failure(&e));
                         if started.is_err() {
                             approval_guards.clear();
                         }
@@ -6246,6 +6281,10 @@ impl Actor {
         // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
         // to 120 ms): the turn goes without it, and nothing of it counts as delivered. Nothing
         // awaits between this check and start_turn below.
+        // Still allowed: an engine that supports it passes its real provider write through a gate
+        // that checks the same policy again under the memory send fence (the engine half of
+        // P0-01.8); for the others this check is the last one.
+        let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;
         if !memory_send_allowed(
             &self.host,
             &self.id,
@@ -6267,6 +6306,13 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
+        } else if recall_fence.is_some() || brief.is_some() {
+            memory_gate = Some(Arc::new(MemorySendGate {
+                host: self.host.clone(),
+                thread: self.id.clone(),
+                generation: turn_memory_generation,
+                ceiling: turn_memory_ceiling,
+            }));
         }
         let current = self.host.inner.store.card(&self.id);
         let refusal = if let Some(current) = current.as_ref() {
@@ -6299,10 +6345,57 @@ impl Actor {
                 Ok(Some(_)) if native_compact => TurnStartResult::Declined {
                     reason: "Send a regular message to deliver the fork history before compacting this thread.".into(),
                 },
-                Ok(_) => match &continuation {
-                    Some(key) => session.start_continuation(key, inputs, &settings).await,
-                    None => session.start_turn(inputs, &settings).await,
-                },
+                Ok(_) => {
+                    let sent = if memory_gate.is_some() {
+                        inputs.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let first = match &continuation {
+                        Some(key) => {
+                            session
+                                .start_continuation_gated(key, inputs, &settings, memory_gate.clone())
+                                .await
+                        }
+                        None => {
+                            session
+                                .start_turn_gated(inputs, &settings, memory_gate.clone())
+                                .await
+                        }
+                    };
+                    match first {
+                        // P0-01.8 (v1 #3973): memory was turned off after the check above but
+                        // before the engine wrote the turn, and nothing reached the provider: send
+                        // the turn without its memory, as the check above would have.
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some() && crate::engine::is_send_refused(&reason) =>
+                        {
+                            let mut inputs = sent;
+                            if let Some((before, prior_chunks)) = recall_fence.take() {
+                                if let Some(last_input) = inputs.last_mut() {
+                                    last_input.text = before;
+                                }
+                                newly_recalled_keys.clear();
+                                pending_recall_receipt = None;
+                                if let Some(live) = self.session.as_mut() {
+                                    live.recalled_chunks = prior_chunks;
+                                }
+                            }
+                            if let Some((_, pending)) = brief.as_mut()
+                                && let Some(first) = inputs.first_mut()
+                            {
+                                pending.withhold_notes(&mut first.text);
+                            }
+                            match &continuation {
+                                Some(key) => {
+                                    session.start_continuation(key, inputs, &settings).await
+                                }
+                                None => session.start_turn(inputs, &settings).await,
+                            }
+                        }
+                        first => first,
+                    }
+                }
             }
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
@@ -9591,6 +9684,30 @@ const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5
 /// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
 /// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
 /// memory-off or ceiling change happened in between (the policy generation did not move).
+/// P0-01.8 (v1 #3973): the engine half. An engine passes its real provider write of memory it
+/// was handed (a recalled block, a session's frozen memory) through this gate: under the memory
+/// send fence (shared; a memory-off change holds it exclusively around storing the change) it
+/// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
+/// provider after it.
+struct MemorySendGate {
+    host: Host,
+    thread: ThreadId,
+    generation: u64,
+    ceiling: crate::memory::LaunchMemoryCeiling,
+}
+
+#[async_trait::async_trait]
+impl crate::engine::SendGate for MemorySendGate {
+    async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
+        let fence = self.host.inner.memory.send_fence_read().await;
+        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling) {
+            Ok(crate::engine::SendPermit::new(fence))
+        } else {
+            Err(crate::engine::SendRefused)
+        }
+    }
+}
+
 fn memory_send_allowed(
     host: &Host,
     thread: &ThreadId,
