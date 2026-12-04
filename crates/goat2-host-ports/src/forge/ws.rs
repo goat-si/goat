@@ -67,6 +67,17 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Failed(msg) => command_error(Reason::Internal, msg),
+        ForgeHostError::Partial { message, recovery } => CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "partial_checkout".into(),
+            message: if recovery.is_empty() {
+                message
+            } else {
+                format!("{message} {}", recovery.join(" "))
+            },
+            retryable: false,
+            details: Some(serde_json::json!({"partial": true, "recovery": recovery})),
+        },
     }
 }
 

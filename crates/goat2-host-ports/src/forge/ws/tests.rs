@@ -13,6 +13,21 @@ fn disabled_and_missing_credentials_have_distinct_reasons() {
 }
 
 #[test]
+fn partial_checkout_exposes_nonretryable_recovery_steps() {
+    let error = map_forge_error(ForgeHostError::Partial {
+        message: "Checkout needs attention".into(),
+        recovery: vec!["Inspect the created worktree.".into()],
+    });
+    assert_eq!(error.reason, "partial_checkout");
+    assert!(!error.retryable);
+    assert!(error.message.contains("Inspect the created worktree."));
+    assert_eq!(
+        error.details,
+        Some(serde_json::json!({"partial":true,"recovery":["Inspect the created worktree."]}))
+    );
+}
+
+#[test]
 fn pr_read_frames_are_taken_for_dispatch() {
     for kind in [
         "pull_request_timeline",

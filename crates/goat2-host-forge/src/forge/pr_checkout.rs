@@ -14,13 +14,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
+#[path = "pr_checkout_transaction.rs"]
+mod transaction;
+use transaction::{CheckoutUndo, stage_heads, verify_released_worktree};
+
 impl ForgeHost {
     pub async fn git_prepare_pull_request_thread(
         &self,
         cwd: PathBuf,
         reference: GitPullRequestReference,
         mode: GitPreparePullRequestThreadMode,
-        allowed_worktree: &(dyn Fn(&Path) -> bool + Send + Sync),
+        allowed_worktree: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     ) -> Result<GitPreparePullRequestThreadResult, ForgeHostError> {
         if !self.serves_forge() {
             return Err(ForgeHostError::Disabled(
@@ -118,25 +122,50 @@ impl ForgeHost {
             .await?
             .ok_or_else(|| ForgeHostError::Precondition("Not a Git repository.".into()))?;
         let lock = self.repo_lock(common);
-        let _guard = lock.lock().await;
-        let (branch, path, on_head) = match mode {
-            GitPreparePullRequestThreadMode::Local => {
-                let (b, on) = checkout_local(&self.git, &cwd, &info).await?;
-                (b, None, on)
-            }
-            GitPreparePullRequestThreadMode::Worktree => {
-                let (b, p, on) = checkout_worktree(
-                    &self.git,
-                    &cwd,
-                    &info,
-                    &self.data_dir.join("worktrees"),
+        let git = self.git.clone();
+        let data_dir = self.data_dir.clone();
+        let work_cwd = cwd.clone();
+        let work_info = info.clone();
+        let cache = self.discovery_cache.clone();
+        // The task owns the repository lock until Git and any compensating actions finish, even
+        // if the requesting socket disappears. The durable receipt remains unknown on disconnect.
+        let task = tokio::spawn(async move {
+            let _guard = lock.lock_owned().await;
+            let result = match mode {
+                GitPreparePullRequestThreadMode::Local => {
+                    checkout_local(&git, &work_cwd, &work_info)
+                        .await
+                        .map(|(b, on)| (b, None, on))
+                }
+                GitPreparePullRequestThreadMode::Worktree => checkout_worktree(
+                    &git,
+                    &work_cwd,
+                    &work_info,
+                    &data_dir.join("worktrees"),
                     allowed_worktree,
                 )
-                .await?;
-                (b, Some(p.to_string_lossy().into_owned()), on)
-            }
-        };
-        self.invalidate_discovery_cache(&cwd, None);
+                .await
+                .map(|(b, p, on)| (b, Some(p.to_string_lossy().into_owned()), on)),
+            };
+            let canonical = std::fs::canonicalize(&work_cwd).unwrap_or(work_cwd);
+            let mut cache = cache.lock().expect("forge discovery cache");
+            let epoch = cache
+                .epochs
+                .get(&canonical)
+                .copied()
+                .unwrap_or(0)
+                .wrapping_add(1);
+            cache.epochs.insert(canonical.clone(), epoch);
+            cache.entries.retain(|(key, _), _| key != &canonical);
+            cache.inflight.retain(|(key, _), _| key != &canonical);
+            result
+        });
+        let (branch, path, on_head) = task.await.map_err(|_| ForgeHostError::Partial {
+            message: "The checkout task stopped before its outcome was confirmed.".into(),
+            recovery: vec![
+                "Inspect the repository and any newly created worktree before retrying.".into(),
+            ],
+        })??;
         Ok(GitPreparePullRequestThreadResult {
             pull_request: GitResolvedPullRequest {
                 number: info.number,
@@ -272,31 +301,17 @@ async fn remote_config_url(git: &Git, cwd: &Path, remote: &str) -> Result<String
         .ok_or_else(|| ForgeHostError::Precondition("The Git remote has no fetch URL.".into()))
 }
 
-async fn fetch(git: &Git, cwd: &Path, remote: &str, reference: &str) -> Result<(), ForgeHostError> {
-    git.run(
-        "prCheckout.fetch",
-        cwd,
-        &["fetch", "--no-tags", "--", remote, reference],
-        GitOptions {
-            env: NON_INTERACTIVE_ENV
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            timeout: Some(Duration::from_secs(180)),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    Ok(())
+#[derive(Debug, Clone)]
+struct UpstreamPlan {
+    remote: String,
+    create_url: Option<String>,
 }
 
-async fn configure_upstream(
+async fn plan_upstream(
     git: &Git,
     cwd: &Path,
     info: &CheckoutInfo,
-    branch: &str,
-) -> Result<(), ForgeHostError> {
+) -> Result<UpstreamPlan, ForgeHostError> {
     let remote = if info.is_cross_repository {
         let repo = info
             .head_repository_name_with_owner
@@ -365,42 +380,31 @@ async fn configure_upstream(
                 format!("{}-{index}", parts[0])
             };
             let key = format!("remote.{name}.url");
-            let current = git
-                .lenient("prCheckout.remote", cwd, &["config", "--get", &key])
-                .await
-                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+            let current = transaction::optional_output(git, cwd, &["config", "--get", &key])
+                .await?
+                .map(|value| value.trim().to_owned())
+                .unwrap_or_default();
             if current == desired {
-                break name;
+                break UpstreamPlan {
+                    remote: name,
+                    create_url: None,
+                };
             }
             if current.is_empty() {
-                git.stdout(
-                    "prCheckout.addRemote",
-                    cwd,
-                    &["remote", "add", "--", &name, &desired],
-                )
-                .await
-                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-                break name;
+                break UpstreamPlan {
+                    remote: name,
+                    create_url: Some(desired),
+                };
             }
             index += 1;
         }
     } else {
-        primary_remote(git, cwd).await?
+        UpstreamPlan {
+            remote: primary_remote(git, cwd).await?,
+            create_url: None,
+        }
     };
-    let refspec = format!(
-        "+refs/heads/{}:refs/remotes/{remote}/{}",
-        info.head_branch, info.head_branch
-    );
-    fetch(git, cwd, &remote, &refspec).await?;
-    let upstream = format!("{remote}/{}", info.head_branch);
-    git.stdout(
-        "prCheckout.upstream",
-        cwd,
-        &["branch", "--set-upstream-to", &upstream, "--", branch],
-    )
-    .await
-    .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    Ok(())
+    Ok(remote)
 }
 
 async fn checkout_local(
@@ -429,45 +433,32 @@ async fn checkout_local(
             "Invalid pull request head ref".into(),
         ));
     }
-    let primary = primary_remote(git, cwd).await?;
-    fetch(git, cwd, &primary, &info.head_ref).await?;
-    let target = git
-        .stdout(
-            "prCheckout.head",
-            cwd,
-            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    if let Some(head) = &info.head_sha
-        && (head.len() < 7
-            || !head.bytes().all(|b| b.is_ascii_hexdigit())
-            || !target
-                .to_ascii_lowercase()
-                .starts_with(&head.to_ascii_lowercase()))
-    {
-        return Err(ForgeHostError::Precondition(
-            "The pull request head changed while it was being fetched; try again.".into(),
-        ));
-    }
-    let reference = format!("refs/heads/{branch}");
-    let existing = git
-        .lenient(
-            "prCheckout.branch",
-            cwd,
-            &["rev-parse", "--verify", "--quiet", &reference],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    if existing.is_empty() {
-        git.stdout(
-            "prCheckout.switch",
-            cwd,
-            &["switch", "--no-overwrite-ignore", "-c", branch, &target],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    } else {
+    let existing = branch_exists(git, cwd, branch).await?;
+    let mut undo = CheckoutUndo::capture(git, cwd).await?;
+    let heads = stage_heads(git, cwd, info, existing.then_some(branch.as_str())).await?;
+    let result = async {
+        if !existing {
+            if git
+                .stdout(
+                    "prCheckout.createBranch",
+                    cwd,
+                    &["branch", "--", branch, &heads.target],
+                )
+                .await
+                .is_err()
+            {
+                return Err(ForgeHostError::Partial {
+                    message: "Could not confirm whether the PR branch was created.".into(),
+                    recovery: vec![format!(
+                        "Inspect branch {branch} and remove it only if it belongs to this checkout."
+                    )],
+                });
+            }
+            undo.created_branch = Some((branch.clone(), heads.target.clone()));
+        }
+        if undo.original_branch.as_deref() != Some(branch) {
+            undo.switched_to = Some(branch.clone());
+        }
         git.stdout(
             "prCheckout.switch",
             cwd,
@@ -475,29 +466,44 @@ async fn checkout_local(
         )
         .await
         .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-        let _ = git
-            .run(
-                "prCheckout.refresh",
+        if existing && !branch_matches_pr(git, cwd, branch, info).await? {
+            return Err(ForgeHostError::Precondition(
+                "The branch no longer tracks this pull request's head.".into(),
+            ));
+        }
+        transaction::apply_upstream(git, cwd, info, branch, &heads, !existing, &mut undo).await?;
+        if existing {
+            if !branch_matches_pr(git, cwd, branch, info).await? {
+                return Err(ForgeHostError::Precondition(
+                    "The branch no longer tracks this pull request's head.".into(),
+                ));
+            }
+            undo.advanced_existing = true;
+            let _ = git
+                .run(
+                    "prCheckout.refresh",
+                    cwd,
+                    &["merge", "--ff-only", "--no-overwrite-ignore", &heads.target],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        }
+        let actual = git
+            .stdout(
+                "prCheckout.current",
                 cwd,
-                &["merge", "--ff-only", "--no-overwrite-ignore", &target],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    ..Default::default()
-                },
+                &["rev-parse", "--verify", "HEAD^{commit}"],
             )
             .await
             .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        Ok((branch.clone(), actual == heads.target))
     }
-    configure_upstream(git, cwd, info, branch).await?;
-    let actual = git
-        .stdout(
-            "prCheckout.current",
-            cwd,
-            &["rev-parse", "--verify", "HEAD^{commit}"],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    Ok((branch.clone(), actual == target))
+    .await;
+    transaction::finish(git, cwd, &heads, &mut undo, result).await
 }
 
 async fn ensure_no_tracked_changes(
@@ -587,15 +593,7 @@ async fn choose_branch(
 
 async fn branch_exists(git: &Git, cwd: &Path, branch: &str) -> Result<bool, ForgeHostError> {
     let reference = format!("refs/heads/{branch}");
-    let value = git
-        .lenient(
-            "prCheckout.branch",
-            cwd,
-            &["rev-parse", "--verify", "--quiet", &reference],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    Ok(!value.is_empty())
+    Ok(transaction::ref_oid(git, cwd, &reference).await?.is_some())
 }
 
 /// An existing branch is reusable only if its upstream is the PR head repository and branch.
@@ -607,22 +605,14 @@ async fn branch_matches_pr(
 ) -> Result<bool, ForgeHostError> {
     let remote_key = format!("branch.{branch}.remote");
     let merge_key = format!("branch.{branch}.merge");
-    let remote = git
-        .lenient(
-            "prCheckout.branchRemote",
-            cwd,
-            &["config", "--get", &remote_key],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    let merge = git
-        .lenient(
-            "prCheckout.branchMerge",
-            cwd,
-            &["config", "--get", &merge_key],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let remote = transaction::optional_output(git, cwd, &["config", "--get", &remote_key])
+        .await?
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
+    let merge = transaction::optional_output(git, cwd, &["config", "--get", &merge_key])
+        .await?
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default();
     if remote.is_empty() || merge != format!("refs/heads/{}", info.head_branch) {
         return Ok(false);
     }
@@ -736,7 +726,7 @@ async fn checkout_worktree(
     cwd: &Path,
     info: &CheckoutInfo,
     default_dir: &Path,
-    allowed_worktree: &(dyn Fn(&Path) -> bool + Send + Sync),
+    allowed_worktree: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
 ) -> Result<(String, PathBuf, bool), ForgeHostError> {
     let head = &info.head_branch;
     validate_branch(git, cwd, head).await?;
@@ -781,6 +771,11 @@ async fn checkout_worktree(
         &repo.git_common_dir.to_string_lossy(),
     );
     let valid_target = |path: &Path| {
+        let leaf_is_safe = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata.is_dir() && !metadata.file_type().is_symlink(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        };
         let Some(parent) = path.parent() else {
             return false;
         };
@@ -796,8 +791,13 @@ async fn checkout_worktree(
                     && s.bytes().all(|b| b.is_ascii_digit())
                     && s.parse::<u64>().is_ok_and(|n| n >= 2)
             });
-        named
+        leaf_is_safe
+            && named
             && crate::worktree::directory::same_real_path(parent, &expected_parent)
+            && crate::worktree::directory::is_managed_worktree_path(
+                path,
+                &[default_dir.to_path_buf()],
+            )
             && allowed_worktree(path)
     };
     if let Some(r) = record
@@ -807,59 +807,25 @@ async fn checkout_worktree(
             "The PR branch is checked out in another or unallocated worktree.".into(),
         ));
     }
-    let mut lease = if let Some(r) = record {
-        let lease = crate::worktree::lease::try_lease(&r.path)
-            .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
-        if !valid_target(&r.path) {
-            return Err(ForgeHostError::Precondition(
-                "The worktree became unavailable.".into(),
-            ));
-        }
-        Some(lease)
+    let path = if let Some(r) = record {
+        r.path.clone()
     } else {
-        None
+        crate::worktree::names::available_worktree_path(&expected_parent.join(&expected_name))
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?
     };
-    let primary = primary_remote(git, cwd).await?;
-    fetch(git, cwd, &primary, &info.head_ref).await?;
-    let target = git
-        .stdout(
-            "prCheckout.head",
-            cwd,
-            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    if let Some(head_sha) = &info.head_sha
-        && (head_sha.len() < 7
-            || !head_sha.bytes().all(|b| b.is_ascii_hexdigit())
-            || !target
-                .to_ascii_lowercase()
-                .starts_with(&head_sha.to_ascii_lowercase()))
-    {
+    if !valid_target(&path) {
         return Err(ForgeHostError::Precondition(
-            "The pull request head changed while it was being fetched; try again.".into(),
+            "The worktree allocation is unavailable.".into(),
         ));
     }
-    let reference = format!("refs/heads/{branch}");
-    let existing = git
-        .lenient(
-            "prCheckout.branch",
-            cwd,
-            &["rev-parse", "--verify", "--quiet", &reference],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    if existing.is_empty() {
-        git.stdout(
-            "prCheckout.createBranch",
-            cwd,
-            &["branch", "--", &branch, &target],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let lease = crate::worktree::lease::try_lease(&path)
+        .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
+    if !valid_target(&path) {
+        return Err(ForgeHostError::Precondition(
+            "The worktree became unavailable.".into(),
+        ));
     }
-    configure_upstream(git, cwd, info, &branch).await?;
-    let path = if let Some(r) = record {
+    if let Some(r) = record {
         let check = crate::worktree::attach::check_worktree_path(
             git,
             cwd,
@@ -873,99 +839,126 @@ async fn checkout_worktree(
                 "The worktree changed while it was checked.".into(),
             ));
         }
-        r.path.clone()
-    } else {
-        let input = CreateWorktreeInput {
-            cwd: cwd.to_path_buf(),
-            ref_name: branch.clone(),
-            new_branch: None,
-            base_ref_name: None,
-            path: None,
-            worktrees_directory: String::new(),
-            default_dir: default_dir.to_path_buf(),
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            submodules: None,
-            skip_setup_hook: true,
-            reuse_existing_branch: false,
-            adopt_existing_checkout: false,
-            carry_snapshot: None,
-            carry_snapshot_oid: None,
-        };
-        let created = create_worktree(git, &input, &|_| {})
-            .await
-            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-        let path = created.path.clone();
-        if !valid_target(&path) {
-            release_worktree(git, cwd, &created).await;
+    }
+    let existing = branch_exists(git, cwd, &branch).await?;
+    let mut undo = CheckoutUndo::capture(git, cwd).await?;
+    undo.lease = Some(std::sync::Arc::new(lease));
+    undo.allowed_worktree = Some(allowed_worktree.clone());
+    let heads = stage_heads(git, cwd, info, existing.then_some(branch.as_str())).await?;
+    let result = async {
+        if !existing {
+            if git
+                .stdout(
+                    "prCheckout.createBranch",
+                    cwd,
+                    &["branch", "--", &branch, &heads.target],
+                )
+                .await
+                .is_err()
+            {
+                return Err(ForgeHostError::Partial {
+                    message: "Could not confirm whether the PR branch was created.".into(),
+                    recovery: vec![format!(
+                        "Inspect branch {branch} and remove it only if it belongs to this checkout."
+                    )],
+                });
+            }
+            undo.created_branch = Some((branch.clone(), heads.target.clone()));
+        }
+        if existing && !branch_matches_pr(git, cwd, &branch, info).await? {
             return Err(ForgeHostError::Precondition(
-                "The created worktree is not an available allocation for this repository.".into(),
+                "The branch no longer tracks this pull request's head.".into(),
             ));
         }
-        let Some(created_lease) = crate::worktree::lease::try_lease(&path) else {
+        transaction::apply_upstream(git, cwd, info, &branch, &heads, !existing, &mut undo).await?;
+        if record.is_none() {
+            let input = CreateWorktreeInput {
+                cwd: cwd.to_path_buf(),
+                ref_name: branch.clone(),
+                new_branch: None,
+                base_ref_name: None,
+                path: Some(path.clone()),
+                worktrees_directory: String::new(),
+                default_dir: default_dir.to_path_buf(),
+                home: std::env::var_os("HOME").map(PathBuf::from),
+                submodules: None,
+                skip_setup_hook: true,
+                reuse_existing_branch: false,
+                adopt_existing_checkout: false,
+                carry_snapshot: None,
+                carry_snapshot_oid: None,
+            };
+            let created = match create_worktree(git, &input, &|_| {}).await {
+                Ok(created) => created,
+                Err(error) => {
+                    if path.exists() || list_worktrees(git, "prCheckout.worktrees", cwd).await.ok().is_some_and(|rows| rows.iter().any(|row| row.path == path)) {
+                        return Err(ForgeHostError::Partial { message: "Could not confirm who owns a worktree left at the requested allocation.".into(), recovery: vec![format!("Inspect the worktree at {} and remove it only if it belongs to this checkout.", path.display())] });
+                    }
+                    return Err(ForgeHostError::Failed(error.to_string()));
+                }
+            };
+            undo.created_worktree = Some(created.path.clone());
             release_worktree(git, cwd, &created).await;
-            return Err(ForgeHostError::Precondition(
-                "The worktree is in use.".into(),
-            ));
-        };
-        lease = Some(created_lease);
+            verify_released_worktree(git, cwd, &path, &branch).await?;
+            if created.path != path || !valid_target(&path) {
+                return Err(ForgeHostError::Precondition(
+                    "The worktree allocation changed.".into(),
+                ));
+            }
+        }
         if !valid_target(&path) {
-            release_worktree(git, cwd, &created).await;
             return Err(ForgeHostError::Precondition(
                 "The worktree became unavailable.".into(),
             ));
         }
-        release_worktree(git, cwd, &created).await;
-        path
-    };
-    if lease.is_none() {
-        lease = Some(
-            crate::worktree::lease::try_lease(&path)
-                .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?,
-        );
-    }
-    let _lease = lease;
-    if !valid_target(&path) {
-        return Err(ForgeHostError::Precondition(
-            "The worktree became unavailable.".into(),
-        ));
-    }
-    let status = git
-        .stdout(
-            "prCheckout.trackedChanges",
-            &path,
-            &["status", "--porcelain", "--untracked-files=no"],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    if status.is_empty() {
-        let _ = git
-            .run(
-                "prCheckout.refresh",
+        let status = git
+            .stdout(
+                "prCheckout.trackedChanges",
                 &path,
-                &[
-                    "merge",
-                    "--ff-only",
-                    "--no-overwrite-ignore",
-                    "--quiet",
-                    &target,
-                ],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    ..Default::default()
-                },
+                &["status", "--porcelain", "--untracked-files=no"],
             )
             .await
             .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        if status.is_empty() {
+            if existing && !branch_matches_pr(git, cwd, &branch, info).await? {
+                return Err(ForgeHostError::Precondition(
+                    "The branch no longer tracks this pull request's head.".into(),
+                ));
+            }
+            if existing {
+                undo.advanced_existing = true;
+            }
+            let _ = git
+                .run(
+                    "prCheckout.refresh",
+                    &path,
+                    &[
+                        "merge",
+                        "--ff-only",
+                        "--no-overwrite-ignore",
+                        "--quiet",
+                        &heads.target,
+                    ],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        }
+        let actual = git
+            .stdout(
+                "prCheckout.current",
+                &path,
+                &["rev-parse", "--verify", "HEAD^{commit}"],
+            )
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        Ok((branch.clone(), path.clone(), actual == heads.target))
     }
-    let actual = git
-        .stdout(
-            "prCheckout.current",
-            &path,
-            &["rev-parse", "--verify", "HEAD^{commit}"],
-        )
-        .await
-        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
-    Ok((branch, path, actual == target))
+    .await;
+    transaction::finish(git, cwd, &heads, &mut undo, result).await
 }
 
 #[cfg(test)]

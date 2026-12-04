@@ -6654,7 +6654,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             }
             let store = host.inner.store.clone();
             let own_thread = thread_id.clone();
-            let available = move |target: &std::path::Path| {
+            let available = Arc::new(move |target: &std::path::Path| {
                 store
                     .cards()
                     .iter()
@@ -6677,11 +6677,11 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                             std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
                         !other.starts_with(&target)
                     })
-            };
+            });
             match host
                 .inner
                 .forge
-                .git_prepare_pull_request_thread(cwd, reference, mode, &available)
+                .git_prepare_pull_request_thread(cwd, reference, mode, available)
                 .await
             {
                 Ok(result) => Ok(CommandValue {

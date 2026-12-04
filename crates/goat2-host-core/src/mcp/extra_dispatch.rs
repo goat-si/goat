@@ -851,6 +851,12 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::Timeout(msg) => {
             SurfaceResult::err(ErrorCode::Timeout, "forge_timeout", msg, true)
         }
+        ForgeHostError::Partial { message, .. } => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "partial_checkout",
+            message,
+            false,
+        ),
         ForgeHostError::Failed(msg) => {
             SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
         }

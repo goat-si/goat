@@ -244,6 +244,11 @@ pub enum ForgeHostError {
     Timeout(String),
     #[error("{0}")]
     Failed(String),
+    #[error("{message}")]
+    Partial {
+        message: String,
+        recovery: Vec<String>,
+    },
 }
 
 /// Structured error returned by [`ForgeHost::git_run_action`] carrying whether any repository
