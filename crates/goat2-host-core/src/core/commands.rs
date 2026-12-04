@@ -1248,6 +1248,23 @@ fn box_managed_secret_command<'a>(
     Box::pin(handle_managed_secret_command(host, frame))
 }
 
+/// Defense in depth: a settings/provider command targeting another machine must be routed via
+/// `remote_settings_rpc` (never silently applied to the local host). Kept out of
+/// [handle_merge_back_inner] so it does not add a `CommandReply` slot to its debug stack frame.
+#[inline(never)]
+fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Result<(), CommandError> {
+    if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(frame)
+        && crate::api::WsHost::this_machine(host)
+            .is_none_or(|local| local.node_id != machine.node_id)
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "remote settings commands must be forwarded to the target machine",
+        ));
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn box_handle_merge_back_inner<'a>(
     host: &'a Host,
@@ -1256,6 +1273,9 @@ fn box_handle_merge_back_inner<'a>(
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    if let Err(err) = reject_unrouted_remote_settings(host, &frame) {
+        return Box::pin(std::future::ready(Err(err)));
+    }
     Box::pin(handle_merge_back_inner(
         host, frame, caller_run, conn_id, conn_alive,
     ))
@@ -1707,17 +1727,6 @@ async fn handle_merge_back_inner(
             }
             value
         });
-    }
-    // Defense in depth: a settings/provider command targeting another machine must be routed via
-    // `remote_settings_rpc` (never silently applied to the local host).
-    if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(&frame)
-        && crate::api::WsHost::this_machine(host)
-            .is_none_or(|local| local.node_id != machine.node_id)
-    {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "remote settings commands must be forwarded to the target machine",
-        ));
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
