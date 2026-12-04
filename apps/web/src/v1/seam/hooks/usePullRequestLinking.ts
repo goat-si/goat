@@ -10,8 +10,10 @@ import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { PullRequestRef, ThreadPullRequestStatus } from "../../../host/wire.ts";
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { webT } from "../../../i18n/index.ts";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { getForgePort } from "../goat2/forge/forgePort.ts";
 import { holdThreadPrDiscovery, releaseThreadPrDiscovery } from "../goat2/forge/threadPrDiscoveryHold.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
@@ -263,12 +265,18 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
         return false;
       }
       tracker.hydrated.add(threadRef.threadId);
-      // Modern hosts with host_status.threadPrTracking persist unlink tombstones; older hosts need
-      // the local discovery hold so reopening the thread does not immediately re-link the unlinked PR.
+      // Modern local hosts with host_status.threadPrTracking persist unlink tombstones, so fresh
+      // local unlinks need no local hold. Older hosts and remote threads (whose owning machine's
+      // tombstone capability is not advertised on the forwarding host) retain the local hold;
+      // pre-upgrade holds are preserved until explicitly cleared by a link.
       const forgePort = getForgePort(client);
-      if (linked || forgePort.supportsThreadPrTracking?.() === true) {
+      const cards = typeof client.getSnapshot === "function" ? client.getSnapshot().state.cards : undefined;
+      const isRemoteThread =
+        threadRef.environmentId !== GOAT2_ENVIRONMENT_ID ||
+        (cards !== undefined && findThreadCard(cards, threadRef.threadId)?.machine != null);
+      if (linked) {
         releaseThreadPrDiscovery(threadRef.threadId);
-      } else {
+      } else if (isRemoteThread || forgePort.supportsThreadPrTracking?.() !== true) {
         holdThreadPrDiscovery(threadRef.threadId);
       }
       forgePort.invalidateThreadPullRequest?.({ threadId: threadRef.threadId });

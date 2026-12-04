@@ -212,6 +212,87 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     await flush();
     expect(calls.filter(Boolean)).toHaveLength(1);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+
+    // Host later upgrades to advertise threadPrTracking=true without a tombstone for the pre-upgrade unlink:
+    // the persisted pre-upgrade hold must still prevent discovery from resurrecting PR_OPEN until re-linked.
+    await act(async () => { root.unmount(); });
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      supportsThreadPrTracking: () => true,
+      getVersion: () => version,
+      subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getThreadPullRequest: async (input) => {
+        calls.push(input.refresh);
+        if (input.refresh && linked.length === 0) linked = [PR_OPEN];
+        return { pullRequest: linked[0] ?? null, ...(linked.length > 0 ? { pullRequests: linked } : {}) };
+      },
+      invalidateThreadPullRequest: () => { version++; for (const listener of listeners) listener(); },
+    });
+    root = createRoot(container);
+    now += 120_000;
+    await act(async () => { root.render(chip); });
+    await flush();
+    expect(calls.filter(Boolean)).toHaveLength(1);
+    expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+  });
+
+  it("retains the local discovery hold on remote-thread unlink even when forwarding host advertises threadPrTracking", async () => {
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    let linked: PullRequestSummary[] = [];
+    host.client = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({
+        connection: "open",
+        state: {
+          cards: {
+            "peer-1::remote-unlink-thread": {
+              id: "remote-unlink-thread",
+              machine: { nodeId: "peer-1", name: "Older Peer" },
+            },
+          },
+        },
+      }),
+      unlinkThreadPullRequest: async () => {
+        linked = [];
+        return { ok: true, value: {} };
+      },
+    } as unknown as HostClient;
+    let version = 1;
+    const listeners = new Set<() => void>();
+    const calls: Array<boolean | undefined> = [];
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      supportsThreadPrTracking: () => true,
+      getVersion: () => version,
+      subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getThreadPullRequest: async (input) => {
+        calls.push(input.refresh);
+        if (input.refresh && linked.length === 0) linked = [PR_OPEN];
+        return { pullRequest: linked[0] ?? null, ...(linked.length > 0 ? { pullRequests: linked } : {}) };
+      },
+      invalidateThreadPullRequest: () => { version++; for (const listener of listeners) listener(); },
+    });
+    const chip = <V1ThreadPrChip threadId="remote-unlink-thread" cwd="/repo" onOpenPullRequest={() => {}} />;
+    await act(async () => { root.render(chip); });
+    await flush();
+    expect(container.textContent).toContain(`#${PR_OPEN.number}`);
+
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
+    await flush();
+    const unlink = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((el) => el.textContent === "Unlink from thread");
+    await act(async () => { unlink?.click(); });
+    await flush();
+    await flush();
+    expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    now += 120_000;
+    await act(async () => { root.render(chip); });
+    await flush();
+    expect(calls.filter(Boolean)).toHaveLength(1);
+    expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
   });
 
   it("toggles explicit PR watching via watchThreadPullRequest when host advertises threadPrTracking", async () => {

@@ -207,11 +207,9 @@ export function V1ThreadPrChip({
     const shouldDiscover = discovery.scope !== currentScope || discovery.settledRevision !== settledRevision;
     discoveryRef.current = { scope: currentScope, settledRevision };
     const last = lastDiscovery.get(threadId);
-    const heldForOlderHost =
-      port.supportsThreadPrTracking?.() !== true && isThreadPrDiscoveryHeld(threadId);
     const refresh =
       shouldDiscover &&
-      !heldForOlderHost &&
+      !isThreadPrDiscoveryHeld(threadId) &&
       (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
     if (refresh) lastDiscovery.set(threadId, Date.now());
     // A discovery started before a port change (a link or unlink, a PR update) may answer with the old list.
