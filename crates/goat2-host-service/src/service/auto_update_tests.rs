@@ -116,6 +116,11 @@ impl FleetBackend for FakeFleet {
         &self,
         target: &FleetTarget,
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        let slow = *self.slow_probe.lock().unwrap();
+        if let Some(delay) = slow.filter(|_| target.is_local) {
+            tokio::time::sleep(delay).await;
+        }
         Ok(self
             .runtimes
             .lock()

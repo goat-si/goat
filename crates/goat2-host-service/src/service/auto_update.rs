@@ -41,7 +41,21 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Starts replacing this machine's server with `version`, detached from this process.
     fn start_server_replacement(&self, version: &str) -> Result<(), String>;
     fn now_ms(&self) -> u64;
+    /// Closes admission of new runs, then answers the hold only when no thread works under it
+    /// (GOAT 1 closes admission and rechecks idle before a replacement,
+    /// sshRuntimeAutoUpdate.ts:669-685). Dropping the hold reopens admission.
+    fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>>;
+    /// Threads working on another fleet machine (by target id), from the host status it last
+    /// published; None when unknown.
+    fn machine_busy(&self, target_id: &str) -> Option<u32>;
 }
+
+/// How long a server replacement keeps admission closed while this host is still alive (it
+/// normally ends with the restart; this bounds a replacement that failed before restarting).
+pub const SERVER_HOLD: Duration = Duration::from_secs(10 * 60);
+/// How long a round waits for this machine's own check to finish (FleetUpdater answers after a
+/// 15 s soft budget with `checkingMore`; the probe goes on and a later call joins it).
+pub const LOCAL_CHECK_PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
