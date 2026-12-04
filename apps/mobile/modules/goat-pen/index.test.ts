@@ -15,6 +15,8 @@ const mock = vi.hoisted(() => ({
   unregisterMediaProxyRoute: vi.fn().mockResolvedValue(undefined) as unknown as ((url: string) => Promise<void>) | undefined,
   evictPenTunnelSessions: vi.fn().mockResolvedValue(1) as unknown as (() => Promise<number>) | undefined,
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
+  forgetDirectAddrs: vi.fn().mockResolvedValue(undefined),
+  clearDirectAddrs: vi.fn().mockResolvedValue(undefined),
   subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
   publishAccountRoomPresence: vi.fn().mockResolvedValue(undefined),
   updateAccountRoomNetworkState: vi.fn().mockResolvedValue(undefined),
@@ -81,6 +83,7 @@ import {
   addSleepIngressTrustedSender,
   allowedRelays,
   cancelOpen,
+  clearDirectAddrs,
   closeSocket,
   closedSocketHistorySize,
   createSleepIngress,
@@ -91,6 +94,7 @@ import {
   evictPenTunnelSessions,
   exportSleepIngressState,
   fetchToSink,
+  forgetDirectAddrs,
   getPenErrorCloseCode,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
@@ -139,6 +143,13 @@ describe("Pen native wrapper", () => {
   it("returns the compiled native relay allowlist", async () => {
     await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
     expect(mock.allowedRelays).toHaveBeenCalled();
+  });
+  it("forgets a node's direct addresses on unpair and clears them all", async () => {
+    await expect(forgetDirectAddrs("node-1")).resolves.toBeUndefined();
+    expect(mock.forgetDirectAddrs).toHaveBeenCalledWith("node-1");
+    expect(() => forgetDirectAddrs("")).toThrow(TypeError);
+    await expect(clearDirectAddrs()).resolves.toBeUndefined();
+    expect(mock.clearDirectAddrs).toHaveBeenCalled();
   });
   it("returns the native Noise identity and derives public keys", async () => {
     mock.noisePubFromKey.mockResolvedValueOnce("pub");

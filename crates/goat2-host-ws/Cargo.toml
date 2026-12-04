@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-ws"
 version = "0.0.0"
-description = "GOAT 2 host: WebSocket router. Planned (PART_HOT Wave 2); empty until its lane moves the code."
+description = "GOAT 2 host: the WebSocket API (UI router, phone and peer routers, remote panel and thread streams, phone pairing), moved out of goat2-host (PART_HOT Wave 2 W2-ws)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,5 +15,52 @@ workspace = true
 layer = 5
 
 [features]
-# Test helpers for goat2-host tests, filled in by this crate lane.
+# Test helpers for goat2-host tests: the production-bind test listener and the heartbeat answerer
+# (`ws::test_listener`, `ws::test_ping`) that the facade's ws and core tests use.
 test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-fleet.workspace = true
+goat2-mesh.workspace = true
+goat2-thread-store.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-cua.workspace = true
+goat2-host-diagnostics.workspace = true
+goat2-host-engines.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-memory.workspace = true
+goat2-host-mesh.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-projects.workspace = true
+goat2-host-screen.workspace = true
+goat2-host-search.workspace = true
+goat2-host-speech.workspace = true
+goat2-host-store.workspace = true
+goat2-host-worktree.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# Phones test hooks (`*_for_test`), `LaneAStore::open_unsynced` and the fake herdr-core for the moved tests.
+goat2-host-mesh = { workspace = true, features = ["test-support"] }
+# The terminal stream's 300 ms restart wait (`terminal::ws::RESTART_WAIT`) the ws terminal tests ran with in goat2-host.
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-store = { workspace = true, features = ["test-support"] }
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
+# `goat2_host_testkit::git()` (hermetic git) for the router tests that make repositories.
+goat2-host-testkit.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

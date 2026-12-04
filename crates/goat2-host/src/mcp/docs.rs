@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -39,58 +38,8 @@ const MAX_SNIPPET_CHARS: usize = 240;
 
 const ALLOWED_DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
 
-/// Scope filter for `docs.search`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DocsScope {
-    #[default]
-    All,
-    Bundled,
-    Workspace,
-}
-
-impl DocsScope {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Bundled => "bundled",
-            Self::Workspace => "workspace",
-        }
-    }
-}
-
-/// `docs.search` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DocsSearchArgs {
-    pub query: String,
-    #[serde(default)]
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub scope: Option<DocsScope>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-}
-
-/// `docs.read` arguments.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DocsReadArgs {
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub page: Option<String>,
-    #[serde(default)]
-    pub section: Option<String>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub start_line: Option<u32>,
-    #[serde(default)]
-    pub max_lines: Option<u32>,
-    #[serde(default)]
-    pub max_bytes: Option<u32>,
-}
+// The `docs.search` / `docs.read` arguments live in goat2-host-ports (the router validates with them).
+pub use goat2_host_ports::mcp::docs::*;
 
 #[derive(Debug, Clone, Copy)]
 struct BundledDoc {

@@ -5,6 +5,11 @@ set -eu
 fail() { printf 'goat2 install: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*" >&2; }
 archive= binary= sha= join=; base=${GOAT2_RELEASE_BASE_URL:-}; version=latest
+# Every piece a Linux server archive must hold, relative to its folder (scripts/release/release-types.ts
+# requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host finds
+# each one beside itself, so the whole archive folder becomes the version folder: the helpers run SDK engines (engine),
+# PR list/detail/watch (forge) and browser tabs (browser) on the bundled Node; hc keeps terminals.
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 while [ "$#" -gt 0 ]; do
@@ -193,25 +198,48 @@ if [ -n "$archive" ]; then
  if grep -q '^[^d-]' "$work/types"; then fail 'archive contains links or special files'; fi
  tar -xzf "$archive" -C "$work/files" || fail 'archive extraction failed'
  found=$(find "$work/files" -type f -name goat2-host); [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" -eq 1 ] && [ -n "$found" ] || fail 'archive must contain one goat2-host'
+ root=$(dirname "$found")
+ if [ "$os" = linux ]; then
+  for piece in $linux_server_pieces; do
+   case $piece in
+    */) [ -d "$root/$piece" ] && [ ! -L "$root/${piece%/}" ] || fail "archive lacks $piece; it is not a complete GOAT 2 server archive";;
+    *) [ -f "$root/$piece" ] && [ ! -L "$root/$piece" ] || fail "archive lacks $piece; it is not a complete GOAT 2 server archive";;
+   esac
+  done
+ fi
  cp "$found" "$work/host"
 else cp "$binary" "$work/host"; fi
 chmod 755 "$work/host"; "$work/host" version >/dev/null 2>&1 || fail 'host binary does not run'
-mkdir "$work/version"; cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"
+mkdir "$work/version"
 if [ -n "$archive" ]; then
  for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
   other=$(find "$work/files" -type f -name "$bin_name")
-  if [ -n "$other" ]; then
-   [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
-   cp "$other" "$work/version/$bin_name"
-   chmod 755 "$work/version/$bin_name"
-  fi
+  [ -z "$other" ] || [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
  done
-fi
+ # The archive folder is the version: helpers, Node and hc sit beside goat2-host, where it looks for them.
+ cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+  [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
+ done
+ if [ "$os" = linux ]; then
+  "$work/version/node/bin/node" --version >/dev/null 2>&1 || fail 'the bundled Node (node/bin/node) does not run on this machine'
+ fi
+else cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"; fi
 [ -f "$work/version/goat2" ] || ln -s goat2-host "$work/version/goat2"
 target=$prefix/versions/$version
 if [ -e "$target" ]; then
  [ -d "$target" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
- for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+ compare=goat2-host' goat2 goat2-acp-mcp-bridge goat2-screen-cell'
+ [ -z "$archive" ] || [ "$os" != linux ] || compare=$linux_server_pieces
+ # A Linux server archive is compared whole: a changed or missing file anywhere (helper node_modules included) means
+ # the installed version is not this archive.
+ if [ -n "$archive" ] && [ "$os" = linux ] && ! diff -r "$work/version" "$target" >/dev/null 2>&1; then
+  fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+ fi
+ for bin_name in $compare; do
+  case $bin_name in
+   */) [ -d "$target/$bin_name" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; continue;;
+  esac
   if [ -e "$work/version/$bin_name" ] || [ -L "$work/version/$bin_name" ]; then
    [ -f "$target/$bin_name" ] && cmp -s "$work/version/$bin_name" "$target/$bin_name" || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
   elif [ -e "$target/$bin_name" ] || [ -L "$target/$bin_name" ]; then

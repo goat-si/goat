@@ -90,78 +90,23 @@ pub fn decode_output(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-/// Parse a single CSV line, preserving commas and escaped quotes in quoted fields.
-fn csv_line(line: &str) -> Result<Vec<String>, String> {
-    let mut fields = Vec::new();
-    let mut chars = line.chars().peekable();
-    loop {
-        let mut field = String::new();
-        if chars.next() != Some('"') {
-            return Err("expected quoted CSV field".into());
-        }
-        loop {
-            match chars.next() {
-                Some('"') if chars.peek() == Some(&'"') => {
-                    chars.next();
-                    field.push('"');
-                }
-                Some('"') => break,
-                Some(c) => field.push(c),
-                None => return Err("unterminated CSV field".into()),
-            }
-        }
-        fields.push(field);
-        match chars.next() {
-            Some(',') => continue,
-            None => return Ok(fields),
-            _ => return Err("invalid CSV separator".into()),
-        }
+/// State and enabled flag from the COM query's `"<[int]State> <Enabled>"` line (TASK_STATE 1 disabled,
+/// 3 ready, 4 running; digits and True/False in every UI language); reject anything else.
+pub fn parse_task_state(output: &str) -> Result<(bool, bool), String> {
+    let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
+    let line = lines.next().ok_or("missing task state")?;
+    if lines.next().is_some() {
+        return Err("ambiguous task state".into());
     }
-}
-
-/// State and enabled flag from `schtasks /Query /FO CSV /V`; reject ambiguity.
-pub fn parse_state(csv: &str, task_name: &str) -> Result<(bool, bool), String> {
-    let mut lines = csv.lines().filter(|line| !line.trim().is_empty());
-    let header = csv_line(
-        lines
-            .next()
-            .ok_or("missing CSV header")?
-            .trim_end_matches('\r'),
-    )?;
-    let row = csv_line(
-        lines
-            .next()
-            .ok_or("missing CSV row")?
-            .trim_end_matches('\r'),
-    )?;
-    if lines.next().is_some() || header.len() != row.len() {
-        return Err("ambiguous task CSV".into());
-    }
-    let column = |name: &str| -> Result<&str, String> {
-        let mut matches = header
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| h.as_str() == name);
-        let index = matches
-            .next()
-            .ok_or_else(|| format!("missing {name} column"))?
-            .0;
-        if matches.next().is_some() {
-            return Err(format!("duplicate {name} column"));
-        }
-        Ok(&row[index])
-    };
-    if !column("TaskName")?.eq_ignore_ascii_case(task_name) {
-        return Err("task CSV names a different task".into());
-    }
-    let running = match column("Status")? {
-        "Running" => true,
-        "Ready" | "Disabled" => false,
+    let (state, enabled) = line.split_once(' ').ok_or("invalid task state")?;
+    let running = match state {
+        "4" => true,
+        "1" | "3" => false,
         _ => return Err("unknown task state".into()),
     };
-    let enabled = match column("Scheduled Task State")? {
-        "Enabled" => true,
-        "Disabled" => false,
+    let enabled = match enabled {
+        "True" => true,
+        "False" => false,
         _ => return Err("unknown task enabled state".into()),
     };
     Ok((running, enabled))
@@ -186,30 +131,33 @@ mod tests {
     const CAPTURE: &str = include_str!("fixtures/schtasks-windows-capture.txt");
 
     #[test]
-    fn captured_csv_and_ambiguity() {
-        let part = CAPTURE
-            .split_once("## schtasks /Query /TN \"\\pen-user-2ccbd9f2\" /FO CSV /V")
-            .unwrap()
-            .1;
-        let csv = part
-            .split_once('\n')
-            .unwrap()
-            .1
-            .split_once("\n\n")
-            .unwrap()
-            .0;
+    fn captured_com_task_state_and_rejections() {
+        let part = CAPTURE.split_once("## COM task state:").unwrap().1;
+        let mut outputs = part
+            .lines()
+            .filter_map(|l| l.strip_prefix("## stdout: "))
+            .map(|l| l.replace("\\r\\n", "\r\n"));
+        // \GOAT 2\goat2-host and \pen-user-2ccbd9f2, both running and enabled.
         assert_eq!(
-            parse_state(csv, "\\pen-user-2ccbd9f2").unwrap(),
+            parse_task_state(&outputs.next().unwrap()).unwrap(),
             (true, true)
         );
-        assert!(parse_state(csv, "\\foreign").is_err());
-        assert!(
-            parse_state(
-                &format!("{csv}\n{}", csv.lines().nth(1).unwrap()),
-                "\\pen-user-2ccbd9f2"
-            )
-            .is_err()
+        assert_eq!(
+            parse_task_state(&outputs.next().unwrap()).unwrap(),
+            (true, true)
         );
+        assert_eq!(parse_task_state("3 True\r\n").unwrap(), (false, true));
+        assert_eq!(parse_task_state("1 False").unwrap(), (false, false));
+        for bad in [
+            "",
+            "2 True",
+            "4 Yes",
+            "4",
+            "4 True\r\n3 True",
+            "실행 중 True",
+        ] {
+            assert!(parse_task_state(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -1,2 +1,19 @@
-//! GOAT 2 host: MCP router. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 2,
-//! `docs/lanes/PART_HOT_W2.md`); empty until its lane moves it.
+//! GOAT 2 host: the authenticated agent MCP router (`Service`, `describe`, Code Mode's `code_run`,
+//! the circuit breaker, long-running operations, and the router halves of the dispatch files), moved out
+//! of goat2-host (PART_HOT Wave 2 W2-mcp, `docs/lanes/PART_HOT_W2.md`). The router reaches the host only
+//! through `McpHost` (goat2-host-ports); goat2-host re-exports this crate at `goat2_host::mcp` and keeps
+//! the host halves (`handle_host`, `authorize_*`, `precheck_write`) at their old paths.
+//!
+//! The module keeps its folder (`src/mcp/`) so every moved file is a git rename.
+
+mod mcp;
+
+pub use mcp::*;
+
+// Path aliases for the moved bodies: `crate::api::...`, `crate::control::machine::...` and the rest name
+// what goat2-host re-exports at those paths.
+pub(crate) use goat2_host_assets::html_render;
+pub(crate) use goat2_host_engines::providers;
+pub(crate) use goat2_host_kit::{auth, http_guard, util};
+pub(crate) use goat2_host_ports::{api, bot, control, core};
+pub(crate) use goat2_host_screen::screen;

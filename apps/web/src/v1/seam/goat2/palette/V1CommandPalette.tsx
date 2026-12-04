@@ -5,6 +5,7 @@ import { overlayModeForCommand } from "../../../components/CommandPalette.logic"
 import { resolveShortcutCommand } from "../../../keybindings";
 import { subscribePanelMenuAction } from "../../../lib/panelMenuActions";
 import { V1Boundary } from "../../V1Boundary.tsx";
+import { LinkPullRequestDialogHost } from "../../components/pullRequest/LinkPullRequestDialog.tsx";
 import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
@@ -77,6 +78,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
       <V1Boundary data-command-palette-root="" style={{ display: "contents" }}>
         <CommandPalette>{null}</CommandPalette>
         <PaletteSearchStatusOverlay />
+        <LinkPullRequestDialogHost />
       </V1Boundary>
     </InCommandPalette>
   );

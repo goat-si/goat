@@ -18,6 +18,7 @@ import {
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
+import { checkServerPieces } from "./verify-server-archive.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -453,6 +454,8 @@ export interface VerifyPlatformOptions {
   readonly expectPublicKeyFile?: string;
   readonly expectHostVersion?: string;
   readonly stagedAppDir?: string;
+  /** Only the server core archive (package-platform-release.ts --host-only, scripts/build-goat2-server-archive.sh). */
+  readonly hostOnly?: boolean;
 }
 
 export async function verifyPlatformArtifacts(
@@ -476,7 +479,8 @@ export async function verifyPlatformArtifacts(
   const problems: string[] = [];
   const checks: string[] = [];
   let bundledPublicKeySha256: string | null = null;
-  const { inputs, present } = await collectExpectedArtifacts(dir, [desktopName, cliName], problems, checks);
+  const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
+  const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
     const desktopPath = join(dir, desktopName);
@@ -579,6 +583,9 @@ export async function verifyPlatformArtifacts(
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
             sha, binaries: expectedBins, runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
+          });
+          await checkServerPieces({
+            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks,
           });
         }
       } finally {
@@ -860,7 +867,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
     "--expect-public-key-file", "--expect-host-version", "--staged-app-dir",
   ]);
-  const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms"]);
+  const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
     if (valueFlags.has(arg)) values[arg] = readRequiredArg(argv, ++i, arg);
@@ -903,6 +910,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
         ...(expectPublicKeyFile !== undefined ? { expectPublicKeyFile } : {}),
         ...(expectHostVersion !== undefined ? { expectHostVersion } : {}),
         ...(stagedAppDir !== undefined ? { stagedAppDir } : {}),
+        ...(flags.has("--host-only") ? { hostOnly: true } : {}),
       },
     };
   }
