@@ -125,9 +125,17 @@ arguments. A turn's memory (recall, brief notes) goes only in its user frame.
 - Steers stay ungated: the host appends recall only to a turn start's input and never to a steer (`steer_now`).
   `start_continuation_gated` ignores its gate: a Claude continuation writes nothing (it replays a wake turn Claude
   already runs), and the host appends no recall to one.
-- Known edge (as already for a write that finds Claude not running): a wake folded into a turn start is withdrawn
-  (`ContinuationWithdrawn`) and replayed into the turn before its user frame is written; when that frame is then
-  refused, the turn is dropped and the wake is not offered again.
+- A wake folded into a turn start is withdrawn (`ContinuationWithdrawn`) and replayed into the turn (after
+  `TurnStarted`) before its user frame is written. So a gated turn that finds a wake pending asks its gate once
+  first and drops that permit (review R1 P2): refused, the turn is `Declined(SEND_REFUSED)` with nothing announced
+  and the wake still held and offered. Known edge left (as already for a write that finds Claude not running): a
+  pause between that check and the frame's own permit drops the turn after its announcement, and the wake is not
+  offered again.
+- A gated write stuck in `write_all` (a CLI that stops reading its stdin) keeps its permit, so it holds the host's
+  send fence until that write ends or the child exits; the memory pause waits for it up to `SEND_FENCE_PAUSE_BOUND`.
+  The same holds for the Codex writer. GOAT 1 recalls a steer Claude has not read yet
+  (`ClaudeAdapterV2.ts:10047-10056`, cited from the review, not re-read on this machine); porting that recall would
+  re-send steer text, so steers would then need the gate as well.
 
 ## Limit
 

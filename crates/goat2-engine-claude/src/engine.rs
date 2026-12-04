@@ -3954,6 +3954,19 @@ impl ClaudeSession {
             Ok(content) => content,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
+        // Claude review R1 P2: a turn that will take a pending wake announces itself and replays
+        // the wake before its frame is written, so a refusal there would decline a turn the host
+        // already saw start and drop the wake. Ask the gate once first and drop the permit: a
+        // refusal declines here with the wake still held (and offered). The frame's own permit is
+        // still taken by the writer; a memory pause between the two keeps the edge in the lane doc.
+        if let Some(gate) = gate.as_ref() {
+            let wake_pending = inner.state.lock().is_ok_and(|state| state.wake.is_some());
+            if wake_pending && gate.acquire().await.is_err() {
+                return TurnStartResult::Declined {
+                    reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                };
+            }
+        }
         let auto_compact_window = inner.auto_compact_window();
         let turn_id = format!("turn:{}", util::uuid());
         let prompt_uuid = util::uuid();
