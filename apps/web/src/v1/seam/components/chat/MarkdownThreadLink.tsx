@@ -134,8 +134,7 @@ export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThrea
     return { kind: "error", title: THREAD_LINK_AMBIGUOUS, ...(owners.length > 0 ? { description: owners.join(", ") } : {}) };
   }
   const unreachable = (location.unreachable ?? []).map((machine) => `On ${machineName(machine)} · can't reach it`);
-  return { kind: "info", title: THREAD_LINK_NOT_FOUND, ...(unreachable.length > 0 ? { description: unreachable.join("
-") } : {}) };
+  return { kind: "info", title: THREAD_LINK_NOT_FOUND, ...(unreachable.length > 0 ? { description: unreachable.join("\n") } : {}) };
 }
 
 function MarkdownConversationLink(props: {
