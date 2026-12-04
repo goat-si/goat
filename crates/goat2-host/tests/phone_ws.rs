@@ -1997,3 +1997,110 @@ async fn owner_phone_can_initialize_git_with_source_control_write_scope() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
 }
+
+#[tokio::test]
+async fn phone_branch_operations_require_source_control_write() {
+    let h = setup_harness().await;
+    let work = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(work.path())
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    ws.send(Message::text(json!({"type":"start_thread", "reqId":"branch-start", "clientRequestId":"branch-start", "kind":"user", "title":"Branch operations", "modelSelection":{"instanceId":"codex","model":"test-model"}, "cwd":work.path().to_string_lossy()}).to_string())).await.unwrap();
+    let (started, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "branch-start"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread = started["value"]["threadId"].as_str().unwrap();
+    let id = goat2_contracts::ThreadId::new(thread.to_owned());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    h.host
+        .append(
+            &id,
+            vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+        )
+        .unwrap();
+    for (op, branch) in [
+        ("git_create_branch", "phone-feature"),
+        ("git_checkout_branch", "main"),
+    ] {
+        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":branch}).to_string())).await.unwrap();
+        let (reply, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == op
+        })
+        .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let head = std::process::Command::new("git")
+            .current_dir(work.path())
+            .args(["branch", "--show-current"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(head.stdout).unwrap().trim(), branch);
+        assert_eq!(
+            h.host
+                .store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some(branch)
+        );
+    }
+    ws.send(Message::text(json!({"type":"git_delete_branch", "reqId":"delete", "clientRequestId":"delete", "cwd":work.path(), "threadId":thread, "branch":"phone-feature"}).to_string())).await.unwrap();
+    let (reply, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "delete"
+    })
+    .await;
+    assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
+
+    let ro = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            name: "Read only".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner,
+            scopes: vec!["orchestration:read".into()],
+        }],
+        FakeScript::default(),
+    )
+    .await;
+    let mut ws = dial_phone_ws(ro.port, &ro.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    for op in ["git_create_branch", "git_checkout_branch"] {
+        ws.send(Message::text(json!({"type":op, "reqId":op, "clientRequestId":op, "cwd":work.path(), "threadId":thread, "branch":"main"}).to_string())).await.unwrap();
+        let (reply, _) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == op
+        })
+        .await;
+        assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
+    }
+}

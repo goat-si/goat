@@ -1068,6 +1068,23 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     assert_eq!(committed["ok"], true, "{committed}");
     assert_ne!(git(remote_repo.path(), &["rev-parse", "HEAD"]), base_head);
 
+    // Checkout also reaches the owner and changes its real checkout.
+    for (req, branch) in [
+        ("g-switch-main", "main"),
+        ("g-switch-feature", "feature/remote-test"),
+    ] {
+        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":remote_cwd, "branch":branch, "threadId":remote_tid.as_str(), "machine":remote_machine()})).await;
+        let reply = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req
+        })
+        .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            git(remote_repo.path(), &["branch", "--show-current"]),
+            branch
+        );
+    }
+
     // 4. vcs_diff on Host B (branch vs main)
     send_json(
         &mut ws,
