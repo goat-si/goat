@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // GOAT 2 seam (lane F, needs-you dock): the composer's top drawer for GOAT 2's open requests,
 // with v1's own panels and answer helpers. The drawer markup is v1 ChatComposer.tsx's top drawer @916b5cc
 // (ComposerBanner.Attachment / Root / Row, warning + spacious for an approval, info for questions); the answer state is
@@ -537,7 +538,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     threadId !== null &&
     hostClient !== null &&
     typeof hostClient.getSnapshot === "function" &&
-    Boolean(hostClient.getSnapshot().state.cards[threadId]?.activeRunId);
+    Boolean(findThreadCard(hostClient.getSnapshot().state.cards, threadId)?.activeRunId);
   const effectiveRunning = input.isRunning ?? hostRunning;
   const effectiveInterrupt =
     input.onInterrupt ??

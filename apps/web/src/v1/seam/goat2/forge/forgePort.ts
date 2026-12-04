@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // GOAT 2 Forge client port (P3-G / S12 Web UI half).
 // Bound 1:1 to generated `@goat2/contracts-rs` frames and result types:
 //   - `host_status.forge === true` capability gate (PART1.md rule 6: no lying controls)
@@ -243,7 +244,7 @@ export function resolveThreadCurrentBranch(
   threadId: string | null | undefined,
 ): string | null {
   if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
-  const branch = client.getSnapshot().state.cards[threadId]?.workspace?.branch;
+  const branch = findThreadCard(client.getSnapshot().state.cards, threadId)?.workspace?.branch;
   return typeof branch === "string" && branch.trim().length > 0 ? branch.trim() : null;
 }
 

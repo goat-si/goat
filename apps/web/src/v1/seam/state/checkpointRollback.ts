@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 // GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
 import { useEffect } from "react";
@@ -75,7 +76,7 @@ export function isUndoStateValidForThread(
 }
 
 function readClientThreadRunMarker(client: HostClient, threadId: string): string {
-  const card = client.getSnapshot().state.cards[threadId] ?? null;
+  const card = findThreadCard(client.getSnapshot().state.cards, threadId);
   return currentThreadUndoMarker(card);
 }
 

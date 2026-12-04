@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../host/threadIdentity.ts";
 // Seam (lane F, wp7 / Wave B-2): replaces v1 apps/web/src/state/v2ItemSupport.ts @916b5cc.
 // Exposes live GOAT 2 provider-session capabilities (enabling Turn Fork on forkable non-bot, non-side-chat,
 // connected threads via canForkProjectedAssistantItem) and checkpoint support for V2ItemInspector rollback.
@@ -256,7 +257,7 @@ export function useV2ItemSupport(input: {
 
   const card = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
-    client && threadId ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL_CARD,
+    client && threadId ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
   const connected = useSyncExternalStore(

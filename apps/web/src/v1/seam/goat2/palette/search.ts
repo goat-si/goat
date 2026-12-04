@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // Global thread search helpers & debounced host search RPC adapter for Wave 6-W2 Command Palette.
 // Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
 // while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
@@ -348,7 +349,7 @@ export function mergeThreadSearchResults(
   for (const remote of remoteMatches) {
     if (seen.has(remote.threadId)) continue;
     seen.add(remote.threadId);
-    const card = cards[remote.threadId];
+    const card = findThreadCard(cards, remote.threadId);
     const status = card?.status ?? remote.status ?? "idle";
     const projectName = projectNameOf(
       card?.projectId ?? remote.projectId,

@@ -6,6 +6,7 @@ import type { AgentCursorSnapshot, ThreadCard } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { selectThreadRightPanelState, type RightPanelSurface } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import {
   EMPTY_THREAD_AGENT_CURSOR_SUMMARY,
   selectThreadAgentCursorSummary,
@@ -18,6 +19,12 @@ export type SpacePreviewCard = Pick<ThreadCard, "title" | "status"> & {
   readonly archivedAt?: string | null | undefined;
   readonly activeRunId?: string | null | undefined;
 };
+
+function previewCardKey(threadId: string, environmentId: EnvironmentId): string {
+  return environmentId === GOAT2_ENVIRONMENT_ID || threadKeyParts(threadId)
+    ? threadId
+    : threadKey(threadId, { nodeId: environmentId });
+}
 
 export const DEFAULT_SPACE_IDLE_TTL_MS = 86_400_000;
 
@@ -462,7 +469,7 @@ export function collectThreadSpacePreview(
     cursor,
     thumbnailsByKey: input.thumbnailsByKey,
     ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
-    card: input.cards[threadId],
+    card: input.cards[previewCardKey(threadId, resolvedEnvId)],
     ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
   });
 }
@@ -494,7 +501,7 @@ export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArra
         cursor,
         thumbnailsByKey: input.thumbnailsByKey,
         ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
-        card: input.cards[ref.threadId],
+        card: input.cards[previewCardKey(ref.threadId, ref.environmentId)],
         tab,
       });
       if (preview) result.push(preview);
@@ -539,7 +546,7 @@ export function collectActiveSpaces(input: CollectSpacesInput): ReadonlyArray<Th
       const protectedSpace = preview.isActiveThread || preview.statusKind !== "idle" || preview.closeProtected;
       const expired = preview.lastActivityAt !== null &&
         (input.nowMs ?? Date.now()) >= preview.lastActivityAt + (input.idleTtlMs ?? DEFAULT_SPACE_IDLE_TTL_MS);
-      if (protectedSpace || preview.lastActivityAt === null || (!input.cards[threadId]?.archivedAt && !expired)) previews.push(preview);
+      if (protectedSpace || preview.lastActivityAt === null || (!input.cards[previewCardKey(threadId, environmentId)]?.archivedAt && !expired)) previews.push(preview);
     }
   }
   return previews.toSorted((left, right) => {

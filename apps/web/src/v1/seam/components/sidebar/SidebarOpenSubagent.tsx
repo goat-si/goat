@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // Adapted from v1 SidebarOpenSubagent.tsx:23-103 @ 916b5ccc1b2; GOAT 2 uses its host's run-fenced stop port.
 import { useState } from "react";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -11,7 +12,7 @@ import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 
 export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
   const client = useClient();
-  const card = useHostSelector(s => s.state.cards[thread.id], Object.is);
+  const card = useHostSelector(s => findThreadCard(s.state.cards, thread.id), Object.is);
   const cards = useHostSelector(s => s.state.cards, Object.is);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

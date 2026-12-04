@@ -131,7 +131,7 @@ export function liveSideChats(cards: Cards, parentId: string): EnvironmentThread
 export function newSideChat(client: Client, parentId: string, options: { readonly prompt?: string; readonly focus?: boolean } = {}): boolean {
   const { cards } = client.getSnapshot().state;
   const parent = cards[parentId];
-  if (!parent || parent.sideChatOf) return false;
+  if (!parent || parent.machine || parent.sideChatOf) return false;
   if (sideChatStartPending(useSideChatStarts.getState().byParent[parentId], cards)) return false;
   const labels = resolvePermanentLabels(cards, parentId);
   // Count ALL sibling side chats (including archived ones) so closing Side 1 never creates a duplicate Side 1.

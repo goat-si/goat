@@ -6,6 +6,7 @@ import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import { blankCard, item } from "../../../../host/fakeHost.ts";
 import { ChildThreadApprovals, deriveChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { ComposerTasksBadge, deriveComposerTasks } from "./ComposerTasksBadge.tsx";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +47,18 @@ function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
 }
 
 describe("ChildThreadApprovals", () => {
+  it("opens the remote child and excludes a local child with matching ids", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const parent = threadKey("parent", machine);
+    const child = threadKey("child", machine);
+    const cards = {
+      parent: makeCard("parent"),
+      child: makeCard("child", { title: "Local", parent: { threadId: "parent", byItemId: "i" }, status: "needs_you" }),
+      [parent]: makeCard("parent", { machine }),
+      [child]: makeCard("child", { machine, title: "Remote", parent: { threadId: "parent", byItemId: "i" }, status: "needs_you" }),
+    };
+    expect(deriveChildThreadApprovals(parent, cards)).toMatchObject([{ threadId: child, title: "Remote", kind: "approval" }]);
+  });
   it("returns null when no child threads need input", () => {
     const cards = {
       parent: makeCard("parent"),
@@ -121,7 +134,7 @@ describe("ChildThreadApprovals", () => {
           via: "thread_launch",
         },
       }),
-      remoteTask: makeCard("remoteTask", {
+      [threadKey("remoteTask", { nodeId: "peer-b" })]: makeCard("remoteTask", {
         title: "Remote build worker",
         parent: null,
         machine: { nodeId: "peer-b", name: "Mac Studio" },
@@ -171,9 +184,9 @@ describe("ChildThreadApprovals", () => {
     };
 
     const entries = deriveChildThreadApprovals("parent", cards, [
-      { childThreadId: "remoteTask", title: "Remote build worker", needsYou: true, summary: "dup" },
+      { childThreadId: "remoteTask", viewThreadId: threadKey("remoteTask", { nodeId: "peer-b" }), title: "Remote build worker", needsYou: true, summary: "dup" },
     ]);
-    expect(entries.map((entry) => entry.threadId)).toEqual(["remoteTask", "launchedLane", "bothLinks"]);
+    expect(entries.map((entry) => entry.threadId)).toEqual([threadKey("remoteTask", { nodeId: "peer-b" }), "launchedLane", "bothLinks"]);
 
     const host = render(
       <ChildThreadApprovals parentThreadId="parent" cards={cards} onOpenThread={onOpenThread} />,
@@ -183,11 +196,11 @@ describe("ChildThreadApprovals", () => {
     expect(host.textContent).toContain("Launched feature lane");
     expect(host.textContent).toContain("Dual-linked worker");
 
-    const openRemoteBtn = host.querySelector<HTMLButtonElement>('[data-open-child-thread="remoteTask"]');
+    const openRemoteBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-open-child-thread]')).find((button) => button.dataset.openChildThread === threadKey("remoteTask", { nodeId: "peer-b" }));
     act(() => {
       openRemoteBtn?.click();
     });
-    expect(onOpenThread).toHaveBeenCalledWith("remoteTask");
+    expect(onOpenThread).toHaveBeenCalledWith(threadKey("remoteTask", { nodeId: "peer-b" }));
   });
 });
 

@@ -1,6 +1,7 @@
 // Composer banner surfacing child/subagent threads waiting for user approval or input.
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
+import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 
 export interface ChildThreadApprovalEntry {
@@ -13,7 +14,7 @@ export interface ChildThreadApprovalEntry {
 export interface ChildThreadApprovalsProps {
   readonly parentThreadId: string | null;
   readonly cards: Readonly<Record<string, ThreadCard>>;
-  readonly agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "title" | "needsYou" | "summary">>;
+  readonly agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "title" | "needsYou" | "summary"> & Partial<Pick<AgentEntry, "viewThreadId">>>;
   readonly onOpenThread: (threadId: string) => void;
 }
 
@@ -42,14 +43,19 @@ function defaultSummaryForKind(kind: string): string {
 }
 
 function isChildOrLaunchedOf(card: ThreadCard, parentThreadId: string): boolean {
-  if (card.id === parentThreadId) return false;
-  return card.parent?.threadId === parentThreadId || card.launchedBy?.threadId === parentThreadId;
+  if (threadKey(card.id, card.machine) === parentThreadId) return false;
+  const parent = threadKeyParts(parentThreadId);
+  const launcher = card.launchedBy;
+  return (card.parent != null && threadKey(card.parent.threadId, card.machine) === parentThreadId) ||
+    (launcher != null && launcher.threadId === (parent?.threadId ?? parentThreadId) &&
+      (launcher.environmentId ? !parent || launcher.environmentId === parent.nodeId :
+        threadKey(launcher.threadId, card.machine) === parentThreadId));
 }
 
 export function deriveChildThreadApprovals(
   parentThreadId: string | null,
   cards: Readonly<Record<string, ThreadCard>>,
-  agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "title" | "needsYou" | "summary">>,
+  agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "title" | "needsYou" | "summary"> & Partial<Pick<AgentEntry, "viewThreadId">>>,
 ): ChildThreadApprovalEntry[] {
   if (!parentThreadId) return [];
   const entriesByThreadId = new Map<string, ChildThreadApprovalEntry>();
@@ -60,8 +66,9 @@ export function deriveChildThreadApprovals(
   for (const card of cardList) {
     const kind = card.needsYou?.kind ?? "approval";
     const summary = card.needsYou?.summary?.trim() || defaultSummaryForKind(kind);
-    entriesByThreadId.set(card.id, {
-      threadId: card.id,
+    const key = threadKey(card.id, card.machine);
+    entriesByThreadId.set(key, {
+      threadId: key,
       title: card.title.trim() || "Subagent thread",
       summary,
       kind,
@@ -71,16 +78,18 @@ export function deriveChildThreadApprovals(
   if (agents) {
     for (const agent of agents) {
       if (!agent.needsYou || !agent.childThreadId) continue;
-      if (entriesByThreadId.has(agent.childThreadId)) continue;
-      const card = cards[agent.childThreadId];
+      const parent = threadKeyParts(parentThreadId);
+      const key = agent.viewThreadId ?? threadKey(agent.childThreadId, parent ? { nodeId: parent.nodeId } : null);
+      if (entriesByThreadId.has(key)) continue;
+      const card = cards[key];
       if (card?.archivedAt) continue;
       const kind = card?.needsYou?.kind ?? "approval";
       const summary =
         card?.needsYou?.summary?.trim() ||
         agent.summary?.trim() ||
         defaultSummaryForKind(kind);
-      entriesByThreadId.set(agent.childThreadId, {
-        threadId: agent.childThreadId,
+      entriesByThreadId.set(key, {
+        threadId: key,
         title: card?.title?.trim() || agent.title?.trim() || "Subagent thread",
         summary,
         kind,

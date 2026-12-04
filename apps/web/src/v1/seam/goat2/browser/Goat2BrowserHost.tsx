@@ -38,6 +38,7 @@ import {
 } from "../../previewStateStore";
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
 import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
@@ -347,7 +348,8 @@ function Goat2BrowserHostContent() {
   const candidates = tabs.map(({ threadRef, tab, runtimeTabId }) => {
     const request = requests.get(runtimeTabId) ?? { version: 0, at: now };
     const overlay = byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
-    const card = (cards as Record<string, { status: string; activeRunId?: unknown; machine?: unknown }>)[threadRef.threadId];
+    const card = threadRef.environmentId === GOAT2_ENVIRONMENT_ID && !threadKeyParts(threadRef.threadId)
+      ? (cards as Record<string, { status: string; activeRunId?: unknown; machine?: unknown }>)[threadRef.threadId] : undefined;
     const surface = surfaces[runtimeTabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
@@ -360,6 +362,7 @@ function Goat2BrowserHostContent() {
     previousCards.current = cards;
     for (const entry of tabs) {
       if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
+      if (entry.threadRef.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(entry.threadRef.threadId)) continue;
       const old = before[entry.threadRef.threadId], current = after[entry.threadRef.threadId];
       const finished = !!old && !!current && !old.machine && !current.machine &&
         ((!!old.activeRunId || old.status === "running") && !current.activeRunId && (current.status === "idle" || current.status === "failed") || (!old.archivedAt && !!current.archivedAt));
@@ -388,7 +391,8 @@ function Goat2BrowserHostContent() {
             const currentRequest = useShownBrowserTabs.getState().requests.get(runtimeTabId);
             const currentSurface = useBrowserSurfaceStore.getState();
             const overlay = useGoat2BrowserTabsStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
-            const card = client?.getSnapshot().state.cards[threadRef.threadId];
+            const card = threadRef.environmentId === GOAT2_ENVIRONMENT_ID && !threadKeyParts(threadRef.threadId)
+              ? client?.getSnapshot().state.cards[threadRef.threadId] : undefined;
             const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
             return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
@@ -401,7 +405,8 @@ function Goat2BrowserHostContent() {
             const currentRequest = useShownBrowserTabs.getState().requests.get(runtimeTabId);
             const currentSurface = useBrowserSurfaceStore.getState();
             const overlay = useGoat2BrowserTabsStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
-            const card = client?.getSnapshot().state.cards[threadRef.threadId];
+            const card = threadRef.environmentId === GOAT2_ENVIRONMENT_ID && !threadKeyParts(threadRef.threadId)
+              ? client?.getSnapshot().state.cards[threadRef.threadId] : undefined;
             return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
               !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && !overlay.loading && !overlay.audible && overlay.downloading !== true &&

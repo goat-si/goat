@@ -1,3 +1,4 @@
+import { findThreadCard } from "./host/threadIdentity.ts";
 import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.ts";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
@@ -1241,7 +1242,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     const chips = refs
       .filter((ref) => ref.threadId.trim().length > 0 && ref.threadId !== bot.threadId)
       .map((ref) => {
-        const title = ref.title?.trim() || cards[ref.threadId]?.title || ref.threadId;
+        const title = ref.title?.trim() || findThreadCard(cards, ref.threadId)?.title || ref.threadId;
         return createV1ThreadChipInsertion(ref.threadId, title);
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);

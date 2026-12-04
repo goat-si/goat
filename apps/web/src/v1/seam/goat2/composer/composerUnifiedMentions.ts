@@ -1,3 +1,4 @@
+import { findThreadCard, threadKey } from "../../../../host/threadIdentity.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
 import type {
@@ -472,22 +473,20 @@ export function buildUnifiedAtMentionItems(
 
   // 4. Threads (excluding active thread, bots, archived, side chats)
   if (input.cards) {
-    const activeProjectId =
-      input.threadId && input.cards[input.threadId]
-        ? input.cards[input.threadId]?.projectId ?? null
-        : null;
+    const activeProjectId = input.threadId ? findThreadCard(input.cards, input.threadId)?.projectId ?? null : null;
     for (const card of Object.values(input.cards)) {
-      if (card.id === input.threadId) continue;
+      const cardKey = threadKey(card.id, card.machine);
+      if (cardKey === input.threadId) continue;
       if (card.kind === "bot") continue;
       if (card.archivedAt) continue;
       if (card.sideChatOf) continue;
       const title = card.title?.trim() || card.id;
       const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
       const threadItem: UnifiedThreadItem = {
-        id: `thread:${card.id}`,
+        id: `thread:${cardKey}`,
         kind: "thread",
         category: "Threads",
-        threadId: card.id,
+        threadId: cardKey,
         title,
         label: title,
         description: cwdBase || "Thread",
@@ -522,7 +521,7 @@ export function buildUnifiedAtMentionItems(
       threadId: match.threadId, title, label: title, description: "Thread",
     };
     const updatedMs = Date.parse(match.updatedAt);
-    const activeProjectId = input.threadId ? input.cards?.[input.threadId]?.projectId : null;
+    const activeProjectId = input.threadId && input.cards ? findThreadCard(input.cards, input.threadId)?.projectId : null;
     candidates.push({
       id: threadItem.id, kind: "thread", primary: title,
       secondary: [{ text: match.threadId, weight: SECONDARY_WEIGHT_PATH_OR_URL }],

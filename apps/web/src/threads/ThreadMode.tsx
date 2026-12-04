@@ -12,7 +12,7 @@ import { ThreadFrame } from "./ThreadFrame.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { threadKey } from "../host/threadIdentity.ts";
+import { findThreadCard, threadKey } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, prepareThreadShells, previewAnnotations, ProviderUpdatesAction, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -88,7 +88,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     return new Promise((resolve, reject) => {
       let unsubscribe = () => {};
       let settled = false;
-      const machine = client.getSnapshot().state.cards[child]?.machine;
+      const machine = findThreadCard(client.getSnapshot().state.cards, child)?.machine;
       const releaseMachine = machine ? client.holdMachineInterest(machine, "focus", { open: true }) : () => {};
       const unwatch = client.watchThread(child);
       const abort = () => { signal.removeEventListener("abort", abort); unsubscribe(); unwatch(); releaseMachine(); if (!settled) reject(new DOMException("Aborted", "AbortError")); };
@@ -113,7 +113,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     });
   }, [client, threadId]);
   const sendAgentMessage = useCallback(async (child: string, text: string) => {
-    const card = client.getSnapshot().state.cards[child];
+    const card = findThreadCard(client.getSnapshot().state.cards, child);
     if (card?.fenced) throw new Error(FENCED_TEXT);
     if (modelChangePending(child)) throw new Error("A model change is pending");
     client.sendMessage({ threadId: child }, text, followUpModeOf(card));
@@ -1346,7 +1346,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     const chips = refs
       .filter((ref) => ref.threadId.trim().length > 0 && ref.threadId !== card?.id)
       .map((ref) => {
-        const title = ref.title?.trim() || cards[ref.threadId]?.title || ref.threadId;
+        const title = ref.title?.trim() || findThreadCard(cards, ref.threadId)?.title || ref.threadId;
         return createV1ThreadChipInsertion(ref.threadId, title);
       });
     if (chips.length > 0) inputRef.current?.insertChips(chips);
@@ -1447,7 +1447,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
               {banner}
               {card && (
                 <ChildThreadApprovals
-                  parentThreadId={card.id}
+                  parentThreadId={threadKey(card.id, card.machine)}
                   cards={cards ?? client.getSnapshot().state.cards}
                   agents={agents.entries}
                   onOpenThread={onStarted}

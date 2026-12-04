@@ -529,7 +529,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   // v1 Sidebar.tsx:2331-2422 (onStopDelegatedChild / onDelegatedChildContextMenu).
   const stopDelegatedChild = (threadRef: ScopedThreadRef) => {
-    const childId = threadIdOf(threadRef);
+    const childId = threadKey(threadIdOf(threadRef), threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: threadRef.environmentId });
     const childCard = cards[childId];
     if (stoppingDelegatedChildKeyRef.current !== null || !childCard || !canStopTaskChild(childCard)) return;
     const key = scopedThreadKey(threadRef);
@@ -541,7 +541,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
   const openDelegatedChildMenu = (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-    const childId = threadIdOf(threadRef);
+    const childId = threadKey(threadIdOf(threadRef), threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: threadRef.environmentId });
     const childCard = cards[childId];
     const childShell = childCard ? cardShell(childCard, cards) : null;
     if (!childShell || !childCard) return;

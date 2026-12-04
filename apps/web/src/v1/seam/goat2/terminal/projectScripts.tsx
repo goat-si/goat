@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // P3-T project script terminals, run side: v1's ProjectScriptsControl and script shortcuts for the open thread's
 // project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
@@ -21,7 +22,7 @@ import {
 } from "./projectScriptRun";
 
 export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts {
-  const projectId = useHostSelector((snapshot) => (threadId === null ? null : snapshot.state.cards[threadId]?.projectId));
+  const projectId = useHostSelector((snapshot) => (threadId === null ? null : findThreadCard(snapshot.state.cards, threadId)?.projectId));
   return threadProjectScriptsOf(projectId, useHostProjects(), cwd);
 }
 
@@ -37,7 +38,7 @@ export function useProjectScriptRunError(threadId: string | null) {
 export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
   const client = useOptionalHostClient();
   const projectId = useSyncExternalStore(client?.subscribe ?? noSubscribe, () =>
-    (client === null || threadId === null || cwd ? null : (client.getSnapshot().state.cards[threadId]?.projectId ?? null)));
+    (client === null || threadId === null || cwd ? null : (findThreadCard(client.getSnapshot().state.cards, threadId)?.projectId ?? null)));
   const [feed, setFeed] = useState<ProjectsFeed>(NO_PROJECTS);
   useEffect(() => (client === null || projectId === null ? undefined : client.watchProjects(setFeed)), [client, projectId]);
   if (cwd) return cwd;

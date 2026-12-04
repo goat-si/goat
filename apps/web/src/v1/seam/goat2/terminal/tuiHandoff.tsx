@@ -1,3 +1,4 @@
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 // P3-T "open this session as TUI" hand-off (PRD part3/lanes.md P3-T row "\"open this session as TUI\" hand-off";
 // part3/stack.md row C and roadmap.md "\"이 세션을 TUI로 열기\" 넘겨받기 (`codex resume`, `claude --resume`)";
 // goat2 docs/DECISIONS.md "Execution": the terminal is a lens and a hand-off, never a second driver of one session).
@@ -103,8 +104,8 @@ export async function openThreadTuiInDrawer(
  * (default: the shown drawer in the document). */
 export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null) {
   const client = useClient();
-  const status = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.status);
-  const engineRef = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.engineRef ?? null);
+  const status = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.status);
+  const engineRef = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.engineRef ?? null);
   const connection = useHostSelector((snapshot) => snapshot.connection);
   const [pending, setPending] = useState(false);
   const blocker = tuiHandoffBlocker(status === undefined ? null : { status, engineRef }, connection);

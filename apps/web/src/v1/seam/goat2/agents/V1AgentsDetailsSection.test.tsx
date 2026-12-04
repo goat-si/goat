@@ -6,6 +6,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { HostClient } from "../../../../host/client.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { blankCard, FakeHost, item, line } from "../../../../host/fakeHost.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
@@ -558,11 +559,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const currentCard = makeCard("t-current", {
       title: "Feature lane",
       parent: { threadId: "t-parent", byItemId: "item-p" },
-      launchedBy: { threadId: "t-launcher", kind: "launch", title: "Release coordinator" },
+      launchedBy: { threadId: "t-launcher", kind: "launch", title: "Release coordinator", environmentId: "node" },
     });
 
     const cards: Record<string, ThreadCard> = {
-      "t-launcher": launcherCard,
+      [threadKey("t-launcher", { nodeId: "node" })]: launcherCard,
       "t-parent": parentCard,
       "t-current": currentCard,
     };
@@ -627,7 +628,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     act(() => {
       launcherBtn?.click();
     });
-    expect(onOpenThread).toHaveBeenCalledWith("t-launcher");
+    expect(onOpenThread).toHaveBeenCalledWith(threadKey("t-launcher", { nodeId: "node" }));
     expect(onClose).toHaveBeenCalledTimes(1);
 
     const parentBtn = container.querySelector<HTMLButtonElement>('[aria-label="Open parent thread: Epic parent"]');

@@ -1,3 +1,4 @@
+import { findThreadCard } from "./threadIdentity.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
@@ -269,13 +270,13 @@ export function useThread(threadId: string | null): ThreadResult {
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   const remoteMachine = useHostSelector(
-    (s) => (threadId ? s.state.cards[threadId]?.machine ?? null : null),
+    (s) => (threadId ? findThreadCard(s.state.cards, threadId)?.machine ?? null : null),
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
   const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
-  const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
+  const fencedAt = useHostSelector((s) => (threadId ? findThreadCard(s.state.cards, threadId)?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
   return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);
 }
