@@ -613,7 +613,25 @@ pub fn render_typescript() -> Result<Files, String> {
         Ok::<_, String>(types)
     })();
     let _ = std::fs::remove_dir_all(&dir);
-    let types = result?;
+    let mut types = result?;
+    // Preserve the previously generated write names as aliases while sharing the read enums.
+    // These files remain owned by the generator and no existing export disappears.
+    for (name, definition) in [
+        (
+            "PullRequestWriteDiffSide",
+            "import type { PullRequestDiffSide } from \"./PullRequestDiffSide.ts\";\nexport type PullRequestWriteDiffSide = PullRequestDiffSide;\n",
+        ),
+        (
+            "PullRequestWriteReactionContent",
+            "import type { PullRequestReactionContent } from \"./PullRequestReactionContent.ts\";\nexport type PullRequestWriteReactionContent = PullRequestReactionContent;\n",
+        ),
+        (
+            "PullRequestCommentUpdateKind",
+            "import type { PullRequestCommentKind } from \"./PullRequestCommentKind.ts\";\nexport type PullRequestCommentUpdateKind = Exclude<PullRequestCommentKind, \"review\">;\n",
+        ),
+    ] {
+        types.insert(format!("{name}.ts"), format!("{HEADER}{definition}"));
+    }
 
     let mut index = String::from(HEADER);
     for rel in types.keys() {

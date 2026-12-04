@@ -1,7 +1,32 @@
 //! PR write contracts adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:58-81,252-336,838-969`.
+use crate::forge_pr::{PullRequestCommentKind, PullRequestDiffSide, PullRequestReactionContent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+fn update_comment_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PullRequestCommentKind, D::Error> {
+    let value = PullRequestCommentKind::deserialize(deserializer)?;
+    if matches!(value, PullRequestCommentKind::Review) {
+        return Err(serde::de::Error::custom("invalid comment update kind"));
+    }
+    Ok(value)
+}
+fn serialize_update_comment_kind<S: serde::Serializer>(
+    value: &PullRequestCommentKind,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if matches!(value, PullRequestCommentKind::Review) {
+        return Err(serde::ser::Error::custom("invalid comment update kind"));
+    }
+    value.serialize(serializer)
+}
+fn update_comment_kind_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    serde_json::json!({"type":"string","enum":["issue-comment","review-comment"]})
+        .try_into()
+        .expect("valid schema")
+}
 
 fn optional_true<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -369,18 +394,6 @@ write_input!(PullRequestReviewerCandidatesInput {
 write_input!(PullRequestLabelChangeInput { labels: Vec<String>, applied: bool });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum PullRequestCommentUpdateKind {
-    IssueComment,
-    ReviewComment,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum PullRequestWriteDiffSide {
-    Left,
-    Right,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "lowercase",
@@ -397,7 +410,7 @@ pub enum PullRequestReviewPosition {
     Context {
         old_line: std::num::NonZeroU32,
         new_line: std::num::NonZeroU32,
-        side: PullRequestWriteDiffSide,
+        side: PullRequestDiffSide,
     },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -437,18 +450,6 @@ pub struct PullRequestReviewRevision {
     pub head_sha: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum PullRequestWriteReactionContent {
-    ThumbsUp,
-    ThumbsDown,
-    Laugh,
-    Hooray,
-    Confused,
-    Heart,
-    Rocket,
-    Eyes,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum PullRequestReviewerKind {
     User,
@@ -463,7 +464,13 @@ pub struct PullRequestReviewerRequest {
 
 write_input!(PullRequestCommentUpdateInput {
     comment_id: String,
-    kind: PullRequestCommentUpdateKind,
+    #[serde(
+        deserialize_with = "update_comment_kind",
+        serialize_with = "serialize_update_comment_kind"
+    )]
+    #[schemars(schema_with = "update_comment_kind_schema")]
+    #[ts(type = "\"issue-comment\" | \"review-comment\"")]
+    kind: PullRequestCommentKind,
     body: String
 });
 write_input!(PullRequestSubmitReviewInput {
@@ -473,7 +480,7 @@ write_input!(PullRequestSubmitReviewInput {
 });
 write_input!(PullRequestReactionInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] subject_id: Option<String>,
-    content: PullRequestWriteReactionContent, reacted: bool,
+    content: PullRequestReactionContent, reacted: bool,
 });
 write_input!(PullRequestReviewerRequestInput { reviewers: Vec<PullRequestReviewerRequest>, requested: bool });
 

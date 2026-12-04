@@ -2,6 +2,38 @@ use goat2_contracts::PullRequestCapabilities;
 use serde_json::json;
 
 #[test]
+fn write_inputs_reuse_read_enums_but_refuse_review_comment_updates() {
+    let position = goat2_contracts::PullRequestReviewPosition::Context {
+        old_line: 1.try_into().unwrap(),
+        new_line: 1.try_into().unwrap(),
+        side: goat2_contracts::PullRequestDiffSide::Left,
+    };
+    let input: goat2_contracts::PullRequestReactionInput = serde_json::from_value(
+        json!({"projectId":"p","repository":"a/b","number":1,"content":"heart","reacted":true}),
+    )
+    .unwrap();
+    let _: goat2_contracts::PullRequestReactionContent = input.content;
+    assert!(matches!(
+        position,
+        goat2_contracts::PullRequestReviewPosition::Context { .. }
+    ));
+    let value = json!({"projectId":"p","repository":"a/b","number":1,"commentId":"c","kind":"review","body":"hello"});
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestCommentUpdateInput>(value.clone())
+            .is_err()
+    );
+    let mut valid: goat2_contracts::PullRequestCommentUpdateInput = serde_json::from_value(json!({"projectId":"p","repository":"a/b","number":1,"commentId":"c","kind":"issue-comment","body":"hello"})).unwrap();
+    valid.kind = goat2_contracts::PullRequestCommentKind::Review;
+    assert!(serde_json::to_value(valid).is_err());
+    let schema = schemars::schema_for!(goat2_contracts::PullRequestCommentUpdateInput);
+    assert!(
+        !jsonschema::validator_for(&serde_json::to_value(schema).unwrap())
+            .unwrap()
+            .is_valid(&value)
+    );
+}
+
+#[test]
 fn comment_input_rejects_unknown_fields() {
     let value =
         json!({"projectId":"p", "repository":"a/b", "number":1, "body":"hello", "surprise":true});

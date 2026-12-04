@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
     "PullRequestReviewCommentDraft": {
       "additionalProperties": false,
       "properties": {
@@ -88,7 +95,7 @@
               "type": "integer"
             },
             "side": {
-              "$ref": "#/$defs/PullRequestWriteDiffSide"
+              "$ref": "#/$defs/PullRequestDiffSide"
             }
           },
           "required": [
@@ -121,13 +128,6 @@
         "comment",
         "approve",
         "request-changes"
-      ],
-      "type": "string"
-    },
-    "PullRequestWriteDiffSide": {
-      "enum": [
-        "left",
-        "right"
       ],
       "type": "string"
     }

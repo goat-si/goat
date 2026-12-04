@@ -1,13 +1,4 @@
 {
-  "$defs": {
-    "PullRequestCommentUpdateKind": {
-      "enum": [
-        "issue-comment",
-        "review-comment"
-      ],
-      "type": "string"
-    }
-  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -27,7 +18,11 @@
       "type": "string"
     },
     "kind": {
-      "$ref": "#/$defs/PullRequestCommentUpdateKind"
+      "enum": [
+        "issue-comment",
+        "review-comment"
+      ],
+      "type": "string"
     },
     "number": {
       "format": "uint32",
