@@ -1548,6 +1548,7 @@ pub(crate) fn verify_restore_setup_script(
         .map_err(|err| format!("Setup script refused by SHA-256 verification gate: {err}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_async_setup(
     host: crate::core::Host,
     since: crate::projects::scripts::ScriptEpochs,
