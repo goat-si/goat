@@ -154,6 +154,7 @@ final class AgentOverlay {
   private var targetWindowId: CGWindowID?
   private var borderRequested = true
   private var cursorRequested = false
+  private var everOrderedOnScreen = false
   private lazy var follow = OverlayFollowController(
     scheduler: OverlayTimerScheduler(),
     frame: { overlayWindowFrame($0) },
@@ -297,6 +298,7 @@ final class AgentOverlay {
     NSApplication.shared.updateWindows()
     let appKitVisible = panel.isVisible
     let panelWindowId = panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : kCGNullWindowID
+    let wasShown = everOrderedOnScreen
     queue.async {
       guard !isCancelled() else { return }
       if appKitVisible || isSuperseded() {
@@ -305,7 +307,9 @@ final class AgentOverlay {
       }
       let confirmed = OverlayHideSync.waitUntilHidden(
         isStillVisible: {
-          guard panelWindowId != kCGNullWindowID else { return false }
+          // A deferred NSPanel that was never ordered on screen has no WindowServer window yet;
+          // once it has ever been shown, a null window id fails closed as visible.
+          if panelWindowId == kCGNullWindowID { return wasShown }
           return overlayWindowIsOnScreen(panelWindowId) ?? true
         },
         shouldCancel: { isCancelled() || isSuperseded() },
@@ -353,6 +357,7 @@ final class AgentOverlay {
     }
     // Ordered relative to another app's window number: the window server accepts any window
     // number here, whatever process owns it.
+    everOrderedOnScreen = true
     panel.order(.above, relativeTo: Int(targetId))
     if OverlayOrder.raisesToFront(
       target: targetId,

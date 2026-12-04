@@ -728,6 +728,8 @@ impl EngineStopHandle {
         let confirmed = CuaAppEngine::stop_driver_and_monitor(
             &self.active_kill,
             &self.capture_cancel_dirty,
+            &self.unconfirmed_stop_fenced,
+            Duration::from_secs(5),
             inner,
         )
         .await;
@@ -766,6 +768,8 @@ pub struct CuaAppEngine {
     capture_cancel_dirty: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    shutdown_timeout_override: std::sync::RwLock<Option<Duration>>,
     /// Live control-state observer attached by the host to drive `HostFrame::ComputerUseState`.
     control_observer: Arc<std::sync::RwLock<Option<ControlStateObserver>>>,
     /// The host-wide screen pause, outside [Inner] so the human-input monitor judges events
@@ -1510,6 +1514,8 @@ impl CuaAppEngine {
             capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            shutdown_timeout_override: std::sync::RwLock::new(None),
             control_observer: Arc::new(std::sync::RwLock::new(None)),
             pause: Arc::default(),
             active_until: Arc::default(),
@@ -1662,6 +1668,8 @@ impl CuaAppEngine {
             let confirmed = Self::stop_driver_and_monitor(
                 &self.active_kill,
                 &self.capture_cancel_dirty,
+                &self.unconfirmed_stop_fenced,
+                self.stop_shutdown_timeout(),
                 &mut inner,
             )
             .await;
@@ -2300,6 +2308,8 @@ impl CuaAppEngine {
         let confirmed = Self::stop_driver_and_monitor(
             &self.active_kill,
             &self.capture_cancel_dirty,
+            &self.unconfirmed_stop_fenced,
+            self.stop_shutdown_timeout(),
             &mut inner,
         )
         .await;
@@ -2309,38 +2319,83 @@ impl CuaAppEngine {
         self.activity_handle().clear_all();
     }
 
+    fn stop_shutdown_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(d) = *self
+            .shutdown_timeout_override
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return d;
+        }
+        Duration::from_secs(5)
+    }
+
+    /// Cancel-safe driver shutdown: durably installs `unconfirmed_stop_fence` and records
+    /// `old.kill_handle()` in `inner.unconfirmed_stops` BEFORE awaiting `old.shutdown()`.
+    /// If the awaiting future is cancelled/dropped mid-shutdown, the fence and handle remain
+    /// durably armed so no subsequent call can clear `capture_cancel_dirty` or spawn a new
+    /// driver without positive termination proof.
+    ///
+    /// Returns `true` ONLY when `old.shutdown()` positively confirmed exit (`Ok(true)`), no
+    /// unconfirmed driver processes remain alive, and no earlier fence was already active.
+    async fn shutdown_driver_cancel_safe(
+        active_kill: &std::sync::Mutex<Option<DriverKillHandle>>,
+        unconfirmed_stop_fenced: &std::sync::atomic::AtomicBool,
+        inner: &mut Inner,
+        old: CuaDriver,
+        timeout: Duration,
+    ) -> bool {
+        let _ = active_kill.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let was_fenced = inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops();
+        inner.unconfirmed_stops.push(old.kill_handle());
+        inner.unconfirmed_stop_fence = true;
+        unconfirmed_stop_fenced.store(true, std::sync::atomic::Ordering::SeqCst);
+        old.send_overlay(json!({"op": "hide"}));
+        let exited = matches!(
+            tokio::time::timeout(timeout, old.shutdown()).await,
+            Ok(true)
+        );
+        let any_alive = inner.retain_alive_unconfirmed_stops();
+        if exited && !was_fenced && !any_alive {
+            inner.unconfirmed_stop_fence = false;
+            unconfirmed_stop_fenced.store(false, std::sync::atomic::Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Returns true if shutdown positively confirmed exit AND no prior unconfirmed stop remains
     /// fenced or alive; returns false when shutdown timed out, cancellation failed, the child
     /// remained alive, or an earlier unconfirmed stop is still fenced.
     async fn stop_driver_and_monitor(
         active_kill: &std::sync::Mutex<Option<DriverKillHandle>>,
         capture_cancel_dirty: &std::sync::atomic::AtomicBool,
+        unconfirmed_stop_fenced: &std::sync::atomic::AtomicBool,
+        timeout: Duration,
         inner: &mut Inner,
     ) -> bool {
         inner.monitor = None;
         inner.cursor_synced = None;
-        let _ = active_kill.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let mut confirmed =
-            !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops();
-        if let Some(old) = inner.driver.take() {
-            let old_kill = old.kill_handle();
-            old.send_overlay(json!({"op": "hide"}));
-            let exited = matches!(
-                tokio::time::timeout(Duration::from_secs(5), old.shutdown()).await,
-                Ok(true)
-            );
-            if !exited {
-                if old_kill.is_alive() {
-                    inner.unconfirmed_stops.push(old_kill);
-                }
-                confirmed = false;
-            }
-        }
-        if confirmed {
-            capture_cancel_dirty.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
+        }
+        let confirmed = if let Some(old) = inner.driver.take() {
+            Self::shutdown_driver_cancel_safe(
+                active_kill,
+                unconfirmed_stop_fenced,
+                inner,
+                old,
+                timeout,
+            )
+            .await
+        } else {
+            let _ = active_kill.lock().unwrap_or_else(|e| e.into_inner()).take();
+            !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops()
+        };
+        if confirmed {
+            capture_cancel_dirty.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         confirmed
     }
@@ -2418,9 +2473,14 @@ impl CuaAppEngine {
                 pause.owner_ended(thread.as_str(), now);
             }
         }
-        let confirmed =
-            Self::stop_driver_and_monitor(&self.active_kill, &self.capture_cancel_dirty, inner)
-                .await;
+        let confirmed = Self::stop_driver_and_monitor(
+            &self.active_kill,
+            &self.capture_cancel_dirty,
+            &self.unconfirmed_stop_fenced,
+            self.stop_shutdown_timeout(),
+            inner,
+        )
+        .await;
         self.activity_handle().clear_all();
         if !confirmed {
             inner.unconfirmed_stop_fence = true;
@@ -2606,8 +2666,16 @@ impl CuaAppEngine {
                 let out =
                     sync_driver_cursor(d, &driver_cursor_config(d, &desired_cursor), sync_deadline)
                         .await;
-                if out.transport_lost {
+                if out.transport_lost
+                    || inner
+                        .driver
+                        .as_ref()
+                        .is_some_and(CuaDriver::is_connection_lost)
+                {
                     self.handle_driver_drop_locked(inner).await;
+                    if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
+                        return Err(Self::driver_stop_unconfirmed_error());
+                    }
                 } else {
                     if !desired_cursor.cursor_window_border && !desired_cursor.effective_enabled() {
                         d.send_overlay(json!({"op": "hide"}));
@@ -2630,29 +2698,29 @@ impl CuaAppEngine {
         };
         if let Some(old) = inner.driver.take() {
             inner.cursor_synced = None;
-            let _ = self
-                .active_kill
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            let old_kill = old.kill_handle();
-            old.send_overlay(json!({"op": "hide"}));
-            let exited = matches!(
-                tokio::time::timeout_at(deadline, old.shutdown()).await,
-                Ok(true)
-            );
-            if !exited {
-                if old_kill.is_alive() {
-                    inner.unconfirmed_stops.push(old_kill);
-                }
+            let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let confirmed = Self::shutdown_driver_cancel_safe(
+                &self.active_kill,
+                &self.unconfirmed_stop_fenced,
+                inner,
+                old,
+                timeout,
+            )
+            .await;
+            if !confirmed {
                 self.mark_unconfirmed_stop_locked(inner);
                 return Err(Self::driver_stop_unconfirmed_error());
             }
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-        } else if !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops() {
+        } else if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
+            return Err(Self::driver_stop_unconfirmed_error());
+        } else {
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
+            return Err(Self::driver_stop_unconfirmed_error());
         }
         // Re-resolve and cryptographically verify the helper immediately before spawning it.
         let launch = tokio::time::timeout_at(
@@ -2776,20 +2844,15 @@ impl CuaAppEngine {
         let sync_deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
         let start_out = start_driver_cursor_session(&driver, &desired_cursor, sync_deadline).await;
         if start_out.transport_lost {
-            let _ = self
-                .active_kill
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            let kill = driver.kill_handle();
-            let exited = matches!(
-                tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await,
-                Ok(true)
-            );
-            if !exited {
-                if kill.is_alive() {
-                    inner.unconfirmed_stops.push(kill);
-                }
+            let confirmed = Self::shutdown_driver_cancel_safe(
+                &self.active_kill,
+                &self.unconfirmed_stop_fenced,
+                inner,
+                driver,
+                self.stop_shutdown_timeout(),
+            )
+            .await;
+            if !confirmed {
                 self.mark_unconfirmed_stop_locked(inner);
             }
             return Err(not_sent(
@@ -2805,20 +2868,15 @@ impl CuaAppEngine {
         )
         .await;
         if sync_out.transport_lost {
-            let _ = self
-                .active_kill
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            let kill = driver.kill_handle();
-            let exited = matches!(
-                tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await,
-                Ok(true)
-            );
-            if !exited {
-                if kill.is_alive() {
-                    inner.unconfirmed_stops.push(kill);
-                }
+            let confirmed = Self::shutdown_driver_cancel_safe(
+                &self.active_kill,
+                &self.unconfirmed_stop_fenced,
+                inner,
+                driver,
+                self.stop_shutdown_timeout(),
+            )
+            .await;
+            if !confirmed {
                 self.mark_unconfirmed_stop_locked(inner);
             }
             return Err(not_sent(
@@ -5573,9 +5631,14 @@ impl CuaAppEngine {
             ));
         }
         if !self.is_enabled() {
-            let confirmed =
-                Self::stop_driver_and_monitor(&self.active_kill, &self.capture_cancel_dirty, inner)
-                    .await;
+            let confirmed = Self::stop_driver_and_monitor(
+                &self.active_kill,
+                &self.capture_cancel_dirty,
+                &self.unconfirmed_stop_fenced,
+                self.stop_shutdown_timeout(),
+                inner,
+            )
+            .await;
             if !confirmed {
                 self.mark_unconfirmed_stop_locked(inner);
             }
@@ -5599,29 +5662,24 @@ impl CuaAppEngine {
             && let Some(old) = inner.driver.take()
         {
             inner.cursor_synced = None;
-            let _ = self
-                .active_kill
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            let old_kill = old.kill_handle();
-            old.send_overlay(json!({"op": "hide"}));
+            let timeout = ctx
+                .deadline
+                .saturating_duration_since(tokio::time::Instant::now());
             // Started before the grants: macOS caches them per process.
-            let exited = matches!(
-                tokio::time::timeout_at(ctx.deadline, old.shutdown()).await,
-                Ok(true)
-            );
-            if !exited {
-                if old_kill.is_alive() {
-                    inner.unconfirmed_stops.push(old_kill);
-                }
+            let confirmed = Self::shutdown_driver_cancel_safe(
+                &self.active_kill,
+                &self.unconfirmed_stop_fenced,
+                inner,
+                old,
+                timeout,
+            )
+            .await;
+            if !confirmed {
                 self.mark_unconfirmed_stop_locked(inner);
                 return Err(Self::driver_stop_unconfirmed_error());
             }
-            if !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops() {
-                self.capture_cancel_dirty
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-            }
+            self.capture_cancel_dirty
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
@@ -10572,6 +10630,235 @@ for raw in sys.stdin:
                 .build_overlay_show_command(7, 42, "app", "thinking", None, None)
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn cancelling_driver_shutdown_keeps_fence_handle_and_capture_cancel_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("driver.log");
+        let arm_hold = dir.path().join("arm_hold");
+        let shutdown_entered = dir.path().join("shutdown_entered");
+        let release = dir.path().join("release");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let extra = format!(
+            r#"
+        if not hasattr(log_event, "_eof_hook"):
+            log_event._eof_hook = True
+            import atexit, signal
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            def hold_exit():
+                if not os.path.exists({arm_hold:?}):
+                    return
+                open({shutdown_entered:?}, "w").close()
+                while not os.path.exists({release:?}):
+                    time.sleep(0.01)
+            atexit.register(hold_exit)
+"#,
+            arm_hold = arm_hold.display().to_string(),
+            shutdown_entered = shutdown_entered.display().to_string(),
+            release = release.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-cancel-sd", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = Arc::new(CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        ));
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id":"com.apple.TextEdit", "window_id":7}),
+            ),
+        )
+        .await
+        .unwrap();
+        let gen_before = engine.inner.lock().await.generation;
+        std::fs::write(&arm_hold, "1").unwrap();
+        engine
+            .capture_cancel_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // Trigger driver recycle and cancel it while `old.shutdown().await` is blocked on EOF.
+        let recycle_engine = engine.clone();
+        let recycle_task = tokio::spawn(async move {
+            recycle_engine
+                .call(
+                    startup_ctx(),
+                    AppMethod::BindApp,
+                    json!({"bundle_id":"com.apple.TextEdit", "window_id":7}),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !shutdown_entered.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fake helper reached shutdown atexit hook");
+        recycle_task.abort();
+        assert!(recycle_task.await.unwrap_err().is_cancelled());
+
+        // Durable fence + capture_cancel_dirty + retained kill handle must survive cancellation.
+        assert!(engine.is_stop_fenced());
+        assert!(
+            engine
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            engine
+                .build_overlay_show_command(7, 42, "app", "thinking", None, None)
+                .is_none()
+        );
+        let next_err = engine
+            .call(startup_ctx(), AppMethod::ListWindows, json!({}))
+            .await
+            .expect_err("subsequent call after cancelled shutdown must stay fenced");
+        assert_eq!(next_err.code(), "driver_stop_unconfirmed");
+        assert_eq!(engine.inner.lock().await.generation, gen_before);
+        assert!(engine.inner.lock().await.driver.is_none());
+
+        // Release and wait for SIGKILL/reap to finish, then confirm recovery lifts the fence.
+        std::fs::write(&release, "go").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                engine.confirm_driver_recovery().await;
+                if !engine.is_stop_fenced() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("recovery lifts fence once cancelled child positively exits");
+        assert!(
+            !engine
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[tokio::test]
+    async fn cursor_sync_transport_loss_with_unconfirmed_stop_does_not_spawn_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("driver.log");
+        let sync_hit = dir.path().join("sync_hit");
+        let release = dir.path().join("release");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let extra = format!(
+            r#"
+        if not hasattr(log_event, "_sync_count"):
+            log_event._sync_count = 0
+            import signal
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if name == "set_agent_cursor_enabled":
+            log_event._sync_count += 1
+            if log_event._sync_count >= 2:
+                open({sync_hit:?}, "w").close()
+                # Drop MCP stdout so cursor sync sees transport_lost, while staying alive until release.
+                os.close(1)
+                while not os.path.exists({release:?}):
+                    time.sleep(0.01)
+                os._exit(0)
+"#,
+            sync_hit = sync_hit.display().to_string(),
+            release = release.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-sync-drop", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        );
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id":"com.apple.TextEdit", "window_id":7}),
+            ),
+        )
+        .await
+        .unwrap();
+        let gen_before = engine.inner.lock().await.generation;
+
+        // Mutate cursor config so the next call enters `driver()`'s reuse cursor-sync path, and
+        // bound shutdown timeout so the lingering helper triggers an unconfirmed stop.
+        *engine.shutdown_timeout_override.write().unwrap() = Some(Duration::from_millis(80));
+        engine.cursor_config.write().unwrap().cursor_window_border = false;
+
+        let mut list_ctx = startup_ctx();
+        list_ctx.deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let err = engine
+            .call(list_ctx, AppMethod::ListWindows, json!({}))
+            .await
+            .expect_err("transport loss with unconfirmed stop must refuse instead of spawning");
+        let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            sync_hit.exists(),
+            "cursor sync path was exercised: {log_text}"
+        );
+        let (gen_now, has_driver, conn_lost) = {
+            let inner = engine.inner.lock().await;
+            (
+                inner.generation,
+                inner.driver.is_some(),
+                inner.driver.as_ref().map(|d| d.is_connection_lost()),
+            )
+        };
+        assert_eq!(
+            err.code(),
+            "driver_stop_unconfirmed",
+            "fenced={} gen={gen_now} has_driver={has_driver} conn_lost={conn_lost:?} log={log_text}",
+            engine.is_stop_fenced(),
+        );
+        assert!(engine.is_stop_fenced());
+        assert_eq!(engine.inner.lock().await.generation, gen_before);
+        assert!(engine.inner.lock().await.driver.is_none());
+
+        std::fs::write(&release, "go").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                engine.confirm_driver_recovery().await;
+                if !engine.is_stop_fenced() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("recovery lifts fence once lingering child exits");
     }
 
     #[tokio::test]
