@@ -29,7 +29,8 @@ import {
 } from "../lib/projectFaviconDatabaseCache";
 import { appAtomRegistry } from "../state/atom-registry";
 import { threadOutboxManager } from "../state/thread-outbox";
-import { decodeStoredShellSnapshot } from "./shell-cache-decoding";
+import { decodeStoredShellSnapshot, decodeStoredShellSnapshotValue } from "./shell-cache-decoding";
+import { assembleShellRows, planShellRowsWrite, type ShellRowsState } from "./shell-cache-rows";
 
 const ShellMetaJson = Schema.fromJsonString(Persistence.ShellSnapshotMeta);
 const decodeShellMeta = Schema.decodeUnknownEffect(ShellMetaJson);
@@ -142,6 +143,85 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
 
   const pinnedKeysByEnv = new Map<EnvironmentId, Set<string>>();
   const needsYouKeysByEnv = new Map<EnvironmentId, Set<string>>();
+  // What the per-row shell cache holds for each environment, so a save writes only changed rows.
+  // Unknown (first save of this process, or after a failed write) means replace every row.
+  const shellRowsByEnv = new Map<EnvironmentId, ShellRowsState>();
+
+  const discardShellRows = (environmentId: EnvironmentId, reason: string) => {
+    shellRowsByEnv.delete(environmentId);
+    return Effect.logWarning("Discarding corrupt mobile shell cache rows.", {
+      environmentId,
+      cause: reason,
+    }).pipe(
+      Effect.andThen(
+        database.saveShellRows?.({ environmentId, replaceAll: true, upserts: [], deletes: [] }) ??
+          Effect.void,
+      ),
+      Effect.catch(() => Effect.void),
+    );
+  };
+
+  const loadLegacyShell = (environmentId: EnvironmentId) =>
+    loadDecodedCache({
+      database,
+      environmentId,
+      kind: "shell",
+      cacheKey: "snapshot",
+      operation: "load-shell",
+      decode: decodeStoredShellSnapshot,
+      select: (stored) =>
+        stored.environmentId === environmentId
+          ? Option.some(shellFromCacheRecord(stored))
+          : Option.none(),
+    });
+
+  const loadShellFromRows = Effect.fn("MobileEnvironmentCache.loadShellFromRows")(function* (
+    environmentId: EnvironmentId,
+    loadShellRows: NonNullable<MobileDatabase.MobileDatabase["Service"]["loadShellRows"]>,
+  ) {
+    const rows = yield* loadShellRows(environmentId).pipe(
+      Effect.mapError(mapDatabaseError("load-shell")),
+    );
+    const assembled = assembleShellRows(rows);
+    if (assembled._tag === "Empty") return yield* loadLegacyShell(environmentId);
+    if (assembled._tag === "Corrupt") {
+      yield* discardShellRows(environmentId, assembled.reason);
+      return Option.none();
+    }
+    const decoded = yield* decodeStoredShellSnapshotValue(assembled.record).pipe(
+      Effect.map(Option.some),
+      Effect.catch((cause) =>
+        discardShellRows(environmentId, String(cause)).pipe(Effect.as(Option.none())),
+      ),
+    );
+    if (Option.isNone(decoded)) return Option.none();
+    if (decoded.value.environmentId !== environmentId) return Option.none();
+    shellRowsByEnv.set(environmentId, assembled.state);
+    return Option.some(shellFromCacheRecord(decoded.value));
+  });
+
+  const saveShellRows = Effect.fn("MobileEnvironmentCache.saveShellRows")(function* (
+    saveRows: NonNullable<MobileDatabase.MobileDatabase["Service"]["saveShellRows"]>,
+    environmentId: EnvironmentId,
+    snapshot: Parameters<typeof makeShellCacheRecord>[1],
+    origin: Parameters<typeof makeShellCacheRecord>[2],
+  ) {
+    const write = (previous: ShellRowsState | undefined) =>
+      planShellRowsWrite(previous, environmentId, snapshot, origin).pipe(
+        Effect.mapError((cause) => persistenceError("save-shell", cause)),
+        Effect.flatMap((planned) =>
+          saveRows(planned.write).pipe(
+            Effect.tapError(() => Effect.sync(() => shellRowsByEnv.delete(environmentId))),
+            Effect.mapError(mapDatabaseError("save-shell")),
+            Effect.map((result) => ({ result, next: planned.next })),
+          ),
+        ),
+      );
+    let saved = yield* write(shellRowsByEnv.get(environmentId));
+    // The rows were cleared behind this store (Settings clears through MobileDatabase): rewrite all.
+    if (saved.result === "stale") saved = yield* write(undefined);
+    shellRowsByEnv.set(environmentId, saved.next);
+  });
 
   const collectProtectedKeys = () => {
     const pinnedBotThreadKeys = new Set<string>();
@@ -215,18 +295,10 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         Effect.mapError((cause) => persistenceError("save-shell", cause)),
       ),
     loadShell: Effect.fn("MobileEnvironmentCache.loadShell")((environmentId) =>
-      loadDecodedCache({
-        database,
-        environmentId,
-        kind: "shell",
-        cacheKey: "snapshot",
-        operation: "load-shell",
-        decode: decodeStoredShellSnapshot,
-        select: (stored) =>
-          stored.environmentId === environmentId
-            ? Option.some(shellFromCacheRecord(stored))
-            : Option.none(),
-      }).pipe(
+      (database.loadShellRows === undefined
+        ? loadLegacyShell(environmentId)
+        : loadShellFromRows(environmentId, database.loadShellRows)
+      ).pipe(
         Effect.zipWith(
           Effect.promise(() => projectFaviconDatabaseCache.hydrate()),
           (snapshot) => snapshot,
@@ -236,18 +308,22 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     ),
     saveShell: Effect.fn("MobileEnvironmentCache.saveShell")(
       function* (environmentId, snapshot, origin) {
-        const payload = yield* encodeStoredShellSnapshot(
-          makeShellCacheRecord(environmentId, snapshot, origin),
-        ).pipe(Effect.mapError((cause) => persistenceError("save-shell", cause)));
-        yield* database
-          .saveCache(
-            environmentId,
-            "shell",
-            "snapshot",
-            ORCHESTRATION_CACHE_SCHEMA_VERSION,
-            payload,
-          )
-          .pipe(Effect.mapError(mapDatabaseError("save-shell")));
+        if (database.saveShellRows !== undefined) {
+          yield* saveShellRows(database.saveShellRows, environmentId, snapshot, origin);
+        } else {
+          const payload = yield* encodeStoredShellSnapshot(
+            makeShellCacheRecord(environmentId, snapshot, origin),
+          ).pipe(Effect.mapError((cause) => persistenceError("save-shell", cause)));
+          yield* database
+            .saveCache(
+              environmentId,
+              "shell",
+              "snapshot",
+              ORCHESTRATION_CACHE_SCHEMA_VERSION,
+              payload,
+            )
+            .pipe(Effect.mapError(mapDatabaseError("save-shell")));
+        }
         const pinned = new Set<string>();
         const needsYou = new Set<string>();
         for (const thread of snapshot.threads) {
@@ -385,6 +461,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
       pinnedKeysByEnv.delete(environmentId);
       needsYouKeysByEnv.delete(environmentId);
+      shellRowsByEnv.delete(environmentId);
       return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
         Effect.andThen(database.clearEnvironmentCache(environmentId)),
         Effect.mapError(mapDatabaseError("clear-environment")),
