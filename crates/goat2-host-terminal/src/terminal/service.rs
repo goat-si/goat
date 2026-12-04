@@ -494,10 +494,26 @@ pub struct TerminalService {
     finished: Arc<tokio::sync::watch::Sender<u64>>,
     /// The `--terminal-tui` launcher; None = this goat2-host executable.
     launcher: Option<PathBuf>,
+    /// Taken around every terminal open (see [OpenGuard]); unset in unit tests.
+    open_guard: std::sync::OnceLock<OpenGuard>,
 }
+
+/// Held while a terminal is being opened in a folder (GOAT 1 #3690; v1 `Manager.ts`
+/// `openWithWorkspaceLease`): the host wires the worktree lease's shared hold, so no terminal starts
+/// in a folder that is being restored, set aside or removed, and none of those starts while a
+/// terminal is being opened there. `Err` is the refusal; dropping the box lets the folder go.
+pub type OpenGuard =
+    Arc<dyn Fn(&std::path::Path) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
 
 /// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
 type OpenRecord = (String, String, OpenCell);
+
+/// The terminals in a folder: this host's (live or ended) and how many live ones it does not own.
+#[derive(Debug, Default)]
+pub struct UnderPath {
+    pub own: Vec<TerminalInfo>,
+    pub others_live: usize,
+}
 type OpenCell = Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>;
 
 #[derive(Default)]
@@ -528,7 +544,13 @@ impl TerminalService {
             sessions_file_lock: Mutex::new(()),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
             launcher: None,
+            open_guard: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Sets the hold every terminal open takes (once, at host start).
+    pub fn set_open_guard(&self, guard: OpenGuard) {
+        let _ = self.open_guard.set(guard);
     }
 
     pub fn data_dir(&self) -> &std::path::Path {
@@ -685,6 +707,12 @@ impl TerminalService {
         (cols, rows): (u16, u16),
         mut options: OpenOptions,
     ) -> Result<TerminalInfo, TerminalError> {
+        // Held until the terminal exists, so a restore or removal listing this folder's terminals
+        // afterwards sees it (GOAT 1 #3690).
+        let _folder = match self.open_guard.get() {
+            Some(guard) => Some(guard(std::path::Path::new(cwd)).map_err(TerminalError::Cwd)?),
+            None => None,
+        };
         options.labels.extend([
             (LABEL_THREAD.to_owned(), thread_id.to_owned()),
             (LABEL_DATA.to_owned(), self.owner.data_label.to_string()),
@@ -1422,6 +1450,41 @@ impl TerminalService {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    /// The terminals whose `cwd` is equal to or inside `root` (component boundary), without spawning
+    /// a stopped `herdr-core` daemon (none running: none). The daemon is one per user, shared by
+    /// every GOAT server of every data folder and by the person's own terminals, so the ones this host
+    /// does not own are counted too (GOAT 1 #3690: a folder set aside takes all of their shells along).
+    pub async fn terminals_under_path(&self, root: &Path) -> Result<UnderPath, TerminalError> {
+        let norm_root = normalize_path_for_match(root);
+        let mut under = UnderPath::default();
+        let Some(client) = self.try_existing_client().await? else {
+            return Ok(under);
+        };
+        let result = client.call("terminal.list", json!({"all": true})).await?;
+        for record in result
+            .get("terminals")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let cwd = record
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !cwd_within_normalized(cwd, &norm_root) {
+                continue;
+            }
+            match self.owner.info(record) {
+                Some(info) => under.own.push(info),
+                None if record.get("state").and_then(Value::as_str) == Some("live") => {
+                    under.others_live += 1;
+                }
+                None => {}
+            }
+        }
+        Ok(under)
     }
 
     /// Ends and removes every terminal owned by this host whose `cwd` is equal to or inside `root`

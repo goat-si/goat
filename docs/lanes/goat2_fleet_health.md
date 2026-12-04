@@ -1,0 +1,84 @@
+# Lane goat2_fleet_health
+
+Branch family `goat2_fleet_health*`, GOAT-managed worktree on a cloud Linux lane VM (4 cores, 15 GB). Class C3;
+contracts and mesh slices C4. Rows come from the lane brief; this file holds one verdict per row and the lane's
+evidence. The backlog files themselves are not edited by this lane.
+
+Machine notes: on 2026-12-04 `scripts/disk-preflight.sh` first refused heavy builds on the lane VM (39 GB free); an
+owner-approved cleanup by another thread freed it (118 GB, later 214 GB). `goat2-host-core` test binaries do not link
+on that VM (`rust-lld: unable to find library -lstdc++`: libstdc++ is in GCC's own folder, which lld does not search
+there), so those tests ran on a larger Linux lane machine.
+
+## Rows and verdicts
+
+| Row | What | Verdict |
+|---|---|---|
+| `docs/backlog/P1.md:8` | scoped merge gate memory (host-test OOM kills on 48/64 GB Macs) | FIXED, READY at Desk A: `goat2_fleet_health_gate` @ `ff04ef267` (train of one). The gate exports `CARGO_BUILD_JOBS` = RAM GB / 4, at most one per core, and `RUST_TEST_THREADS` = min(4, cores), replacing the caller's values. Red-first fixture with a fake cargo (4 failures before). Measured on a 16-core, 30 GB Linux lane machine at goat2 `24362a9515`: since the PART_HOT split the `goat2-host` lib binary holds 119 tests and peaks at 0.52 GB (default threads), 0.69 GB (4), 0.66 GB (8), so test threads no longer drive memory there; the scoped gate for a `goat2-host-ws` change still tests `goat2-host-ws`, `goat2-host` and `goat2-parity`, and build jobs are what the budget now caps |
+| `docs/backlog/P1.md:20` | local Nightly lacks the bundled Ed25519 release public key | BUILT, light check APPROVE: `goat2_fleet_health_release_key` @ `749dd26f2` commits `apps/desktop/resources/release-public-key.pem` (DER SHA-256 `34d5c0d985a1c0a0...`; verifies `SHA256SUMS.sig` of `goat2-v0.1.0-nightly.20261204.1`) and makes `scripts/build-dev-app.sh` refuse Nightly/Stable before `pnpm install` without an Ed25519 PEM key (red-first cases in `scripts/test-dev-app-signing-preflight.sh`). READY waits for Nightly .2 (coordinator's word) |
+| `docs/backlog/MERGE_BACKLOG.md:128` | kache `0 B` and incremental builds on cloud lane VMs | FIXED. Root cause: no cargo config named kache, and the dev profile was incremental. The owner/coordinator added `[build] rustc-wrapper = "kache"` on every cloud lane VM (2026-12-04). Landed: starting a stopped kache daemon (`5efa100163f`, Desk B train B1). `[profile.dev] incremental = false` READY at Desk A in `goat2_fleet_health_deflake`; refusing hosts whose cargo does not run rustc through kache or builds incrementally: `goat2_fleet_health_kache_r` (Desk B, after `goat2_fleet_health_fresh`). The refusal checks the wrapper, incremental, the daemon and the kache version; `auto_recover_min_free_bytes` only has to be set (owner sizes it per machine) |
+| `docs/backlog/MERGE_BACKLOG.md:129` | GOAT-managed worktrees cannot be swept on headless hosts | FIXED, landed `934be8ef4ac` (Desk B train B1): `scripts/sweep-lane.sh` takes `~/.goat2*/worktrees/<project>/goat2_<lane>-<id>` and removes through the worktree's own repository (only `~/Developer/goat` or `~/Developer/goat2`); `goat2_fleet_health_fresh` makes it count a commit as pushed when it is on any origin head. `worktree.remove` keeps GOAT 1's rule that the repository is a registered project's (GOAT 1 `WorktreeInventoryService.ts:388-406`), so the host side is N/A |
+| `docs/backlog/P1.md:236` | worker model route lost after reboot | Contract READY at Desk A: `goat2_fleet_health_contracts` @ `92ac383b9` (`host_status.providerRoutes`, full review APPROVE). Host side `goat2_fleet_health_routes` (Codex route from its probe, 2 s TCP check in the background after each probe and every minute, the minute tick also starts the first probes on a headless host, host status, mesh `PeerHostStatus`, `host.status` metrics): review round 2 APPROVE @ `0edc89b4d`, P2 fixed forward at `bb385b036`. The worker setup checklist is outside goat2: draft below, sent to the coordinator |
+| `docs/backlog/P1.md:239` | isolate and reap Pen test nodes | N/A after audit: a scratch data dir's Pen node is `<data>/pen` (`crates/goat2-host-peer/src/pen.rs:26-35`), the supervisor starts only for an initialized node (`crates/goat2-host/src/pen_service.rs:164-189`), and the installed-service check applies only to the real `~/.goat2/pen` (`crates/goat2-host/src/pen_supervisor.rs:540-548`). Detached real-host e2e specs kill the process group; the others kill the host, whose stdio children end on EOF. N9's own fix landed with N9 (`c572fddade`) |
+| `docs/prd/catchup/P1.md:44` | P1-03.1 fenced Child sync (mesh) | PARKED: the remote-thread lane's H6 (`goat2_remote_preview_h6@37be1017`) is READY but not landed; H7 waits for owner field data (coordinator, 2026-12-04) |
+| `docs/prd/catchup/P1.md:47` | P1-03.4 hub diagnostics and revocation (mesh) | PARKED: same dependency as :44 |
+| `docs/prd/catchup/P1.md:50` | P1-03.7 host memory budgets and SSH/storage/search perf | (a) N/A as written: its source, GOAT 1 PR #4088, was closed unmerged (coordinator: no contract slice). (b) N/A: GOAT 2 keeps no SSH sessions to reconnect; its only SSH code is one-shot host preparation (`crates/goat2-host-service/src/ssh/host_prepare.rs`: BatchMode install, then waits for `/health`), and remote machines are reached over Pen, so GOAT 1 #4044's reconnect storm has no counterpart. (c) the 12 perf invariants: split into a later lane of their own (coordinator, 2026-12-04) |
+
+Coordinator additions: the Pen relay owner-slot deflake (`ownerslot_test.go:318`, 2/50 red under load before, 200/200
+after) READY at Desk A in `goat2_fleet_health_deflake`; ops scripts take their rules from origin/goat2 and
+`sweep-lane.sh` counts any origin head as pushed in `goat2_fleet_health_fresh` @ `0b9abf90f` (light check APPROVE),
+to Desk B after B1.
+
+## Worker setup checklist (draft for the coordinator; the checklist lives outside goat2)
+
+Lines to add for every worker machine whose providers route through a local model proxy (P1.md:236):
+
+1. Install the model proxy so that it starts at boot and is restarted when it exits, by whatever starts services on
+   that machine. Cloud VMs without systemd (no init system manages services, so neither a systemd unit nor
+   `loginctl enable-linger` helps there): the VM's own boot hook (its startup script or an `@reboot` cron entry)
+   starting the proxy under a small supervisor loop that restarts it. Linux with systemd: a user unit with
+   `Restart=on-failure` plus `loginctl enable-linger <user>`, or a system unit. macOS: a launchd agent with
+   `RunAtLoad` and `KeepAlive`. Never a shell started by hand or from an agent's terminal.
+2. Point the provider at it the same way after every reboot: Codex's `openai_base_url` (or a `model_providers`
+   entry) in the Codex config that the GOAT host reads, not a variable exported in an interactive shell.
+3. Reboot once and check: `host.status` for that machine lists the instance under `providerRoutes` with state `ok`.
+   `unreachable` names the `host:port` that refused; `unknown` means the route is not a URL the host can check.
+4. After a proxy restart, wait one minute: the host checks every known route each minute and `host.status` turns
+   `ok` without a provider refresh.
+
+## Reproductions
+
+### MERGE_BACKLOG.md:128 on this lane's VM (same symptom on every cloud lane VM)
+
+- `kache stats`: Cache `0 B`, 0 entries, while the daemon runs (`kache daemon status --json`: `daemon_running: true`).
+- No `~/.cargo/config.toml`, no `.cargo/` in the repo, `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` unset: cargo
+  never calls kache.
+- `CARGO_INCREMENTAL` unset and the root `[profile.dev]` (`Cargo.toml:124`) does not set `incremental`, so dev
+  builds are incremental: `~/Developer/goat2/target/debug/incremental` 16 GB, `~/Developer/goat2_review/target/debug/incremental` 52 GB.
+- `scripts/dev-machine-check.sh` still prints `ok, kache 2.4.0 with its daemon and cache settings on <host>` (exit 0):
+  it checks kache's own install and settings, never whether cargo uses it (`scripts/dev-machine-check.sh:33-75`).
+
+### P1.md:8
+
+`scripts/lane-merge.sh` runs `cargo clippy` and `cargo test -p <crates>` (lines 205-206) and the whole-workspace
+`cargo test --workspace` (lines 191-192) with no `CARGO_BUILD_JOBS` and no `RUST_TEST_THREADS`: cargo builds with one
+job per core and each test binary runs one test thread per core, whatever the machine's memory.
+
+### MERGE_BACKLOG.md:129
+
+`worktree.remove` finds its target only among worktrees of registered projects
+(`crates/goat2-host-core/src/core/mcp_ops.rs`, "Not a worktree of a GOAT project"), and `scripts/sweep-lane.sh:37`
+accepts only `~/Developer/goat2_*`, so a lane worktree under `~/.goat2/worktrees/goat2/` on a host where
+`~/Developer/goat2` is not a project can be removed by neither.
+
+## Plan (one slice per row, smallest first)
+
+1. dev-machine-check: refuse when cargo does not wrap rustc with kache or builds incrementally; root `[profile.dev]`
+   gets `incremental = false` so the AGENTS.md rule holds without per-machine config. Red-first shell harness with a
+   fake kache.
+2. lane-merge gate budget: the gate exports `RUST_TEST_THREADS` (default 4) and `CARGO_BUILD_JOBS` (one per 4 GB of
+   RAM, at most one per core), overridable with `GOAT2_MERGE_TEST_THREADS` / `GOAT2_MERGE_JOBS`, and prints the budget.
+   Red-first: the fixture runs the real gate against a fake cargo that records its environment. Train of one.
+3. sweep-lane.sh accepts GOAT-managed worktrees (`~/.goat2*/worktrees/<project>/<branch>-<id>`) with the same clean and
+   pushed checks; `worktree.remove` for unregistered projects is assessed against GOAT 1 before any host change.
+4. Release key: after Nightly .2 and a message to the coordinator.
+5. Later rows: verdict each, fix what is in reach.

@@ -18146,6 +18146,10 @@
           ],
           "description": "The turn's files against the checkpoint before it (none for turn 0 or a failed capture)."
         },
+        "reverted": {
+          "description": "The turn was undone by a checkpoint file restore (\"Revert files too\") to an earlier turn, and\nno Undo has brought it back since. The host keeps these markers (backlog P1.md:318; GOAT 2\nkept them only in the browser). Sent only by a host with `checkpointRevertMarkers`; omitted\nwhen false.",
+          "type": "boolean"
+        },
         "runId": {
           "anyOf": [
             {
@@ -21245,6 +21249,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "checkpointRevertMarkers": {
+          "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
         },
         "computerUseApps": {
           "description": "True when this host runs the real computer-use engine.",
