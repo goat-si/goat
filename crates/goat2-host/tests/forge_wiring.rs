@@ -458,6 +458,14 @@ async fn git_init_initializes_thread_workspace_and_requires_intent() {
     send_json(&mut ws, json!({"type":"git_status", "reqId":"status", "clientRequestId":"status", "cwd":cwd, "threadId":thread_id})).await;
     let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
     assert_eq!(status["value"]["gitStatus"]["isRepo"], true, "{status}");
+    std::fs::remove_dir_all(work.path().join(".git")).unwrap();
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"replay", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert!(
+        !work.path().join(".git").exists(),
+        "replay must not run git init twice"
+    );
     server.abort();
 }
 
