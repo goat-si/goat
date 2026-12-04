@@ -65,9 +65,15 @@ function dispatchKey(target: HTMLElement, key: string): KeyboardEvent {
 }
 
 describe("Composer # PR mentions (Verdict #99)", () => {
-  it("opens non-blocking remote notice naming the machine in EN/KO, passes Enter/Tab through, and respects Escape", async () => {
+  it("opens non-blocking remote notice naming the machine in EN/KO when its host is too old, passes Enter/Tab through, and respects Escape", async () => {
+    // The search is sent to the thread's machine; an older host there refuses it (client.ts remotePanelsOutdatedError).
     const port: ComposerPullRequestPort = {
-      listPullRequests: vi.fn(),
+      listPullRequests: vi.fn(async () => {
+        throw Object.assign(new Error("This host runs an older GOAT 2; update it to use remote Files, terminal and Git on Mac Studio."), {
+          code: "unavailable",
+          reason: "remote_outdated",
+        });
+      }),
       getPullRequest: vi.fn(),
     };
     const submitted: string[] = [];
@@ -126,13 +132,18 @@ describe("Composer # PR mentions (Verdict #99)", () => {
 
     act(() => root.render(createElement(Harness)));
     act(() => editorHandle!.insertText("#123"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
 
     const menu = document.querySelector('[data-composer-trigger-menu="true"]');
     expect(menu).not.toBeNull();
     expect(menu?.textContent).toContain("Pull request search on Mac Studio isn't available yet.");
     expect(menu?.textContent).not.toContain("Open a repository");
     expect(menu?.querySelectorAll('[role="option"]')).toHaveLength(0);
-    expect(port.listPullRequests).not.toHaveBeenCalled();
+    expect(port.listPullRequests).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/srv/repo", machine: { nodeId: "node-studio", name: "Mac Studio" } }),
+    );
     expect(port.getPullRequest).not.toHaveBeenCalled();
 
     // KO localization through webT.

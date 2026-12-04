@@ -35,8 +35,9 @@ export interface ComposerPullRequestSuggestion {
 }
 
 export interface ComposerPullRequestPort {
-  listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number }): Promise<PullRequestListResult>;
-  getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number } }): Promise<{ summary: PullRequestSummary }>;
+  /** `machine` routes the read to another machine's host (client.ts REMOTE_PANEL_COMMAND_TYPES); absent = this host. */
+  listPullRequests(input: { cwd: string; query?: string; state: "all"; involvement: "all"; limit: number; machine?: MachineRef }): Promise<PullRequestListResult>;
+  getPullRequest(input: { cwd: string; pullRequest: { host: string; repository: string; number: number }; machine?: MachineRef }): Promise<{ summary: PullRequestSummary }>;
 }
 
 export type PullRequestSearchErrorCategory =
@@ -47,6 +48,7 @@ export type PullRequestSearchErrorCategory =
   | "noRepository"
   | "tooLarge"
   | "unavailable"
+  | "remoteOutdated"
   | "generic";
 
 const PR_ERROR_TRANSLATION_KEY: Record<
@@ -67,6 +69,8 @@ const PR_ERROR_TRANSLATION_KEY: Record<
   noRepository: "composer.pr.error.noRepository",
   tooLarge: "composer.pr.error.tooLarge",
   unavailable: "composer.pr.error.unavailable",
+  // Shown as the remote notice instead (formatPullRequestEmptyMessage), never as error text.
+  remoteOutdated: "composer.pr.error.unavailable",
   generic: "composer.pr.error.generic",
 };
 
@@ -97,6 +101,23 @@ const NETWORK_OR_TIMEOUT_PATTERN =
 const PR_NOT_FOUND_PATTERN =
   /\b(could not resolve to a pull request|pull request\s+#?\d*\s*not found|no pull request|merge request\s+!?\d*\s*not found)\b/i;
 
+// `pull_request_get` failures go through the host's map_forge_error (crates/goat2-host/src/forge/ws.rs:40), which folds
+// forge auth, forbidden and no-repository errors into `not_available` (crates/goat2-host-forge/src/forge/host.rs:268-271)
+// and keeps only the ForgeError text (crates/goat2-host-forge/src/forge/mod.rs:214-221). Recover the real cause from it.
+const HOST_NOT_AVAILABLE_CAUSES: ReadonlyArray<readonly [RegExp, PullRequestSearchErrorCategory]> = [
+  [/^forge authentication required$/i, "authRequired"],
+  [/^forge access forbidden$/i, "forbidden"],
+  [/^no repository origin found$/i, "noRepository"],
+];
+
+function hostNotAvailableCause(message: string): PullRequestSearchErrorCategory | null {
+  const text = message.trim();
+  for (const [pattern, category] of HOST_NOT_AVAILABLE_CAUSES) {
+    if (pattern.test(text)) return category;
+  }
+  return null;
+}
+
 export function isPullRequestNotFoundError(error: unknown): boolean {
   const errObj = error && typeof error === "object" ? (error as { reason?: unknown; code?: unknown }) : null;
   const reason = typeof errObj?.reason === "string" ? errObj.reason.trim().toLowerCase() : "";
@@ -121,6 +142,10 @@ export function classifyPullRequestSearchError(error: unknown): {
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : "";
 
+  // The host client refuses a remote read when this host predates remote panels (client.ts remotePanelsOutdatedError).
+  if (reason === "remote_outdated") {
+    return { category: "remoteOutdated", retryableSilently: false };
+  }
   if (reason === "no_repository") {
     return { category: "noRepository", retryableSilently: false };
   }
@@ -141,6 +166,10 @@ export function classifyPullRequestSearchError(error: unknown): {
   }
   if (reason === "payload_too_large" || code === "payload_too_large") {
     return { category: "tooLarge", retryableSilently: false };
+  }
+  if (reason === "not_available" || code === "not_available" || code === "unavailable") {
+    const cause = hostNotAvailableCause(message);
+    if (cause !== null) return { category: cause, retryableSilently: false };
   }
   if (reason === "not_available") {
     return { category: "unavailable", retryableSilently: false };
@@ -174,19 +203,40 @@ export function resolvePullRequestSearchScope(input: {
         : input.pullRequestCwd !== undefined
           ? input.pullRequestCwd
           : (input.cwd ?? null);
-  if (input.pullRequestScope?.kind === "remote") return input.pullRequestScope;
+  if (input.pullRequestScope?.kind === "remote") {
+    return input.pullRequestScope.machineRef || !input.machine
+      ? input.pullRequestScope
+      : { ...input.pullRequestScope, machineRef: input.machine };
+  }
   if (input.remoteThread || input.machine) {
     const machineLabel =
       input.machine?.name.trim() ||
       input.machine?.nodeId ||
       webT("composer.pr.remoteMachineFallback", undefined, input.locale);
-    return { kind: "remote", machine: machineLabel, cwd: effectiveCwd };
+    return {
+      kind: "remote",
+      machine: machineLabel,
+      cwd: effectiveCwd,
+      ...(input.machine ? { machineRef: input.machine } : {}),
+    };
   }
   if (input.pullRequestScope) return input.pullRequestScope;
   if (effectiveCwd) {
     return { kind: "local", cwd: effectiveCwd };
   }
   return { kind: "none" };
+}
+
+/**
+ * Where a `#` search runs: this host for a local repository, or another machine's host for a remote
+ * thread or draft whose machine is known (v1 asked each environment directly, useComposerMenuItems.ts:183-199).
+ */
+export function pullRequestSearchTarget(
+  scope: PullRequestSearchScope,
+): { readonly cwd: string; readonly machine: MachineRef | null } | null {
+  if (scope.kind === "local") return { cwd: scope.cwd, machine: null };
+  if (scope.kind === "remote" && scope.machineRef && scope.cwd) return { cwd: scope.cwd, machine: scope.machineRef };
+  return null;
 }
 
 /** Builds `#` pull request suggestions when a pluggable source is supplied. */
@@ -238,12 +288,14 @@ export function formatPullRequestEmptyMessage(input: {
   readonly query: string;
   readonly hasSource: boolean;
   readonly quietPending: boolean;
+  /** The remote machine's host cannot serve the search (an older GOAT 2 there). */
+  readonly remoteUnavailable?: boolean;
   readonly locale: WebLocale;
 }): string {
-  if (input.scope.kind === "remote") {
+  if (input.scope.kind === "remote" && (!input.scope.machineRef || input.remoteUnavailable)) {
     return webT("composer.pr.remoteUnavailable", { machine: input.scope.machine }, input.locale);
   }
-  if (input.scope.kind === "none") {
+  if (input.scope.kind === "none" || (input.scope.kind === "remote" && !input.scope.cwd)) {
     return webT("composer.pr.openRepository", undefined, input.locale);
   }
   if (input.quietPending) return "";
@@ -292,10 +344,15 @@ export function useComposerPullRequestSource({
   readonly locale: WebLocale;
 }) {
   const client = useOptionalHostClient();
-  const localCwd = pullRequestScope.kind === "local" ? pullRequestScope.cwd : null;
+  const searchTarget = pullRequestSearchTarget(pullRequestScope);
+  const searchCwd = searchTarget?.cwd ?? null;
+  const machineNodeId = searchTarget?.machine?.nodeId ?? null;
+  const machineName = searchTarget?.machine?.name ?? null;
+  // Identical paths on two machines are different repositories: results never carry across machines.
+  const scopeKey = searchCwd === null ? null : JSON.stringify([machineNodeId, searchCwd]);
   const prClient =
     trigger?.kind === "pull-request" &&
-    localCwd !== null &&
+    searchCwd !== null &&
     pullRequests === undefined &&
     !pullRequestPort &&
     typeof client?.watchForgeCapability === "function"
@@ -317,7 +374,7 @@ export function useComposerPullRequestSource({
   const activePrPort = pullRequestPort ?? defaultPrPort;
   const prQuery = trigger?.kind === "pull-request" ? trigger.query.trim() : null;
   const [prResult, setPrResult] = useState<PrSearchState>(INITIAL_PR_STATE);
-  const prKey = JSON.stringify([localCwd, prQuery]);
+  const prKey = JSON.stringify([scopeKey, prQuery]);
   const queryEpochRef = useRef<{ key: string; epoch: number }>({ key: prKey, epoch: 0 });
   if (queryEpochRef.current.key !== prKey) {
     queryEpochRef.current = { key: prKey, epoch: queryEpochRef.current.epoch + 1 };
@@ -331,28 +388,29 @@ export function useComposerPullRequestSource({
     setRetryRequest((prev) => ({ nonce: prev.nonce + 1, epoch: queryEpochRef.current.epoch }));
   });
 
-  // Track whether the previous render had an active local PR session so reopening `#` with the
+  // Track whether the previous render had an active PR session so reopening `#` with the
   // exact same query never flashes stale error/empty/searching state for 1 frame before useEffect runs.
-  const activeLocal = prQuery !== null && localCwd !== null && activePrPort !== null;
+  const activeLocal = prQuery !== null && scopeKey !== null && activePrPort !== null;
   const wasActiveLocalRef = useRef(false);
   const justReopened = activeLocal && !wasActiveLocalRef.current;
   wasActiveLocalRef.current = activeLocal;
 
   // ratchet-allow react-effect-hooks -- debounces host PR searches, runs 1 silent network retry, delays loading indicator past 300ms, and cancels stale responses
   useEffect(() => {
-    if (pullRequests !== undefined || prQuery === null || !localCwd || !activePrPort) {
+    if (pullRequests !== undefined || prQuery === null || !searchCwd || !scopeKey || !activePrPort) {
       setPrResult((prev) => (prev === INITIAL_PR_STATE ? prev : INITIAL_PR_STATE));
       setRetryRequest((prev) => (prev.nonce === 0 ? prev : { nonce: 0, epoch: -1 }));
       return;
     }
     let cancelled = false;
     const isManualRetry = retryRequest.nonce > 0 && retryRequest.epoch === queryEpoch;
+    const machineArg = machineNodeId !== null ? { machine: { nodeId: machineNodeId, name: machineName ?? "" } } : {};
 
     setPrResult((prev) => ({
       key: prKey,
-      cwd: localCwd,
-      items: prev.cwd === localCwd ? prev.items : [],
-      itemsQuery: prev.cwd === localCwd ? prev.itemsQuery : prQuery,
+      cwd: scopeKey,
+      items: prev.cwd === scopeKey ? prev.items : [],
+      itemsQuery: prev.cwd === scopeKey ? prev.itemsQuery : prQuery,
       inFlight: true,
       showSearching: false,
       retrying: isManualRetry,
@@ -374,14 +432,19 @@ export function useComposerPullRequestSource({
       try {
         const numeric = /^[1-9]\d*$/.test(prQuery);
         const page = await activePrPort.listPullRequests({
-          cwd: localCwd,
+          cwd: searchCwd,
           ...(prQuery && !numeric ? { query: prQuery } : {}),
           state: "all",
           involvement: "all",
           limit: 20,
+          ...machineArg,
         });
         if (cancelled) return;
         let items = page.items;
+        // v1 runs the exact-number lookup as its own query and never lets its failure hide the listed
+        // pull requests (apps/web/src/components/chat/useComposerMenuItems.ts:227-243,466-471 @origin/dev).
+        // Its error only surfaces when nothing listed matches the typed number.
+        let exactLookupError: { readonly error: unknown } | null = null;
         if (
           numeric &&
           Number.isSafeInteger(Number(prQuery)) &&
@@ -391,32 +454,37 @@ export function useComposerPullRequestSource({
         ) {
           try {
             const exact = await activePrPort.getPullRequest({
-              cwd: localCwd,
+              cwd: searchCwd,
               pullRequest: { host: page.host, repository: page.repository, number: Number(prQuery) },
+              ...machineArg,
             });
             items = [exact.summary, ...items];
           } catch (error) {
-            if (!isPullRequestNotFoundError(error)) throw error;
+            if (!isPullRequestNotFoundError(error)) exactLookupError = { error };
           }
         }
         if (cancelled) return;
+        const suggestions: ComposerPullRequestSuggestion[] = items.map((item) => ({
+          number: item.number,
+          title: item.title,
+          url: item.url,
+          state:
+            item.isDraft && item.state === "open"
+              ? "draft"
+              : (item.state as "open" | "merged" | "closed"),
+        }));
+        if (exactLookupError !== null && buildPullRequestItems(suggestions, prQuery).length === 0) {
+          throw exactLookupError.error;
+        }
         clearTimeout(loadingTimer);
         setPrResult({
           key: prKey,
-          cwd: localCwd,
+          cwd: scopeKey,
           itemsQuery: prQuery,
           inFlight: false,
           showSearching: false,
           retrying: false,
-          items: items.map((item) => ({
-            number: item.number,
-            title: item.title,
-            url: item.url,
-            state:
-              item.isDraft && item.state === "open"
-                ? "draft"
-                : (item.state as "open" | "merged" | "closed"),
-          })),
+          items: suggestions,
         });
       } catch (error) {
         if (cancelled) return;
@@ -430,7 +498,7 @@ export function useComposerPullRequestSource({
         clearTimeout(loadingTimer);
         setPrResult({
           key: prKey,
-          cwd: localCwd,
+          cwd: scopeKey,
           items: [],
           itemsQuery: prQuery,
           inFlight: false,
@@ -459,7 +527,7 @@ export function useComposerPullRequestSource({
       clearTimeout(loadingTimer);
       if (silentRetryTimer !== undefined) clearTimeout(silentRetryTimer);
     };
-  }, [activePrPort, localCwd, prKey, prQuery, pullRequests, queryEpoch, retryRequest]);
+  }, [activePrPort, machineName, machineNodeId, prKey, scopeKey, searchCwd, prQuery, pullRequests, queryEpoch, retryRequest]);
 
   const matchedState: PrSearchState = !activeLocal
     ? INITIAL_PR_STATE
@@ -467,23 +535,24 @@ export function useComposerPullRequestSource({
       ? prResult
       : {
           key: prKey,
-          cwd: localCwd,
-          items: !justReopened && prResult.cwd === localCwd ? prResult.items : [],
-          itemsQuery: !justReopened && prResult.cwd === localCwd ? prResult.itemsQuery : (prQuery ?? ""),
+          cwd: scopeKey,
+          items: !justReopened && prResult.cwd === scopeKey ? prResult.items : [],
+          itemsQuery: !justReopened && prResult.cwd === scopeKey ? prResult.itemsQuery : (prQuery ?? ""),
           inFlight: true,
           showSearching: false,
           retrying: false,
         };
 
+  const remoteUnavailable = matchedState.errorCategory === "remoteOutdated";
   const error =
-    matchedState.errorCategory !== undefined
+    matchedState.errorCategory !== undefined && !remoteUnavailable
       ? webT(PR_ERROR_TRANSLATION_KEY[matchedState.errorCategory], undefined, locale)
       : undefined;
 
   const effectivePullRequests =
     pullRequests !== undefined
       ? pullRequests
-      : pullRequestScope.kind === "local"
+      : searchTarget !== null
         ? matchedState.items
         : [];
 
@@ -491,12 +560,16 @@ export function useComposerPullRequestSource({
     activePrPort,
     prQuery,
     currentPr: {
+      /** A host search runs for this scope (local repository, or a remote one whose machine is known). */
+      searchable: searchTarget !== null,
+      remoteUnavailable,
       items: matchedState.items,
       itemsQuery: pullRequests !== undefined ? (prQuery ?? "") : matchedState.itemsQuery,
       inFlight: matchedState.inFlight,
       showSearching: matchedState.showSearching,
       retrying: matchedState.retrying,
-      quietPending: matchedState.inFlight && !matchedState.showSearching && !matchedState.retrying && error === undefined,
+      quietPending:
+        matchedState.inFlight && !matchedState.showSearching && !matchedState.retrying && error === undefined && !remoteUnavailable,
       error,
       retry: retryRef.current,
     },

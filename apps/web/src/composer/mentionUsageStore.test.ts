@@ -96,4 +96,63 @@ describe("mentionUsageStore multi-tab localStorage merge", () => {
     const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     expect(Object.keys(persisted).sort()).toEqual(["file:local.ts", "file:remote.ts"]);
   });
+
+  it("a tab that only read the store never writes back when another tab prunes an entry", () => {
+    const t0 = 1_760_000_000_000;
+    const entry = (ts: number) => ({ pickTimestamps: [ts], lastUsedAt: ts, latches: {} });
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ "file:old.ts": entry(t0), "file:kept.ts": entry(t0 + 1) }));
+    // This tab loads the store (memory cache now holds file:old.ts) but records nothing itself.
+    __resetMentionUsageStoreForTests({ keepStorage: true });
+    expect(Object.keys(getAllMentionUsage()).sort()).toEqual(["file:kept.ts", "file:old.ts"]);
+
+    // Another tab prunes file:old.ts (LRU cap) and writes its merged snapshot.
+    const pruned = JSON.stringify({ "file:kept.ts": entry(t0 + 1), "file:new.ts": entry(t0 + 2) });
+    window.localStorage.setItem(STORAGE_KEY, pruned);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY, newValue: pruned }));
+
+    expect(setItem).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(pruned);
+    expect(Object.keys(getAllMentionUsage()).sort()).toEqual(["file:kept.ts", "file:new.ts"]);
+  });
+
+  it("a pick merges only this tab's own unconfirmed picks into fresh storage, never stale cached entries", () => {
+    const t0 = 1_760_000_000_000;
+    const entry = (ts: number) => ({ pickTimestamps: [ts], lastUsedAt: ts, latches: {} });
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ "file:old.ts": entry(t0) }));
+    __resetMentionUsageStoreForTests({ keepStorage: true });
+    expect(getMentionUsage("file:old.ts")).toBeDefined();
+
+    // Another tab dropped file:old.ts; its storage event has not reached this tab yet.
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ "file:other.ts": entry(t0 + 1) }));
+    recordMentionPick("file:mine.ts", "mine", t0 + 2);
+
+    const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    expect(Object.keys(persisted).sort()).toEqual(["file:mine.ts", "file:other.ts"]);
+  });
+
+  it("a tab that picked an entry does not bring it back after another tab later prunes it", () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = 1_760_000_000_000;
+      vi.setSystemTime(t0);
+      const entry = (ts: number) => ({ pickTimestamps: [ts], lastUsedAt: ts, latches: {} });
+      // This tab picks file:mine.ts; the other tab reads that write without writing anything back.
+      recordMentionPick("file:mine.ts", "mine", t0);
+      expect(getMentionUsage("file:mine.ts")).toBeDefined();
+
+      // Minutes later the other tab prunes file:mine.ts (LRU cap) and writes its snapshot.
+      vi.setSystemTime(t0 + 5 * 60_000);
+      const pruned = JSON.stringify({ "file:new.ts": entry(t0 + 5 * 60_000) });
+      window.localStorage.setItem(STORAGE_KEY, pruned);
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY, newValue: pruned }));
+
+      expect(setItem).not.toHaveBeenCalled();
+      expect(window.localStorage.getItem(STORAGE_KEY)).toBe(pruned);
+      expect(getMentionUsage("file:mine.ts")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

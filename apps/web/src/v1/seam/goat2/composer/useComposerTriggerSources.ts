@@ -869,7 +869,7 @@ export function useComposerTriggerSources(
   const prLoading =
     prQuery !== null &&
     pullRequests === undefined &&
-    resolvedPullRequestScope.kind === "local" &&
+    currentPr.searchable &&
     (currentPr.showSearching || currentPr.retrying);
   const isLoading =
     !(draftMachine && isPathTrigger) &&
@@ -885,6 +885,7 @@ export function useComposerTriggerSources(
           query: trigger.query,
           hasSource: effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
           quietPending: pullRequests === undefined && currentPr.quietPending,
+          remoteUnavailable: pullRequests === undefined && currentPr.remoteUnavailable,
           locale,
         })
       : draftMachine && isPathTrigger
@@ -897,7 +898,7 @@ export function useComposerTriggerSources(
           );
   const prSearchFailed =
     prQuery !== null &&
-    resolvedPullRequestScope.kind === "local" &&
+    currentPr.searchable &&
     pullRequests === undefined &&
     currentPr.error !== undefined;
   const fileSearchFailed = prQuery === null && !draftMachine && shouldSearchFiles && pathError !== null;
