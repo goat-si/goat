@@ -186,6 +186,7 @@ fn host_log_tracing_layer_records_structured_fields_and_redacts() {
     let subscriber = tracing_subscriber::registry().with(writer.tracing_layer());
 
     let secret = "sk-proj-SECRETVALUE1234567890ABCDEF";
+    goat2_host_testkit::keep_tracing_callsites_live();
     tracing::subscriber::with_default(subscriber, || {
         tracing::info!(
             target: "diagnostics.test",

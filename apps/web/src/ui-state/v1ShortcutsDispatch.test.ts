@@ -9,6 +9,7 @@ import {
 } from "./v1ShortcutsDispatch.ts";
 import type { ShortcutKeyEventLike } from "./shortcuts.ts";
 import { demoWorld } from "../host/demoWorld.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 function makeEvent(
   key: string,
@@ -113,4 +114,22 @@ it("blocks remote pin and settle shortcuts with an explanation", () => {
     expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio isn't available yet · Local threads only for now`);
   }
   expect(command).not.toHaveBeenCalled();
+});
+
+it("with a host that forwards thread commands, remote pin and settle shortcuts name the remote thread by its machine", async () => {
+  const { pinnedAt: _pinnedAt, ...base } = Object.values(demoWorld().threads)[0]!.card;
+  const machine = { nodeId: "peer", name: "Mac Studio" };
+  const card = { ...base, id: "same-id", machine, kind: "user" as const, archivedAt: null, settledOverride: "active" as const };
+  const deps = makeDeps("threads");
+  const command = vi.fn(async () => ({ ok: true }));
+  const notifyError = vi.fn();
+  for (const key of ["p", "s"]) {
+    const event = makeEvent(key, { metaKey: true, shiftKey: true });
+    expect(dispatchDailyShortcut(event, { ...deps, client: { command, remoteThreadCommands: () => true } as never, state: { ...deps.state, ui: { ...deps.state.ui, threadId: card.id }, cards: { [card.id]: card } }, notifyError })).toBe(true);
+  }
+  expect(notifyError).not.toHaveBeenCalled();
+  expect(command.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
+    expect.objectContaining({ type: "pin_thread", threadId: threadKey("same-id", machine) }),
+    expect.objectContaining({ type: "settle_thread", threadId: threadKey("same-id", machine) }),
+  ]);
 });

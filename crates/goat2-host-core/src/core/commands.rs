@@ -1340,29 +1340,13 @@ fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
     );
 }
 
-/// A person's send, stop or answer naming another mesh machine (kept out of
+/// A person's send, stop, answer, read mark, delete or archive naming another mesh machine (kept out of
 /// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
 #[inline(never)]
 fn is_remote_control(host: &Host, frame: &Command) -> bool {
-    match frame {
-        Command::SendInput {
-            machine: Some(machine),
-            ..
-        }
-        | Command::StopThread {
-            machine: Some(machine),
-            ..
-        }
-        | Command::ResolveRequest {
-            machine: Some(machine),
-            ..
-        }
-        | Command::MarkRead {
-            machine: Some(machine),
-            ..
-        } => crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some(),
-        _ => false,
-    }
+    goat2_host_peer::thread_commands::thread_command_machine(frame).is_some_and(|(machine, _)| {
+        crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
+    })
 }
 
 /// Forwards a person's command to the machine it names (see [is_remote_control]).
@@ -1370,26 +1354,10 @@ async fn remote_control_command(
     host: &Host,
     frame: Command,
 ) -> Result<crate::api::CommandValue, Refused> {
-    let machine = match &frame {
-        Command::SendInput {
-            machine: Some(machine),
-            ..
-        }
-        | Command::StopThread {
-            machine: Some(machine),
-            ..
-        }
-        | Command::ResolveRequest {
-            machine: Some(machine),
-            ..
-        }
-        | Command::MarkRead {
-            machine: Some(machine),
-            ..
-        } => machine.clone(),
-        _ => {
-            return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
-        }
+    let Some(machine) = goat2_host_peer::thread_commands::thread_command_machine(&frame)
+        .map(|(machine, _)| machine.clone())
+    else {
+        return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
     crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
         .await
@@ -7834,6 +7802,9 @@ impl WsHost for Host {
     fn serves_desktop_apps(&self) -> bool {
         Host::serves_desktop_apps(self)
     }
+    fn soft_delete_receipts(&self) -> Option<bool> {
+        Some(Host::soft_delete_receipts_enabled(self))
+    }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
     }
@@ -11022,6 +10993,7 @@ mod dedupe_tests {
         let switching = tokio::spawn(async move {
             switching_host
                 .command(ClientFrame::ChangeThread {
+                    machine: None,
                     interaction_mode: None,
                     req_id: "r".into(),
                     client_request_id: "switch-to-effort".into(),
@@ -11098,6 +11070,7 @@ mod dedupe_tests {
         // 2. Switching to a target model with no optionDescriptors strips incompatible source
         //    options completely instead of leaking `reasoningEffort`.
         host.command(ClientFrame::ChangeThread {
+            machine: None,
             interaction_mode: None,
             req_id: "r".into(),
             client_request_id: "switch-back-codex".into(),
@@ -11113,6 +11086,7 @@ mod dedupe_tests {
         .await
         .unwrap();
         host.command(ClientFrame::ChangeThread {
+            machine: None,
             interaction_mode: None,
             req_id: "r".into(),
             client_request_id: "switch-to-plain".into(),
@@ -11166,6 +11140,7 @@ mod dedupe_tests {
             .thread_id
             .unwrap();
         host.command(ClientFrame::ChangeThread {
+            machine: None,
             interaction_mode: None,
             req_id: "r".into(),
             client_request_id: "move-unstarted-plain".into(),

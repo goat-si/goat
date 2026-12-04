@@ -670,6 +670,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1544,6 +1554,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         item_id: ItemId,
         /// The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
         /// older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:
@@ -3518,6 +3538,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[schemars(length(min = 1, max = 256))]
         targets: Vec<crate::StopAgentTarget>,
     },
@@ -3530,6 +3560,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Answer an open request. For kind `resend` the outcome is `resend` or `dropped`.
     ResolveRequest {
@@ -3564,8 +3604,11 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
-    /// Retry a workspace_preparation failure without sending a new message. When supported,
-    /// a thread outside that state is refused as failed_precondition / not_retryable.
+    /// Retry without typing a new message: a workspace_preparation failure, or a run the host
+    /// stopped because its provider did not recover (the card's providerWait is exhausted): that
+    /// run's messages are sent again as follow-ups (once per run and message, so a repeated Retry
+    /// sends nothing more) and the wait leaves the card. When supported, a thread outside those
+    /// states is refused as failed_precondition / not_retryable.
     #[serde(deserialize_with = "closed_retry_thread")]
     #[schemars(extend("additionalProperties" = false))]
     RetryThread {
@@ -3576,6 +3619,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         /// Skip project setup for this retry only.
         #[serde(
             default,
@@ -3606,6 +3659,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -3625,6 +3688,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
     /// v1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
@@ -3658,6 +3731,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(deserialize_with = "valid_snooze_timestamp")]
         #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
         snoozed_until: String,
@@ -3672,6 +3755,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_set_auto_settle")]
     #[schemars(extend("additionalProperties" = false))]
@@ -3683,6 +3776,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         enabled: bool,
     },
     /// Pin a thread (v1 `thread.pin`, orchestrationV2.ts:2994-2999; Orchestrator.ts:3126-3140):
@@ -3697,6 +3800,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(
             default,
             with = "crate::serde_util::pin_order_key_opt",
@@ -3720,6 +3833,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Move a pinned thread (v1 `thread.pin.reorder`, orchestrationV2.ts:3005-3010): sets
     /// `pinOrderKey`.
@@ -3742,6 +3865,12 @@ pub enum ClientFrame {
     /// `thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete
     /// receipts are enabled (the default), `command_result.value.deleteReceipt` carries the
     /// recovery receipt so the UI can offer immediate Undo.
+    ///
+    /// With `machine` naming another machine, the host forwards the delete to that machine (a host
+    /// that sends `host_status.remoteDeleteArchive`; the machine must advertise
+    /// `ui_thread_control.delete_archive/1`, otherwise `remote_outdated`), which deletes under its
+    /// own soft-delete setting. The answer then carries no `deleteReceipt`: the receipt lives on
+    /// that machine and only that machine can restore it.
     #[serde(deserialize_with = "closed_delete_thread")]
     #[schemars(extend("additionalProperties" = false))]
     DeleteThread {
@@ -3752,6 +3881,11 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// Machine that owns the thread; omitted for this host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// List non-expired, unrestored 7-day soft-delete recovery receipts on this host (owner
     /// scope `orchestration:read` per v1 RpcAuthorization.ts; allowed on local UI and
@@ -4065,6 +4199,15 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         archived: bool,
+        /// Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_regenerate_thread_title")]
     #[schemars(extend("additionalProperties" = false))]
@@ -4076,6 +4219,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     RenameThread {
         #[serde(deserialize_with = "client_frame_id")]
@@ -4085,6 +4238,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         title: String,
     },
     /// Change engine settings or follow-up mode; written as `thread.changed`, applies from the
@@ -4102,6 +4265,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         model_selection: Option<ModelSelection>,
@@ -4214,6 +4387,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         input_id: InputId,
         text: String,
     },
@@ -4226,6 +4409,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         input_id: InputId,
     },
     /// Set the queue order; `inputIds` lists every queued input in the new order.
@@ -4237,6 +4430,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         input_ids: Vec<InputId>,
     },
     /// Steer a queued input into the running turn (`input.changed {mode: steer}`).
@@ -4248,6 +4451,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         input_id: InputId,
     },
     /// Create a member bot and its `bot` thread.
@@ -6399,6 +6612,29 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_mark_read: bool,
+        /// This host forwards the thread commands that name another machine (change_thread, queue edits,
+        /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
+        /// to that machine. A host before this field ignores `machine` on the open frames and would act
+        /// on a same-id local thread, so clients send `machine` only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_thread_commands: bool,
+        /// This host forwards `delete_thread` and `archive_thread` naming another machine to that
+        /// machine (a host before this field refuses the `machine` field). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_delete_archive: bool,
+        /// True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
+        /// false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
+        /// which before they ask. Absent from a host before this field (it soft-deletes by default).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        soft_delete_receipts: Option<bool>,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -7845,14 +8081,14 @@ closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate:
     thread_id: ThreadId,
     mode: crate::storage_cleanup::WorkspaceRestoreMode
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.mode));
-closed_frame!(closed_revert_checkpoint, (String, String, ThreadId, Option<u32>, bool, Option<bool>), {
+closed_frame!(closed_revert_checkpoint, (String, String, ThreadId, Option<crate::MachineRef>, Option<u32>, bool, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    thread_id: ThreadId,
+    thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] turn: Option<u32>,
     restore_files: bool,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] undo: Option<bool>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn, r.restore_files, r.undo));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.turn, r.restore_files, r.undo));
 closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
@@ -8059,11 +8295,11 @@ fn closed_delete_project<'de, D: serde::Deserializer<'de>>(
     Ok((req_id, client_request_id, input.project_id, input.force))
 }
 
-closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<bool>, Option<RunId>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<crate::MachineRef>, Option<bool>, Option<RunId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] skip_setup: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_run_id: Option<RunId>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.skip_setup, r.expected_run_id));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.skip_setup, r.expected_run_id));
 closed_frame!(closed_forget_machine, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] node_id: String
@@ -8073,9 +8309,10 @@ closed_frame!(closed_trust_machine, (String, String, String, String), {
     #[serde(deserialize_with = "crate::machine::read_pen_node")] pen_node_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] device_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.pen_node_id, r.device_id));
-closed_frame!(closed_delete_thread, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_delete_thread, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_list_delete_receipts, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
@@ -8096,13 +8333,13 @@ closed_frame!(closed_restore_bot, (String, String, BotId), {
 closed_frame!(closed_delete_bot, (String, String, BotId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id));
-closed_frame!(closed_stop_agents, (String, String, ThreadId, Vec<crate::StopAgentTarget>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.targets));
-closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.targets));
+closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, workspace_strategy: crate::WorkspaceStrategy,
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
@@ -8115,28 +8352,28 @@ closed_frame!(closed_handoff_worktree, (String, String, ThreadId, crate::GitRefN
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_setup_script: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] continuation_prompt: Option<crate::ContinuationPrompt>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.branch, r.base_ref, r.start_from_origin, r.run_setup_script, r.continuation_prompt));
-closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<crate::MachineRef>, Option<RunId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     expected_latest_run_id: Option<RunId>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_latest_run_id));
-closed_frame!(closed_unsettle_thread, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.expected_latest_run_id));
+closed_frame!(closed_unsettle_thread, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id));
-closed_frame!(closed_snooze_thread, (String, String, ThreadId, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+closed_frame!(closed_snooze_thread, (String, String, ThreadId, Option<crate::MachineRef>, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "valid_snooze_timestamp")]
     snoozed_until: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.snoozed_until));
-closed_frame!(closed_unsnooze_thread, (String, String, ThreadId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
-closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, enabled: bool
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.enabled));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.snoozed_until));
+closed_frame!(closed_unsnooze_thread, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
+closed_frame!(closed_set_auto_settle, (String, String, ThreadId, Option<crate::MachineRef>, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, enabled: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.enabled));
 closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, attachment_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));

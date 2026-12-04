@@ -2813,6 +2813,7 @@ async fn handle_queue_promote_to_steer(host: &Host, caller: &Caller, args: Value
     let reply = WsHost::command(
         host,
         Command::PromoteToSteer {
+            machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id.clone(),

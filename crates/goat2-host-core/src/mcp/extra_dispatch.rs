@@ -3974,6 +3974,7 @@ async fn handle_queue_edit(host: &Host, caller: &Caller, args: Value) -> Surface
     let reply = WsHost::command(
         host,
         Command::EditQueued {
+            machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id,
@@ -4009,6 +4010,7 @@ async fn handle_queue_cancel(host: &Host, caller: &Caller, args: Value) -> Surfa
     let reply = WsHost::command(
         host,
         Command::CancelQueued {
+            machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id,
@@ -4083,6 +4085,7 @@ async fn handle_queue_reorder(host: &Host, caller: &Caller, args: Value) -> Surf
     let reply = WsHost::command(
         host,
         Command::ReorderQueued {
+            machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id,
@@ -4117,6 +4120,7 @@ async fn handle_queue_resume(host: &Host, caller: &Caller, args: Value) -> Surfa
     let reply = WsHost::command(
         host,
         Command::ResumeQueue {
+            machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id,

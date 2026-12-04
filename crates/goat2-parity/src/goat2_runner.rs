@@ -201,6 +201,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
             archived: *archived,
+            machine: None,
         },
         Step::Resolve {
             id,
@@ -246,6 +247,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             input,
             text,
         } => ClientFrame::EditQueued {
+            machine: None,
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
@@ -257,6 +259,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             thread: alias,
             input,
         } => ClientFrame::CancelQueued {
+            machine: None,
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
@@ -267,6 +270,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             thread: alias,
             input,
         } => ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
@@ -277,6 +281,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             thread: alias,
             order,
         } => ClientFrame::ReorderQueued {
+            machine: None,
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,

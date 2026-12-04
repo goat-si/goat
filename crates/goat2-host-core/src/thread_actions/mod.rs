@@ -1724,12 +1724,13 @@ impl Host {
     }
 
     /// Delete a thread and return its 7-day soft-delete recovery receipt when soft-delete receipts
-    /// are enabled (`None` when `GOAT2_SOFT_DELETE_RECEIPTS` opts out to hard delete).
+    /// are enabled (`None` when `GOAT2_SOFT_DELETE_RECEIPTS` or the host option opts out to hard
+    /// delete; `host_status.softDeleteReceipts` reports the same [Host::soft_delete_receipts_enabled]).
     pub async fn delete_thread_maybe_receipt(
         &self,
         id: &ThreadId,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
-        if is_soft_delete_receipts_enabled() {
+        if self.soft_delete_receipts_enabled() {
             Box::pin(self.delete_thread_with_receipt(id))
                 .await
                 .map(Some)

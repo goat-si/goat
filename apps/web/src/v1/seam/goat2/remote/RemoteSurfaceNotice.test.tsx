@@ -573,9 +573,8 @@ describe("Remote thread panels and local-only boundaries", () => {
       const prFrames = transport.sent.filter((f) => f.type === "thread_pull_request");
       const termListFrames = transport.sent.filter((f) => f.type === "terminal_list");
 
-      // Git controls no longer mount in the header; remote details show the local-only notice.
-      expect(gitStatusFrames).toHaveLength(0);
-      expect(prFrames).toHaveLength(0);
+      // Git controls no longer mount in the header; the details card reads the remote thread's git and PRs on its
+      // owner (lane goat2_right_panel_git_pr S2), so every such frame must name the remote machine, never the local one.
       expect(termListFrames.length).toBeGreaterThan(0);
 
       for (const frame of [...gitStatusFrames, ...prFrames, ...termListFrames]) {

@@ -17,11 +17,13 @@ use goat2_host::api::{
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
+use goat2_host::mcp::remote_dispatch::{
+    OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
+};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws::peer::{
-    PEER_THREAD_PATH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
+    PEER_THREAD_PATH, Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
 };
 use goat2_host::ws::{WsOptions, router};
 use serde_json::{Value, json};
@@ -75,6 +77,18 @@ impl WsHost for BoundHost {
         } else {
             None
         }
+    }
+    // Thread commands reach the owner on /mesh/rpc (ui_thread_control), run by the real host.
+    async fn handle_peer_rpc(&self, peer: &Peer, request: PeerRpcRequest) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc(&self.host, peer, request).await
+    }
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &Peer,
+        request: PeerRpcRequest,
+        access: &Arc<PeerAccess>,
+    ) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
     }
 }
 
@@ -233,6 +247,7 @@ async fn start_thread(host: &Host) -> ThreadId {
 
 async fn rename(host: &Host, id: &ThreadId, title: &str, key: &str) {
     host.command(ClientFrame::RenameThread {
+        machine: None,
         req_id: key.into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -447,6 +462,155 @@ async fn remote_requires_binding_membership_and_matching_identity_and_reports_of
             .await
             .is_err()
     );
+    drop(ws);
+    mesh.close().await;
+}
+
+async fn command_result(ws: &mut UiSocket, req_id: &str) -> Value {
+    loop {
+        let frame = receive(ws).await;
+        if frame["type"] == "command_result" && frame["reqId"] == req_id {
+            return frame;
+        }
+    }
+}
+
+/// ui_thread_control.commands/1: a person's rename and model/mode change of a thread that lives on another machine
+/// run on that machine (its card changes), never on this host (which has no such thread).
+#[tokio::test]
+async fn remote_thread_commands_run_on_the_owner() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    assert!(mesh.a.host.store().card(&id).is_none());
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":id,"machine":remote(),"title":"Renamed from A"})).await;
+    let renamed = command_result(&mut ws, "rename").await;
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(
+        mesh.b.host.store().card(&id).unwrap().title,
+        "Renamed from A"
+    );
+
+    send(&mut ws, json!({"type":"change_thread","reqId":"mode","clientRequestId":"mode-key","threadId":id,"machine":remote(),"runtimeMode":"approval-required"})).await;
+    let changed = command_result(&mut ws, "mode").await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    let card = serde_json::to_value(mesh.b.host.store().card(&id).unwrap()).unwrap();
+    assert_eq!(card["engine"]["runtimeMode"], "approval-required", "{card}");
+
+    // Nothing landed on this host.
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+fn runtime_mode(host: &Host, id: &ThreadId) -> Value {
+    serde_json::to_value(host.store().card(id).unwrap()).unwrap()["engine"]["runtimeMode"].clone()
+}
+
+/// Delete and archive through the shared classification (thread_commands DeleteArchive): a member the
+/// owner lets only work (a worker, no ControlThreads/ManageThreads) archives and deletes nothing; a full
+/// member archives, and the owner's thread is the one that changes.
+#[tokio::test]
+async fn only_a_full_member_archives_or_deletes_a_thread_on_another_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"archive_thread","reqId":"w-arc","clientRequestId":"w-arc","threadId":id,"machine":remote(),"archived":true})).await;
+    let refused = command_result(&mut ws, "w-arc").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    send(&mut ws, json!({"type":"delete_thread","reqId":"w-del","clientRequestId":"w-del","threadId":id,"machine":remote()})).await;
+    let refused = command_result(&mut ws, "w-del").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    let card = mesh.b.host.store().card(&id).expect("still there");
+    assert!(card.archived_at.is_none());
+
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    send(&mut ws, json!({"type":"archive_thread","reqId":"arc","clientRequestId":"arc","threadId":id,"machine":remote(),"archived":true})).await;
+    let archived = command_result(&mut ws, "arc").await;
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(mesh.b.host.store().card(&id).unwrap().archived_at.is_some());
+    assert!(mesh.a.host.store().card(&id).is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
+/// the thread stays as it was.
+#[tokio::test]
+async fn the_owner_refuses_thread_commands_from_a_member_without_thread_control() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let before = runtime_mode(&mesh.b.host, &id);
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"change_thread","reqId":"mode","clientRequestId":"mode-key","threadId":id,"machine":remote(),"runtimeMode":"approval-required"})).await;
+    let refused = command_result(&mut ws, "mode").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(runtime_mode(&mesh.b.host, &id), before);
+    drop(ws);
+    mesh.close().await;
+}
+
+/// An owner from before ui_thread_control.commands/1 controls threads (stop, send) but cannot take
+/// these frames: the person gets "update that machine" and nothing is sent to it.
+#[tokio::test]
+async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_THREAD_CONTROL};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct OlderOwner(Arc<AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderOwner {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_UI_THREAD_CONTROL.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(json!({"nodeId":"device-b","name":"B"}))
+                        .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "node-b".into(),
+                peer_name: "B".into(),
+                expect_device: Some("device-b".into()),
+            })
+        }
+    }
+    let mesh = Mesh::new().await;
+    let frames = Arc::new(AtomicUsize::new(0));
+    mesh.a
+        .host
+        .set_peer_dialer(Arc::new(OlderOwner(frames.clone())));
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
+    let refused = command_result(&mut ws, "rename").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
     drop(ws);
     mesh.close().await;
 }

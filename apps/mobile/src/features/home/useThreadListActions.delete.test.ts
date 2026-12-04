@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
   }[],
   afterRequest: undefined as (() => void) | undefined,
   heldActions: new Map<string, Promise<void>>(),
+  softDeleteReceipts: null as boolean | null,
 }));
 
 vi.mock("react", () => ({
@@ -184,8 +185,13 @@ vi.mock("../../state/threads", () => ({
   ),
 }));
 
+vi.mock("../../state/hostSoftDelete", () => ({
+  // useAtomCommand is the identity here, so this is what the hook calls for host_status.softDeleteReceipts.
+  readHostSoftDeleteReceiptsCommand: async () => AsyncResult.success(state.softDeleteReceipts),
+}));
+
 import { dismissThreadUndoNotice } from "./thread-undo-notice";
-import { useThreadListActions } from "./useThreadListActions";
+import { threadDeletionMessage, useThreadListActions } from "./useThreadListActions";
 
 const primaryEnvironmentId = EnvironmentId.make("primary");
 const otherEnvironmentId = EnvironmentId.make("other");
@@ -222,6 +228,7 @@ beforeEach(() => {
   state.alerts = [];
   state.afterRequest = undefined;
   state.heldActions = new Map();
+  state.softDeleteReceipts = null;
 });
 
 afterEach(() => {
@@ -230,9 +237,16 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** Asks to delete and lets the dialog open (it waits for the host's soft delete setting first). */
+async function confirmDelete(thread: EnvironmentThreadShell, actions = useThreadListActions()) {
+  actions.confirmDeleteThread(thread);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
 // iOS shows Dialog.confirm as Alert.alert(title, message), so these strings are what the person reads.
-it("says a deleted thread can be restored for 7 days instead of promising permanent deletion", () => {
-  useThreadListActions().confirmDeleteThread(makeThread({ title: "Fix login" }));
+it("says a deleted thread can be restored for 7 days instead of promising permanent deletion", async () => {
+  state.softDeleteReceipts = true;
+  await confirmDelete(makeThread({ title: "Fix login" }));
   expect(state.dialogs).toHaveLength(1);
   const dialog = state.dialogs[0]!;
   expect(dialog.title).toBe("Delete thread?");
@@ -244,22 +258,56 @@ it("says a deleted thread can be restored for 7 days instead of promising perman
   expect(dialog.destructive).toBe(true);
 });
 
+it("says the delete is permanent when the paired host has soft delete off", async () => {
+  state.softDeleteReceipts = false;
+  await confirmDelete(makeThread({ title: "Fix login" }));
+  expect(state.dialogs[0]?.message).toBe("“Fix login” and its conversation history are deleted permanently.");
+  state.dialogs = [];
+  state.softDeleteReceipts = true;
+  await confirmDelete(makeThread({ title: "Fix login" }));
+  expect(state.dialogs[0]?.message).toContain("for 7 days");
+});
+
+it("promises no recovery when the paired host has not said whether it keeps deleted threads", async () => {
+  // null: no host_status yet, a failed lookup, or an older host that may run with soft delete off.
+  state.softDeleteReceipts = null;
+  await confirmDelete(makeThread({ title: "Fix login" }));
+  expect(state.dialogs[0]?.message).toBe(
+    "“Fix login” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.",
+  );
+  expect(state.dialogs[0]?.message).not.toMatch(/restore/i);
+});
+
+it("names the other machine for a remote thread and promises no recovery the phone cannot give", () => {
+  const remote = {
+    title: "Fix login",
+    environmentId: primaryEnvironmentId,
+    id: ThreadId.make("thread-1"),
+    source: { remoteMachine: { nodeId: "studio-node", name: "Studio" } },
+  };
+  for (const soft of [true, false, null]) {
+    expect(threadDeletionMessage(remote, soft)).toBe(
+      "“Fix login” is deleted on Studio. Only Studio can restore it, from its Recently deleted list if it keeps one.",
+    );
+  }
+});
+
 it("clears only the scoped draft after a successful delete", async () => {
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   await state.dialogs[0]?.onConfirm();
   expect(draftClear).toHaveBeenCalledExactlyOnceWith("primary:thread");
 });
 
-it("keeps drafts when delete permission is denied", () => {
+it("keeps drafts when delete permission is denied", async () => {
   state.scopes.get(primaryEnvironmentId)?.clear();
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   expect(state.dialogs).toEqual([]);
   expect(draftClear).not.toHaveBeenCalled();
 });
 
 it("keeps drafts when deletion fails", async () => {
   state.failedAction = "delete";
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   await state.dialogs[0]?.onConfirm();
   expect(draftClear).not.toHaveBeenCalled();
   expect(state.alerts).toHaveLength(1);
@@ -270,7 +318,7 @@ it("returns the successful deletion before a saved draft finishes loading", asyn
   const cleared = Promise.withResolvers<void>();
   draftLoad.mockReturnValueOnce(loaded.promise);
   draftClear.mockImplementationOnce(() => cleared.resolve());
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   expect(await state.dialogs[0]?.onConfirm()).toBe(true);
   expect(draftClear).not.toHaveBeenCalled();
   loaded.resolve();
@@ -283,7 +331,7 @@ it("keeps the draft and logs when hydration never finishes", async () => {
   const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
   const loaded = Promise.withResolvers<void>();
   draftLoad.mockReturnValueOnce(loaded.promise);
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   expect(await state.dialogs[0]?.onConfirm()).toBe(true);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(warning).toHaveBeenCalledOnce();
@@ -297,7 +345,7 @@ it("logs hydration failures without failing deletion or clearing a draft", async
   const logged = Promise.withResolvers<void>();
   const warning = vi.spyOn(console, "warn").mockImplementationOnce(() => logged.resolve());
   draftLoad.mockRejectedValueOnce(new Error("storage unavailable"));
-  useThreadListActions().confirmDeleteThread(makeThread());
+  await confirmDelete(makeThread());
   expect(await state.dialogs[0]?.onConfirm()).toBe(true);
   await logged.promise;
   expect(draftClear).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 // Seam (G20) for v1 apps/web/src/hooks/useThreadActionMenu.ts @916b5ccc1b2:
 // Bridges per-thread CommandPalette actions onto GOAT 2's live host commands, reusing sidebar/threadMenu.ts.
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { findThreadCard } from "../../../host/threadIdentity.ts";
+import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import type { ContextMenuItem, ScopedThreadRef } from "@goat/contracts";
 import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -13,6 +13,7 @@ import {
   shouldConfirmThreadAction,
   threadConfirmationPrompt,
   type ThreadConfirmationAction,
+  type ThreadDeletePromptContext,
 } from "../../../threads/threadConfirmations.ts";
 import {
   notifyDeleteReceiptsChanged,
@@ -115,6 +116,7 @@ async function runHostCommand(
 async function confirmIfNeeded(
   action: ThreadConfirmationAction,
   title: string,
+  deleteContext: ThreadDeletePromptContext = {},
 ): Promise<boolean> {
   const settings = getClientSettings();
   if (
@@ -127,7 +129,7 @@ async function confirmIfNeeded(
     return true;
   }
   if (isConfirmDialogActive()) return false;
-  const prompt = threadConfirmationPrompt(action, title);
+  const prompt = threadConfirmationPrompt(action, title, deleteContext);
   return confirmWithDialogFallback(
     prompt.message,
     prompt.variant === "destructive" ? { variant: prompt.variant } : undefined,
@@ -173,7 +175,10 @@ export function useThreadActionMenu(input: {
       allowRename: true,
       presets: snoozeSettings.snoozePresets,
       timestampFormat,
+      remoteThreadCommands: client?.remoteThreadCommands() === true,
     };
+    // The machine-scoped key for a remote card: HostClient sends forwarded commands to that machine.
+    const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;
     const { items: rawItems, snoozePresets } = threadMenuItems(card, now, menuOptions);
     const filteredItems = input.globalAgent
       ? rawItems.filter((item) => !GLOBAL_AGENT_HIDDEN.has(item.id))
@@ -200,8 +205,8 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 orderKey !== null
-                  ? { type: "pin_thread", threadId: card.id, orderKey }
-                  : { type: "pin_thread", threadId: card.id },
+                  ? { type: "pin_thread", threadId: cmdThreadId, orderKey }
+                  : { type: "pin_thread", threadId: cmdThreadId },
                 "Failed to pin thread",
               ),
             );
@@ -212,7 +217,7 @@ export function useThreadActionMenu(input: {
                 if (!(await confirmIfNeeded("unpin", card.title))) return;
                 await runHostCommand(
                   client,
-                  { type: "unpin_thread", threadId: card.id },
+                  { type: "unpin_thread", threadId: cmdThreadId },
                   "Failed to unpin thread",
                 );
               })(),
@@ -222,7 +227,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "settle_thread", threadId: card.id },
+                { type: "settle_thread", threadId: cmdThreadId },
                 "Failed to mark thread done",
               ),
             );
@@ -231,7 +236,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "unsettle_thread", threadId: card.id },
+                { type: "unsettle_thread", threadId: cmdThreadId },
                 "Failed to reopen thread",
               ),
             );
@@ -240,7 +245,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "snooze_thread", threadId: card.id, snoozedUntil },
+                { type: "snooze_thread", threadId: cmdThreadId, snoozedUntil },
                 "Failed to snooze thread",
               ),
             );
@@ -252,7 +257,7 @@ export function useThreadActionMenu(input: {
                 if (!choice) return;
                 await runHostCommand(
                   client,
-                  { type: "snooze_thread", threadId: card.id, snoozedUntil: choice.snoozedUntil },
+                  { type: "snooze_thread", threadId: cmdThreadId, snoozedUntil: choice.snoozedUntil },
                   "Failed to snooze thread",
                 );
               })(),
@@ -262,7 +267,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "unsnooze_thread", threadId: card.id },
+                { type: "unsnooze_thread", threadId: cmdThreadId },
                 "Failed to wake thread",
               ),
             );
@@ -271,7 +276,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "set_auto_settle", threadId: card.id, enabled },
+                { type: "set_auto_settle", threadId: cmdThreadId, enabled },
                 "Failed to update auto-settle",
               ),
             );
@@ -283,7 +288,7 @@ export function useThreadActionMenu(input: {
                 if (nextTitle === null || nextTitle === card.title.trim()) return;
                 await runHostCommand(
                   client,
-                  { type: "rename_thread", threadId: card.id, title: nextTitle },
+                  { type: "rename_thread", threadId: cmdThreadId, title: nextTitle },
                   webT("thread.rename.failedTitle"),
                 );
               })(),
@@ -294,7 +299,7 @@ export function useThreadActionMenu(input: {
             track(
               runHostCommand(
                 client,
-                { type: "regenerate_thread_title", threadId: card.id },
+                { type: "regenerate_thread_title", threadId: cmdThreadId },
                 "Failed to regenerate thread title",
               ),
             );
@@ -302,10 +307,10 @@ export function useThreadActionMenu(input: {
           archive: () => {
             track(
               (async () => {
-                if (!(await confirmIfNeeded("archive", card.title))) return;
+                if (!(await confirmIfNeeded("archive", card.title, { machine: card.machine ?? null }))) return;
                 await runHostCommand(
                   client,
-                  { type: "archive_thread", threadId: card.id, archived: true },
+                  { type: "archive_thread", threadId: card.id, archived: true, ...(card.machine ? { machine: card.machine } : {}) },
                   "Failed to archive thread",
                 );
               })(),
@@ -314,14 +319,18 @@ export function useThreadActionMenu(input: {
           delete: () => {
             track(
               (async () => {
-                if (!(await confirmIfNeeded("delete", card.title))) return;
+                const deleteContext = {
+                  softDeleteReceipts: client?.softDeleteReceipts() ?? null,
+                  machine: card.machine ?? null,
+                };
+                if (!(await confirmIfNeeded("delete", card.title, deleteContext))) return;
                 if (!client) {
                   failureToast("Failed to delete thread", NOT_CONNECTED_DETAIL);
                   return;
                 }
                 const wasActive = currentPalettePort()?.activeThreadId === card.id;
                 try {
-                  const res = await client.command({ type: "delete_thread", threadId: card.id });
+                  const res = await client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
                   if (!res.ok) {
                     failureToast(
                       "Failed to delete thread",

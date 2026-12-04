@@ -1507,6 +1507,7 @@ async fn keyed_outside_client_calls_preserve_grant_mode_caps_and_deduplicate() {
             client_request_id: "archive-approval".into(),
             thread_id: approval_thread.clone(),
             archived: true,
+            machine: None,
         })
         .await
         .expect("archive");

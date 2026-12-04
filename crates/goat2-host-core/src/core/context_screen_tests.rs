@@ -312,6 +312,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
     assert_eq!(queued.context_records, followup_records);
 
     host.command(ClientFrame::EditQueued {
+        machine: None,
         req_id: "r-edit".into(),
         client_request_id: "cr-edit-1".into(),
         thread_id: thread_id.clone(),

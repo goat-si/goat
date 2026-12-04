@@ -580,6 +580,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
     let send = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"restart-input", "threadId":id, "text":"hello", "mode":"followup"})).unwrap();
     host.command(send).await.unwrap();
     host.command(goat2_contracts::ClientFrame::RetryThread {
+        machine: None,
         skip_setup: None,
         expected_run_id: None,
         req_id: "r-retry".into(),

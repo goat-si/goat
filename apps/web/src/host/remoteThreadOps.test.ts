@@ -93,11 +93,65 @@ describe("HostClient remote thread guard", () => {
     stopRemote(); stopLocal(); client.close();
   });
 
+  it("with a host that forwards thread commands, sends a remote rename with the thread's own id and machine", () => {
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    expect(client.remoteThreadCommands()).toBe(true);
+    void client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
+    void client.command({ type: "rename_thread", threadId: "t-local", title: "Local name" });
+    const renames = transport.sent.filter((f) => f.type === "rename_thread");
+    expect(renames[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" }, title: "New name" });
+    expect(renames[1]).not.toHaveProperty("machine");
+    client.close();
+  });
+
   it("still sends the same action for a local thread, and a forwarded one for the remote thread", () => {
     const { transport, client } = connected();
     void client.command({ type: "rename_thread", threadId: "t-local", title: "New name" });
     void client.command({ type: "stop_thread", threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } });
     expect(transport.sent.filter((f) => f.type === "rename_thread" || f.type === "stop_thread").map((f) => f.type)).toEqual(["rename_thread", "stop_thread"]);
+    client.close();
+  });
+
+  function hostStatus(transport: ScriptedTransport, extra: Record<string, unknown>) {
+    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!sub) throw new Error("expected subscribe_host_status");
+    transport.emit({
+      type: "host_status", subId: sub.subId,
+      pressure: { level: "normal" }, disk: { totalBytes: 1, freeBytes: 1 }, admission: { running: 0, starting: 0 },
+      ...extra,
+    } as unknown as HostFrame);
+  }
+
+  it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
+    const { transport, client } = connected();
+    // No host_status yet (or a host before remoteDeleteArchive): an update message, nothing sent.
+    const refused = await client.command({ type: "delete_thread", threadId: "t-remote" });
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_outdated", message: "Update the GOAT 2 host this app is connected to before deleting or archiving threads on jun's MacBook Pro." } });
+    expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
+    hostStatus(transport, { remoteDeleteArchive: true });
+    void client.command({ type: "delete_thread", threadId: "t-remote" });
+    void client.command({ type: "archive_thread", threadId: "t-remote", archived: true });
+    void client.command({ type: "delete_thread", threadId: "t-local" });
+    const sent = transport.sent.filter((f) => f.type === "delete_thread" || f.type === "archive_thread");
+    expect(sent).toMatchObject([
+      { type: "delete_thread", threadId: "t-remote", machine: { nodeId: "mbp-hub" } },
+      { type: "archive_thread", threadId: "t-remote", archived: true, machine: { nodeId: "mbp-hub" } },
+      { type: "delete_thread", threadId: "t-local" },
+    ]);
+    expect(sent[2]).not.toHaveProperty("machine");
+    client.close();
+  });
+
+  it("reports the host's soft delete setting for the delete dialog", () => {
+    const { transport, client } = connected();
+    expect(client.softDeleteReceipts()).toBeNull();
+    hostStatus(transport, { softDeleteReceipts: false });
+    expect(client.softDeleteReceipts()).toBe(false);
+    hostStatus(transport, { softDeleteReceipts: true });
+    expect(client.softDeleteReceipts()).toBe(true);
     client.close();
   });
 });

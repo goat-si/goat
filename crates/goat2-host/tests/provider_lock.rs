@@ -76,6 +76,7 @@ async fn started_thread(host: &Host) -> ThreadId {
 
 fn change(id: &ThreadId, key: &str, selection: ModelSelection) -> ClientFrame {
     ClientFrame::ChangeThread {
+        machine: None,
         interaction_mode: None,
         req_id: "r".into(),
         client_request_id: key.into(),

@@ -3980,3 +3980,28 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 `crates/goat2-host-forge/src/forge/git_actions/text_generation.rs` also ports `packages/provider-core/src/server/textGenerationUtils.ts:52-76` @ `064e2b2814d`: generated subjects are truncated on grapheme boundaries before the 72 UTF-16-unit limit.
 
 `crates/goat2-host-forge/src/forge/git_actions/text_context.rs` ports GOAT 1 `apps/server/src/vcs/commitConflictMarkers.ts:17-117` and `GitVcsDriverCore.ts:1988-1993` @ `064e2b2814d`: verify unmerged files before staging all and preserve an empty staged diff when completing a merge.
+
+## Failed marks in the sidebar and Lineage (lane goat2_failed_marks_sweep, 2026-12-04)
+
+GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
+
+| GOAT 2 | v1 reference | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/sidebar/Goat2SidebarLaunchGroup.tsx` (`resolveLaunchDotState`, `LAUNCH_DOT_RANK`, `launchDotLegend`) | `apps/web/src/components/sidebar/SidebarLaunchGroup.tsx:13-18,59-67`; `packages/client-runtime/src/state/launchFold.ts:56,261-271`; `packages/client-runtime/src/state/threadListPriority.ts:65-91` | adapted: v1's three dots and child order (failed children with finished ones, newest first); GOAT 2 keeps a red dot only while the failed child is unread (v1 `hasUnseenRunFailure` rule, cleared by mark_read), and adds a tooltip legend and the legend in the button label (owner 2026-12-04; v1 dots had no legend) |
+| `apps/web/src/host/cardSelectors.ts` `isFailedStartHold`; `sidebar/cardShell.ts`, `requests/needsYouCount.ts`, `notifications/cards.ts`, `agents/V1AgentsDetailsSection.tsx` | `threadListPriority.ts:35-63` (failed is not a request), `packages/shared/src/threadLaunchState.ts:36-47,106-107` | adapted: a run whose engine could not start (host `start_failed_hold`: resend hold, latest run failed, nothing running, no other ask) reads as a failed run, never as needs-you; an unconfirmed send's resend stays a needs-you item (O-2) |
+| `apps/web/src/v1/seam/goat2/agents/V1AgentsDetailsSection.tsx` (`comparePreviousAgents`, `compareActiveAgents`, `launchedRowPriority`, unread-only failed counts, status dot titles) | `apps/web/src/components/chat/ThreadRelationshipsControl.tsx:166-179,478-505,838-846`; `packages/client-runtime/src/state/threadRelationships.ts:230-255` | adapted: v1 orders lineage newest first with no status rank and always shows "N failed"; GOAT 2 (owner 2026-12-04) lets failed rows sink to the bottom (Previous agents: needs you, done/stopped, failed; Launched: needs you, running, queued, done, failed) and counts only failures not read yet (an agent without its own thread follows its parent's read state) |
+## Right panel Git/PR: details card Version Control (lane goat2_right_panel_git_pr S1, 2026-12-04)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/web/src/v1/components/pullRequest/ChangeBreakdownGrid.tsx` | `apps/web/src/components/pullRequest/ChangeBreakdownGrid.tsx` | Verbatim. |
+| `apps/web/src/v1/seam/goat2/forge/changesTotals.ts` | `apps/web/src/components/GitActionsControl.logic.ts:540-600` (`resolveChangesTotals`), `apps/web/src/components/useChangesTotals.ts:15-74` | Adapted: the branch comparison is the host's `vcs_diff` branch scope with the Changes tab's base and whitespace choice (v1 shared the Diff panel's branch-range query); GOAT 2's git status has no `branchChanges`, so the fallback is the working tree. |
+| `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`ChangesAction` panel, `BehindUpstreamHint`) | `apps/web/src/components/ChangesAction.tsx:13-70`, `GitActionsControl.tsx:733-738,870-872` | Adapted: "Changes (Uncommitted / vs base)" with the breakdown tooltip; the clean-and-behind menu note. |
+| `apps/web/src/v1/seam/goat2/details/V1ThreadDetailsPopover.tsx` (Version Control) | `apps/web/src/components/chat/ThreadDetailsPanel.tsx:216-247`, `chat/useRightPanelActions.ts:135-144` | Adapted: the card renders GitActionsControl's panel mode (split quick action + chevron menu + Changes row) in place of the GOAT 2 row list from `goat2_git_sync_header`; linked PRs show without a git status; Changes opens the branch comparison and clears GOAT 2's Thread scope. New in GOAT 2: a read-only branch row for a thread outside any project (v1 offered Git only inside a project). |
+
+## Right panel Git/PR: commit dialog opens a file in the editor (lane goat2_right_panel_git_pr S4, 2026-12-04)
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/web/src/v1/components/StartTruncatedPath.tsx` | `apps/web/src/components/StartTruncatedPath.tsx` | Verbatim. |
+| `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`CommitFileOpenButton`) | `apps/web/src/components/GitActionsControl.tsx:168-177,704-727,1196-1209` | Adapted: same root (git's working tree root), operate-scope gate, toasts; disabled for a thread on another machine, whose files are not on this one. |
