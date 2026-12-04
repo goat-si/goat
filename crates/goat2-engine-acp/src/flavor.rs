@@ -899,9 +899,6 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn enables_post_settle_continuation(&self, _init: &InitializeInfo) -> bool {
         false
     }
-    fn requires_foreground_wake_transition(&self) -> bool {
-        false
-    }
     /// v1 `deferFinalizeForBackgroundWork`: after the prompt answers, the turn stays open while
     /// background tasks or subagents run.
     fn defers_finalize_for_background_work(&self) -> bool {

@@ -512,8 +512,6 @@ struct State {
     turn: Option<ActiveTurn>,
     wake: Option<HeldWake>,
     stopped_wake_quarantine: bool,
-    root_foreground_running: Option<bool>,
-    root_foreground_awakened: bool,
     turn_counter: u64,
     prompt_counter: u64,
     request_counter: u64,
@@ -1127,27 +1125,6 @@ impl Shared {
                 }
                 let settle = {
                     let mut state = self.state.lock().expect("state");
-                    if !state.stopped_wake_quarantine {
-                        if running
-                            && state.root_foreground_running == Some(false)
-                            && state.turn.is_none()
-                        {
-                            state.root_foreground_awakened = true;
-                            if let Some(wake) = state.wake.as_mut() {
-                                wake.new_generic_cycle = true;
-                            }
-                        }
-                        state.root_foreground_running = Some(running);
-                        if !running
-                            && self.flavor.requires_foreground_wake_transition()
-                            && state.root_foreground_awakened
-                            && state.turn.is_none()
-                            && !state.wake.as_ref().is_some_and(|wake| wake.offered)
-                        {
-                            state.root_foreground_awakened = false;
-                            state.wake = None;
-                        }
-                    }
                     match state.turn.as_mut() {
                         Some(turn) if !turn.interrupted => {
                             if running {
@@ -1283,10 +1260,7 @@ impl Shared {
                 self.finalize(&turn_id, seq, result);
             }
             let mut state = self.state.lock().expect("state");
-            if state.stopped_wake_quarantine
-                || (self.flavor.requires_foreground_wake_transition()
-                    && !state.root_foreground_awakened)
-            {
+            if state.stopped_wake_quarantine {
                 return false;
             }
             let background_running = state
@@ -3912,9 +3886,6 @@ impl EngineSession for AcpSession {
             state.turn_counter += 1;
             state.prompt_counter += 1;
             state.stopped_wake_quarantine = false;
-            if !state.wake.as_ref().is_some_and(|wake| wake.offered) {
-                state.root_foreground_awakened = false;
-            }
             let turn_id = turn_id_of(
                 &shared.session_id(),
                 &shared.launch_nonce,
@@ -4002,7 +3973,6 @@ impl EngineSession for AcpSession {
                 };
             }
             let wake = state.wake.take().expect("wake");
-            state.root_foreground_awakened = false;
             state.turn_counter += 1;
             state.prompt_counter += 1;
             let turn_id = turn_id_of(
@@ -6643,7 +6613,7 @@ mod protocol_v2_tests {
     }
 
     #[test]
-    fn copilot_foreground_transition_starts_a_new_wake_cycle() {
+    fn copilot_does_not_offer_generic_wake() {
         let (mut shared, mut events) = registry_shared();
         Arc::get_mut(&mut shared).unwrap().flavor =
             Arc::new(crate::registry::RegistryAgentFlavor::new(
@@ -6651,28 +6621,7 @@ mod protocol_v2_tests {
                 crate::LaunchCommand::new("mock", Vec::<String>::new()),
                 false,
             ));
-        let foreground = |running| FlavorEvent::ForegroundWork {
-            session_id: "sess-1".into(),
-            running,
-        };
-        let frame = json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}});
-        shared.on_flavor_event(foreground(false));
-        shared.on_flavor_event(foreground(true));
-        shared.on_session_update(&frame);
-        let EngineEvent::ContinuationRequested { key: first, .. } = events.try_recv().unwrap()
-        else {
-            panic!("first offer")
-        };
-        shared.on_flavor_event(foreground(false));
-        shared.on_flavor_event(foreground(true));
-        shared.on_session_update(&frame);
-        let EngineEvent::ContinuationRequested { key: second, .. } =
-            events.try_recv().expect("replacement offer")
-        else {
-            panic!("replacement offer")
-        };
-        assert_ne!(first, second);
-        shared.on_session_update(&frame);
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ordinary"}}}));
         assert!(events.try_recv().is_err());
     }
 
