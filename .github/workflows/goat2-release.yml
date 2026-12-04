@@ -986,9 +986,10 @@ jobs:
             -v "${PWD}/release-platform:/assets:ro" \
             -e TAG -e ARCH -e CHANNEL -e VERSION -e SHORT_SHA \
             ubuntu:22.04 bash -euo pipefail -c '
-              . /etc/os-release
-              echo "distro: ${ID:-unknown} ${VERSION_ID:-unknown}"
-              [ "${ID:-}" = "ubuntu" ] && [ "${VERSION_ID:-}" = "22.04" ]
+              # Read os-release in a subshell: it defines VERSION, which would overwrite the release VERSION below.
+              distro="$(. /etc/os-release; echo "${ID:-unknown} ${VERSION_ID:-unknown}")"
+              echo "distro: ${distro}"
+              [ "${distro}" = "ubuntu 22.04" ]
               ldd --version | head -n 1
 
               mkdir -p /tmp/srv /tmp/desk
