@@ -1,14 +1,27 @@
-//! GOAT 2 host: the memory pieces that need no thread host (access, bot_notes, extract, model_manager,
-//! receipts, watcher) and `bot/notes`, moved out of goat2-host (PART_HOT Wave 1c,
-//! `docs/structure/41_host_crates.md`). goat2-host re-exports them at `goat2_host::memory` and
-//! `goat2_host::bot::notes`, and keeps the memory glue that needs the running host there (`service`,
-//! `dream`, `mcp`, `commands`, `context`, `recall`, `links`, `peer`: they reach `ws::peer`,
-//! `pen_links`, `control_plane`, `remote_links` or the memory service that holds them).
+//! GOAT 2 host: memory and `bot/notes`, moved out of goat2-host (PART_HOT Wave 1c: access, bot_notes,
+//! extract, model_manager, receipts, watcher; Wave 2 W2-memA: service, dream, mcp, commands, context,
+//! recall, links, peer; `docs/structure/41_host_crates.md`). goat2-host re-exports them at
+//! `goat2_host::memory` and `goat2_host::bot::notes`, and keeps only the dream leader oracle there
+//! (`HostDreamLeaderOracle`: it reads the host's control plane and Pen links).
 //!
 //! The module keeps its folder (`src/memory/`) so every moved file is a git rename.
 
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_kit::{http_guard, util};
+
+/// Path aliases for the moved glue: `crate::ws::peer` and `crate::remote_links` name what the facade
+/// re-exports from goat2-host-peer at those paths (W2-boot).
+pub(crate) mod ws {
+    pub(crate) mod peer {
+        pub(crate) use goat2_host_peer::access::PeerAccess;
+        pub(crate) use goat2_host_peer::hello::this_hello;
+        pub(crate) use goat2_host_peer::peer::*;
+    }
+}
+
+pub(crate) mod remote_links {
+    pub(crate) use goat2_host_peer::hello::{HelloCheck, read_hello};
+}
 
 mod memory;
 

@@ -1616,11 +1616,15 @@ name = "goat2-host-memory"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
+ "futures-util",
  "goat2-contracts",
  "goat2-host-api",
  "goat2-host-kit",
+ "goat2-host-peer",
  "goat2-memory",
+ "goat2-mesh",
  "notify",
  "rand 0.9.5",
  "regex",
@@ -1632,6 +1636,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
