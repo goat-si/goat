@@ -72,6 +72,7 @@ import type { AgentEntry } from "../agents/model.ts";
 import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
+import { THREAD_LINK_AMBIGUOUS } from "../v1/seam/components/chat/MarkdownThreadLink.tsx";
 import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "@v1/surfaces";
@@ -378,7 +379,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // A thread id opened from the open thread's own surfaces (its timeline, agents panel, right panel, details): on that
   // thread's machine first, then on the one other machine holding it, else on that machine (a thread on another
   // machine starts its children there; owner bug 2026-12-04, GOAT 1 resolveThreadLinkRef threadLinks.ts:171).
-  const openFromThread = (id: string) => open(resolveThreadOpenKey(snap.cards, id, threadKeyNodeId(ui.threadId)).key);
+  // Two other machines holding the id open neither (fail closed, as GOAT 1's resolver returns null).
+  const openFromThread = (id: string) => {
+    const resolved = resolveThreadOpenKey(snap.cards, id, threadKeyNodeId(ui.threadId));
+    if (resolved.ambiguous) { shortcutActionToast("error", THREAD_LINK_AMBIGUOUS); return; }
+    open(resolved.key);
+  };
   const openAgent = useCallback((agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {

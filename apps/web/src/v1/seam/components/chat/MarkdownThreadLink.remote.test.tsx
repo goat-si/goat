@@ -136,6 +136,19 @@ describe("goat-thread links to a thread on another machine", () => {
     expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ title: "This thread isn't on any machine that answered", description: "On Mac Studio · can't reach it" });
   });
 
+  it("a scoped link opens the machine it names, never another machine's card with that id", () => {
+    const { button, navigated, sent } = renderLink([card("t-x", "Studio thread", { machine: STUDIO })], "thread:peer-c:t-x");
+    act(() => button().click());
+    expect(locates(sent)).toHaveLength(0);
+    expect(navigated).toEqual(["/peer-c/t-x"]);
+  });
+
+  it("inside a thread on another machine, an id stays on that machine even when a same-id card is held here", () => {
+    const { button, navigated } = renderLink([card("t-child", "A local thread with the same id")], "t-child", "peer-b");
+    act(() => button().click());
+    expect(navigated).toEqual(["/peer-b/t-child"]);
+  });
+
   it("inside a thread on another machine, an unknown id opens on that machine without asking", () => {
     const { button, navigated, sent } = renderLink([card("t-lane", "Lane", { machine: STUDIO })], "t-child", "peer-b");
     act(() => button().click());

@@ -18,7 +18,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { resolveThreadOpenKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { resolveThreadOpenKey, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import {
@@ -53,6 +53,12 @@ function MarkdownStandardThreadLink(props: {
       if (!client) return null;
       const cards = client.getSnapshot().state.cards;
       for (const id of decodedId === null ? [rawThreadId] : [rawThreadId, decodedId]) {
+        // A scoped link names its machine: it resolves there only, never to another machine's card with that id.
+        if (scoped) {
+          const key = scoped.host === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: scoped.host });
+          if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+          continue;
+        }
         const resolved = resolveThreadOpenKey(cards, id, contextNodeId);
         if (resolved.held || resolved.ambiguous) return JSON.stringify(resolved);
       }
