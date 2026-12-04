@@ -7,14 +7,7 @@ import { getProviderOptionCurrentValue } from "@goat/shared/model";
 import { useGT } from "gt-react";
 import { useState } from "react";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogPopup,
-  DialogTitle,
-  DialogPanel,
-  DialogFooter,
-  DialogHeader,
-} from "../ui/dialog";
+import { Dialog, DialogPopup, DialogTitle, DialogFooter, DialogHeader } from "../ui/dialog";
 import { OptionSelect } from "../ui/OptionSelect";
 
 function withEffortDefaults(provider: RoomProvider, selection: ModelSelection): ModelSelection {
@@ -71,7 +64,10 @@ export function RoomMemberModels({
         <DialogHeader>
           <DialogTitle>{creating ? gt("New group chat") : gt("Member model")}</DialogTitle>
         </DialogHeader>
-        <DialogPanel className="space-y-3 overflow-y-auto">
+        <div
+          data-slot="dialog-panel"
+          className="min-h-0 min-w-0 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-6 pt-1 pb-6"
+        >
           {!providers.length && <p>{gt("No providers available")}</p>}
           {providers.map((p) => {
             const selected = selections[p.handle];
@@ -82,10 +78,10 @@ export function RoomMemberModels({
             return (
               <fieldset
                 key={p.handle}
-                className="space-y-2 rounded-lg border border-border p-3"
+                className="min-w-0 space-y-2 rounded-lg border border-border p-3"
                 disabled={busy}
               >
-                <label className="flex items-center gap-2 font-medium">
+                <label className="flex items-center gap-2 font-medium [overflow-wrap:anywhere]">
                   {creating && (
                     <input
                       type="checkbox"
@@ -190,7 +186,7 @@ export function RoomMemberModels({
               {error}
             </p>
           )}
-        </DialogPanel>
+        </div>
         <DialogFooter>
           <Button
             disabled={busy || !ready}
