@@ -73,3 +73,22 @@ test("preserves assistant messages from task conversation steps", () => {
   assert.ok(task && task.type === "subagent");
   assert.equal(task.result, "first\nsecond\ndone");
 });
+
+test("stops copying streamed shell output once it is past the read bound (GOAT 1 #3589)", () => {
+  const { projection, update, items } = setup();
+  update("tool-call-started", "shell", { type: "shell", args: { command: "yes" } });
+  const delta = (data: string) => projection.update({ type: "shell-output-delta", event: { toolCallId: "shell", case: "stdout", value: { data } } } as InteractionUpdate);
+  const mebibyte = "x".repeat(1024 * 1024);
+  for (let i = 0; i <= 64; i++) delta(mebibyte);
+  // Each chunk past the bound used to copy the whole 64 MiB kept so far (about 25 ms a chunk).
+  const chunk = "y".repeat(4096);
+  const started = performance.now();
+  for (let i = 0; i < 200; i++) delta(chunk);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `200 chunks past the bound took ${Math.round(elapsed)} ms`);
+  update("tool-call-completed", "shell", { type: "shell", args: { command: "yes" }, result: { status: "success", value: { stdout: "", stderr: "", exitCode: 0 } } });
+  const item = items()[0];
+  assert.ok(item && item.type === "command_execution");
+  assert.equal(item.output, undefined);
+  assert.equal(item.outputOmitted, true);
+});

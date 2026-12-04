@@ -115,8 +115,8 @@ pub struct Materialized {
 
 /// v1 `resolveCodexHomeLayout` with the host's resolved paths: `shared_home` is the shared home settings
 /// name (v1 `homePath`; `None` = `<user_home>/.codex`), `private_home` the instance's own folder (v1
-/// `shadowHomePath`; `None` for the default instance). Paths are made absolute lexically, as v1's
-/// `path.resolve`.
+/// `shadowHomePath`; `None` for the default instance). Paths are made absolute as v1's
+/// `path.resolve`, except that a `..` follows symlinks as the Codex CLI does ([absolute]).
 pub fn resolve(
     shared_home: Option<&Path>,
     private_home: Option<&Path>,
@@ -499,16 +499,34 @@ impl Redactor {
     }
 }
 
-/// v1 `path.resolve`: absolute against the working directory, with `.` and `..` folded
-/// lexically (symlinks are not followed).
+/// Absolute against the working directory, with `.` folded. A path without `..` keeps its
+/// spelling (v1 `path.resolve`; symlinks are not followed, the folder is the same). A `..`
+/// follows the filesystem as the Codex CLI does (it canonicalizes CODEX_HOME): the longest
+/// existing prefix is canonicalized and only the part that does not exist yet is folded
+/// lexically, so `/x/link/../account` with `/x/link -> /y/sub` is `/y/account` (GOAT 1 #3261,
+/// where lexical folding read a different account than the person's own `codex`). Unix only:
+/// Windows canonical paths take the `\\?\` form, so there `..` stays lexical.
 fn absolute(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(path)
     };
-    let mut out = PathBuf::new();
-    for component in joined.components() {
+    let components: Vec<Component> = joined.components().collect();
+    if cfg!(unix) && components.contains(&Component::ParentDir) {
+        for split in (1..=components.len()).rev() {
+            let prefix: PathBuf = components[..split].iter().collect();
+            if let Ok(real) = std::fs::canonicalize(&prefix) {
+                return fold(real, &components[split..]);
+            }
+        }
+    }
+    fold(PathBuf::new(), &components)
+}
+
+/// Appends `components` to `out`, folding `.` and `..` lexically.
+fn fold(mut out: PathBuf, components: &[Component]) -> PathBuf {
+    for component in components {
         match component {
             Component::ParentDir => {
                 out.pop();

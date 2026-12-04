@@ -78,6 +78,41 @@ fn the_default_instance_uses_the_shared_home_directly() {
     );
 }
 
+/// GOAT 1 #3261 (in #3733): a `..` after a symlink in CODEX_HOME names the link target's parent,
+/// as the Codex CLI (which canonicalizes CODEX_HOME) and the shell see it; folding it lexically
+/// made GOAT read and link a different account folder than the person's own `codex`.
+#[test]
+fn a_dot_dot_after_a_symlink_follows_the_link_like_the_codex_cli() {
+    let dir = tempdir();
+    let root = dir.path();
+    fs::create_dir_all(root.join("y/sub")).unwrap();
+    fs::create_dir_all(root.join("y/account")).unwrap();
+    // The folder lexical folding would pick instead.
+    fs::create_dir_all(root.join("x/account")).unwrap();
+    symlink(root.join("y/sub"), root.join("x/link")).unwrap();
+    let given = root.join("x/link/../account");
+    let codex_cli = fs::canonicalize(&given).unwrap();
+    assert_eq!(codex_cli, root.join("y/account"));
+
+    let direct = resolve(Some(&given), None, root);
+    assert_eq!(direct.codex_home(), Some(codex_cli.as_path()));
+    let overlay = resolve(Some(&given), Some(&root.join("instance")), root);
+    assert_eq!(overlay.shared(), codex_cli.as_path());
+    // A tail that does not exist yet still resolves through the link.
+    let later = resolve(Some(&root.join("x/link/../later")), None, root);
+    assert_eq!(later.codex_home(), Some(root.join("y/later").as_path()));
+    // So does an instance's own home.
+    let instance = resolve(
+        Some(&codex_cli),
+        Some(&root.join("x/link/../instance")),
+        root,
+    );
+    assert_eq!(
+        instance.codex_home(),
+        Some(root.join("y/instance").as_path())
+    );
+}
+
 #[test]
 fn an_instance_overlay_shares_everything_but_the_account_files() {
     let dir = tempdir();

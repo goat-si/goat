@@ -469,6 +469,33 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 /// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item.
 pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
 
+/// The hunks of a diff entry's ACP V2 `patch: {format: "git_patch", text}` when the text is
+/// bare unified hunks (starts at an `@@ -` header); anything else is not read as a patch.
+fn git_patch_hunks(entry: &Value) -> Option<&str> {
+    let patch = entry.get("patch")?;
+    if patch.get("format").and_then(Value::as_str) != Some("git_patch") {
+        return None;
+    }
+    patch
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| text.starts_with("@@ -"))
+}
+
+/// Lines added and removed by bare unified hunks (no file headers, so a `---` row is a removed
+/// line).
+fn hunk_line_counts(hunks: &str) -> (u32, u32) {
+    let (mut added, mut removed) = (0u32, 0u32);
+    for line in hunks.split('\n') {
+        match line.as_bytes().first() {
+            Some(b'+') => added = added.saturating_add(1),
+            Some(b'-') => removed = removed.saturating_add(1),
+            _ => {}
+        }
+    }
+    (added, removed)
+}
+
 /// Maximum DP table size for computing an ordered LCS edit script in unified diff hunks.
 /// Larger changed middles fall back to a single replacement hunk so huge files never stall CPU.
 const UNIFIED_DIFF_LCS_MAX_CELLS: usize = 1_000_000;
@@ -533,7 +560,7 @@ enum DiffOp<'a> {
 
 /// Build unified diff hunks (`@@ -<old> +<new> @@\n...`) between `old` and `new`, applying a
 /// 1-based `old_start_offset` / `new_start_offset` for snippet edits (`1, 1` for full-file diffs).
-fn build_unified_hunks(
+pub(crate) fn build_unified_hunks(
     old: &str,
     new: &str,
     old_start_offset: usize,
@@ -789,6 +816,29 @@ fn build_unified_diff_section(
     ))
 }
 
+/// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER, then the other agents' names:
+/// the first present (non-null) string wins, so PascalCase beats its short and snake aliases.
+const EDIT_OLD_KEYS: &[&str] = &[
+    "TargetContent",
+    "Target",
+    "target_content",
+    "target",
+    "old_string",
+    "oldString",
+    "old_text",
+    "oldText",
+];
+const EDIT_NEW_KEYS: &[&str] = &[
+    "ReplacementContent",
+    "Replacement",
+    "replacement_content",
+    "replacement",
+    "new_string",
+    "newString",
+    "new_text",
+    "newText",
+];
+
 fn raw_input_str<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
     let map = input.as_object()?;
     for key in keys {
@@ -959,6 +1009,34 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                         continue;
                     }
                     has_content_diff = true;
+                    // Compact hunks (ACP V2 `patch: {format: "git_patch"}`; Antigravity's
+                    // oversized-diff compaction, v1 #4040) stand for the whole file's diff.
+                    if let Some(hunks) = git_patch_hunks(entry) {
+                        let path = text_field(entry, "path").unwrap_or_default();
+                        let (a, d) = hunk_line_counts(hunks);
+                        additions += a;
+                        deletions += d;
+                        let section_path = if path.is_empty() {
+                            tool_path(state).unwrap_or_else(|| "file".to_owned())
+                        } else {
+                            path.clone()
+                        };
+                        let a_path = diff_header_path("a/", &section_path);
+                        let b_path = diff_header_path("b/", &section_path);
+                        sections.push(format!(
+                            "diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{hunks}"
+                        ));
+                        if !path.is_empty() {
+                            changes.push(FileChangeDetail {
+                                operation: "modify".to_owned(),
+                                path,
+                                old_path: None,
+                                file_type: None,
+                                mime_type: None,
+                            });
+                        }
+                        continue;
+                    }
                     let path = text_field(entry, "path").unwrap_or_default();
                     let old = entry.get("oldText").and_then(Value::as_str);
                     let new = entry.get("newText").and_then(Value::as_str).unwrap_or("");
@@ -1018,28 +1096,8 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                 {
                     let mut parsed_chunks: Vec<(usize, &str, &str)> = Vec::new();
                     for chunk in chunks {
-                        let old = raw_input_str(
-                            chunk,
-                            &[
-                                "TargetContent",
-                                "Target",
-                                "old_string",
-                                "oldString",
-                                "old_text",
-                                "oldText",
-                            ],
-                        );
-                        let new = raw_input_str(
-                            chunk,
-                            &[
-                                "ReplacementContent",
-                                "Replacement",
-                                "new_string",
-                                "newString",
-                                "new_text",
-                                "newText",
-                            ],
-                        );
+                        let old = raw_input_str(chunk, EDIT_OLD_KEYS);
+                        let new = raw_input_str(chunk, EDIT_NEW_KEYS);
                         if old.is_none() && new.is_none() {
                             continue;
                         }
@@ -1095,28 +1153,8 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                         }
                     }
                 } else {
-                    let old = raw_input_str(
-                        input,
-                        &[
-                            "Target",
-                            "TargetContent",
-                            "old_string",
-                            "oldString",
-                            "old_text",
-                            "oldText",
-                        ],
-                    );
-                    let new = raw_input_str(
-                        input,
-                        &[
-                            "Replacement",
-                            "ReplacementContent",
-                            "new_string",
-                            "newString",
-                            "new_text",
-                            "newText",
-                        ],
-                    );
+                    let old = raw_input_str(input, EDIT_OLD_KEYS);
+                    let new = raw_input_str(input, EDIT_NEW_KEYS);
                     if old.is_some() || new.is_some() {
                         let old_text = old.unwrap_or("");
                         let new_text = new.unwrap_or("");
@@ -3710,6 +3748,131 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A diff entry carrying compact hunks (v1 #4040 ACP V2 `patch: {format: "git_patch"}`, as
+    /// Antigravity's oversized-diff compaction writes it) is shown as that file's inline patch.
+    #[test]
+    fn content_diff_with_git_patch_hunks_emits_inline_patch() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        let hunks = "@@ -247,3 +247,3 @@\n a\n-b\n+c\n d";
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-big-1",
+                "title": "Running edit_file",
+                "kind": "edit",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "path": "/w/big.ts",
+                    "changes": [{"operation": "modify", "path": "/w/big.ts"}],
+                    "patch": {"format": "git_patch", "text": hunks}
+                }]
+            }),
+            &mut out,
+        );
+        let (_, completed) = started_and_completed(&out);
+        match &completed[0].body {
+            TurnItemBody::FileChange {
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                changes,
+                ..
+            } => {
+                assert_eq!((*additions, *deletions), (Some(1), Some(1)));
+                assert_eq!(*patch_omitted, None);
+                assert_eq!(
+                    patch.as_deref(),
+                    Some(
+                        "diff --git a/w/big.ts b/w/big.ts\n--- a/w/big.ts\n+++ b/w/big.ts\n@@ -247,3 +247,3 @@\n a\n-b\n+c\n d"
+                    )
+                );
+                let changes = changes.as_ref().expect("changes");
+                assert_eq!(changes.len(), 1);
+                assert_eq!(
+                    (changes[0].operation.as_str(), changes[0].path.as_str()),
+                    ("modify", "/w/big.ts")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER: a present PascalCase field
+    /// wins (`TargetContent > Target > target_content > target`, the same for the replacement),
+    /// a nullish alias is skipped, and the snake/lower-case aliases are read alone too (top-level
+    /// edit and ReplacementChunks).
+    #[test]
+    fn edit_aliases_follow_v1_precedence_and_accept_lowercase() {
+        let patch_of = |raw_input: Value| {
+            let mut p = projector();
+            let mut out = Vec::new();
+            p.apply(
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "ag-alias",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "status": "in_progress",
+                    "rawInput": raw_input
+                }),
+                &mut out,
+            );
+            let (started, _) = started_and_completed(&out);
+            match &started[0].body {
+                TurnItemBody::FileChange { patch, .. } => patch.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let all = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target": "lower old\n", "target_content": "snake old\n",
+            "Target": "short old\n", "TargetContent": "let a = 1;\n",
+            "replacement": "lower new\n", "replacement_content": "snake new\n",
+            "Replacement": "short new\n", "ReplacementContent": "let a = 2;\n"
+        }))
+        .expect("patch");
+        assert!(all.contains("-let a = 1;\n+let a = 2;"), "{all}");
+        assert!(!all.contains("short"), "{all}");
+
+        let nullish = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "TargetContent": null, "Target": "let b = 1;\n", "target": "lower old\n",
+            "ReplacementContent": null, "Replacement": "let b = 2;\n", "replacement": "lower new\n"
+        }))
+        .expect("patch");
+        assert!(nullish.contains("-let b = 1;\n+let b = 2;"), "{nullish}");
+
+        let lower = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target": "let c = 1;\n", "replacement": "let c = 2;\n"
+        }))
+        .expect("patch from lower-case aliases");
+        assert!(lower.contains("-let c = 1;\n+let c = 2;"), "{lower}");
+
+        let snake = patch_of(json!({
+            "Path": "/repo/a.rs", "StartLine": 3,
+            "target_content": "let d = 1;\n", "replacement_content": "let d = 2;\n"
+        }))
+        .expect("patch from snake-case aliases");
+        assert!(snake.contains("-let d = 1;\n+let d = 2;"), "{snake}");
+
+        let chunks = patch_of(json!({
+            "TargetFile": "/repo/a.rs",
+            "replacement_chunks": [
+                {"start_line": 4, "target_content": "let e = 1;\n", "replacement_content": "let e = 2;\n"},
+                {"StartLine": 9, "target": "let f = 1;\n", "replacement": "let f = 2;\n",
+                 "TargetContent": "let g = 1;\n", "ReplacementContent": "let g = 2;\n"}
+            ]
+        }))
+        .expect("patch from chunk aliases");
+        assert!(chunks.contains("-let e = 1;\n+let e = 2;"), "{chunks}");
+        assert!(chunks.contains("-let g = 1;\n+let g = 2;"), "{chunks}");
+        assert!(!chunks.contains("let f"), "{chunks}");
     }
 
     #[test]
