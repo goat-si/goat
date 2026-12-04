@@ -422,9 +422,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   // The main chat holds messages and decisions, as the web's bot chat does (owner D3): work cards
   // leave it wherever Home lists the chat's work (chatTasks below). A server without task threads
-  // has no such list, so its cards stay as the only way to that work. A task's own view has its
-  // card above.
-  const hidesTaskCards = taskId !== undefined || session.supportsTaskThreads;
+  // has no such list, and an app opened offline before Home ever read one has nothing to list them
+  // from, so there the cards stay as the only way to that work. A task's own view has its card above.
+  const homeListsTasks = session.supportsTaskThreads && session.homeListsWork;
+  const hidesTaskCards = taskId !== undefined || homeListsTasks;
   const visibleRows = useMemo(
     () =>
       hidesTaskCards ? goatBotChatRows(session.rows, (row) => row.kind === "task") : session.rows,
@@ -606,10 +607,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const modelMenu = goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const chatTasks = useMemo(
     () =>
-      taskId === undefined && session.supportsTaskThreads
+      taskId === undefined && homeListsTasks
         ? session.rows.flatMap((row) => (row.kind === "task" ? [row.card] : []))
         : [],
-    [taskId, session.supportsTaskThreads, session.rows],
+    [taskId, homeListsTasks, session.rows],
   );
   // A reply still arriving asks for no listing until it has finished.
   const fileReplies = useMemo(
@@ -807,7 +808,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               <GoatBotEmptyChat
                 title={title}
                 taskView={taskId !== undefined}
-                availability={session.availability}
+                // A conversation that failed to load says so instead of looking empty.
+                availability={session.historyFailed ? "error" : session.availability}
                 historyLoading={session.historyLoading}
                 refusedBy={session.refusedBy}
               />
