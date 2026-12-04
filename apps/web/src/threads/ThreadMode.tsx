@@ -154,8 +154,9 @@ export function RemoteThreadPending({ machine, settled }: { machine: MachineRef;
   useMachineInterest(machine, "focus", { open: true });
   const open = useMachineOpenState(machine.nodeId);
   const name = machine.name.trim() || machine.nodeId;
-  // The machine is linked and this app's cards are settled, yet no card came within the wait: it is not there (deleted,
-  // or past the cards that machine sends). Before that it is still arriving.
+  // The machine is linked and this app's cards are settled, yet no card came within the wait: deleted there, or older
+  // than the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS; a thread view needs its card, open item
+  // of review round 2). Before that it is still arriving.
   const linked = open.status === "open" && settled;
   const [waited, setWaited] = useState(false);
   // oxlint-disable-next-line goat/react-effect-budget -- one bounded timer per linked machine while the card is missing
@@ -168,7 +169,7 @@ export function RemoteThreadPending({ machine, settled }: { machine: MachineRef;
   const text = open.status === "error"
     ? `On ${name} · can't reach it`
     : linked && waited
-      ? `On ${name} · this thread isn't available`
+      ? `On ${name} · this app hasn't received this thread from ${name}`
       : `On ${name} · opening…`;
   return <div data-remote-thread-pending={machine.nodeId} role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>{text}</div>;
 }
