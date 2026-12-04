@@ -1815,6 +1815,15 @@ async fn locate_limits_inflight_requests_and_aborts_them_on_disconnect() {
 
 #[tokio::test]
 async fn locating_a_cold_remote_thread_refills_the_live_cards_stream() {
+    cold_card_refill(true).await;
+}
+
+#[tokio::test]
+async fn subscribing_to_a_cold_remote_thread_refills_the_live_cards_stream() {
+    cold_card_refill(false).await;
+}
+
+async fn cold_card_refill(locate_first: bool) {
     use goat2_mesh::connect::{DialGate, DialRank};
     use goat2_mesh::link::{LinkStats, run_link};
     let mesh = Mesh::new_with_fleet_cap(true, 1).await;
@@ -1870,7 +1879,11 @@ async fn locating_a_cold_remote_thread_refills_the_live_cards_stream() {
             break;
         }
     }
-    send(&mut ws, json!({"type":"locate_thread","reqId":"locate-cold","clientRequestId":"locate-cold","threadId":cold})).await;
+    if locate_first {
+        send(&mut ws, json!({"type":"locate_thread","reqId":"locate-cold","clientRequestId":"locate-cold","threadId":cold})).await;
+    } else {
+        send(&mut ws, json!({"type":"subscribe_thread","subId":"cold-thread","threadId":cold,"machine":{"nodeId":"device-b","name":"device-b"}})).await;
+    }
     let mut located = false;
     let mut delivered = false;
     while !located || !delivered {
@@ -1880,6 +1893,9 @@ async fn locating_a_cold_remote_thread_refills_the_live_cards_stream() {
                 frame["value"]["threadLocation"]["outcome"], "remote",
                 "{frame}"
             );
+            located = true;
+        }
+        if !locate_first && frame["type"] == "thread_caught_up" && frame["subId"] == "cold-thread" {
             located = true;
         }
         if frame["type"] == "card_changed" && frame["card"]["id"] == cold.as_str() {

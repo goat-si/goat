@@ -540,3 +540,15 @@ fn pin_set_is_bounded_and_drops_the_oldest_pin() {
     assert!(!p.contains_thread(&ThreadId::new("t0")));
     assert_eq!(p.len(), 2);
 }
+
+#[test]
+fn expiring_an_old_pin_does_not_remove_its_held_card() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.pin(ThreadId::new("old"));
+    p.changed(card("old", 1, "t", T));
+    for n in 0..64 {
+        p.pin(ThreadId::new(format!("other-{n}")));
+    }
+    assert!(p.contains_thread(&ThreadId::new("old")));
+    assert_eq!(p.len(), 1);
+}
