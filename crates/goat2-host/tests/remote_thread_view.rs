@@ -743,6 +743,114 @@ async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
     let _ = std::fs::remove_file(&delivered);
 }
 
+fn b_queue(mesh: &Mesh, id: &ThreadId) -> Vec<(String, String)> {
+    let fold = mesh.b.host.store().fold(id).unwrap();
+    fold.queued_inputs
+        .iter()
+        .map(|q| (q.input_id.to_string(), q.text.clone()))
+        .collect()
+}
+
+fn b_steers(mesh: &Mesh, id: &ThreadId) -> Vec<String> {
+    mesh.b
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Steer {
+                thread_id, texts, ..
+            } if &thread_id == id => Some(texts.join("\n")),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn until<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What a person does with a busy thread that lives on another machine, from their own host:
+/// steer the running turn, queue a follow-up, edit it, promote it to a steer, queue and delete
+/// another. Every step lands on the owner's running thread.
+#[tokio::test]
+async fn steer_and_queue_reach_a_running_thread_on_another_machine() {
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"steer","clientRequestId":"steer-key","threadId":id,"machine":remote(),"text":"steer from A","mode":"steer"})).await;
+    let steered = command_result(&mut ws, "steer").await;
+    assert_eq!(steered["ok"], true, "{steered}");
+    until("the steer reached B's running turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("steer from A"))
+            .then_some(())
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q1","clientRequestId":"q1-key","threadId":id,"machine":remote(),"text":"queued from A","mode":"followup"})).await;
+    let queued = command_result(&mut ws, "q1").await;
+    assert_eq!(queued["ok"], true, "{queued}");
+    let input = until("the follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "queued from A")
+            .map(|(i, _)| i)
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"edit_queued","reqId":"edit","clientRequestId":"edit-key","threadId":id,"machine":remote(),"inputId":input,"text":"edited on A"})).await;
+    let edited = command_result(&mut ws, "edit").await;
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(
+        b_queue(&mesh, &id),
+        vec![(input.clone(), "edited on A".to_owned())]
+    );
+
+    send(&mut ws, json!({"type":"promote_to_steer","reqId":"promote","clientRequestId":"promote-key","threadId":id,"machine":remote(),"inputId":input})).await;
+    let promoted = command_result(&mut ws, "promote").await;
+    assert_eq!(promoted["ok"], true, "{promoted}");
+    until("the promoted input steered B's turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("edited on A"))
+            .then_some(())
+    })
+    .await;
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q2","clientRequestId":"q2-key","threadId":id,"machine":remote(),"text":"to delete","mode":"followup"})).await;
+    assert_eq!(command_result(&mut ws, "q2").await["ok"], true);
+    let doomed = until("the second follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "to delete")
+            .map(|(i, _)| i)
+    })
+    .await;
+    send(&mut ws, json!({"type":"cancel_queued","reqId":"cancel","clientRequestId":"cancel-key","threadId":id,"machine":remote(),"inputId":doomed})).await;
+    let cancelled = command_result(&mut ws, "cancel").await;
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    // Nothing of it ran on A.
+    assert!(mesh.a.host.store().card(&id).is_none());
+    assert!(mesh.a.fake.calls().is_empty());
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
