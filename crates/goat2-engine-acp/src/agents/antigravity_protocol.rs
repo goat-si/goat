@@ -27,6 +27,9 @@ use crate::policy::{
 use super::antigravity_goat_tools::is_goat_mcp_tool;
 
 const TOOL_TEXT_LIMIT: usize = 8_000;
+/// v1 #4040 `OVERSIZED_DIFF_TEXT_LIMIT`: the full file texts one notification may diff (#4041
+/// made it one budget shared by the notification's entries).
+const OVERSIZED_DIFF_INPUT_LIMIT: usize = 1024 * 1024;
 const TOOL_TEXT_TRUNCATED: &str = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED: &str = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT: usize = 512;
@@ -449,11 +452,90 @@ fn is_tool_call_content(entry: &Value) -> bool {
         }
         Some("diff") => {
             entry.get("path").is_some_and(Value::is_string)
-                && entry.get("newText").is_some_and(Value::is_string)
+                && (entry.get("newText").is_some_and(Value::is_string)
+                    || entry
+                        .get("patch")
+                        .and_then(|patch| patch.get("text"))
+                        .is_some_and(Value::is_string))
         }
         Some("terminal") => entry.get("terminalId").is_some_and(Value::is_string),
         _ => false,
     }
+}
+
+/// v1 #4041 `isRawInputSnippetMatch`: the diff texts are the edit's own snippet (its
+/// Target/Replacement or chunks), whose line numbers a full-file diff would make up.
+fn is_raw_input_snippet_match(raw_input: Option<&Value>, old: &str, new: &str) -> bool {
+    let Some(raw) = raw_input.and_then(Value::as_object) else {
+        return false;
+    };
+    if ["ReplacementChunks", "replacement_chunks"]
+        .iter()
+        .any(|key| raw.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return true;
+    }
+    ["TargetContent", "target_content", "Target", "target"]
+        .iter()
+        .any(|key| raw.get(*key).and_then(Value::as_str) == Some(old))
+        || ["ReplacementContent", "replacement_content", "Replacement", "replacement"]
+            .iter()
+            .any(|key| raw.get(*key).and_then(Value::as_str) == Some(new))
+}
+
+/// v1 #4040/#4041 `compactOversizedAntigravityDiffEntry`: agy sends a large file's full texts
+/// before and after an edit; the tool text bound would keep only their tails, so the change is
+/// diffed first and the entry becomes compact hunks (ACP V2 `patch`, `git_patch` format).
+/// None (the entry is bounded as before) for a new or emptied file, a size change past the
+/// limit, a snippet of the raw input, text already cut, hunks past the limit, or when the
+/// notification's shared `input_left` budget or the content budget runs out.
+fn compact_oversized_diff(
+    entry: &Value,
+    raw_input: Option<&Value>,
+    budget: &mut Budget,
+    input_left: &mut usize,
+) -> Option<Value> {
+    if str_at(entry, "type") != Some("diff") || entry.get("patch").is_some() {
+        return None;
+    }
+    let (path, old, new) = (
+        str_at(entry, "path")?,
+        str_at(entry, "oldText")?,
+        str_at(entry, "newText")?,
+    );
+    let (old_len, new_len, path_len) = (char_len(old), char_len(new), char_len(path));
+    if old_len <= TOOL_TEXT_LIMIT && new_len <= TOOL_TEXT_LIMIT {
+        return None;
+    }
+    let input = old.len() + new.len();
+    if budget.nodes <= 0
+        || path.is_empty()
+        || path_len as i64 >= budget.text
+        || path_len > TOOL_TEXT_LIMIT
+        || old.is_empty()
+        || new.is_empty()
+        || old_len.abs_diff(new_len) > TOOL_TEXT_LIMIT
+        || input > *input_left
+        || old.starts_with(TOOL_TEXT_TRUNCATED)
+        || new.starts_with(TOOL_TEXT_TRUNCATED)
+        || is_raw_input_snippet_match(raw_input, old, new)
+    {
+        return None;
+    }
+    *input_left -= input;
+    let hunks = crate::items::build_unified_hunks(old, new, 1, 1)?;
+    let hunks_len = char_len(&hunks);
+    if hunks_len > TOOL_TEXT_LIMIT || (path_len + hunks_len) as i64 > budget.text {
+        return None;
+    }
+    budget.nodes -= 1;
+    budget.text -= (path_len + hunks_len) as i64;
+    Some(json!({
+        "type": "diff",
+        "path": path,
+        "changes": [{"operation": "modify", "path": path}],
+        "patch": {"format": "git_patch", "text": hunks},
+    }))
 }
 
 /// v1 `namesSamePaths` (:485-496).
@@ -682,6 +764,9 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         let bounded = bound_text(title, TOOL_TEXT_LIMIT);
         update.insert("title".into(), Value::String(bounded));
     }
+    // The edit's raw input as agy sent it, before its bound: oversized-diff compaction compares
+    // the diff texts with its snippets.
+    let sent_raw_input = update.get("rawInput").filter(|v| !v.is_null()).cloned();
     if let Some(raw_input) = update.get("rawInput").cloned() {
         let bounded = with_sent_raw_input_paths(&raw_input, sanitize_tool_payload(&raw_input));
         update.insert("rawInput".into(), bounded.unwrap_or(Value::Null));
@@ -697,8 +782,18 @@ pub fn normalize_session_update(mut params: Value) -> Value {
             nodes: 512,
             text: 32_000,
         };
+        let mut diff_input_left = OVERSIZED_DIFF_INPUT_LIMIT;
         let mut out = Vec::new();
         for entry in content.as_array().into_iter().flatten() {
+            if let Some(compacted) = compact_oversized_diff(
+                entry,
+                sent_raw_input.as_ref(),
+                &mut budget,
+                &mut diff_input_left,
+            ) {
+                out.push(compacted);
+                continue;
+            }
             let kept: Vec<Value> = sanitize_value(entry, &mut budget, 0, None)
                 .filter(is_tool_call_content)
                 .into_iter()

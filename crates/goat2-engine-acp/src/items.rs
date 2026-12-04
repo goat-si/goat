@@ -469,6 +469,33 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 /// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item.
 pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
 
+/// The hunks of a diff entry's ACP V2 `patch: {format: "git_patch", text}` when the text is
+/// bare unified hunks (starts at an `@@ -` header); anything else is not read as a patch.
+fn git_patch_hunks(entry: &Value) -> Option<&str> {
+    let patch = entry.get("patch")?;
+    if patch.get("format").and_then(Value::as_str) != Some("git_patch") {
+        return None;
+    }
+    patch
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| text.starts_with("@@ -"))
+}
+
+/// Lines added and removed by bare unified hunks (no file headers, so a `---` row is a removed
+/// line).
+fn hunk_line_counts(hunks: &str) -> (u32, u32) {
+    let (mut added, mut removed) = (0u32, 0u32);
+    for line in hunks.split('\n') {
+        match line.as_bytes().first() {
+            Some(b'+') => added = added.saturating_add(1),
+            Some(b'-') => removed = removed.saturating_add(1),
+            _ => {}
+        }
+    }
+    (added, removed)
+}
+
 /// Maximum DP table size for computing an ordered LCS edit script in unified diff hunks.
 /// Larger changed middles fall back to a single replacement hunk so huge files never stall CPU.
 const UNIFIED_DIFF_LCS_MAX_CELLS: usize = 1_000_000;
@@ -533,7 +560,7 @@ enum DiffOp<'a> {
 
 /// Build unified diff hunks (`@@ -<old> +<new> @@\n...`) between `old` and `new`, applying a
 /// 1-based `old_start_offset` / `new_start_offset` for snippet edits (`1, 1` for full-file diffs).
-fn build_unified_hunks(
+pub(crate) fn build_unified_hunks(
     old: &str,
     new: &str,
     old_start_offset: usize,
@@ -982,6 +1009,34 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                         continue;
                     }
                     has_content_diff = true;
+                    // Compact hunks (ACP V2 `patch: {format: "git_patch"}`; Antigravity's
+                    // oversized-diff compaction, v1 #4040) stand for the whole file's diff.
+                    if let Some(hunks) = git_patch_hunks(entry) {
+                        let path = text_field(entry, "path").unwrap_or_default();
+                        let (a, d) = hunk_line_counts(hunks);
+                        additions += a;
+                        deletions += d;
+                        let section_path = if path.is_empty() {
+                            tool_path(state).unwrap_or_else(|| "file".to_owned())
+                        } else {
+                            path.clone()
+                        };
+                        let a_path = diff_header_path("a/", &section_path);
+                        let b_path = diff_header_path("b/", &section_path);
+                        sections.push(format!(
+                            "diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{hunks}"
+                        ));
+                        if !path.is_empty() {
+                            changes.push(FileChangeDetail {
+                                operation: "modify".to_owned(),
+                                path,
+                                old_path: None,
+                                file_type: None,
+                                mime_type: None,
+                            });
+                        }
+                        continue;
+                    }
                     let path = text_field(entry, "path").unwrap_or_default();
                     let old = entry.get("oldText").and_then(Value::as_str);
                     let new = entry.get("newText").and_then(Value::as_str).unwrap_or("");
