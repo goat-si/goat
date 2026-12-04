@@ -762,6 +762,7 @@ mod tests {
                 client_request_id: "rp-1".into(),
                 instance_id: None,
                 refresh_models: None,
+                machine: None,
             })
             .await
             .unwrap();
@@ -898,6 +899,7 @@ mod tests {
                 client_request_id: "rp-dis".into(),
                 instance_id: None,
                 refresh_models: None,
+                machine: None,
             })
             .await
             .unwrap();

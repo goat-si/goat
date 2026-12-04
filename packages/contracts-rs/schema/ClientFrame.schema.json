@@ -3428,6 +3428,10 @@
     },
     {
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3498,6 +3502,10 @@
     {
       "description": "Start the settings feed: `settings` at subscribe and after each change.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4012,6 +4020,10 @@
         "keepAwakeWhileAgentsWork": {
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "memoryDreamEnabled": {
           "description": "Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.",
@@ -4857,6 +4869,10 @@
             }
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "refreshModels": {
           "type": [
             "boolean",
@@ -5218,6 +5234,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5248,6 +5268,10 @@
         },
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "reqId": {
           "maxLength": 256,
