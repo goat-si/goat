@@ -10,7 +10,7 @@ Rows are listed in the order the lane works them (rows outside the bot coordinat
 | R2 | `docs/prd/catchup/P0.md:29` P0-02.1, GOAT 1 #3585 | N/A | see R2 |
 | R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | FIXED on mobile, LANDED goat2 `13ba2b11709`; web N/A | see R3 |
 | R4 | `docs/backlog/P1.md:116` composer banners: goal, interrupt, start hold | TS part FIXED, LANDED goat2 `6d0c6dd1f85`; goal feed, start hold and Stop hold state need host + contract work | see R4 |
-| R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | DEFERRED until `goat2_update_auto` lands on origin/goat2 | see R5 |
+| R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | FIXED (4 items), lands after `goat2_update_auto` | see R5 |
 | R6 | `docs/prd/catchup/P1.md:62` P1-04.4 item 4 | Already on GOAT 2 / N/A | see R6 |
 
 ## R1 · chat markdown `data-alert="constructor"` crash (P0-03.1)
@@ -104,28 +104,34 @@ Split by what GOAT 2 can show today.
 
 ## R5 · desktop updater UX (P1-04.3)
 
-DEFERRED: waits for `goat2_update_auto` (READY at Desk A; not on origin/goat2 at `13ba2b11709`, branch head
-`aee0f18ef9e`). That branch rewrites the same surfaces (`apps/web/src/v1/seam/goat2/updates/*`,
-`apps/web/src/host/fleetUpdateRpc.ts`, `crates/goat2-fleet/src/auto_update.rs`), so this row starts after it lands.
-Notes for that slice: GOAT 1 never shipped this UX; PRs #3989, #3991, #3992 and #3993 were all closed unmerged, so there
-is nothing to lift. #3992 (two-phase `awaiting-workspace` confirmation) and #3993 (install failure diagnostics) change
-`apps/desktop` (`DesktopUpdates.ts`, IPC, preload), outside this lane's listed scope; #3989 (manual check toast) and
-#3991 (release notes dialog) are web-side.
+FIXED (stacked on `goat2_update_auto` @ `aee0f18ef9e` with the coordinator's OK; lands after it). GOAT 1 never shipped
+this UX (PRs #3989, #3991, #3992 and #3993 were closed unmerged), so each item was proven missing on GOAT 2 first:
 
-What GOAT 2 has today (origin/goat2 `f3a604fd07b`; `goat2_update_auto` @ `aee0f18ef9e` changes only `apps/desktop/src/main.ts`
-and a permissions test under `apps/desktop`, and nothing in `apps/web/src/desktop`):
+1. Manual check feedback (#3989): the app menu's "Check for Updates…" ran a check and threw the result away
+   (`apps/desktop/src/main.ts:1666-1669` before the fix); only Settings › About showed it. Now
+   `apps/desktop/src/updates/menuUpdateCheck.ts` answers with GOAT 1's native dialogs (up to date, available with
+   Download, downloading, ready with Restart, install failed, check failed, unavailable) lifted from
+   `DesktopApplicationMenu.ts:68-162` @ `916b5ccc1b2`, plus "already checking". Test `menuUpdateCheck.test.ts` (8).
+2. Release notes (#3991): the update state carried notes (`apps/web/src/env.d.ts:72-73`) but nothing rendered them.
+   Settings › About now shows "What's changed" under the Updates row, lifted from GOAT 1's
+   `SidebarUpdateReleaseNotes.tsx`, with cut-off changes and releases counted (EN/KO). Test
+   `AboutSettingsScreen.test.tsx` "shows what changed in an offered update".
+3. Awaiting-workspace confirmation (#3992): startup deleted an applied update's install record before any window opened
+   (`updateInstallRecord.ts` `readNotAppliedInstallVersion`), so a blank window left no trace. The record now moves to
+   `phase: "awaiting-workspace"` and stays until the web workspace mounts and confirms over trusted IPC
+   (`goat2:update-confirm-workspace`, preload `confirmUpdateWorkspace`, `apps/web/src/desktop/ConfirmUpdateWorkspace.tsx`
+   in `App.tsx`); record writes, removals and confirmations run one at a time, and a late confirmation never removes the
+   next install's record. Tests `FileUpdateStorage.test.ts` (3 new, 1 changed), `DesktopUpdaterIpc.test.ts`,
+   `preload.updates.test.ts`, `ConfirmUpdateWorkspace.test.tsx`.
+4. Install failure diagnostics (#3993): a failed install left the state at `downloaded` with the raw error appended, so
+   About still read "ready to install". `EACCES`/`EPERM` and `EROFS` now become guidance (`updateFailures.ts`
+   `installFailureMessage`); About says "Could not install update vX", offers "Retry install" and links the version's
+   release page `https://github.com/goat-si/goat2-releases/releases/tag/goat2-v<version>` (the tag format of
+   `.github/workflows/goat2-release.yml`), also after a failed download. Tests `DesktopUpdates.test.ts` (4 new),
+   `desktopUpdates.test.ts` (3 new), `AboutSettingsScreen.test.tsx` manual download.
 
-1. Manual check feedback: the app menu's "Check for Updates…" activates the window and runs a check
-   (`apps/desktop/src/main.ts:1666-1669`, menu `apps/desktop/src/window/DesktopApplicationMenu.ts:35-36`, `:56-57`), but
-   the result ("GOAT is up to date", the error and Retry) only shows on Settings › About
-   (`apps/web/src/settings/AboutSettingsPage.tsx:18`, `apps/web/src/desktop/desktopUpdates.ts:53-132`). Same gap as #3989.
-2. Release notes: the desktop normalizes them into the update state (`apps/desktop/src/updates/releaseNotes.ts:187-239`,
-   `DesktopUpdates.ts:315-316`) and the web types carry them (`apps/web/src/env.d.ts:72-73`), but no web component reads
-   `releaseNotes`: no "What's changed" view.
-3. Two-phase `awaiting-workspace` install confirmation: absent (no match in `apps/desktop/src` or `apps/web/src`).
-4. Install failure diagnostics: `updateFailures.ts` redacts and summarizes causes, but nothing classifies
-   `EACCES`/`EPERM`/`EROFS` install failures or offers a direct download link (`EROFS` appears only in
-   `detectUpdateEnvironment.ts:81`, `:91`).
+Every test above was red before its fix. Gates on the stacked tip: apps/desktop and apps/web typecheck,
+`pnpm check:ratchets`, desktop suite 817 tests (812 pass, 0 fail).
 
 ## R6 · mobile tail, anchoring, Pen batching, Swift self-capture (P1-04.4 item 4)
 

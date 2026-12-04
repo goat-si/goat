@@ -26,6 +26,7 @@ import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
+import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "./bot-home/BotChatPolish.tsx";
 import { addComposerFolders, notifyFileAttachmentsUnavailable, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
@@ -64,6 +65,7 @@ import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { appendSnapShotContextToMessage } from "./desktop/snapShot.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
@@ -900,8 +902,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       }}
     >
       {ui.mode === "settings"
-        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}</RootErrorBoundary>
-        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /></LazyRouteBoundary>}
+        ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
+        : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
       {commandPalette}
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
@@ -1058,6 +1060,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const thread = useThread(bot.threadId);
   const view = useThreadView(bot.threadId);
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
+  const polish = useBotChatPolish({ threadId: bot.threadId, lines: view?.lines, focusComposer: () => inputRef.current?.focusAtEnd() });
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -1291,9 +1295,10 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     if (!(await dock.beforeSend(outgoingText))) return;
     if (modelChangePending(bot.threadId)) return;
     setError(null);
+    const sendText = polish.quoteOutgoing(outgoingText, expanded);
     client.sendMessage(
       bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
-      outgoingText,
+      sendText,
       followUpModeOf(bot.card, {
         followUpBehavior,
         running,
@@ -1302,6 +1307,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
       sentAttachments.length > 0 ? sentAttachments : undefined,
       snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
     );
+    polish.afterSend(sendText !== outgoingText);
     // Text typed while the approval was being declined stays.
     if (expanded) composer.recordSent(expanded);
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
@@ -1350,6 +1356,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   const transcript =
     botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
+      <BotChatTranscriptLayer polish={polish}>
       <V1Boundary
         data-bot-timeline={botThreadId}
         data-transcript=""
@@ -1377,6 +1384,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
           rowsFilter={botChatRows}
         />
       </V1Boundary>
+      </BotChatTranscriptLayer>
     ) : (
       fallbackTranscript()
     );
@@ -1490,6 +1498,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
             {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
+        {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
           bannerDock={

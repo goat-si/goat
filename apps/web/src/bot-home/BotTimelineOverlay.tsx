@@ -1,0 +1,372 @@
+// W3-Chat S2g (Grok Bot hands-on RM-02/05/08/11): puts the bot chat's own controls into the rows the v1 timeline renders,
+// without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, the document card,
+// the unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
+// MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { answerFor, documentOutline, tableToTsv, type BotAnswer, type DocumentOutline } from "./botChatText.ts";
+import { scrolledToBottom } from "./botChatUnread.ts";
+import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
+import { ArrowDownGlyph, CheckGlyph, CloseGlyph, CopyGlyph, DocumentGlyph, ReplyGlyph } from "./botChatIcons.tsx";
+import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
+import type { BotChatPolish } from "./BotChatPolish.tsx";
+
+type SlotKind = "actions" | "meta-actions" | "doc" | "table" | "divider";
+
+interface SlotEntry {
+  readonly id: number;
+  readonly kind: SlotKind;
+  readonly el: HTMLElement;
+  readonly answerKey: string | null;
+  readonly table: HTMLTableElement | null;
+}
+
+const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
+/** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
+const V1_META_COPY = 'button[aria-label="Copy message"]';
+/** v1's table copy menu (MarkdownTable.tsx); the bot chat hides it beside its own Copy table. */
+const V1_TABLE_MENU = ':scope > button[aria-haspopup="menu"][aria-label="Copy table"]';
+const SCROLLER = ".messages-timeline-scroll";
+const NO_SLOTS: readonly SlotEntry[] = [];
+
+const slotIds = new WeakMap<HTMLElement, number>();
+let nextSlotId = 1;
+function slotId(el: HTMLElement): number {
+  let id = slotIds.get(el);
+  if (id === undefined) {
+    id = nextSlotId++;
+    slotIds.set(el, id);
+  }
+  return id;
+}
+
+function childSlot(parent: Element, kind: SlotKind): HTMLElement | null {
+  for (const child of parent.children) {
+    if (child instanceof HTMLElement && child.dataset.botSlot === kind) return child;
+  }
+  return null;
+}
+
+function makeSlot(kind: SlotKind, tag: "div" | "span" = "div"): HTMLElement {
+  const el = document.createElement(tag);
+  el.dataset.botSlot = kind;
+  return el;
+}
+
+/** v1's answer body: the row's first child that is not one of this layer's slots (the divider is prepended). */
+function rowBody(row: Element): HTMLElement | null {
+  for (const child of row.children) {
+    if (child instanceof HTMLElement && child.dataset.botSlot === undefined) return child;
+  }
+  return null;
+}
+
+function clearRow(row: Element) {
+  for (const slot of row.querySelectorAll("[data-bot-slot]")) slot.remove();
+  for (const tools of row.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
+}
+
+function placeTableSlots(scope: Element, answerKey: string | null, out: SlotEntry[]) {
+  for (const container of scope.querySelectorAll<HTMLElement>(".chat-markdown-table-container")) {
+    const table = container.querySelector("table");
+    if (!table) continue;
+    const tools = [...container.children].find((child) => child.querySelector(V1_TABLE_MENU) !== null);
+    let slot = container.querySelector<HTMLElement>('[data-bot-slot="table"]');
+    if (tools) {
+      tools.setAttribute("data-bot-table-tools", "");
+      slot ??= makeSlot("table", "span");
+      if (tools.firstElementChild !== slot) tools.prepend(slot);
+    } else {
+      slot ??= makeSlot("table");
+      if (container.lastElementChild !== slot) container.append(slot);
+    }
+    out.push({ id: slotId(slot), kind: "table", el: slot, answerKey, table });
+  }
+}
+
+function metaRowCopy(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
+  for (const id of answer.ids) {
+    const copy = root.querySelector<HTMLElement>(`[data-timeline-row-kind="assistant-meta"][data-message-id="${CSS.escape(id)}"] ${V1_META_COPY}`);
+    if (copy) return copy;
+  }
+  return null;
+}
+
+/** Adds the missing slots for the rendered answers (and the open document's tables) and lists them in page order. */
+function placeSlots(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null): SlotEntry[] {
+  const out: SlotEntry[] = [];
+  const push = (kind: SlotKind, el: HTMLElement, answerKey: string) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
+  for (const row of root.querySelectorAll<HTMLElement>(ANSWER_ROW)) {
+    const answer = answerFor(answers, row.dataset.messageId);
+    const body = rowBody(row);
+    if (!answer || !body) {
+      // Still streaming (or not a logged answer): v1's row stays as it is.
+      clearRow(row);
+      continue;
+    }
+    let divider = childSlot(row, "divider");
+    if (answer.key === dividerKey) {
+      divider ??= makeSlot("divider");
+      if (row.firstElementChild !== divider) row.prepend(divider);
+      push("divider", divider, answer.key);
+    } else divider?.remove();
+
+    const markdown = body.querySelector(":scope > [data-thread-find-text]");
+    let doc = childSlot(body, "doc");
+    if (markdown && documentOutline(answer.text)) {
+      doc ??= makeSlot("doc");
+      if (markdown.nextElementSibling !== doc) markdown.after(doc);
+      push("doc", doc, answer.key);
+    } else doc?.remove();
+
+    // v1 puts the meta row under the answer, or in its own assistant-meta row when work rows followed the answer.
+    const metaCopy = body.querySelector<HTMLElement>(V1_META_COPY) ?? metaRowCopy(root, answer);
+    const standalone = childSlot(body, "actions");
+    const meta = metaCopy?.parentElement;
+    if (metaCopy && meta) {
+      standalone?.remove();
+      const slot = childSlot(meta, "meta-actions") ?? makeSlot("meta-actions", "span");
+      if (metaCopy.nextElementSibling !== slot) metaCopy.after(slot);
+      push("meta-actions", slot, answer.key);
+    } else {
+      body.querySelector('[data-bot-slot="meta-actions"]')?.remove();
+      const slot = standalone ?? makeSlot("actions");
+      if (body.lastElementChild !== slot) body.append(slot);
+      push("actions", slot, answer.key);
+    }
+    placeTableSlots(row, answer.key, out);
+  }
+  const documentBody = root.querySelector("[data-bot-document-body]");
+  if (documentBody) placeTableSlots(documentBody, null, out);
+  return out;
+}
+
+function sameSlots(a: readonly SlotEntry[], b: readonly SlotEntry[]): boolean {
+  return a.length === b.length && a.every((entry, i) => {
+    const other = b[i];
+    return other !== undefined && other.el === entry.el && other.kind === entry.kind && other.answerKey === entry.answerKey && other.table === entry.table;
+  });
+}
+
+function insideSlot(node: Node): boolean {
+  const el = node instanceof Element ? node : node.parentElement;
+  return el?.closest("[data-bot-slot]") != null;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function answerRow(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
+  for (const id of answer.ids) {
+    const row = root.querySelector<HTMLElement>(`[data-timeline-row-kind="message"][data-message-id="${CSS.escape(id)}"]`);
+    if (row) return row;
+  }
+  return null;
+}
+
+function fill(template: string, values: Readonly<Record<string, string | number>>): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
+}
+
+function copyLabel(copy: BotHomeCopy, state: CopyState, idle: string): string {
+  return state === "copied" ? copy.copied : state === "failed" ? copy.copyFailed : idle;
+}
+
+export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElement | null; readonly polish: BotChatPolish }) {
+  const copy = useBotHomeCopy();
+  const [slots, setSlots] = useState<readonly SlotEntry[]>(NO_SLOTS);
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const { answers, dispatchUnread } = polish;
+  const dividerKey = polish.unread.dividerKey;
+
+  // ratchet-allow react-effect-hooks -- watches the v1 timeline's DOM (rows mount and unmount as the list virtualizes) to place the bot chat's slots
+  useEffect(() => {
+    if (!root) return;
+    let queued = false;
+    const scan = () => {
+      queued = false;
+      const next = placeSlots(root, answers, dividerKey);
+      setSlots((prev) => (sameSlots(prev, next) ? prev : next));
+      setScroller(root.querySelector<HTMLElement>(SCROLLER));
+    };
+    scan();
+    const observer = new MutationObserver((records) => {
+      if (queued || records.every((record) => insideSlot(record.target))) return;
+      queued = true;
+      requestAnimationFrame(scan);
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [root, answers, dividerKey]);
+
+  // ratchet-allow react-effect-hooks -- removes the slots this layer added to v1's DOM when the bot chat goes away
+  useEffect(() => {
+    if (!root) return;
+    return () => {
+      for (const slot of root.querySelectorAll("[data-bot-slot]")) slot.remove();
+      for (const tools of root.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
+    };
+  }, [root]);
+
+  // ratchet-allow react-effect-hooks -- subscribes to the timeline scroller to know whether the person reads at the bottom
+  useEffect(() => {
+    if (!scroller) return;
+    const update = () => dispatchUnread({ type: "scroll", atBottom: scrolledToBottom(scroller) });
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    return () => scroller.removeEventListener("scroll", update);
+  }, [scroller, dispatchUnread]);
+
+  const count = polish.unread.unread.length;
+  const jump = () => {
+    const behavior: ScrollBehavior = prefersReducedMotion() ? "instant" : "smooth";
+    const first = answers.find((answer) => answer.key === polish.unread.unread[0]);
+    const row = root && first ? answerRow(root, first) : null;
+    if (row) row.scrollIntoView({ block: "start", behavior });
+    else scroller?.scrollTo({ top: scroller.scrollHeight, behavior });
+    dispatchUnread({ type: "jumped" });
+  };
+
+  return (
+    <>
+      {slots.map((slot) => createPortal(<SlotContent slot={slot} polish={polish} copy={copy} />, slot.el, String(slot.id)))}
+      {count > 0 && !polish.unread.atBottom && !polish.documentAnswer ? (
+        <UnreadPill count={count} copy={copy} onJump={jump} onDismiss={() => dispatchUnread({ type: "dismissed" })} />
+      ) : null}
+    </>
+  );
+}
+
+function SlotContent({ slot, polish, copy }: { readonly slot: SlotEntry; readonly polish: BotChatPolish; readonly copy: BotHomeCopy }) {
+  if (slot.kind === "table") return slot.table ? <CopyTableButton table={slot.table} copy={copy} /> : null;
+  if (slot.kind === "divider") return <UnreadDivider copy={copy} />;
+  const answer = polish.answers.find((a) => a.key === slot.answerKey);
+  if (!answer) return null;
+  if (slot.kind === "doc") {
+    const outline = documentOutline(answer.text);
+    return outline ? <DocumentCard outline={outline} copy={copy} onOpen={(opener) => polish.openDocument(answer, opener)} /> : null;
+  }
+  return <MessageActions answer={answer} withCopy={slot.kind === "actions"} copy={copy} onReply={() => polish.startReply(answer)} />;
+}
+
+function CopyTableButton({ table, copy }: { readonly table: HTMLTableElement; readonly copy: BotHomeCopy }) {
+  const feedback = useCopyFeedback();
+  return (
+    <button type="button" className="bot-polish-button" data-bot-table-copy="" onClick={() => feedback.run(() => writeClipboardText(tableToTsv(table)))}>
+      {feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+      <span aria-live="polite">{copyLabel(copy, feedback.state, copy.copyTable)}</span>
+    </button>
+  );
+}
+
+function MessageActions({ answer, withCopy, copy, onReply }: {
+  readonly answer: BotAnswer;
+  readonly withCopy: boolean;
+  readonly copy: BotHomeCopy;
+  readonly onReply: () => void;
+}) {
+  const feedback = useCopyFeedback();
+  return (
+    <>
+      {withCopy ? (
+        <button type="button" className="bot-polish-button" data-bot-copy="" aria-label={feedback.state === "idle" ? copy.copyMessageLabel : undefined} onClick={() => feedback.run(() => writeClipboardText(answer.text))}>
+          {feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
+          <span aria-live="polite">{copyLabel(copy, feedback.state, copy.copy)}</span>
+        </button>
+      ) : null}
+      <button type="button" className="bot-polish-button" data-bot-reply="" aria-label={copy.replyLabel} onClick={onReply}>
+        <ReplyGlyph />
+        <span>{copy.reply}</span>
+      </button>
+    </>
+  );
+}
+
+function DocumentCard({ outline, copy, onOpen }: { readonly outline: DocumentOutline; readonly copy: BotHomeCopy; readonly onOpen: (opener: HTMLElement) => void }) {
+  const parts = [fill(outline.sections === 1 ? copy.docSectionsOne : copy.docSectionsMany, { count: outline.sections })];
+  if (outline.tables > 0) parts.push(fill(outline.tables === 1 ? copy.docTablesOne : copy.docTablesMany, { count: outline.tables }));
+  return (
+    <div
+      data-bot-doc-card=""
+      style={{
+        alignItems: "center",
+        border: "1px solid var(--goat2-border, #ECECEC)",
+        borderRadius: 12,
+        boxSizing: "border-box",
+        display: "flex",
+        fontFamily: '"SF Pro", system-ui, sans-serif',
+        gap: 10,
+        margin: "10px 0 2px",
+        maxWidth: 440,
+        padding: "10px 10px 10px 12px",
+      }}
+    >
+      <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", flexShrink: 0 }}><DocumentGlyph /></span>
+      <span style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0 }}>
+        <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 13, fontWeight: 600, lineHeight: "18px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{outline.title}</span>
+        <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontSize: 12, lineHeight: "16px" }}>{parts.join(" · ")}</span>
+      </span>
+      <button type="button" className="bot-polish-button" data-variant="outline" data-bot-doc-open="" aria-label={fill(copy.docOpenLabel, { title: outline.title })} onClick={(e) => onOpen(e.currentTarget)}>
+        {copy.docOpen}
+      </button>
+    </div>
+  );
+}
+
+function UnreadDivider({ copy }: { readonly copy: BotHomeCopy }) {
+  const rule = { backgroundColor: "var(--goat2-border-strong, #DADADA)", flex: 1, height: 1 } as const;
+  return (
+    <div
+      data-bot-unread-divider=""
+      role="separator"
+      aria-label={copy.newDividerLabel}
+      style={{ alignItems: "center", display: "flex", gap: 8, margin: "4px 4px 12px" }}
+    >
+      <span style={rule} />
+      <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, fontWeight: 500, lineHeight: "14px" }}>{copy.newDivider}</span>
+      <span style={rule} />
+    </div>
+  );
+}
+
+function UnreadPill({ count, copy, onJump, onDismiss }: {
+  readonly count: number;
+  readonly copy: BotHomeCopy;
+  readonly onJump: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const label = fill(count === 1 ? copy.newMessagesOne : copy.newMessagesMany, { count });
+  return (
+    <div
+      data-bot-unread-pill=""
+      role="group"
+      aria-label={label}
+      style={{
+        alignItems: "center",
+        backgroundColor: "var(--goat2-surface, #FFFFFF)",
+        border: "1px solid var(--goat2-border-strong, #DADADA)",
+        borderRadius: 9999,
+        boxShadow: "0 1px 2px rgb(0 0 0 / 6%), 0 4px 12px rgb(0 0 0 / 8%)",
+        boxSizing: "border-box",
+        display: "flex",
+        gap: 2,
+        left: "50%",
+        padding: 2,
+        position: "absolute",
+        top: 12,
+        transform: "translateX(-50%)",
+        zIndex: 2,
+      }}
+    >
+      <span aria-live="polite" style={{ height: 1, overflow: "hidden", position: "absolute", width: 1, clipPath: "inset(50%)", whiteSpace: "nowrap" }}>{label}</span>
+      <button type="button" className="bot-polish-button" data-variant="pill" data-bot-unread-jump="" aria-label={fill(copy.jumpToNewLabel, { count: label })} onClick={onJump}>
+        <ArrowDownGlyph />
+        <span>{label}</span>
+      </button>
+      <button type="button" className="bot-polish-button" data-variant="icon" aria-label={copy.dismissNew} onClick={onDismiss} style={{ borderRadius: 9999, height: 28, width: 28 }}>
+        <CloseGlyph />
+      </button>
+    </div>
+  );
+}

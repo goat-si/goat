@@ -4,27 +4,55 @@
 #   scripts/sweep-lane.sh --list                       # every goat2_* worktree: target size, age, merged?
 #   scripts/sweep-lane.sh ~/Developer/goat2_<lane>     # dry run: what would go, or why it refuses
 #   scripts/sweep-lane.sh ~/Developer/goat2_<lane> --yes
+#   scripts/sweep-lane.sh ~/.goat2/worktrees/goat2/goat2_<lane>-<id> [--yes]   # a GOAT-managed lane worktree
 #
 # Removes only a clean, fully pushed lane worktree (its target/ and node_modules/ go with it), the
 # lane's scratch folder, and kache's record of the deleted target. It never touches the merge
 # checkout, the owner/review/devbuild worktrees, branches, the kache store or the pnpm store.
+# Lane worktrees live in ~/Developer/goat2_<lane> (older lanes) or in GOAT's managed worktrees folder
+# (~/.goat2*/worktrees/<project>/goat2_<lane>-<id>, ~/.goat/<channel>/worktrees/...). GOAT's own worktree.remove
+# refuses a managed worktree whose repository is not a registered project, as GOAT 1 does, which is the case on
+# headless lane hosts (MERGE_BACKLOG 3B.2), so this script takes both. A worktree is removed through its own
+# repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cc hosts).
 set -euo pipefail
 
-main_repo="${GOAT2_MAIN_REPO:-$HOME/Developer/goat}"
 protected=" goat2 goat2_owner goat2_review goat2_devbuild goat2-design "
+# The target is resolved with pwd -P, so compare it with the physical HOME (macOS: /var is /private/var).
+home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real="$HOME"
 
 size_gb() { [ -d "$1" ] && du -sk "$1" 2>/dev/null | awk '{printf "%.1f", $1/1000000}' || echo 0; }
+# lane_folders: every lane worktree folder this script may sweep (existing ones only).
+lane_folders() {
+  local d
+  for d in "$HOME"/Developer/goat2_* "$HOME"/.goat2*/worktrees/*/goat2_* "$HOME"/.goat/*/worktrees/*/goat2_*; do
+    [ -f "$d/.git" ] && echo "$d"
+  done
+  return 0
+}
+# in_lane_root <path>: the path is a lane folder by location (a ~/Developer/goat2_* folder, or a goat2_* folder
+# directly inside a project folder of a GOAT managed worktrees folder).
+in_lane_root() {
+  case "$1" in
+    "$home_real"/Developer/goat2_*/*) return 1 ;;
+    "$home_real"/Developer/goat2_*) return 0 ;;
+  esac
+  case "$(dirname "$(dirname "$1")")" in
+    "$home_real"/.goat2*/worktrees | "$home_real"/.goat/*/worktrees) case "$(basename "$1")" in goat2_*) return 0 ;; esac ;;
+  esac
+  return 1
+}
 
 if [ "${1:-}" = "--list" ]; then
-  git -C "$main_repo" fetch -q origin goat2 2>/dev/null || true
-  printf "%-34s %8s %8s %-6s %s\n" WORKTREE TARGET_GB AGE_D MERGED BRANCH
-  for d in "$HOME"/Developer/goat2_*; do
-    [ -f "$d/.git" ] || continue
+  printf "%-60s %8s %8s %-6s %s\n" WORKTREE TARGET_GB AGE_D MERGED BRANCH
+  fetched=" "
+  while IFS= read -r d; do
+    common="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    case "$fetched" in *" $common "*) ;; *) git -C "$d" fetch -q origin goat2 2>/dev/null || true; fetched="$fetched$common " ;; esac
     age=$(( ( $(date +%s) - $(git -C "$d" log -1 --format=%ct 2>/dev/null || date +%s) ) / 86400 ))
     br="$(git -C "$d" symbolic-ref -q --short HEAD 2>/dev/null || echo detached)"
     if git -C "$d" merge-base --is-ancestor HEAD origin/goat2 2>/dev/null; then m=yes; else m=no; fi
-    printf "%-34s %8s %8s %-6s %s\n" "${d/#$HOME/~}" "$(size_gb "$d/target")" "$age" "$m" "$br"
-  done
+    printf "%-60s %8s %8s %-6s %s\n" "${d/#$HOME/~}" "$(size_gb "$d/target")" "$age" "$m" "$br"
+  done < <(lane_folders)
   exit 0
 fi
 
@@ -34,11 +62,19 @@ path="$(cd "$target" 2>/dev/null && pwd -P)" || { echo "sweep-lane: no such fold
 name="$(basename "$path")"
 refuse() { echo "sweep-lane: REFUSED ($name): $*" >&2; exit 1; }
 
-case "$path" in "$HOME"/Developer/goat2_*) ;; *) refuse "only ~/Developer/goat2_<lane> folders";; esac
-case "$protected" in *" $name "*) refuse "protected folder";; esac
+in_lane_root "$path" || refuse "only ~/Developer/goat2_<lane> or GOAT-managed goat2_<lane>-<id> worktree folders"
+# A managed folder is the branch name, cut short, plus "-<16 hex id>": goat2_review-<id> is still goat2_review.
+base="$name"; [[ "$base" =~ ^(.+)-[0-9a-f]{16}$ ]] && base="${BASH_REMATCH[1]}"
+case "$protected" in *" $name "* | *" $base "*) refuse "protected folder";; esac
 [ -f "$path/.git" ] || refuse "not a linked git worktree"
 [ "$(git -C "$path" rev-parse --git-common-dir)" != "$(git -C "$path" rev-parse --git-dir)" ] \
   || refuse "not a linked git worktree"
+common="$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)"
+main_repo="$(git -C "$common/.." rev-parse --show-toplevel 2>/dev/null)" || refuse "its repository ($common) has no checkout"
+# Only lane worktrees of the GOAT checkouts: ~/Developer/goat (Macs) or ~/Developer/goat2 (cc hosts). Compared as the
+# same folder (-ef), not as text: git may record the path in another case (/Users/x/developer/goat2 on APFS).
+[ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] ||
+  refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2"
 [ -z "$(git -C "$path" status --porcelain)" ] || refuse "uncommitted or untracked files (git status)"
 if git -C "$path" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
   [ -z "$(git -C "$path" rev-list '@{u}..HEAD')" ] || refuse "commits not pushed to its upstream"
@@ -50,11 +86,19 @@ if command -v lsof >/dev/null 2>&1 && lsof -d cwd -Fn 2>/dev/null | grep -qF "n$
   refuse "a process is running inside it (lsof cwd)"
 fi
 
-lane="${name#goat2_}"
-scratch="$HOME/.cache/goat2/scratch/$lane"
+# The lane's scratch folder is ~/.cache/goat2/scratch/<lane>. Only a ~/Developer/goat2_<lane> folder names its lane.
+# A managed folder's name is cut short and its branch may be another lane's, so its scratch is never removed here.
+lane=""; managed_note=""
+case "$path" in
+  "$home_real"/Developer/goat2_*) lane="${name#goat2_}" ;;
+  *) managed_note="scratch is not removed for a GOAT-managed worktree: remove ~/.cache/goat2/scratch/<lane> yourself if it is this lane's" ;;
+esac
+scratch=""
+[[ "$lane" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && scratch="$HOME/.cache/goat2/scratch/$lane"
 echo "sweep-lane: $name is clean and pushed"
 echo "  worktree   ${path/#$HOME/~}  (target $(size_gb "$path/target") GB, node_modules $(size_gb "$path/node_modules") GB)"
-[ -d "$scratch" ] && echo "  scratch    ${scratch/#$HOME/~}  ($(size_gb "$scratch") GB)"
+if [ -n "$scratch" ] && [ -d "$scratch" ]; then echo "  scratch    ${scratch/#$HOME/~}  ($(size_gb "$scratch") GB)"; fi
+if [ -n "$managed_note" ]; then echo "  $managed_note"; fi
 
 if [ "$apply" != "--yes" ]; then
   echo "dry run: nothing removed. Re-run with --yes to remove the worktree and its scratch folder."
@@ -62,7 +106,7 @@ if [ "$apply" != "--yes" ]; then
 fi
 
 git -C "$main_repo" worktree remove "$path"
-[ -d "$scratch" ] && rm -rf "$scratch"
+if [ -n "$scratch" ] && [ -d "$scratch" ]; then rm -rf "$scratch"; fi
 if command -v kache >/dev/null 2>&1 && kache clean --help 2>/dev/null | grep -q -- "--orphans"; then
   kache clean --orphans --yes >/dev/null 2>&1 || true
 fi
