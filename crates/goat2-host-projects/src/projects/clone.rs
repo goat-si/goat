@@ -781,8 +781,9 @@ impl PinnedFolder {
                 rc
             }
         };
-        // As execvp: a candidate that cannot be run (EACCES, e.g. a noexec mount, or ENOEXEC) passes
-        // the turn to the next one on PATH; when none runs, an EACCES seen on the way wins.
+        // As execvp: a candidate that cannot be run (EACCES: not executable or a noexec mount; ENOEXEC;
+        // gone meanwhile) passes the turn to the next one on PATH; when none runs, an EACCES seen on
+        // the way wins, so a git that is there but not executable is not reported as missing.
         let mut refused = None;
         for candidate in &candidates {
             let mut pid: libc::pid_t = 0;
@@ -791,7 +792,14 @@ impl PinnedFolder {
                 drop(writer);
                 return Ok((GitChild(pid as u32), reader));
             }
-            if rc != libc::EACCES && rc != libc::ENOEXEC {
+            let passes = [
+                libc::EACCES,
+                libc::ENOEXEC,
+                libc::ENOENT,
+                libc::ENOTDIR,
+                libc::ELOOP,
+            ];
+            if !passes.contains(&rc) {
                 return Err(std::io::Error::from_raw_os_error(rc));
             }
             if refused != Some(libc::EACCES) {
@@ -831,7 +839,6 @@ fn resolve_git(
     program: &Path,
     path_var: Option<std::ffi::OsString>,
 ) -> std::io::Result<Vec<PathBuf>> {
-    use std::os::unix::fs::PermissionsExt;
     if program.components().count() > 1 || program.is_absolute() {
         return Ok(vec![std::path::absolute(program)?]);
     }
@@ -843,10 +850,7 @@ fn resolve_git(
     };
     let found = std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
         .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
-        .filter(|path| {
-            std::fs::metadata(path)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()))
         .collect::<Vec<_>>();
     if found.is_empty() {
         return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
@@ -1931,5 +1935,20 @@ mod spawn_tests {
             .err()
             .unwrap();
         assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+        // A git that is there but not executable is EACCES, not a missing git.
+        let third = dir.path().join("third");
+        std::fs::create_dir(&third).unwrap();
+        std::fs::write(
+            third.join("git"),
+            "#!/bin/sh
+",
+        )
+        .unwrap();
+        let only_third = std::env::join_paths([&third]).unwrap();
+        let error = folder
+            .spawn_git_on_path(Path::new("git"), &[], Some(only_third))
+            .err()
+            .unwrap();
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
     }
 }
