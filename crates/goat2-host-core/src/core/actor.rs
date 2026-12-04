@@ -843,6 +843,8 @@ pub enum Msg {
         /// Restored session memory state when resuming an existing `EngineRef` after idle stop /
         /// restart (preserves `l1_hash`, `recalled_chunks`, and `provided_receipt_recorded`).
         resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
+        /// P0-01.8: the memory policy `frozen_l1` was built under (see [Session::memory_policy]).
+        memory_policy: Option<MemoryPolicy>,
     },
     Engine {
         pgen: u64,
@@ -1102,6 +1104,7 @@ struct StartedPayload {
     approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
+    memory_policy: Option<MemoryPolicy>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1137,6 +1140,12 @@ struct Session {
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
     /// Frozen session-start L1 snapshot (`l1_hash` immutable for the lifetime of this session).
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+    /// P0-01.8 (v1 #3973): the memory policy (generation, ceiling) `frozen_l1` was built under.
+    /// Some engines send the session's instructions again with every turn (Codex: turn/start
+    /// additionalContext), so once that policy no longer holds (memory turned off, the ceiling
+    /// changed) the session is not used again: the next turn goes on a fresh session without
+    /// that memory ([Actor::session_memory_withdrawn]).
+    memory_policy: Option<MemoryPolicy>,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -1314,6 +1323,10 @@ struct Actor {
     /// engine starts the run until the run ends, so cleanup never moves the folder under it.
     workspace_hold: Option<crate::worktree::lease::SharedHold>,
     portable_delivered: bool,
+    /// P0-01.8: the last session was stopped because its frozen memory was withdrawn: the next
+    /// start builds the session's memory afresh under the current policy and never reuses the
+    /// persisted frozen block of the conversation it resumes.
+    memory_withdrawn: bool,
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
@@ -1443,6 +1456,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
         portable_delivered: false,
+        memory_withdrawn: false,
         start_only: None,
         start_reply: None,
         starts_admitted: false,
@@ -2126,6 +2140,7 @@ impl Actor {
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
+                    memory_policy,
                 } => {
                     self.on_started(StartedPayload {
                         pgen,
@@ -2137,6 +2152,7 @@ impl Actor {
                         approval_guards,
                         frozen_l1,
                         resumed_memory_state,
+                        memory_policy,
                     })
                     .await;
                     self.pending_starts -= 1;
@@ -2589,6 +2605,7 @@ impl Actor {
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
+                memory_policy,
             } => {
                 self.on_started(StartedPayload {
                     pgen,
@@ -2600,6 +2617,7 @@ impl Actor {
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
+                    memory_policy,
                 })
                 .await;
                 self.pending_starts -= 1;
@@ -5015,7 +5033,14 @@ impl Actor {
         let pending_handoff_fresh = card.handoff_pending.is_some();
         let desired_cwd = engine.cwd.clone();
         let session_cwd_changed = self.session.as_ref().is_some_and(|s| s.cwd != desired_cwd);
-        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed)
+        // P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
+        // memory that was turned off (or whose ceiling changed) since it started: a fresh session
+        // without it, resuming the same conversation, takes this turn.
+        let memory_withdrawn = self.session_memory_withdrawn();
+        if memory_withdrawn {
+            self.memory_withdrawn = true;
+        }
+        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed || memory_withdrawn)
             && self.session.is_some()
         {
             let reason = match rotate {
@@ -5023,6 +5048,7 @@ impl Actor {
                 None if pending_handoff_fresh => {
                     "pending provider handoff requires a fresh session".to_owned()
                 }
+                None if memory_withdrawn => MEMORY_WITHDRAWN_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
             self.stop_session(&reason).await;
@@ -5097,6 +5123,7 @@ impl Actor {
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
+        let memory_withdrawn = std::mem::take(&mut self.memory_withdrawn);
         let task = tokio::spawn(async move {
             let _slot = match held_slot {
                 Some(slot) => slot,
@@ -5118,6 +5145,7 @@ impl Actor {
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
+                    memory_policy: None,
                 });
                 return;
             }
@@ -5131,6 +5159,7 @@ impl Actor {
             let mut resumed_memory_state: Option<
                 crate::memory::context::PersistedSessionMemoryState,
             > = None;
+            let mut memory_policy: Option<MemoryPolicy> = None;
             let mut started_caps = StartedSessionCapabilities {
                 provider_instance_id: instance.clone(),
                 ..Default::default()
@@ -5227,6 +5256,7 @@ impl Actor {
                             // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
                             // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
                             if effective != goat2_contracts::MemoryAccessCeiling::None
+                                && !memory_withdrawn
                                 && let Some(resume_ref) = &spec.resume
                                 && let Some(persisted) =
                                     crate::memory::context::load_resumed_session_memory_state(
@@ -5261,6 +5291,9 @@ impl Actor {
                         // Fail closed when the thread card is missing.
                         None => None,
                     };
+                    memory_policy = frozen_l1
+                        .is_some()
+                        .then_some((memory_generation, memory_ceiling_at_build));
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
                     let mut instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
@@ -5408,6 +5441,7 @@ impl Actor {
                                 thread: spec.thread_id.clone(),
                                 generation: memory_generation,
                                 ceiling: memory_ceiling_at_build,
+                                session: None,
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -5464,6 +5498,7 @@ impl Actor {
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
+                    memory_policy: None,
                 });
                 return;
             }
@@ -5477,6 +5512,7 @@ impl Actor {
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
+                memory_policy,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -5493,6 +5529,7 @@ impl Actor {
             approval_guards,
             frozen_l1,
             resumed_memory_state,
+            memory_policy,
         } = started;
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -5579,6 +5616,7 @@ impl Actor {
                         provider_instance_id: capabilities.provider_instance_id,
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
+                        memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,
@@ -6344,6 +6382,16 @@ impl Actor {
         // that checks the same policy again under the memory send fence (the engine half of
         // P0-01.8); for the others this check is the last one.
         let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;
+        // The session's own frozen memory (coordinator decision 2026-12-04): withdrawn since the
+        // session started, this turn does not go on it (the run ends unsent, its inputs go back to
+        // the queue, and a fresh session without that memory takes them); still allowed, a
+        // supporting engine passes it through the gate with the turn.
+        let session_policy = self
+            .session
+            .as_ref()
+            .filter(|s| s.frozen_l1.is_some())
+            .and_then(|s| s.memory_policy);
+        let mut withdraw_session = self.session_memory_withdrawn();
         if !memory_send_allowed(
             &self.host,
             &self.id,
@@ -6365,12 +6413,15 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
-        } else if session.send_gate_support() && (recall_fence.is_some() || brief.is_some()) {
+        } else if session.send_gate_support()
+            && (recall_fence.is_some() || brief.is_some() || session_policy.is_some())
+        {
             memory_gate = Some(Arc::new(MemorySendGate {
                 host: self.host.clone(),
                 thread: self.id.clone(),
                 generation: turn_memory_generation,
                 ceiling: turn_memory_ceiling,
+                session: session_policy,
             }));
         }
         let current = self.host.inner.store.card(&self.id);
@@ -6396,6 +6447,10 @@ impl Actor {
         } else if current.is_none() {
             TurnStartResult::Declined {
                 reason: "thread disappeared before turn start".to_owned(),
+            }
+        } else if withdraw_session {
+            TurnStartResult::Declined {
+                reason: crate::engine::SEND_REFUSED_MEMORY_WITHDRAWN.to_owned(),
             }
         } else {
             match portable {
@@ -6424,8 +6479,19 @@ impl Actor {
                     };
                     match first {
                         // P0-01.8 (v1 #3973): memory was turned off after the check above but
-                        // before the engine wrote the turn, and nothing reached the provider: send
-                        // the turn without its memory, as the check above would have.
+                        // before the engine wrote the turn, and nothing reached the provider. The
+                        // session carries frozen memory that is now withdrawn: the turn is not
+                        // resent on it (it goes on a fresh session, below).
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some()
+                                && crate::engine::is_send_refused(&reason)
+                                && self.session_memory_withdrawn() =>
+                        {
+                            withdraw_session = true;
+                            TurnStartResult::Declined { reason }
+                        }
+                        // Only this turn's memory (recall, brief notes) was withdrawn: send the
+                        // turn without it, as the check above would have.
                         TurnStartResult::Declined { reason }
                             if memory_gate.is_some() && crate::engine::is_send_refused(&reason) =>
                         {
@@ -6618,6 +6684,35 @@ impl Actor {
                 )
                 .await;
                 self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            TurnStartResult::Declined { reason }
+                if withdraw_session
+                    && continuation.is_none()
+                    && crate::engine::is_send_refused(&reason) =>
+            {
+                // P0-01.8 (coordinator decision 2026-12-04): the session's frozen memory was
+                // withdrawn and nothing was sent. The run ends unsent; its inputs go back to the
+                // front of the queue (declined in their send window) and run on a fresh session
+                // started without that memory, never on this one, with no resend request.
+                crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
+                let run_id_for_report = run_id.clone();
+                let mut events = delivered(DeliveryOutcome::Declined);
+                events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
+                    token_usage: None,
+                    run_id,
+                    outcome: RunOutcome::Failed,
+                    reason: Some(MEMORY_WITHDRAWN_RESTART.to_owned()),
+                }));
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                drop(permit);
+                self.phase = Phase::Idle;
+                self.memory_withdrawn = true;
+                self.stop_session(MEMORY_WITHDRAWN_RESTART).await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
@@ -9697,6 +9792,21 @@ impl Actor {
     /// finishing that login, and stopping would decline it. A queued engine continuation also
     /// keeps the session: only this session can run it, and stopping would drop it. Callers
     /// check the phase; a running turn is never stopped for this.
+    /// P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
+    /// `<goat_memory>` gathered under a memory policy that no longer holds (memory turned off,
+    /// the thread's ceiling changed): it takes no further turn, because some engines send the
+    /// session's instructions again with every turn (Codex: turn/start additionalContext).
+    /// Callers stop it and start a fresh session without that memory (resuming the same
+    /// conversation); like a bot rotation, this stops it whatever else it still holds.
+    fn session_memory_withdrawn(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.frozen_l1.is_some()
+                && s.memory_policy.is_none_or(|(generation, ceiling)| {
+                    !memory_send_allowed(&self.host, &self.id, generation, ceiling)
+                })
+        })
+    }
+
     fn stale_session_restartable(&mut self) -> bool {
         let Some(s) = &self.session else {
             return false;
@@ -9756,26 +9866,29 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
-/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
-/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
-/// memory-off or ceiling change happened in between (the policy generation did not move).
 /// P0-01.8 (v1 #3973): the engine half. An engine passes its real provider write of memory it
 /// was handed (a recalled block, a session's frozen memory) through this gate: under the memory
 /// send fence (shared; a memory-off change holds it exclusively around storing the change) it
 /// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
-/// provider after it.
+/// provider after it. A turn on a session that carries frozen memory checks that session's
+/// policy too (`session`): the engine may send the session's instructions with the turn.
 struct MemorySendGate {
     host: Host,
     thread: ThreadId,
     generation: u64,
     ceiling: crate::memory::LaunchMemoryCeiling,
+    session: Option<MemoryPolicy>,
 }
 
 #[async_trait::async_trait]
 impl crate::engine::SendGate for MemorySendGate {
     async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
         let fence = self.host.inner.memory.send_fence_read().await;
-        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling) {
+        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling)
+            && self.session.is_none_or(|(generation, ceiling)| {
+                memory_send_allowed(&self.host, &self.thread, generation, ceiling)
+            })
+        {
             Ok(crate::engine::SendPermit::new(fence))
         } else {
             Err(crate::engine::SendRefused)
@@ -9783,6 +9896,18 @@ impl crate::engine::SendGate for MemorySendGate {
     }
 }
 
+/// P0-01.8: the memory policy (generation, ceiling) some memory was gathered under.
+type MemoryPolicy = (u64, crate::memory::LaunchMemoryCeiling);
+
+/// P0-01.8: why a session whose frozen memory was withdrawn stops, and why a run that found it
+/// out in its send window ends without sending (its inputs go back to the queue and run on the
+/// fresh session).
+const MEMORY_WITHDRAWN_RESTART: &str =
+    "memory was turned off: the engine session restarts without its memory before the next turn";
+
+/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
+/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
+/// memory-off or ceiling change happened in between (the policy generation did not move).
 fn memory_send_allowed(
     host: &Host,
     thread: &ThreadId,
