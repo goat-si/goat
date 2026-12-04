@@ -33,6 +33,7 @@
 # Post-push check red (only after a fast path) = goat2 is broken by YOUR merge: fix forward at once, first thing.
 # Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
 #      GOAT2_MERGE_SKIP_TESTS="<test names>" -> owner-waived tests only (named in the commit message).
+#      GOAT2_MERGE_JOBS=<n>, GOAT2_MERGE_TEST_THREADS=<n> -> replace the gate's memory budget (see gate_budget below).
 #      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
 # The whole script is one brace group that ends in exit (lane C, P5-M report 2026-12-01): bash then parses all of
 # it before running anything and never reads this file again. Lanes run the script from the worktree it checks out
@@ -167,6 +168,28 @@ print(("+" if unowned else "") + " ".join(sorted(hit)))
   elif [ -n "$crates" ]; then echo "SCOPED $crates"
   else echo NONE; fi
 }
+# Memory budget for the gate's cargo (P1 backlog 2026-12-03: four host-test OOM kills, N9/N8/N4/N5, on 48 and 64 GB
+# Macs). cargo builds one job per core and every test binary runs one test thread per core unless told otherwise, and
+# goat2-host's tests start hosts, stores and fake engines per test. The gate builds with one job per
+# GOAT2_MERGE_GB_PER_JOB (4) GB of RAM, at most one per core, and runs RUST_TEST_THREADS=4, the setting every Dev and
+# train gate already uses (AGENTS.md "Tests with a fake child", PART_HOT section 5). The caller's CARGO_BUILD_JOBS and
+# RUST_TEST_THREADS are replaced; GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS set the budget by hand.
+gate_budget() {
+  local cores mem_gb jobs threads per=${GOAT2_MERGE_GB_PER_JOB:-4}
+  [[ "$per" =~ ^[1-9][0-9]*$ ]] || { echo "gate budget: GOAT2_MERGE_GB_PER_JOB must be a positive integer"; return 1; }
+  cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  if [ -r /proc/meminfo ]; then mem_gb=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
+  else mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 17179869184) / 1073741824 )); fi
+  jobs=$(( mem_gb / per ))
+  [ "$jobs" -gt "$cores" ] && jobs=$cores
+  [ "$jobs" -lt 1 ] && jobs=1
+  threads=4; [ "$cores" -lt 4 ] && threads=$cores
+  jobs=${GOAT2_MERGE_JOBS:-$jobs}; threads=${GOAT2_MERGE_TEST_THREADS:-$threads}
+  [[ "$jobs" =~ ^[1-9][0-9]*$ && "$threads" =~ ^[1-9][0-9]*$ ]] ||
+    { echo "gate budget: GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS must be positive integers"; return 1; }
+  export CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads
+  echo "gate budget: CARGO_BUILD_JOBS=$jobs RUST_TEST_THREADS=$threads ($cores cores, $mem_gb GB RAM)"
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
   (
@@ -183,6 +206,7 @@ gates() {
     mode=HELD
   fi
   pnpm install --frozen-lockfile >/dev/null || return 1
+  case "$mode" in FULL | SHARED | SCOPED) gate_budget || return 1 ;; esac
   if [ "$mode" = FULL ]; then
     echo "gate scope: whole workspace"
     # Compile first: a squash that does not build fails here in minutes (exit 3), and the bisect then compiles only.
@@ -385,7 +409,7 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   if ! ( scrub_self_hosting_env; pnpm install --frozen-lockfile ) > "$POSTLOG.install.log" 2>&1; then
     post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
-  elif [ "${post_scope%% *}" != NONE ] && ! ( scrub_self_hosting_env; cargo check --workspace --all-targets ) 2>&1 | tee "$POSTLOG.cargo.log"; then
+  elif [ "${post_scope%% *}" != NONE ] && ! ( scrub_self_hosting_env; gate_budget && cargo check --workspace --all-targets ) 2>&1 | tee "$POSTLOG.cargo.log"; then
     post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
   elif ! ( scrub_self_hosting_env; pnpm -r typecheck ) 2>&1 | tee "$POSTLOG.typecheck.log"; then
     post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1
