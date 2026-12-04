@@ -12,7 +12,8 @@ export interface UnreadState {
 
 export type UnreadAction =
   | { readonly type: "reset"; readonly threadId: string | null; readonly keys: readonly string[] }
-  | { readonly type: "answers"; readonly keys: readonly string[] }
+  /** `baseline`: the log is still replaying (not caught up), so these answers are read history. */
+  | { readonly type: "answers"; readonly keys: readonly string[]; readonly baseline?: boolean }
   | { readonly type: "scroll"; readonly atBottom: boolean }
   | { readonly type: "jumped" }
   | { readonly type: "dismissed" }
@@ -34,7 +35,10 @@ export function unreadReducer(state: UnreadState, action: UnreadAction): UnreadS
       });
       const added = action.keys.filter((key) => !known.has(key));
       if (added.length === 0) return state;
-      const fresh = action.keys.slice(lastKnown + 1).filter((key) => !known.has(key));
+      // Only answers after one already known are new; a replay before the log caught up, or a history page that
+      // shares no answer with what was known, is read history (terra P2, S2g review).
+      const disjoint = lastKnown < 0 && state.known.length > 0;
+      const fresh = action.baseline || disjoint ? [] : action.keys.slice(lastKnown + 1).filter((key) => !known.has(key));
       const next = { ...state, known: [...state.known, ...added] };
       if (state.atBottom || fresh.length === 0) return next;
       return {

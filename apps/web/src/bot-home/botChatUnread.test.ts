@@ -49,6 +49,17 @@ describe("unreadReducer", () => {
     expect(s).toMatchObject({ unread: ["b"], dividerKey: "b" });
   });
 
+  it("does not count the replay before the log caught up or a history page that shares no answer with what was known", () => {
+    let s = unreadReducer(initialUnread("t", []), { type: "scroll", atBottom: false });
+    s = unreadReducer(s, { type: "answers", keys: ["a", "b"], baseline: true });
+    expect(s.unread).toEqual([]);
+    expect(s.dividerKey).toBeNull();
+    s = unreadReducer(s, { type: "answers", keys: ["x", "y"] });
+    expect(s.unread).toEqual([]);
+    s = unreadReducer(s, { type: "answers", keys: ["x", "y", "c"] });
+    expect(s.unread).toEqual(["c"]);
+  });
+
   it("returns the same state when nothing changed", () => {
     const s = initialUnread("t", ["a"]);
     expect(unreadReducer(s, { type: "answers", keys: ["a"] })).toBe(s);

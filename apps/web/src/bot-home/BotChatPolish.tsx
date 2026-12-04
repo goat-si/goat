@@ -2,6 +2,7 @@
 // and the layer around the v1 timeline that holds the message actions, unread pill and in-place document viewer.
 // BotChat (App.tsx) owns the composer; this hook only tells it what to send with a reply and when a send happened.
 import { useReducer, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { LogLine } from "../host/wire.ts";
 import { botAnswers, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
@@ -18,8 +19,8 @@ export interface BotChatPolish {
   readonly cancelReply: () => void;
   /** The text to send: the typed message with the reply's quote above it (slash commands go out unquoted). */
   readonly quoteOutgoing: (outgoing: string, typed: string) => string;
-  /** Called after a message went out; `quoted` says whether it carried the reply. */
-  readonly afterSend: (quoted: boolean) => void;
+  /** Called after a message went out with the reply it quoted (null when none); a reply chosen meanwhile stays. */
+  readonly afterSend: (quoted: BotAnswer | null) => void;
   readonly documentAnswer: BotAnswer | null;
   readonly openDocument: (answer: BotAnswer, opener: HTMLElement | null) => void;
   readonly closeDocument: () => void;
@@ -33,9 +34,11 @@ interface PolishView {
   readonly documentKey: string | null;
 }
 
-export function useBotChatPolish({ threadId, lines, focusComposer }: {
+export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
   readonly threadId: string | null;
   readonly lines: readonly LogLine[] | undefined;
+  /** The thread view finished replaying its log; answers before that are history, never new. */
+  readonly caughtUp: boolean;
   readonly focusComposer: () => void;
 }): BotChatPolish {
   const answers = botAnswers(lines);
@@ -43,7 +46,7 @@ export function useBotChatPolish({ threadId, lines, focusComposer }: {
   const [unread, dispatchUnread] = useReducer(unreadReducer, null, () => initialUnread(threadId, keys));
   // New answers are folded into the unread state as they render (React's "adjust state while rendering" pattern).
   if (unread.threadId !== threadId) dispatchUnread({ type: "reset", threadId, keys });
-  else if (unreadReducer(unread, { type: "answers", keys }) !== unread) dispatchUnread({ type: "answers", keys });
+  else if (unreadReducer(unread, { type: "answers", keys, baseline: !caughtUp }) !== unread) dispatchUnread({ type: "answers", keys, baseline: !caughtUp });
 
   const [view, setView] = useState<PolishView>({ threadId, replyKey: null, documentKey: null });
   if (view.threadId !== threadId) setView({ threadId, replyKey: null, documentKey: null });
@@ -65,7 +68,7 @@ export function useBotChatPolish({ threadId, lines, focusComposer }: {
     },
     quoteOutgoing: (outgoing, typed) => (reply && !typed.trimStart().startsWith("/") ? withReplyQuote(reply.text, outgoing) : outgoing),
     afterSend: (quoted) => {
-      if (quoted) setView((v) => ({ ...v, replyKey: null }));
+      if (quoted) setView((v) => (v.replyKey === quoted.key ? { ...v, replyKey: null } : v));
       dispatchUnread({ type: "sent" });
     },
     documentAnswer,
@@ -74,7 +77,8 @@ export function useBotChatPolish({ threadId, lines, focusComposer }: {
       setView((v) => ({ ...v, documentKey: answer.key }));
     },
     closeDocument: () => {
-      setView((v) => ({ ...v, documentKey: null }));
+      // Commit the close first: the timeline stops being inert, so the browser lets focus back onto the opener.
+      flushSync(() => setView((v) => ({ ...v, documentKey: null })));
       const back = opener.current;
       opener.current = null;
       if (back?.isConnected) back.focus();
@@ -94,7 +98,10 @@ export function BotChatTranscriptLayer({ polish, children }: { readonly polish: 
       data-bot-polish=""
       style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
     >
-      {children}
+      {/* The open document covers the timeline: take the covered controls out of the tab order (the composer is outside). */}
+      <div inert={polish.documentAnswer !== null} style={{ display: "contents" }}>
+        {children}
+      </div>
       <BotTimelineOverlay root={root} polish={polish} />
       {polish.documentAnswer ? <BotDocumentViewer key={polish.documentAnswer.key} answer={polish.documentAnswer} polish={polish} /> : null}
     </div>

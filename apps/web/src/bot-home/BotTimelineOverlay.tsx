@@ -184,8 +184,11 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   useEffect(() => {
     if (!root) return;
     let queued = false;
+    let disposed = false;
+    let frame = 0;
     const scan = () => {
       queued = false;
+      if (disposed) return;
       const next = placeSlots(root, answers, dividerKey);
       setSlots((prev) => (sameSlots(prev, next) ? prev : next));
       setScroller(root.querySelector<HTMLElement>(SCROLLER));
@@ -194,10 +197,14 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     const observer = new MutationObserver((records) => {
       if (queued || records.every((record) => insideSlot(record.target))) return;
       queued = true;
-      requestAnimationFrame(scan);
+      frame = requestAnimationFrame(scan);
     });
     observer.observe(root, { childList: true, subtree: true });
-    return () => observer.disconnect();
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [root, answers, dividerKey]);
 
   // ratchet-allow react-effect-hooks -- removes the slots this layer added to v1's DOM when the bot chat goes away
