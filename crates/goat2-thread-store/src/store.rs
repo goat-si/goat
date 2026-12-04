@@ -2058,12 +2058,10 @@ impl Store {
     /// blobs, folds, writes all lines with one write, adds a checkpoint after `run.finished`, and
     /// syncs every batch before anything is published or the call returns. `item.completed` must
     /// carry a finished item (terminal status, not streaming).
-    pub fn append(&self, id: &ThreadId, mut events: Vec<LogEvent>) -> Result<Appended> {
+    pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> Result<Appended> {
         let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        // Tool output is read through the redaction rules before the thread's lock is taken.
-        blob::seal_tool_outputs(&mut events);
         let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
         for event in &events {
@@ -2131,9 +2129,8 @@ impl Store {
         &self,
         id: &ThreadId,
         boundary: &ThreadCursor,
-        mut events: Vec<LogEvent>,
+        events: Vec<LogEvent>,
     ) -> Result<Appended> {
-        blob::seal_tool_outputs(&mut events);
         self.append_recovery_decided(id, boundary, |_| events)?
             .ok_or_else(|| StoreError::InvalidEvent("invalid checked append batch".into()))
     }

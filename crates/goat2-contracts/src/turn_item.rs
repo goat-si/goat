@@ -834,9 +834,7 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         command_actions: Option<Vec<CommandAction>>,
-        /// Omitted from the log line (`outputOmitted: true`): the host keeps it, redacted and capped
-        /// to its end, in the item's blob (`ItemCompleted.blob`), and `get_turn_item` returns it; older lines
-        /// have no blob and only the engine can re-read it. An empty output stays on the line.
+        /// Omitted from the log (`outputOmitted: true`); read it from the engine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         output: Option<String>,
@@ -887,8 +885,7 @@ pub enum TurnItemBody {
     DynamicTool {
         tool_name: Option<String>,
         input: serde_json::Value,
-        /// Absent when there is no output; an explicit `null` output is kept as `null`. Otherwise
-        /// omitted from the log line like `command_execution`'s output and kept in the item's blob.
+        /// Absent when there is no output; an explicit `null` output is kept as `null`.
         #[serde(
             default,
             deserialize_with = "crate::serde_util::present_value",

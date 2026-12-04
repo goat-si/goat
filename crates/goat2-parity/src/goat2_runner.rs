@@ -276,9 +276,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 .collect::<Result<_, _>>()?,
         },
         Step::Await { .. } => return Ok(None),
-        Step::RemoteWorkerStart { .. }
-        | Step::RemoteWorkerStop { .. }
-        | Step::Mcp { .. }
+        Step::Mcp { .. }
         | Step::AwaitCall { .. }
         | Step::RestartHost { .. }
         | Step::AdvanceClock { .. }

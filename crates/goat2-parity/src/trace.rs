@@ -102,14 +102,6 @@ pub enum RequestEnd {
 }
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 pub enum TraceKind {
-    #[serde(rename = "remote.launched")]
-    RemoteLaunched,
-    #[serde(rename = "remote.binding")]
-    RemoteBinding,
-    #[serde(rename = "remote.interrupted")]
-    RemoteInterrupted,
-    #[serde(rename = "ledger.event")]
-    LedgerEvent,
     #[serde(rename = "input.accepted")]
     InputAccepted,
     #[serde(rename = "input.refused")]
@@ -152,18 +144,6 @@ pub enum TraceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum TraceEvent {
-    #[serde(rename = "remote.launched")]
-    RemoteLaunched { thread: String, machine: String },
-    #[serde(rename = "remote.binding")]
-    RemoteBinding {
-        thread: String,
-        threads: u32,
-        matched: bool,
-    },
-    #[serde(rename = "remote.interrupted")]
-    RemoteInterrupted { thread: String, cascade: bool },
-    #[serde(rename = "ledger.event")]
-    LedgerEvent { thread: String, event: String },
     #[serde(rename = "input.accepted")]
     InputAccepted {
         thread: String,

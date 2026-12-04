@@ -57,8 +57,6 @@ export interface ThreadComposerState {
 
 export function useThreadComposerState(input: {
   readonly threadId: string | null;
-  /** Optional explicit persistence key (e.g. `bot:${botId}`) for drafts and prompt history. */
-  readonly draftKey?: string | null;
   /** Optional adapter for side-chat drafts (kept in sideChatDrafts store so closing a side tab drops its draft). */
   readonly sideChatDraft?: SideChatDraftAdapter | null;
   /** Optional timeline user prompts (oldest -> newest) merged with recorded sent history. */
@@ -67,16 +65,8 @@ export function useThreadComposerState(input: {
   /** When true (e.g. editing a queued message or answering a dock question), disable history & stash replacement. */
   readonly suspended?: boolean;
 }): ThreadComposerState {
-  const {
-    threadId,
-    draftKey: explicitDraftKey,
-    sideChatDraft = null,
-    timelinePrompts = [],
-    editorRef,
-    suspended = false,
-  } = input;
-  const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
-  const historyScopeKey = explicitDraftKey ?? threadId;
+  const { threadId, sideChatDraft = null, timelinePrompts = [], editorRef, suspended = false } = input;
+  const draftKey = sideChatDraft ? null : composerDraftKeyForThread(threadId);
   const persisted = useComposerDraft(draftKey);
   const [sidePastes, setSidePastes] = useState<ReadonlyArray<LargePasteChip>>([]);
 
@@ -129,11 +119,11 @@ export function useThreadComposerState(input: {
   const timelineRef = useRef(timelinePrompts);
   timelineRef.current = timelinePrompts;
 
-  // Prompt history cursor (per mounted thread/bot; resets on scope switch).
+  // Prompt history cursor (per mounted thread; resets on thread switch).
   const historyCursorRef = useRef<PromptHistoryCursor | null>(null);
   useEffect(() => {
     historyCursorRef.current = null;
-  }, [historyScopeKey]);
+  }, [threadId]);
 
   // If the user edits text away from the recalled history entry, exit history browsing.
   useEffect(() => {
@@ -258,15 +248,15 @@ export function useThreadComposerState(input: {
 
   const recordSent = useCallback(
     (prompt: string) => {
-      recordSentPrompt(historyScopeKey, prompt);
+      recordSentPrompt(threadId, prompt);
     },
-    [historyScopeKey],
+    [threadId],
   );
 
   const navigateHistory = useCallback(
     (direction: "backward" | "forward"): boolean => {
       if (suspended) return false;
-      const recorded = getRecordedPrompts(historyScopeKey);
+      const recorded = getRecordedPrompts(threadId);
       const entries = mergePromptHistoryEntries(timelineRef.current, recorded);
       const step = stepPromptHistory({
         direction,
@@ -283,7 +273,7 @@ export function useThreadComposerState(input: {
       });
       return true;
     },
-    [suspended, historyScopeKey, setDraftWithPastes, editorRef],
+    [suspended, threadId, setDraftWithPastes, editorRef],
   );
 
   // Prompt Stash

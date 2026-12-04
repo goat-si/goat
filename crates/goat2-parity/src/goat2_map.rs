@@ -534,10 +534,6 @@ impl AliasMap {
                 ThreadArchived { .. } => {}
                 ThreadState { .. } => {}
                 ParentWoken { .. }
-                | RemoteLaunched { .. }
-                | RemoteBinding { .. }
-                | RemoteInterrupted { .. }
-                | LedgerEvent { .. }
                 | ToolResult { .. }
                 | HostRestarted { .. }
                 | CommandRefused { .. }
