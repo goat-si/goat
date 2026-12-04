@@ -967,11 +967,20 @@ impl ForgeHost {
 
     /// Initialize Git, serialized with other writes to the same repository.
     pub async fn git_init(&self, cwd: PathBuf) -> Result<GitInitResult, ForgeHostError> {
-        let key = resolve_common_dir(&self.git, &cwd)
-            .await?
-            .unwrap_or_else(|| cwd.join(".git"));
-        let lock = self.repo_lock(key);
-        let _guard = lock.lock().await;
+        let canonical = tokio::fs::canonicalize(&cwd)
+            .await
+            .map_err(|_| ForgeHostError::Unavailable("Workspace folder is unavailable.".into()))?;
+        let target_key = canonical.join(".git");
+        let target_lock = self.repo_lock(target_key.clone());
+        let _target_guard = target_lock.lock().await;
+        let common = resolve_common_dir(&self.git, &canonical).await?;
+        let common_lock = common
+            .filter(|key| *key != target_key)
+            .map(|key| self.repo_lock(key));
+        let _common_guard = match &common_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         let result = init_repository(&self.git, &cwd).await?;
         self.invalidate_discovery_cache(&cwd, None);
         Ok(result)

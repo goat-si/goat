@@ -4006,4 +4006,8 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 | `apps/web/src/v1/components/StartTruncatedPath.tsx` | `apps/web/src/components/StartTruncatedPath.tsx` | Verbatim. |
 | `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`CommitFileOpenButton`) | `apps/web/src/components/GitActionsControl.tsx:168-177,704-727,1196-1209` | Adapted: same root (git's working tree root), operate-scope gate, toasts; disabled for a thread on another machine, whose files are not on this one. |
 
+## Right panel Git initialization
+
+| GOAT 2 path | GOAT 1 source | How |
+|---|---|---|
 | `crates/goat2-contracts/src/subscribe.rs`, `forge.rs`, `crates/goat2-host-forge/src/forge/git_actions.rs`, `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` | `packages/contracts/src/git.ts:207-211`, `packages/contracts/src/rpc.ts:591`, `apps/server/src/vcs/GitVcsDriver.ts:823-827`, `apps/server/src/ws.ts:3012-3016`, `apps/web/src/components/GitActionsControl.tsx:759-778,928-941` @ `916b5ccc1b2` | Adapted: Git initialization command, bounded Git process and details-card action, with GOAT 2 thread and remote routing. |
