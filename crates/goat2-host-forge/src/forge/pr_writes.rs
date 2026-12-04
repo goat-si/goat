@@ -274,6 +274,15 @@ impl ForgeHost {
         };
         validate_input(method, &input)?;
         let (service, request, source, snapshot) = self.pr_write_context(cwd, pr).await?;
+        // v1 PullRequestService.ts:2019 refuses revision-specific reviews outside GitHub.
+        if method == "pr.submit_review"
+            && input.get("revision").is_some()
+            && snapshot.identity().provider() != "github"
+        {
+            return Err(ForgeHostError::Precondition(
+                "This host cannot submit a review at the selected revision.".into(),
+            ));
+        }
         if let Some(expected) = expected_account {
             verify_expected_account(service, &request, &snapshot, &expected).await?;
         }

@@ -10,6 +10,8 @@ use crate::secrets::SecretValue;
 
 #[path = "pr_writes_read_invalidation_tests.rs"]
 mod read_invalidation;
+#[path = "pr_writes_review_regressions.rs"]
+mod review_regressions;
 
 fn scratch() -> tempfile::TempDir {
     let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
