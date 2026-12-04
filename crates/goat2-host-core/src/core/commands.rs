@@ -8078,7 +8078,10 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 #[async_trait]
 impl WsHost for Host {
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
-        self.inner.auto_update.get().and_then(|runner| runner.state())
+        self.inner
+            .auto_update
+            .get()
+            .and_then(|runner| runner.state())
     }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);

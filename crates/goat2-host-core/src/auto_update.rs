@@ -112,7 +112,12 @@ pub fn fleet_states(
     check: &goat2_contracts::FleetUpdateCheckResult,
 ) -> Vec<goat2_contracts::FleetMachineAutoUpdate> {
     let mut out = Vec::new();
-    if let Some(state) = host.inner.auto_update.get().and_then(|runner| runner.state()) {
+    if let Some(state) = host
+        .inner
+        .auto_update
+        .get()
+        .and_then(|runner| runner.state())
+    {
         out.push(goat2_contracts::FleetMachineAutoUpdate {
             host: "local".to_owned(),
             state,
@@ -131,11 +136,17 @@ pub fn fleet_states(
     let rows = check
         .runtimes
         .iter()
-        .map(|r| (r.host.as_str(), r.id.strip_suffix(&format!(":{}", r.runtime))))
+        .map(|r| {
+            (
+                r.host.as_str(),
+                r.id.strip_suffix(&format!(":{}", r.runtime)),
+            )
+        })
         .chain(check.app_and_servers.iter().map(|s| {
             (
                 s.host.as_str(),
-                s.id.strip_suffix(":server").or_else(|| s.id.strip_suffix(":desktop")),
+                s.id.strip_suffix(":server")
+                    .or_else(|| s.id.strip_suffix(":desktop")),
             )
         }));
     for (row_host, target_id) in rows {

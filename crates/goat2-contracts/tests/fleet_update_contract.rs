@@ -1,9 +1,9 @@
 use goat2_contracts::{
     ClientFrame, CommandValue, FleetApplyItemResult, FleetApplyItemStatus, FleetAutoUpdateOutcome,
-    FleetAutoUpdateState, FleetMachineAutoUpdate, FleetRuntimeKind,
-    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
-    FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
-    ProviderCliDiagnosis, SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
+    FleetAutoUpdateState, FleetMachineAutoUpdate, FleetRuntimeKind, FleetRuntimeUpdateEntry,
+    FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult, FleetUpdateCheckResult,
+    OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult, ProviderCliDiagnosis,
+    SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
 };
 use serde_json::{Value, json};
 

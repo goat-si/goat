@@ -643,7 +643,11 @@ fn held_state(
 /// The command that replaces this machine's server: the running `goat2-host` binary's own
 /// `update --yes` (the path `goat2-host update` documents), on this build's release source.
 #[must_use]
-pub fn server_update_argv(exe: &std::path::Path, data_dir: &std::path::Path, version: &str) -> Vec<String> {
+pub fn server_update_argv(
+    exe: &std::path::Path,
+    data_dir: &std::path::Path,
+    version: &str,
+) -> Vec<String> {
     vec![
         exe.to_string_lossy().into_owned(),
         "update".to_owned(),
@@ -705,7 +709,9 @@ pub fn start_detached_server_update(
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     }
-    let child = cmd.spawn().map_err(|e| format!("could not start the server update: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start the server update: {e}"))?;
     // Reap it if this host is still alive when it ends; never wait on it here.
     std::thread::spawn(move || {
         let mut child = child;
