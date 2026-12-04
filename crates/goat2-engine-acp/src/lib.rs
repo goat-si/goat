@@ -17,6 +17,7 @@ pub mod policy;
 pub mod probe;
 pub mod process;
 pub mod registry;
+mod send_gate;
 pub mod sign_in;
 pub mod stderr;
 pub mod subagents;
