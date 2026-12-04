@@ -60,6 +60,27 @@ fn args(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| (*s).to_owned()).collect()
 }
 
+pub(super) fn copy_index(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // v1 GitVcsDriverCore.ts:1959-1966 @ 064e2b2814d preserves the index's
+    // whole-second timestamp so Git handles racy index entries consistently.
+    let modified = std::fs::metadata(source)?.modified()?;
+    let seconds = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    std::fs::copy(source, destination)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(destination)?
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(timestamp)
+                .set_modified(timestamp),
+        )?;
+    Ok(())
+}
+
 // v1 apps/server/src/vcs/GitVcsDriverCore.ts:1937-2013 and
 // apps/server/src/vcs/commitContextObjects.ts:26-62 @ 064e2b2814d.
 pub(super) async fn prepare_commit_context(
@@ -118,7 +139,7 @@ pub(super) async fn prepare_commit_context(
     ];
     let index = physical.join(index.trim());
     if index.exists() {
-        std::fs::copy(index, &tmp_index).map_err(|_| {
+        copy_index(&index, &tmp_index).map_err(|_| {
             GitActionError::GitFailed("Failed to prepare temporary commit context.".into())
         })?;
         run(

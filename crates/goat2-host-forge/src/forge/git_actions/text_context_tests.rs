@@ -37,6 +37,24 @@ fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, cwd)
 }
 
+#[test]
+fn temporary_index_preserves_source_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    std::fs::write(&source, "index").unwrap();
+    let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890);
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    copy_index(&source, &destination).unwrap();
+    assert_eq!(
+        std::fs::metadata(destination).unwrap().modified().unwrap(),
+        timestamp
+    );
+}
+
 #[tokio::test]
 async fn selected_commit_context_preserves_real_index() {
     let (_dir, cwd) = repo();
