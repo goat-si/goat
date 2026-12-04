@@ -251,6 +251,129 @@ fn inactivity_settles_at_the_last_activity_or_wake() {
 }
 
 #[test]
+fn pr_watch_blocks_auto_settlement_and_merged_pr_settles_without_inactivity_timer() {
+    let mut c = card();
+    c.created_at = Some(goat2_contracts::IsoDateTime(at(NOW - 10 * DAY_MS)));
+    let recent_activity = NOW - 5_000;
+    let t = CardTimes {
+        last_activity_at: Some(recent_activity),
+        ..CardTimes::default()
+    };
+    let make_pr = |number: u32, state: goat2_contracts::PullRequestState, watching: bool| {
+        goat2_contracts::ThreadCardPullRequest {
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: std::num::NonZeroU32::new(number).unwrap(),
+            url: format!("https://github.com/goat-si/goat/pull/{number}"),
+            state,
+            title: format!("PR #{number}"),
+            head_branch: "feat/x".into(),
+            base_branch: "goat2".into(),
+            is_draft: false,
+            updated_at: Some(at(NOW - 2_000)),
+            merged_at: None,
+            closed_at: None,
+            linked_at: Some(at(NOW - 9 * DAY_MS)),
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            watching,
+            watch_holding: watching,
+            watch_started_at: watching.then(|| at(NOW - 60_000)),
+        }
+    };
+
+    // 1. Active PR watch blocks auto-settlement even on an old idle thread.
+    let stale_times = CardTimes {
+        last_activity_at: Some(NOW - 30 * DAY_MS),
+        ..CardTimes::default()
+    };
+    c.pull_requests = Some(vec![make_pr(
+        1,
+        goat2_contracts::PullRequestState::Open,
+        true,
+    )]);
+    assert!(
+        !rules::is_auto_settlement_candidate(&c, &stale_times, NOW),
+        "active PR watch must block auto-settlement"
+    );
+
+    // 2. Merged PR settles immediately even when inactivity timer is off (after_ms = None).
+    let mut merged = make_pr(2, goat2_contracts::PullRequestState::Merged, false);
+    merged.merged_at = Some(at(NOW - 1_000));
+    c.pull_requests = Some(vec![merged.clone()]);
+    assert_eq!(
+        rules::resolve_auto_settlement_at(&c, &t, NOW, None),
+        Some(recent_activity),
+        "merged PR must settle at last activity even when inactivity timer is disabled"
+    );
+
+    // 3. on_merge = false disables merge settlement, while keep_pull_requests = true blocks inactivity settlement.
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &stale_times,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: Some(7 * DAY_MS),
+                on_merge: false,
+                keep_pull_requests: true,
+            },
+        ),
+        None
+    );
+
+    // 4. keep_pull_requests = true still allows settlement when PR merges and on_merge = true.
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &t,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: Some(7 * DAY_MS),
+                on_merge: true,
+                keep_pull_requests: true,
+            },
+        ),
+        Some(recent_activity)
+    );
+
+    // 5. Open sibling PR prevents merged PR from settling; post-merge link (linked_at > merged_at) is ignored.
+    let open_sibling = make_pr(3, goat2_contracts::PullRequestState::Open, false);
+    c.pull_requests = Some(vec![merged.clone(), open_sibling]);
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    let mut post_merge_link = merged.clone();
+    post_merge_link.linked_at = Some(at(NOW - 500));
+    c.pull_requests = Some(vec![post_merge_link]);
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    // 6. User message sent after merge prevents merge settlement.
+    c.pull_requests = Some(vec![merged]);
+    c.latest_user_message_at = Some(goat2_contracts::IsoDateTime(at(NOW - 500)));
+    assert_eq!(rules::resolve_auto_settlement_at(&c, &t, NOW, None), None);
+
+    // 7. Closed PR settles when closed_at >= user anchor even if on_merge = false.
+    c.latest_user_message_at = None;
+    let mut closed = make_pr(4, goat2_contracts::PullRequestState::Closed, false);
+    closed.closed_at = Some(at(NOW - 1_000));
+    c.pull_requests = Some(vec![closed]);
+    assert_eq!(
+        rules::resolve_auto_settlement_at_with_policy(
+            &c,
+            &t,
+            NOW,
+            rules::AutoSettlePolicy {
+                after_ms: None,
+                on_merge: false,
+                keep_pull_requests: true,
+            },
+        ),
+        Some(recent_activity)
+    );
+}
+
+#[test]
 fn settlement_admission_matches_v1_wording_and_order() {
     let q = request(RequestKind::Question);
     let a = request(RequestKind::Approval);

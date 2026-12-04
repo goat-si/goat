@@ -6207,9 +6207,11 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             let mut next_memory_settings = None;
+            let mut prev_auto_settle_on_merge = false;
             host.inner
                 .settings
                 .update(|s| {
+                    prev_auto_settle_on_merge = s.sidebar_auto_settle_on_merge;
                     if let Some(mode) = goat_bot_alerts {
                         s.goat_bot_alerts = mode.into();
                     }
@@ -6315,6 +6317,17 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
+                let sweep_host = host.clone();
+                let task = tokio::spawn(async move {
+                    let _ = crate::thread_actions::timers::sweep(
+                        &sweep_host,
+                        sweep_host.inner.opts.auto_settle_after,
+                    )
+                    .await;
+                });
+                host.track(&task);
+            }
             if let Some((mem_on, sync_on, retention, dream_on, l1_approval, sem_on)) =
                 next_memory_settings
             {
@@ -6479,11 +6492,23 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
-                Ok(result) => Ok(CommandValue {
-                    git_action: Some(Box::new(result)),
-                    ..Default::default()
-                }),
+            match host
+                .inner
+                .forge
+                .git_run_action(input, thread_id.clone())
+                .await
+            {
+                Ok(result) => {
+                    if result.pr.summary.is_some()
+                        && let Some(ref tid) = thread_id
+                    {
+                        host.refresh_pr_card(tid);
+                    }
+                    Ok(CommandValue {
+                        git_action: Some(Box::new(result)),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let mutated = err.mutated;
                     let wire = crate::forge::ws::map_git_action_error(err);
@@ -6730,6 +6755,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     summary,
                 )
                 .map_err(crate::forge::ws::map_forge_error)?;
+            host.refresh_pr_card(&thread_id);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await
@@ -6760,6 +6786,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             forge
                 .unlink_thread_pr(&thread_id, &pull_request)
                 .map_err(crate::forge::ws::map_forge_error)?;
+            // v1 Orchestrator.ts:3335-3347: unlinking stops any active watch on that PR.
+            crate::core::pr_watch::unregister_for_unlink(host, &thread_id, &pull_request).await;
+            host.refresh_pr_card(&thread_id);
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await
@@ -6769,10 +6798,42 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ..Default::default()
             })
         }
-        Command::WatchThreadPullRequest { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "pull request watch toggle is not enabled on this host yet",
-        )),
+        Command::WatchThreadPullRequest {
+            thread_id,
+            pull_request,
+            watching,
+            url,
+            ..
+        } => {
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(Refused::passing(Reason::ThreadNotFound, "no such thread"));
+            };
+            if card.archived_at.is_some() {
+                return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+            }
+            let Some(forge) = crate::api::WsHost::forge(host) else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "forge is not available on this host",
+                ));
+            };
+            let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
+            if watching {
+                let cwd = thread_cwd.clone().unwrap_or_default();
+                crate::core::pr_watch::register_ui(host, thread_id.clone(), cwd, pull_request, url)
+                    .await?;
+            } else {
+                crate::core::pr_watch::unregister_ui(host, &thread_id, &pull_request).await?;
+            }
+            let status = forge
+                .thread_pull_request(&thread_id, thread_cwd, false)
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?;
+            Ok(CommandValue {
+                thread_pull_request: Some(Box::new(status)),
+                ..Default::default()
+            })
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }

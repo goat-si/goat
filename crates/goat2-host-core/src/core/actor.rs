@@ -1194,6 +1194,9 @@ struct Actor {
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
     continuations: Vec<(InputId, String)>,
+    /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
+    /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
+    progress_wake_inputs: std::collections::HashSet<InputId>,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1293,6 +1296,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         deleted: false,
         forgotten: false,
         continuations: Vec::new(),
+        progress_wake_inputs: std::collections::HashSet::new(),
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -2032,6 +2036,7 @@ impl Actor {
             }
             Msg::Wake(input, reply) => {
                 let automatic = input.client_request_id.starts_with("pr-watch:");
+                let is_progress_wake = input.client_request_id.starts_with("pr-watch:progress:");
                 // Concurrent sweeps can both find the same persisted pending wake. The actor
                 // serializes this check with admission, so replay never appends it twice.
                 let prior = if automatic {
@@ -2068,6 +2073,9 @@ impl Actor {
                     Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
                     Err(error) => Err(error),
                 };
+                if is_progress_wake && let Ok(ref ack) = result {
+                    self.progress_wake_inputs.insert(ack.input_id.clone());
+                }
                 let _ = reply.send(result);
             }
             Msg::CancelWatchWakes(ids, reply) => {
@@ -3190,8 +3198,13 @@ impl Actor {
                 {
                     run.steered.push(q.input_id.clone());
                     run.steers.accepted += 1;
-                    if q.source.is_human() && !q.text.trim().is_empty() {
-                        run.digest_capture.user_messages.push(q.text.clone());
+                    if q.source.is_human() {
+                        self.host.runtime_update(&self.id, |rt| {
+                            rt.latest_run_background_wake = false;
+                        });
+                        if !q.text.trim().is_empty() {
+                            run.digest_capture.user_messages.push(q.text.clone());
+                        }
                     }
                 }
                 Ok(Some(run_id))
@@ -5129,6 +5142,16 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        let is_background_wake = !batch.is_empty()
+            && batch
+                .iter()
+                .all(|q| self.progress_wake_inputs.contains(&q.input_id));
+        for q in &batch {
+            self.progress_wake_inputs.remove(&q.input_id);
+        }
+        self.host.runtime_update(&self.id, |rt| {
+            rt.latest_run_background_wake = is_background_wake;
+        });
         // Held behind a resend request the person answers: no guard line for them.
         crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
         // Clear any live running items so no pending handoff card ever dangles, while preserving
@@ -5371,6 +5394,16 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        let is_background_wake = !batch.is_empty()
+            && batch
+                .iter()
+                .all(|q| self.progress_wake_inputs.contains(&q.input_id));
+        for q in &batch {
+            self.progress_wake_inputs.remove(&q.input_id);
+        }
+        self.host.runtime_update(&self.id, |rt| {
+            rt.latest_run_background_wake = is_background_wake;
+        });
         // The run before this one by the durable log, read before this run's run.started: only its
         // own checkpoint may be this run's start (lane P3-D, final review r5).
         let previous_run = match self.host.inner.store.latest_run_started(&self.id) {

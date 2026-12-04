@@ -96,7 +96,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::VcsPatch { thread_id, .. }
         | ClientFrame::ThreadPullRequest { thread_id, .. }
         | ClientFrame::LinkThreadPullRequest { thread_id, .. }
-        | ClientFrame::UnlinkThreadPullRequest { thread_id, .. } => Some(thread_id),
+        | ClientFrame::UnlinkThreadPullRequest { thread_id, .. }
+        | ClientFrame::WatchThreadPullRequest { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -134,6 +135,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
+        | ClientFrame::WatchThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. } => machine.as_ref(),
         _ => None,
     }

@@ -1210,6 +1210,7 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         );
     }
 
+    host.refresh_pr_card(&card.id);
     let url = summary.url.clone();
     SurfaceResult::ok(json!({
         "linked": true,

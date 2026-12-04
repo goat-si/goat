@@ -8,9 +8,9 @@
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use goat2_contracts::{LogEvent, ThreadCard};
+use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 
-use super::rules::{self, CardTimes, now_ms};
+use super::rules::{self, AutoSettlePolicy, CardTimes, now_ms};
 use crate::core::{Host, Inner};
 
 /// Start the sweep. Called from [Host::start].
@@ -59,18 +59,24 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
         }
     }
 
-    let Some(after) = after else {
-        return 0;
+    let settings = host.inner.settings.get();
+    let policy = AutoSettlePolicy {
+        after_ms: after.map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+        on_merge: settings.sidebar_auto_settle_on_merge,
+        keep_pull_requests: settings.sidebar_auto_settle_keep_pull_requests,
     };
+    if policy.after_ms.is_none() && !policy.on_merge {
+        return 0;
+    }
     let started = Instant::now();
-    let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
     let due: Vec<(ThreadCard, i64)> = host
         .inner
         .store
         .cards()
         .into_iter()
-        .filter_map(|card| {
-            rules::resolve_auto_settlement_at(&card, &CardTimes::of(&card), now, Some(after_ms))
+        .filter_map(|raw| {
+            let card = host.with_fence(raw);
+            rules::resolve_auto_settlement_at_with_policy(&card, &CardTimes::of(&card), now, policy)
                 .map(|at| (card, at))
         })
         .collect();
@@ -89,6 +95,35 @@ pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> us
         );
     }
     settled
+}
+
+/// Check a single thread immediately for PR merge/close or inactivity auto-settlement (called when
+/// PR state updates to merged/closed or an explicit watch ends).
+pub(crate) fn settle_thread_if_due(host: &Host, thread_id: &ThreadId) -> bool {
+    let settings = host.inner.settings.get();
+    let policy = AutoSettlePolicy {
+        after_ms: host
+            .inner
+            .opts
+            .auto_settle_after
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+        on_merge: settings.sidebar_auto_settle_on_merge,
+        keep_pull_requests: settings.sidebar_auto_settle_keep_pull_requests,
+    };
+    if policy.after_ms.is_none() && !policy.on_merge {
+        return false;
+    }
+    let Some(raw) = host.inner.store.card(thread_id) else {
+        return false;
+    };
+    let card = host.with_fence(raw);
+    let now = now_ms();
+    let Some(at) =
+        rules::resolve_auto_settlement_at_with_policy(&card, &CardTimes::of(&card), now, policy)
+    else {
+        return false;
+    };
+    settle_quiet(host, &card, at, now)
 }
 
 /// Settle one quiet thread from its index card alone (v1 `thread.auto-settle`).

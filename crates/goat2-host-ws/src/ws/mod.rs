@@ -1580,7 +1580,36 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::SubscribePullRequestRefreshes { sub_id } => {
                                 subs.remove(&sub_id);
-                                error(&tx, Some(sub_id), None, "not_available", "pull request refreshes feed is not enabled on this host yet");
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let mut rx = forge.subscribe_refreshes();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move {
+                                            let initial = *rx.borrow_and_update();
+                                            send(
+                                                &tx,
+                                                HostFrame::PullRequestRefreshes {
+                                                    sub_id: id.clone(),
+                                                    epoch: initial,
+                                                },
+                                            );
+                                            while rx.changed().await.is_ok() {
+                                                let epoch = *rx.borrow_and_update();
+                                                send(
+                                                    &tx,
+                                                    HostFrame::PullRequestRefreshes {
+                                                        sub_id: id.clone(),
+                                                        epoch,
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
                             }
                             // P3-G pull request surface lease + check/detail polling subscription.
                             ClientFrame::SubscribePullRequest {
@@ -2465,8 +2494,8 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
-                        // PR card state / watch toggle / refresh broadcast (enabled in Slice 2).
-                        thread_pr_tracking: false,
+                        // PR card state / watch toggle / refresh broadcast capability switch.
+                        thread_pr_tracking: true,
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
                         // CQ remote @thread context resolution capability.

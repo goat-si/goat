@@ -5,17 +5,32 @@ use super::{
     actor::{Msg, NewInput},
     commands,
 };
+use crate::api::Reason;
+use crate::core::commands::Refused;
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
 use goat2_contracts::{
-    InputMode, InputSource, PullRequestCheck, PullRequestCheckStatus, PullRequestDetail,
-    PullRequestMergeability, PullRequestRef, PullRequestState, ThreadId,
+    AgentSurfaceErrorCode, CommandError, InputMode, InputSource, PullRequestCheck,
+    PullRequestCheckStatus, PullRequestChecksState, PullRequestDetail, PullRequestMergeability,
+    PullRequestRef, PullRequestState, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU32,
     path::{Path, PathBuf},
     time::Duration,
 };
+
+/// Compact in-memory watch projection cached on `Inner` so `with_fence` / `serve_card` reads
+/// watch state in O(1) without touching `pr-watches.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WatchCardState {
+    pub host: String,
+    pub repository: String,
+    pub number: NonZeroU32,
+    pub holding: bool,
+    pub started_at: Option<String>,
+}
 
 const INTERVAL: Duration = Duration::from_secs(120);
 const READ_FAILURE_LIMIT: u32 = 8;
@@ -57,6 +72,68 @@ struct Watch {
     no_checks_reported: bool,
     #[serde(default)]
     delivered_wakes: Vec<String>,
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    checks_pending: Option<bool>,
+}
+
+fn build_card_states(watches: &[Watch]) -> HashMap<ThreadId, Vec<WatchCardState>> {
+    let mut map: HashMap<ThreadId, Vec<WatchCardState>> = HashMap::new();
+    for w in watches {
+        map.entry(w.thread_id.clone())
+            .or_default()
+            .push(WatchCardState {
+                host: w.pr.host.clone(),
+                repository: w.pr.repository.clone(),
+                number: w.pr.number,
+                // GOAT 1 orchestrationV2PendingBackgroundWork.ts:347: holds while checksPending !== false.
+                holding: w.checks_pending != Some(false),
+                started_at: w.started_at.clone(),
+            });
+    }
+    map
+}
+
+pub(crate) fn load_card_states(data_dir: &Path) -> HashMap<ThreadId, Vec<WatchCardState>> {
+    read(&data_dir.join(FILE))
+        .map(|watches| build_card_states(&watches))
+        .unwrap_or_default()
+}
+
+fn save_and_sync(host: &Host, watches: &[Watch]) -> std::io::Result<()> {
+    save(&path(host), watches)?;
+    *host.inner.pr_watch_cache.lock().expect("pr watch cache") = build_card_states(watches);
+    Ok(())
+}
+
+fn compute_checks_pending(detail: &PullRequestDetail, no_checks_reported: bool) -> Option<bool> {
+    if let Some(checks) = detail.checks.as_ref() {
+        if checks.iter().any(|c| c.placeholder == Some(true)) {
+            return Some(true);
+        }
+        if checks.is_empty() {
+            return Some(!no_checks_reported);
+        }
+        let required = checks.iter().any(|c| c.required == Some(true));
+        let pending = checks
+            .iter()
+            .filter(|c| !required || c.required == Some(true))
+            .any(|c| {
+                matches!(
+                    c.status,
+                    PullRequestCheckStatus::Pending
+                        | PullRequestCheckStatus::ActionRequired
+                        | PullRequestCheckStatus::Unknown(_)
+                )
+            });
+        return Some(pending);
+    }
+    match detail.summary.checks_state {
+        Some(PullRequestChecksState::Passing | PullRequestChecksState::Failing) => Some(false),
+        Some(PullRequestChecksState::Pending) => Some(true),
+        _ => None,
+    }
 }
 
 fn read(path: &Path) -> std::io::Result<Vec<Watch>> {
@@ -100,12 +177,25 @@ pub(crate) fn eligible(card: Option<&goat2_contracts::ThreadCard>) -> bool {
 }
 
 async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()> {
-    let _lock = host.inner.pr_watch_lock.lock().await;
-    let mut watches = read(&path(host))?;
-    let before = watches.len();
-    watches.retain(|w| w.generation != generation);
-    if watches.len() != before {
-        save(&path(host), &watches)?;
+    let removed_thread = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        let mut watches = read(&path(host))?;
+        let removed_thread = watches
+            .iter()
+            .find(|w| w.generation == generation)
+            .map(|w| w.thread_id.clone());
+        let before = watches.len();
+        watches.retain(|w| w.generation != generation);
+        if watches.len() != before {
+            save_and_sync(host, &watches)?;
+            removed_thread
+        } else {
+            None
+        }
+    };
+    if let Some(tid) = removed_thread {
+        host.forge().bump_refresh_epoch();
+        host.refresh_pr_card(&tid);
     }
     Ok(())
 }
@@ -126,17 +216,25 @@ pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io:
 }
 
 pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<Vec<String>> {
-    let _lock = host.inner.pr_watch_lock.lock().await;
-    let mut watches = read(&path(host))?;
-    let before = watches.len();
-    let ids = watches
-        .iter()
-        .filter(|w| &w.thread_id == thread)
-        .flat_map(wake_ids)
-        .collect();
-    watches.retain(|w| &w.thread_id != thread);
-    if watches.len() != before {
-        save(&path(host), &watches)?;
+    let (changed, ids) = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        let mut watches = read(&path(host))?;
+        let before = watches.len();
+        let ids = watches
+            .iter()
+            .filter(|w| &w.thread_id == thread)
+            .flat_map(wake_ids)
+            .collect();
+        watches.retain(|w| &w.thread_id != thread);
+        let changed = watches.len() != before;
+        if changed {
+            save_and_sync(host, &watches)?;
+        }
+        (changed, ids)
+    };
+    if changed {
+        host.forge().bump_refresh_epoch();
+        host.refresh_pr_card(thread);
     }
     Ok(ids)
 }
@@ -333,11 +431,13 @@ pub(crate) async fn register(
         .as_ref()
         .filter(|c| c.is_empty())
         .map(|_| chrono::Utc::now().timestamp_millis());
+    let no_checks_reported = checks_waiting_since_ms.is_none();
+    let checks_pending = compute_checks_pending(&detail, no_checks_reported);
     watches.push(Watch {
         generation: crate::util::new_id("pr-watch"),
-        thread_id: thread,
-        cwd,
-        pr,
+        thread_id: thread.clone(),
+        cwd: cwd.clone(),
+        pr: pr.clone(),
         url,
         cursor,
         pending: None,
@@ -345,12 +445,191 @@ pub(crate) async fn register(
         retry_at_ms: 0,
         comment_wakes: 0,
         checks_waiting_since_ms,
-        no_checks_reported: checks_waiting_since_ms.is_none(),
+        no_checks_reported,
         delivered_wakes: Vec::new(),
+        started_at: Some(crate::util::now_rfc3339()),
+        checks_pending,
     });
-    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    save_and_sync(host, &watches).map_err(|e| e.to_string())?;
+    drop(_lock);
+    drop(_fence);
+    host.forge()
+        .update_linked_pr_summary(&thread, cwd.clone(), detail.summary);
+    host.forge().invalidate_pr(&crate::forge::PullRequestRef {
+        cwd,
+        host: pr.host,
+        repository: pr.repository,
+        number: pr.number,
+    });
+    host.refresh_pr_card(&thread);
     Ok(false)
 }
+
+/// UI watch start (`ClientFrame::WatchThreadPullRequest { watching: true }`): starts an explicit
+/// watch on an open PR for a live, non-archived, non-settled thread without requiring an active
+/// MCP run fence.
+pub(crate) async fn register_ui(
+    host: &Host,
+    thread: ThreadId,
+    cwd: PathBuf,
+    pr: PullRequestRef,
+    url: Option<String>,
+) -> Result<bool, Refused> {
+    {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        if !eligible(host.inner.store.card(&thread).as_ref()) {
+            return Err(Refused::passing(
+                Reason::NotAllowed,
+                "Thread is settled or archived and cannot watch pull requests.",
+            ));
+        }
+        if read(&path(host))
+            .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?
+            .iter()
+            .any(|w| same(w, &thread, &pr))
+        {
+            return Ok(true);
+        }
+    }
+    let (detail, activity) = snapshot(host, &cwd, &pr)
+        .await
+        .map_err(|e| Refused::passing(Reason::NotAvailable, e))?;
+    if detail.summary.state != PullRequestState::Open {
+        return Err(Refused::passing_error(CommandError {
+            code: AgentSurfaceErrorCode::FailedPrecondition,
+            reason: "failed_precondition".to_owned(),
+            message: "Only open pull requests can be watched.".to_owned(),
+            retryable: false,
+            details: None,
+        }));
+    }
+    let cursor = cursor(&detail, Some(&activity), None)
+        .map_err(|e| Refused::passing(Reason::NotAvailable, e))?;
+    let watch_url = url
+        .filter(|u| goat2_contracts::valid_pr_url(u, &pr))
+        .unwrap_or_else(|| detail.summary.url.clone());
+    // Explicit user watch ensures the PR is linked (clearing any prior unlink tombstone) before
+    // recording the watch so the card always projects the watched PR cleanly.
+    host.forge()
+        .try_link_thread_pr(thread.clone(), cwd.clone(), detail.summary.clone())
+        .map_err(crate::forge::ws::map_forge_error)?;
+    let already_watching = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        if !eligible(host.inner.store.card(&thread).as_ref()) {
+            return Err(Refused::passing(
+                Reason::NotAllowed,
+                "Thread is settled or archived and cannot watch pull requests.",
+            ));
+        }
+        let mut watches =
+            read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+        if watches.iter().any(|w| same(w, &thread, &pr)) {
+            true
+        } else {
+            let checks_waiting_since_ms = detail
+                .checks
+                .as_ref()
+                .filter(|c| c.is_empty())
+                .map(|_| chrono::Utc::now().timestamp_millis());
+            let no_checks_reported = checks_waiting_since_ms.is_none();
+            let checks_pending = compute_checks_pending(&detail, no_checks_reported);
+            watches.push(Watch {
+                generation: crate::util::new_id("pr-watch"),
+                thread_id: thread.clone(),
+                cwd: cwd.clone(),
+                pr: pr.clone(),
+                url: watch_url,
+                cursor,
+                pending: None,
+                failures: 0,
+                retry_at_ms: 0,
+                comment_wakes: 0,
+                checks_waiting_since_ms,
+                no_checks_reported,
+                delivered_wakes: Vec::new(),
+                started_at: Some(crate::util::now_rfc3339()),
+                checks_pending,
+            });
+            save_and_sync(host, &watches)
+                .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
+            false
+        }
+    };
+    host.forge().invalidate_pr(&crate::forge::PullRequestRef {
+        cwd,
+        host: pr.host,
+        repository: pr.repository,
+        number: pr.number,
+    });
+    host.refresh_pr_card(&thread);
+    Ok(already_watching)
+}
+
+async fn unregister_without_caller(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+) -> std::io::Result<bool> {
+    let (removed, ids, cwd_opt) = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        let mut watches = read(&path(host))?;
+        let before = watches.len();
+        let cwd_opt = watches
+            .iter()
+            .find(|w| same(w, thread, pr))
+            .map(|w| w.cwd.clone());
+        let ids: Vec<String> = watches
+            .iter()
+            .filter(|w| same(w, thread, pr))
+            .flat_map(wake_ids)
+            .collect();
+        watches.retain(|w| !same(w, thread, pr));
+        let removed = before != watches.len();
+        if removed {
+            save_and_sync(host, &watches)?;
+        }
+        (removed, ids, cwd_opt)
+    };
+    if !ids.is_empty()
+        && (host.runtime_of(thread).is_some()
+            || host.inner.store.card(thread).is_some_and(|c| {
+                c.status == goat2_contracts::ThreadStatus::Queued || c.active_run_id.is_some()
+            }))
+    {
+        let _ = commands::ask(host, thread, |tx| Msg::CancelWatchWakes(ids, tx)).await;
+    }
+    if removed {
+        host.forge().invalidate_pr(&crate::forge::PullRequestRef {
+            cwd: cwd_opt.unwrap_or_default(),
+            host: pr.host.clone(),
+            repository: pr.repository.clone(),
+            number: pr.number,
+        });
+        host.refresh_pr_card(thread);
+        crate::thread_actions::timers::settle_thread_if_due(host, thread);
+    }
+    Ok(removed)
+}
+
+/// UI watch stop (`ClientFrame::WatchThreadPullRequest { watching: false }`).
+pub(crate) async fn unregister_ui(
+    host: &Host,
+    thread: &ThreadId,
+    pr: &PullRequestRef,
+) -> Result<bool, Refused> {
+    unregister_without_caller(host, thread, pr)
+        .await
+        .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))
+}
+
+/// Called when a linked PR is unlinked from `thread` (v1 `Orchestrator.ts:3335-3347`): stops any
+/// active watch on that PR so it cannot keep holding the thread or waking it after unlink.
+pub(crate) async fn unregister_for_unlink(host: &Host, thread: &ThreadId, pr: &PullRequestRef) {
+    if let Err(err) = unregister_without_caller(host, thread, pr).await {
+        tracing::warn!(thread = %thread, error = %err, "failed to stop PR watch on unlink");
+    }
+}
+
 pub(crate) async fn unregister(
     host: &Host,
     caller: &crate::api::Caller,
@@ -371,8 +650,9 @@ pub(crate) async fn unregister(
         .flat_map(wake_ids)
         .collect();
     watches.retain(|w| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr)));
-    if before != watches.len() {
-        save(&path(host), &watches)?;
+    let removed = before != watches.len();
+    if removed {
+        save_and_sync(host, &watches)?;
     }
     drop(_lock);
     drop(_fence);
@@ -381,7 +661,12 @@ pub(crate) async fn unregister(
             .await
             .map_err(|e| std::io::Error::other(e.message))?;
     }
-    Ok(before != watches.len())
+    if removed {
+        host.forge().bump_refresh_epoch();
+        host.refresh_pr_card(thread);
+        crate::thread_actions::timers::settle_thread_if_due(host, thread);
+    }
+    Ok(removed)
 }
 fn changes(
     w: &Watch,
@@ -627,22 +912,35 @@ async fn apply(
             )
         } else {
             watches[index].cursor = next;
+            watches[index].checks_pending =
+                compute_checks_pending(&detail, watches[index].no_checks_reported);
             if complete_read {
                 watches[index].failures = 0;
                 watches[index].retry_at_ms = 0;
             }
-            save(&path(host), &watches).map_err(|e| e.to_string())?;
+            save_and_sync(host, &watches).map_err(|e| e.to_string())?;
+            drop(_lock);
+            host.refresh_pr_card(&original.thread_id);
             return Ok(());
         };
+        let ended = terminal || exhausted;
+        watches[index].checks_pending =
+            compute_checks_pending(&detail, watches[index].no_checks_reported);
         // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
-        let id = format!("pr-watch:{}", crate::util::new_id("wake"));
+        // Progress wakes are tagged `pr-watch:progress:` so the actor sets `background_wake`
+        // (v1 `latestRunBackgroundWake`) only on non-terminal wakes.
+        let id = if ended {
+            format!("pr-watch:terminal:{}", crate::util::new_id("wake"))
+        } else {
+            format!("pr-watch:progress:{}", crate::util::new_id("wake"))
+        };
         watches[index].pending = Some(Pending {
             id,
             text,
             cursor: next,
-            ended: terminal || exhausted,
+            ended,
         });
-        save(&path(host), &watches).map_err(|e| e.to_string())?;
+        save_and_sync(host, &watches).map_err(|e| e.to_string())?;
     }
     let pending = watches[index].pending.clone().expect("pending just set");
     let delivery_watch = watches[index].clone();
@@ -675,7 +973,15 @@ async fn apply(
             watches[index].retry_at_ms = 0;
         }
     }
-    save(&path(host), &watches).map_err(|e| e.to_string())?;
+    save_and_sync(host, &watches).map_err(|e| e.to_string())?;
+    drop(_lock);
+    if pending.ended {
+        host.forge().bump_refresh_epoch();
+    }
+    host.refresh_pr_card(&original.thread_id);
+    if pending.ended {
+        crate::thread_actions::timers::settle_thread_if_due(host, &original.thread_id);
+    }
     Ok(())
 }
 #[derive(Debug)]
@@ -709,6 +1015,12 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
         .map_err(PollError::from)?;
     let detail =
         detail.ok_or_else(|| PollError::Read("forge returned no pull request detail".into()))?;
+    if host
+        .forge()
+        .update_linked_pr_summary(&w.thread_id, w.cwd.clone(), detail.summary.clone())
+    {
+        host.refresh_pr_card(&w.thread_id);
+    }
     if matches!(
         detail.summary.state,
         PullRequestState::Merged | PullRequestState::Closed
@@ -779,7 +1091,7 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                         w.retry_at_ms = now + delay;
                         if w.failures >= READ_FAILURE_LIMIT && w.pending.is_none() {
                             w.pending = Some(Pending {
-                                id: format!("pr-watch:{}", crate::util::new_id("wake")),
+                                id: format!("pr-watch:terminal:{}", crate::util::new_id("wake")),
                                 text: format!(
                                     "GOAT stopped watching pull request #{} ({}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.",
                                     w.pr.number, w.url
@@ -794,7 +1106,7 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                         tracing::debug!(%message, "pull request watch delivery failed");
                     }
                 }
-                save(&path(host), &watches).map_err(|e| e.to_string())?;
+                save_and_sync(host, &watches).map_err(|e| e.to_string())?;
             }
             drop(_lock);
             if matches!(error, PollError::Read(_)) {
@@ -881,6 +1193,8 @@ mod tests {
             checks_waiting_since_ms: None,
             no_checks_reported: false,
             delivered_wakes: Vec::new(),
+            started_at: None,
+            checks_pending: None,
         }
     }
 

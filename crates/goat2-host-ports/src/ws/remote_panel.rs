@@ -40,6 +40,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ThreadPullRequest { machine, .. }
         | ClientFrame::LinkThreadPullRequest { machine, .. }
         | ClientFrame::UnlinkThreadPullRequest { machine, .. }
+        | ClientFrame::WatchThreadPullRequest { machine, .. }
         | ClientFrame::SubscribePullRequest { machine, .. } => {
             *machine = None;
             true
@@ -63,5 +64,6 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitDeleteBranch { .. }
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }
+            | ClientFrame::WatchThreadPullRequest { .. }
     )
 }

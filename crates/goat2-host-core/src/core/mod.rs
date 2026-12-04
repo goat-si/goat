@@ -20,6 +20,7 @@ pub mod mcp_ops;
 mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
+pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 pub mod provider_wait;
 mod providers_host;
@@ -390,6 +391,10 @@ pub struct Runtime {
     /// The active run waits on its model ([provider_wait]): in memory only, served on the
     /// thread's card as `providerWait`.
     pub provider_wait: Option<goat2_contracts::ProviderWait>,
+    /// True when the latest run started solely from a non-terminal PR watch progress wake with no
+    /// human steer (v1 `latestRunBackgroundWake`, `threadShellProjection.ts:528-543`). Served as
+    /// wire-only `ThreadCard.backgroundWake`.
+    pub latest_run_background_wake: bool,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
@@ -705,6 +710,7 @@ pub struct Inner {
     /// Forge, PR, and local Git actions coordinator (lane P3-G).
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
+    pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -785,16 +791,75 @@ pub struct Inner {
 }
 
 impl Inner {
-    /// [Host::with_fence]: the stored card with the thread's in-memory fence and provider wait
-    /// overlaid.
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence, provider wait,
+    /// background wake flag, and compact linked pull request / watch state overlaid.
     pub(crate) fn with_fence(
         &self,
         mut card: goat2_contracts::ThreadCard,
     ) -> goat2_contracts::ThreadCard {
-        let runtime = self.runtime.lock().expect("runtime");
-        let rt = runtime.get(&card.id);
-        card.fenced = rt.and_then(|rt| rt.fenced.clone());
-        card.provider_wait = rt.and_then(|rt| rt.provider_wait.clone());
+        let (fenced, provider_wait, background_wake) = {
+            let runtime = self.runtime.lock().expect("runtime");
+            let rt = runtime.get(&card.id);
+            (
+                rt.and_then(|rt| rt.fenced.clone()),
+                rt.and_then(|rt| rt.provider_wait.clone()),
+                rt.is_some_and(|rt| rt.latest_run_background_wake),
+            )
+        };
+        card.fenced = fenced;
+        card.provider_wait = provider_wait;
+        card.background_wake = background_wake;
+        if card.machine.is_none() {
+            let linked = self.forge.linked_thread_prs(&card.id);
+            if linked.is_empty() {
+                card.pull_requests = None;
+            } else {
+                let watches = self
+                    .pr_watch_cache
+                    .lock()
+                    .expect("pr watch cache")
+                    .get(&card.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let projected: Vec<goat2_contracts::ThreadCardPullRequest> = linked
+                    .into_iter()
+                    .take(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX)
+                    .map(|entry| {
+                        let s = entry.summary;
+                        let watch = watches.iter().find(|w| {
+                            w.number == s.number
+                                && w.host.eq_ignore_ascii_case(&s.host)
+                                && w.repository.eq_ignore_ascii_case(&s.repository)
+                        });
+                        goat2_contracts::ThreadCardPullRequest {
+                            host: s.host,
+                            repository: s.repository,
+                            number: s.number,
+                            url: s.url,
+                            state: s.state,
+                            title: goat2_contracts::text::clamp_chars(
+                                &s.title,
+                                goat2_contracts::limits::CARD_TITLE_MAX_CHARS,
+                            ),
+                            head_branch: s.head_branch,
+                            base_branch: s.base_branch,
+                            is_draft: s.is_draft,
+                            updated_at: s.updated_at,
+                            merged_at: s.merged_at,
+                            closed_at: s.closed_at,
+                            linked_at: entry.linked_at,
+                            review_decision: s.review_decision,
+                            checks_state: s.checks_state,
+                            mergeability: s.mergeability,
+                            watching: watch.is_some(),
+                            watch_holding: watch.is_some_and(|w| w.holding),
+                            watch_started_at: watch.and_then(|w| w.started_at.clone()),
+                        }
+                    })
+                    .collect();
+                card.pull_requests = Some(projected);
+            }
+        }
         card
     }
 
@@ -1063,6 +1128,7 @@ impl Host {
             engine.set_cursor_phases(cursor_phases.clone());
         }
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
+        let pr_watch_cache = pr_watch::load_card_states(&opts.data_dir);
         let forge = crate::forge::host::ForgeHost::open(
             opts.data_dir.clone(),
             opts.forge.clone(),
@@ -1288,6 +1354,7 @@ impl Host {
                 checkpoints,
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
+                pr_watch_cache: Mutex::new(pr_watch_cache),
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -1710,6 +1777,7 @@ impl Host {
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
         pr_watch::start(self);
+        pr_sync::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
         let host = self.clone();
@@ -2362,12 +2430,34 @@ impl Host {
         let Some(card) = self.inner.store.card(id) else {
             return false;
         };
-        let card = crate::bot::attention::serve(self, card);
+        let card = self.with_fence(crate::bot::attention::serve(self, card));
         let _ = self
             .inner
             .cards_tx
             .send(CardUpdate::Refreshed(Arc::new(card)));
         true
+    }
+
+    /// Re-publish a thread's card after its PR links or watch state changed (without advancing
+    /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
+    pub(crate) fn refresh_pr_card(&self, id: &ThreadId) {
+        self.note_read_refreshed(id);
+        self.publish_refreshed(id);
+    }
+
+    /// Synchronize one thread's branch PR discovery and open linked PR snapshots immediately.
+    pub async fn sync_thread_prs(&self, id: &ThreadId, refresh: bool) -> Result<bool, String> {
+        pr_sync::sync_thread_now(self, id, refresh).await
+    }
+
+    /// Run one bounded-concurrency headless PR sync sweep immediately.
+    pub async fn sweep_pr_sync(&self, refresh: bool) -> usize {
+        pr_sync::sweep_once(self, refresh).await
+    }
+
+    /// Run one pull request watch polling sweep immediately.
+    pub async fn sweep_pr_watch(&self) -> Result<(), String> {
+        pr_watch::sweep(self).await
     }
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
