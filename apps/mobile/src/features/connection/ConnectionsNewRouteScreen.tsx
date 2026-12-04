@@ -41,6 +41,7 @@ import {
   resolveConnectHubIntent,
   selectHubEnvironmentId,
 } from "./connectHubIntent";
+import { confirmHubRemoval } from "./confirmHubRemoval";
 import { useStoredHubEnvironment } from "./useStoredHubEnvironment";
 import { useConnectionsReady } from "../../state/workspace";
 import { PairingDiagnostics } from "./PairingDiagnostics";
@@ -517,6 +518,8 @@ export function ConnectionsNewRouteScreen({
         intent,
         replaceEnvironmentId,
         removeEnvironment: controller.removeEnvironment,
+        confirmRemoval: (id) => confirmHubRemoval(id, replacedHubLabel ?? id),
+        isCurrent: isCurrentAttempt,
       });
       if (!isCurrentAttempt()) return;
       if (completion.removalFailed) {

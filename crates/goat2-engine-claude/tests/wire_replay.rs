@@ -1398,8 +1398,10 @@ async fn concurrent_set_config_calls_apply_in_order() {
     let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let go_rx = std::sync::Mutex::new(go_rx);
-    factory.options.write_hook = Some(std::sync::Arc::new(move |line: &str| {
-        if line.contains("set_permission_mode") && line.contains("acceptEdits") {
+    // Hold the response before it is applied: holding the stdin write acknowledgement does not
+    // prevent the child from responding as soon as the request has been flushed.
+    factory.options.frame_hook = Some(std::sync::Arc::new(move |_, line: &str| {
+        if line.contains("control_response") && line.contains("acceptEdits") {
             let _ = held_tx.send(());
             let _ = go_rx
                 .lock()
@@ -1418,10 +1420,14 @@ async fn concurrent_set_config_calls_apply_in_order() {
     let first = handle.session.set_config(&accept_edits);
     let second = handle.session.set_config(&approval);
     tokio::pin!(first, second);
-    tokio::select! {
-        result = &mut first => panic!("the first change finished while held: {result:?}"),
-        _ = held_rx.recv() => {}
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::select! {
+            result = &mut first => panic!("the first change finished while held: {result:?}"),
+            held = held_rx.recv() => held.expect("the response hook closed before holding the response"),
+        }
+    })
+    .await
+    .expect("the first response was not held");
     // The second change must wait for the first instead of acting on the old mode.
     let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut second).await;
     assert!(

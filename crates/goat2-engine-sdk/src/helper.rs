@@ -1430,6 +1430,7 @@ fn settings_json(settings: &TurnSettings) -> Value {
     json!({
         "modelSelection": settings.model_selection,
         "runtimeMode": safe_runtime_mode(&settings.runtime_mode),
+        "interactionMode": settings.interaction_mode,
     })
 }
 
@@ -2024,6 +2025,29 @@ impl Translator {
 #[cfg(test)]
 mod auth_tests {
     use super::*;
+
+    #[test]
+    fn settings_serialize_each_interaction_mode() {
+        use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
+        let mut settings = TurnSettings {
+            model_selection: ModelSelection {
+                instance_id: "cursor".into(),
+                model: "model".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: ProviderInteractionMode::Default,
+            run_id: None,
+        };
+        for (mode, expected) in [
+            (ProviderInteractionMode::Default, "default"),
+            (ProviderInteractionMode::Plan, "plan"),
+            (ProviderInteractionMode::Default, "default"),
+        ] {
+            settings.interaction_mode = mode;
+            assert_eq!(settings_json(&settings)["interactionMode"], expected);
+        }
+    }
 
     #[test]
     fn plan_support_uses_probed_opencode_generation() {

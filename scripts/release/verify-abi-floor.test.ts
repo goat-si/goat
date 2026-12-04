@@ -40,6 +40,25 @@ async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
+// A static ELF like Go's goat2-pen: no program interpreter, no dynamic section, and a .noptrbss (SHT_NOBITS) whose
+// sh_offset lies past the end of the file, which the ELF format allows for a section with no file bytes.
+function buildStaticElfWithNobitsPastEof(): Buffer {
+  const buf = Buffer.alloc(64 + 2 * 64);
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+  buf.writeUInt16LE(2, 16); // ET_EXEC
+  buf.writeUInt16LE(62, 18); // EM_X86_64
+  buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(64n, 40); // e_shoff
+  buf.writeUInt16LE(64, 52);
+  buf.writeUInt16LE(56, 54);
+  buf.writeUInt16LE(64, 58); // e_shentsize
+  buf.writeUInt16LE(2, 60); // e_shnum
+  buf.writeUInt32LE(8, 128 + 4); // section 1: SHT_NOBITS
+  buf.writeBigUInt64LE(0x100000n, 128 + 24); // sh_offset past EOF
+  buf.writeBigUInt64LE(0x2000000n, 128 + 32); // sh_size
+  return buf;
+}
+
 describe("ABI floor constants and version helpers", () => {
   it("exports single-source floor constants matching RHEL 8, macOS 13.0, and Windows CRT/DirectML policy", () => {
     assert.deepEqual(LINUX_MAX_GLIBC_VERSION, [2, 28]);
@@ -148,6 +167,15 @@ describe("Linux ELF64 ABI floor inspection and audit", () => {
 
   it("audits Linux directory trees, skipping symlinks and failing closed on empty dirs or bad ELFs", async () => {
     await withTempDir(async (dir) => {
+      // A static Go binary (goat2-pen) passes as GLIBC=static even though its NOBITS .noptrbss offset is past EOF.
+      await mkdir(join(dir, "static"));
+      await writeFile(join(dir, "static", "goat2-pen"), buildStaticElfWithNobitsPastEof(), { mode: 0o755 });
+      const staticProblems: string[] = [];
+      const staticChecks: string[] = [];
+      await auditLinuxTreeElfFloors({ rootDir: join(dir, "static"), label: "static", arch: "x64", problems: staticProblems, checks: staticChecks });
+      assert.deepEqual(staticProblems, []);
+      assert.match(staticChecks.join("\n"), /goat2-pen: GLIBC=static/u);
+
       const emptyDir = join(dir, "empty");
       await mkdir(emptyDir);
       const emptyProblems: string[] = [];

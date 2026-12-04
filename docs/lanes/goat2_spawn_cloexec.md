@@ -24,7 +24,7 @@ cmd/command), `UnixStream|UnixDatagram|Socket::pair`, `io|libc|unistd::pipe`, `p
 `posix_spawn(p)`, as calls or as function references. A call counts as guarded only directly inside one
 `spawn_locked(`/`create_locked(` closure (no async, .await, second closure head or `fn` item before it); a
 function path only as the whole argument (`create_locked(UnixStream::pair)`); `.output()`/`.status()`
-always count. Per-file caps in `scripts/lib/spawn-guard-allowlist.ts` (105 sites in 67 files at slice 1);
+always count. Per-file caps in `scripts/lib/spawn-guard-allowlist.ts` (106 sites in 68 files at slice 1);
 any other file has cap 0. Caps only go down. Not caught lexically: macros, renamed imports
 (`use Command as C`), a Command `.status()` under another receiver name, a raw site swapped for another
 in the same file.

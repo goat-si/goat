@@ -9,12 +9,15 @@ import { inspectElfArch, inspectMachOArch, inspectPeMachine, readBundledPublicKe
 
 /**
  * The server pieces of an extracted host archive (rt.requiredServerArchiveEntries): every helper tree, the bundled Node,
- * hc (+ conpty on Windows), ONNX Runtime (Linux/Windows), and release-public-key.pem must be present as regular files
- * or real directories, built for the target, runnable (node --version, hc --version), and key-matched. Fail-closed.
+ * hc (+ conpty on Windows), the Pen 2 node goat2-pen, ONNX Runtime (Linux/Windows), and release-public-key.pem must be
+ * present as regular files or real directories, built for the target, runnable (node --version, hc --version,
+ * goat2-pen version printing this release's version), and key-matched. Fail-closed.
  */
 export async function checkServerPieces(params: {
   readonly rootDir: string; readonly cliName: string; readonly platform: ReleasePlatform; readonly arch: CrossArch;
   readonly runNode: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
+  /** The release version goat2-pen must report (`pen <version>`, scripts/release/build-pen.sh --version). */
+  readonly version: string;
   /** sha256 of each key the server key must equal, with where it came from. */
   readonly expectedKeys: ReadonlyArray<{ readonly sha256: string; readonly source: string }>;
 }): Promise<void> {
@@ -40,9 +43,11 @@ export async function checkServerPieces(params: {
   }
   const nodeRel = rt.serverNodeRelPath(platform);
   const hcRel = rt.serverHcRelPath(platform);
+  const penRel = rt.serverPenRelPath(platform);
   const ortRel = rt.serverOrtRelPath(platform);
   let nodeArchOk = false;
   let hcArchOk = false;
+  let penArchOk = false;
 
   const checkBin = async (rel: string, expectedArch: CrossArch, requireExecUnix: boolean): Promise<boolean> => {
     if (!present.has(rel)) return false;
@@ -71,6 +76,7 @@ export async function checkServerPieces(params: {
   nodeArchOk = await checkBin(nodeRel, arch, true);
   // Windows herdr-core 0.1.22 ships x64 only (native on x64, Windows 11 ARM64 emulation on arm64).
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
+  penArchOk = await checkBin(penRel, arch, true);
   if (ortRel !== null && present.has(ortRel)) {
     const ortOk = await checkBin(ortRel, arch, false);
     if (ortOk && platform === "windows") {
@@ -93,6 +99,14 @@ export async function checkServerPieces(params: {
     const res = await params.runner(join(rootDir, hcRel), ["--version"]);
     if (res.exitCode !== 0) problems.push(`${cliName}: ${hcRel} --version failed (exit ${res.exitCode})`);
     else checks.push(`${cliName}: ${hcRel} --version (${res.stdout.trim() || "ok"})`);
+  }
+  if (params.runNode && penArchOk) {
+    const want = `pen ${params.version}`;
+    const res = await params.runner(join(rootDir, penRel), ["version"]);
+    const got = res.stdout.trim();
+    if (res.exitCode !== 0) problems.push(`${cliName}: ${penRel} version failed (exit ${res.exitCode})`);
+    else if (got !== want) problems.push(`${cliName}: ${penRel} version printed ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+    else checks.push(`${cliName}: ${penRel} version (${want})`);
   }
   if (present.has("release-public-key.pem")) {
     let keySha256: string | null = null;

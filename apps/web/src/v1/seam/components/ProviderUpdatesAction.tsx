@@ -10,6 +10,7 @@ import { CircleArrowUpIcon } from "../../components/solar";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
+import { AutoUpdateDesktopSync } from "../goat2/updates/AutoUpdateParts.tsx";
 import { UpdateEverythingDialog } from "../goat2/updates/UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "../goat2/updates/updateEverything.logic.ts";
 
@@ -30,7 +31,18 @@ const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY: FleetProbeSnapshot = { answer: null, latest: null, settled: null, checking: false, stopped: false, capability: "unknown", displayedCount: null };
 const getEmpty = () => EMPTY;
 
-export function ProviderUpdatesAction({
+export function ProviderUpdatesAction(props: ProviderUpdatesActionProps = {}) {
+  // The rail's trigger is always mounted: it also keeps the desktop app's updater under the host's
+  // automatic-update switch, also while there is nothing to update and the trigger is hidden.
+  return (
+    <>
+      {props.variant === "sidebar" ? <AutoUpdateDesktopSync /> : null}
+      <ProviderUpdatesTrigger {...props} />
+    </>
+  );
+}
+
+function ProviderUpdatesTrigger({
   variant = "button",
   autoCheck = true,
   initialTab,

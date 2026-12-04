@@ -67,6 +67,7 @@ async fn html_preview_registered_route_captures_png_when_browser_configured() {
 #[tokio::test]
 async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalation() {
     let (host, codex, dir) = make_host_with_desk(None).await;
+    codex.set_supports_plan_mode(true);
     let cwd = dir.path().display().to_string();
 
     // Start in Default so a non-Plan child predates the parent's change to Plan.
@@ -76,6 +77,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         "plan-common-dispatch",
         &cwd,
         RuntimeMode::FullAccess,
+        None,
         None,
     )
     .await;
@@ -117,7 +119,7 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
             }]),
         }),
         runtime_mode: None,
-        interaction_mode: None,
+        interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
         follow_up_mode: None,
     })
     .await
@@ -264,30 +266,8 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
         other => panic!("provider.list must succeed in Plan mode, got {other:?}"),
     };
 
-    // 3) Child escalation prevention on `task.create` / `thread.start`:
-    //    - Clearing options (`options: []`) is refused with `interaction_mode_escalation_denied`.
-    let clear_opts = service
-        .call(
-            &breaker,
-            grant.clone(),
-            "task.create",
-            json!({
-                "task": "escape plan via empty options",
-                "target": { "options": [] },
-                "clientRequestId": "plan-esc-clear-1"
-            }),
-        )
-        .await;
-    assert!(
-        matches!(
-            clear_opts,
-            SurfaceResult::Error { ref error }
-                if error.code == ErrorCode::PermissionDenied
-                    && error.reason == "interaction_mode_escalation_denied"
-        ),
-        "task.create with options:[] from Plan must fail with interaction_mode_escalation_denied, got {clear_opts:?}"
-    );
-
+    // 3) Child escalation prevention on `task.create` / `thread.start` (clearing model options
+    //    keeps the inherited Plan mode: tests/plan_children.rs).
     //    - Overriding interactionMode to "default" is refused with `interaction_mode_escalation_denied`.
     let override_default = service
         .call(
@@ -369,29 +349,6 @@ async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalati
     );
 
     // 4) `thread.launch` escalation prevention:
-    //    - Explicit non-Plan modelSelection is refused with `interaction_mode_escalation_denied`.
-    let launch_escape = service
-        .call(
-            &breaker,
-            grant.clone(),
-            "thread.launch",
-            json!({
-                "title": "Escape Plan",
-                "modelSelection": { "instanceId": "codex", "model": "other-model", "options": [] },
-                "clientRequestId": "plan-launch-esc-1"
-            }),
-        )
-        .await;
-    assert!(
-        matches!(
-            launch_escape,
-            SurfaceResult::Error { ref error }
-                if error.code == ErrorCode::PermissionDenied
-                    && error.reason == "interaction_mode_escalation_denied"
-        ),
-        "thread.launch with non-Plan modelSelection must fail with interaction_mode_escalation_denied, got {launch_escape:?}"
-    );
-
     //    - Worktree strategy is refused with `plan_mode_read_only`.
     let launch_wt = service
         .call(

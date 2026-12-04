@@ -1,7 +1,7 @@
 /**
  * Production Rust files that still spawn a child or make a pipe or socketpair outside
  * goat2_engine_api::spawn_guard, each capped at its count when the ratchet started (lane
- * goat2_spawn_cloexec slice 1, 105 sites in 67 files). On macOS std, tokio and mio set close-on-exec
+ * goat2_spawn_cloexec slice 1, 106 sites in 68 files). On macOS std, tokio and mio set close-on-exec
  * in a second call, so a child spawned meanwhile on another thread inherits the descriptor
  * (docs/lanes/goat2_spawn_cloexec.md). Caps only go down: a slice that moves a file's sites under the
  * lock lowers or removes its entry; any file not listed here has a cap of 0. A lane that moves one of
@@ -54,6 +54,7 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-screen/src/screen/test_support.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-screen slice)" },
   "crates/goat2-host-secrets/src/one_password.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-secrets slice)" },
   "crates/goat2-host-service/src/host_process.rs": { maxMatches: 3, reason: "not migrated yet (goat2-host-service slice)" },
+  "crates/goat2-host-service/src/service/auto_update.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-service slice; landed after the baseline, e35f2c94d99)" },
   "crates/goat2-host-service/src/service/fleet_updater.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-service slice)" },
   "crates/goat2-host-service/src/service/systemd.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-service slice)" },
   "crates/goat2-host-service/src/service/task.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-service slice)" },
