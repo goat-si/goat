@@ -72,6 +72,15 @@ const SAMPLE_STATUS = {
 };
 
 describe("GOAT 2 git, vcs, and diff methods", () => {
+  it("accepts Unicode whitespace as a git pull ref", async () => {
+    const methods = registerGoat2GitMethods();
+    const host = makeHostDouble({
+      subscriptions: { subscribe_host_status: [{ type: "host_status", gitPull: true } as never] },
+      command: () => ({ type: "command_result", ok: true, value: { gitPull: { status: "pulled", refName: "\u00a0", upstreamRef: "\u00a0" } } } as never),
+    });
+    const result = await run(scoped((_host, wire) => methods[WS_METHODS.vcsPull](wire, { cwd: "/repo" }), host));
+    expect(result).toEqual({ status: "pulled", refName: "\u00a0", upstreamRef: "\u00a0" });
+  });
   it("gates vcs.pull on host_status.gitPull and maps the pull result", async () => {
     const methods = registerGoat2GitMethods();
     expect(methods[WS_METHODS.vcsPull]).toBeDefined();
