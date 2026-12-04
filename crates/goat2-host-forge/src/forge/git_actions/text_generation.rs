@@ -19,6 +19,8 @@ pub trait GitTextGenerator: Send + Sync {
 }
 
 // v1 apps/server/src/git/promptContextLimits.ts:5-8 @ 064e2b2814d.
+// Unlike JS slice, a Rust String cannot contain a lone UTF-16 surrogate, so a
+// supplementary character crossing the limit is omitted instead of split.
 pub fn limit_context(value: &str, max: usize) -> String {
     if value.encode_utf16().count() <= max {
         return value.to_owned();
