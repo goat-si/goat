@@ -9,6 +9,7 @@ import { isSensitiveField } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   deadlineClock,
+  relayDeadlinePassed,
   refusal,
   toAutomationNavState,
   type ActionProbeResult,
@@ -578,7 +579,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         `select|${ref.tabId}|${backendNodeId}|${options.value ?? ""}|${options.label ?? ""}|${options.values ? JSON.stringify(options.values) : ""}`,
       );
       if (reservation.kind !== "new") return reservation.receipt;
-      if (options.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+      if (relayDeadlinePassed(requestId, options.deadlineAt)) {
         return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       }
       const rechecked = ctx.live(ref);
@@ -605,7 +606,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         `select_text|${ref.tabId}|${backendNodeId}|${options.text}|${options.occurrence ?? 0}|${options.prefix ?? ""}|${options.suffix ?? ""}|${options.selection ?? "text"}`,
       );
       if (reservation.kind !== "new") return reservation.receipt;
-      if (options.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+      if (relayDeadlinePassed(requestId, options.deadlineAt)) {
         return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       }
       const rechecked = ctx.live(ref);
@@ -652,7 +653,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       }
       const reservation = ctx.ledger().reserve(requestId, `upload|${ref.tabId}|${backendNodeId}|${files.join("\u0000")}`);
       if (reservation.kind !== "new") return reservation.receipt;
-      if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+      if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
         return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       }
       const rechecked = ctx.live(ref);
@@ -687,7 +688,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         }
         const reservation = ctx.ledger().reserve(requestId, `evaluate|${ref.tabId}|${expression}`);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
-        if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+        if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
           return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
         try {
@@ -696,7 +697,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         } catch {
           return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "The page secrets could not be read for masking.")) };
         }
-        if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
+        if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
           return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         }
         const rechecked = ctx.live(ref);

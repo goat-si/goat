@@ -7602,6 +7602,18 @@ pub enum HostFrame {
         deadline_at_ms: u64,
         request: crate::screen_relay::ScreenTabRequest,
     },
+    /// The cell that sent the [HostFrame::ScreenTabRequest] with this id stopped waiting for it
+    /// (Stop, private mode, the cell ended), so its action must not start now. Live only, never
+    /// logged or replayed; sent only to the attachment the request was written to, at most once
+    /// per id, and only after the request frame. The desktop checks it synchronously right before
+    /// each step that could act on the page and refuses the rest (nothing sent). A step already
+    /// dispatched stays as it is: the host reports that request as unknown_outcome, never as
+    /// not sent. An id the desktop no longer knows is ignored; no reply.
+    #[serde(deserialize_with = "closed_screen_tab_cancel")]
+    #[schemars(extend("additionalProperties" = false))]
+    ScreenTabCancel {
+        id: crate::screen_relay::ScreenRelayRequestId,
+    },
     /// Ask the attached desktop relay, never a UI subscription, to show one macOS guide.
     /// Live only, never logged or replayed. Sent only when the current attachment listed
     /// "permission_guide"; without a desktop or capability the host sends no frame and the
@@ -7846,6 +7858,9 @@ closed_frame!(closed_show_permission_guide, (crate::screen_relay::ScreenRelayReq
     id: crate::screen_relay::ScreenRelayRequestId, budget_ms: u32, #[serde(with = "crate::serde_util::safe_u64")] deadline_at_ms: u64, permission: crate::screen_relay::PermissionGuidePermission, target: crate::screen_relay::PermissionGuideTarget
 }, |r: Raw| (r.id, r.budget_ms, r.deadline_at_ms, r.permission, r.target));
 closed_frame!(closed_close_permission_guide, crate::screen_relay::ScreenRelayRequestId, {
+    id: crate::screen_relay::ScreenRelayRequestId
+}, |r: Raw| r.id);
+closed_frame!(closed_screen_tab_cancel, crate::screen_relay::ScreenRelayRequestId, {
     id: crate::screen_relay::ScreenRelayRequestId
 }, |r: Raw| r.id);
 #[allow(clippy::type_complexity)]

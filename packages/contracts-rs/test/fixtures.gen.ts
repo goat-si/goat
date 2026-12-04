@@ -6017,6 +6017,11 @@ export const host_frame__pull_request_changed = {
   "type": "pull_request_changed"
 } satisfies HostFrame;
 
+export const host_frame__screen_tab_cancel = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "type": "screen_tab_cancel"
+} satisfies HostFrame;
+
 export const host_frame__screen_tab_request = {
   "budgetMs": 5000,
   "deadlineAtMs": 1800000000000,

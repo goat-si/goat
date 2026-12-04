@@ -361,3 +361,24 @@ fn host_status_screen_relay_is_absent_only() {
         serde_json::from_str::<serde_json::Value>(with_text).unwrap()
     );
 }
+
+#[test]
+fn screen_tab_cancel_round_trips_closed_and_matches_schema() {
+    let value = json!({"type":"screen_tab_cancel","id":ID});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    let HostFrame::ScreenTabCancel { id } = &frame else {
+        panic!("screen_tab_cancel parsed as {frame:?}")
+    };
+    assert_eq!(id.as_str(), ID);
+    assert_eq!(serde_json::to_value(&frame).unwrap(), value);
+    let schema =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    assert!(schema.is_valid(&value));
+    let mut extra = value.clone();
+    extra["extra"] = json!(1);
+    assert!(serde_json::from_value::<HostFrame>(extra.clone()).is_err());
+    assert!(!schema.is_valid(&extra));
+    let mut bad = value;
+    bad["id"] = json!("bad");
+    assert!(serde_json::from_value::<HostFrame>(bad).is_err());
+}

@@ -22568,6 +22568,24 @@
     },
     {
       "additionalProperties": false,
+      "description": "The cell that sent the [HostFrame::ScreenTabRequest] with this id stopped waiting for it\n(Stop, private mode, the cell ended), so its action must not start now. Live only, never\nlogged or replayed; sent only to the attachment the request was written to, at most once\nper id, and only after the request frame. The desktop checks it synchronously right before\neach step that could act on the page and refuses the rest (nothing sent). A step already\ndispatched stays as it is: the host reports that request as unknown_outcome, never as\nnot sent. An id the desktop no longer knows is ignored; no reply.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "type": {
+          "const": "screen_tab_cancel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Ask the attached desktop relay, never a UI subscription, to show one macOS guide.\nLive only, never logged or replayed. Sent only when the current attachment listed\n\"permission_guide\"; without a desktop or capability the host sends no frame and the\nagent call answers computer_use_permission_missing, nothing sent, with its existing next\nstep. The needs-you card names both switches and advises removing and re-adding a stale grant.\nThe host requests accessibility first, then screen_recording after its own recheck sees\naccessibility granted. The host calls the helper's permissions method with prompt=true\nbefore or together with the guide; the helper raises the macOS prompt. The desktop only\nshows the guide. A new guide replaces\nthe open one, and the replaced id counts as closed.\n\ntarget names the helper app, never a renderer-supplied path. In Dev it is in\n<desktop's running bundle>/Contents/Helpers/<helper name>.app. The desktop checks its\nresolved real path lies inside its own running bundle without symlink escape and ends in\n.app. Later, when the desktop knows it, the fixed Developer ID install path\n<desktop state dir>/computer-use-helper/<helper name>.app is also accepted; nothing sends\nthat path yet. Anything else is refused not_authorized.\nbudgetMs and deadlineAtMs follow ScreenTabRequest: arrival plus the smaller of budgetMs\nand wall-clock time left, measured thereafter on the desktop's monotonic clock. A clock\ndisagreement beyond the budget fails closed; check again immediately before acting.",
       "properties": {
         "budgetMs": {

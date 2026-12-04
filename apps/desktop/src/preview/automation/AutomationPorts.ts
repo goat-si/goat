@@ -55,7 +55,7 @@ import {
   type CdpLease,
   createBoundedQueue,
   createReceiptLedger,
-  deadlineClock,
+  relayDeadlinePassed,
   DispatchExpiredError,
   newAutomationEpoch,
   refusal,
@@ -507,7 +507,7 @@ export function createAutomationPorts(deps: {
       if (reservation.kind !== "new") return reservation.receipt;
       // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
       const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      if (deadlineAt !== undefined && deadlineClock() >= deadlineAt) return expired();
+      if (relayDeadlinePassed(requestId, deadlineAt)) return expired();
       try {
         await run();
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
@@ -547,7 +547,7 @@ export function createAutomationPorts(deps: {
       epoch,
       async openAgentTab({ requestId, url, deadlineAt }) {
         if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
-        if (deadlineAt !== undefined && deadlineClock() >= deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
+        if (relayDeadlinePassed(requestId, deadlineAt)) return refusal("expired", "The deadline passed before the browser acted.");
         const badUrl = checkUrl(url);
         if (badUrl) return badUrl;
         const reservation = threadLedger().reserveOpen(requestId, url);
@@ -634,6 +634,8 @@ export function createAutomationPorts(deps: {
           ref,
           async () => {
             if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            // A cancel or the deadline can land while the document is read: check again before the tab moves.
+            if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
             try {
               await deps.tabs.navigate(ref.tabId, url, deadlineAt);
             } finally {
@@ -655,6 +657,8 @@ export function createAutomationPorts(deps: {
           ref,
           async () => {
             if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
+            // A cancel or the deadline can land while the document is read: check again before the tab moves.
+            if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
             try {
               await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
             } finally {
