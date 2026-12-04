@@ -977,8 +977,8 @@ impl CuaDriver {
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         // Unix: the helper starts through /bin/sh, which puts its overlay socket on fd 3
         // (super::helper_stdio, no pre_exec hook).
-        let through_sh = cfg!(unix) && launch.helper.is_some();
-        let mut command = if through_sh {
+        #[cfg(unix)]
+        let mut command = if launch.helper.is_some() {
             let mut sh = tokio::process::Command::new("/bin/sh");
             sh.args(["-c", super::helper_stdio::TRAMPOLINE])
                 .arg(&launch.executable);
@@ -986,6 +986,8 @@ impl CuaDriver {
         } else {
             tokio::process::Command::new(&launch.executable)
         };
+        #[cfg(not(unix))]
+        let mut command = tokio::process::Command::new(&launch.executable);
         if launch.helper.is_some() {
             command
                 .arg("--mcp")
@@ -1020,29 +1022,30 @@ impl CuaDriver {
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
         let start_error =
             |e: std::io::Error| CuaError::Start(format!("{}: {e}", launch.executable.display()));
-        #[cfg(unix)]
-        let mut overlay_stream: Option<std::os::unix::net::UnixStream> = None;
-        let (transport, pid, stderr) = if through_sh {
-            #[cfg(unix)]
-            {
-                let spawned = super::helper_stdio::spawn(command).map_err(start_error)?;
-                overlay_stream = Some(spawned.overlay);
-                (
-                    DriverTransport::Helper(spawned.process),
-                    spawned.pid,
-                    spawned.stderr,
-                )
-            }
-            #[cfg(not(unix))]
-            unreachable!("through_sh is false off Unix")
-        } else {
+        let direct = |command: tokio::process::Command| {
             let (transport, stderr) = TokioChildProcess::builder(command)
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(start_error)?;
             let pid = transport.id();
-            (DriverTransport::Direct(transport), pid, stderr)
+            Ok::<_, CuaError>((DriverTransport::Direct(transport), pid, stderr))
         };
+        #[cfg(unix)]
+        let mut overlay_stream: Option<std::os::unix::net::UnixStream> = None;
+        #[cfg(unix)]
+        let (transport, pid, stderr) = if launch.helper.is_some() {
+            let spawned = super::helper_stdio::spawn(command).map_err(start_error)?;
+            overlay_stream = Some(spawned.overlay);
+            (
+                DriverTransport::Helper(spawned.process),
+                spawned.pid,
+                spawned.stderr,
+            )
+        } else {
+            direct(command)?
+        };
+        #[cfg(not(unix))]
+        let (transport, pid, stderr) = direct(command)?;
 
         let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
