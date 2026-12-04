@@ -33,6 +33,8 @@ struct FakeHelper {
     answer: Mutex<Answer>,
     /// How long slack/start takes (to hold a start open while something races it).
     start_delay: Mutex<Duration>,
+    /// How long slack/stop takes (to hold a bridge stop open while shutdown races it).
+    stop_delay: Mutex<Duration>,
 }
 
 #[async_trait]
@@ -47,6 +49,10 @@ impl SlackTransport for FakeHelper {
         self.calls.lock().unwrap().push((method.to_owned(), params));
         let delay = *self.start_delay.lock().unwrap();
         if method == "slack/start" && !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let delay = *self.stop_delay.lock().unwrap();
+        if method == "slack/stop" && !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
         answer
@@ -108,6 +114,7 @@ async fn harness() -> Harness {
         calls: Mutex::default(),
         answer: Mutex::new(Box::new(default_answer)),
         start_delay: Mutex::new(Duration::ZERO),
+        stop_delay: Mutex::new(Duration::ZERO),
     });
     let events: Arc<Mutex<Option<mpsc::UnboundedSender<SlackBridgeEvent>>>> = Arc::default();
     let factory: TransportFactory = {
@@ -193,6 +200,39 @@ async fn without_an_engine_helper_the_host_does_not_serve_slack_and_says_so() {
     assert_eq!(err.reason, Reason::NotAvailable.as_str());
     assert!(err.message.contains("engine helper"), "{}", err.message);
     host.shutdown().await;
+}
+
+/// Host shutdown's Slack hook returns only once no Slack task holds the host. An aborted task
+/// drops its Host clone (with the last one, the thread store and its lock) when the runtime polls
+/// it again; a restart that reopens the data folder right after shutdown blocks a current-thread
+/// runtime inside the open, so a task left to the runtime kept the store locked through it
+/// (Err(Locked) in restart tests under load). Current-thread on purpose, and no bridge, so nothing
+/// in the hook yields to the runtime by chance.
+#[tokio::test]
+async fn shutdown_returns_once_no_slack_task_holds_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let alone = Arc::strong_count(&host.inner);
+    let rt = install(&host, None).expect("state opens");
+    assert!(
+        Arc::strong_count(&host.inner) > alone,
+        "the Slack loops hold the host"
+    );
+    super::shutdown(&host).await;
+    assert_eq!(
+        Arc::strong_count(&host.inner),
+        alone,
+        "a Slack task still holds the host (and the store lock) after shutdown"
+    );
+    assert!(runtime(&host).is_none(), "the host keeps no Slack runtime");
+    assert_eq!(Arc::strong_count(&rt), 1, "a Slack task still runs");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -609,6 +649,56 @@ fn lease_lost_event(seq: u64) -> SlackBridgeEvent {
         connection_id: DEFAULT_CONNECTION_ID.into(),
         event: json!({ "type": "lease_lost", "connectionId": DEFAULT_CONNECTION_ID, "leaseSeq": seq, "reason": "expired" }),
     }
+}
+
+/// Once Host::shutdown returns, no Slack task is left and none holds the host (the store lock).
+fn assert_released(h: &Harness, rt: &Arc<super::SlackRuntime>) {
+    assert_eq!(
+        Arc::strong_count(&h.host.inner),
+        1,
+        "a task still holds the host (and the store lock) after shutdown"
+    );
+    assert_eq!(Arc::strong_count(rt), 1, "a Slack task still runs");
+}
+
+/// Review R1 P1: a lost lease takes the bridge out and aborts its loops, then waits in its
+/// slack/stop; shutdown aborts that task there. The bridge's loops (the lease loop holds the host)
+/// are no longer registered, and are still joined before shutdown returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_while_a_lost_lease_stops_its_bridge_joins_the_bridge_loops() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_secs(60));
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    *h.helper.stop_delay.lock().unwrap() = Duration::from_millis(500);
+    let stops = h.calls("slack/stop").len();
+    h.emit(lease_lost_event(first));
+    wait_for(|| (h.calls("slack/stop").len() > stops).then_some(())).await;
+    assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
+    h.host.shutdown().await;
+    assert_released(&h, &rt);
+}
+
+/// Review R1 P1: the helper's exit ends every bridge (loops aborted, out of the registry) and
+/// schedules a restart; shutdown after it joins those loops and the restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_after_the_helper_exited_joins_the_bridge_loops_it_ended() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::from_secs(60));
+    h.emit(SlackBridgeEvent::Exited {
+        reason: "helper exited".into(),
+    });
+    wait_for(|| {
+        rt.running_lease(DEFAULT_CONNECTION_ID)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    h.host.shutdown().await;
+    assert_released(&h, &rt);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -56,6 +56,10 @@ const FLUSH_BATCH: usize = 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const POST_TIMEOUT: Duration = Duration::from_secs(60);
 const RESTART_AFTER_EXIT: Duration = Duration::from_secs(5);
+/// How long host shutdown, once the bridges are stopped, waits for the Slack tasks it aborted and
+/// the store reads they started to end and let go of what they hold (the host, and with it the
+/// thread store and its lock).
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const MAIN_BOT: &str = "goat";
 
 /// Starts the Slack helper on first use.
@@ -168,6 +172,33 @@ pub struct SlackRuntime {
     /// One outbound scan at a time, so two card updates never queue the same lines twice.
     outbound: tokio::sync::Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Tasks aborted and not yet seen to end ([SlackRuntime::retire]). An aborted task drops what
+    /// it holds (a Host clone among them) only once it is polled again; shutdown joins them all.
+    retired: Mutex<Vec<JoinHandle<()>>>,
+    /// Blocking reads of the host's thread store in flight ([SlackRuntime::reading_store]). Each
+    /// holds the store, and with it its lock, until it returns, even after the task that started
+    /// it was aborted; shutdown waits for them.
+    store_reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// One blocking read of the host's thread store in flight. It owns the store handle the read
+/// uses and lets go of it before it stops being counted, on every path (an unwind included).
+pub(super) struct StoreRead {
+    store: Option<Arc<dyn crate::store::ThreadStore>>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl StoreRead {
+    pub(super) fn store(&self) -> &Arc<dyn crate::store::ThreadStore> {
+        self.store.as_ref().expect("held until drop")
+    }
+}
+
+impl Drop for StoreRead {
+    fn drop(&mut self) {
+        drop(self.store.take());
+        self.count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl SlackRuntime {
@@ -198,6 +229,26 @@ impl SlackRuntime {
 
     fn closing(&self) -> bool {
         self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn reading_store(&self, store: Arc<dyn crate::store::ThreadStore>) -> StoreRead {
+        self.store_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        StoreRead {
+            store: Some(store),
+            count: self.store_reads.clone(),
+        }
+    }
+
+    /// Aborts `tasks` and keeps them for shutdown to join. Called in the same step that takes
+    /// them out of the runtime (no await in between), so an abort of the caller can never lose them.
+    pub(super) fn retire(&self, tasks: impl IntoIterator<Item = JoinHandle<()>>) {
+        let mut retired = self.retired.lock().expect("slack retired tasks");
+        retired.retain(|task| !task.is_finished());
+        for task in tasks {
+            task.abort();
+            retired.push(task);
+        }
     }
 
     #[cfg(test)]
@@ -286,20 +337,21 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
     Some(rt)
 }
 
-/// Hook (host shutdown): stop every bridge (leases released) and end the helper.
+/// Hook (host shutdown): stop every bridge (leases released), end the helper, and return only
+/// once no Slack task holds the host any more.
 pub(crate) async fn shutdown(host: &Host) {
-    let Some(rt) = runtime(host) else {
+    // Taken: the host serves no Slack command after this, and the runtime (its state, its helper
+    // slot) goes with its last task.
+    let taken = host.inner.slack.lock().expect("slack runtime").take();
+    let Some(rt) = taken else {
         return;
     };
     // Under the tasks lock, so no task is added after this point; then the owned tasks
     // (restarts, handoffs, event loops) end before the bridges are stopped.
-    let owned: Vec<JoinHandle<()>> = {
+    {
         let mut tasks = rt.tasks.lock().expect("slack tasks");
         rt.closing.store(true, std::sync::atomic::Ordering::SeqCst);
-        tasks.drain(..).collect()
-    };
-    for task in owned {
-        task.abort();
+        rt.retire(tasks.drain(..));
     }
     // Every bridge start holds bridge_ops from its closing check to its registration: once this
     // lock is held, a start in progress has registered (or refused), and any later one refuses.
@@ -321,17 +373,58 @@ pub(crate) async fn shutdown(host: &Host) {
     if let Some(transport) = transport {
         transport.close().await;
     }
-}
-
-fn abort_all(rt: &SlackRuntime) {
-    for task in rt.tasks.lock().expect("slack tasks").drain(..) {
-        task.abort();
-    }
-    for (_, bridge) in rt.bridges.lock().expect("slack bridges").drain() {
-        for task in bridge.tasks {
-            task.abort();
+    // An aborted task drops its Host clone (and, with the last one, the thread store and its
+    // lock) only when the runtime polls it again, and nothing above has to yield. A caller that
+    // reopens the data folder right after host shutdown blocks a current-thread runtime inside
+    // that open, so such a task would keep the store locked through it (Err(Locked) on restart).
+    // Every task the runtime aborted (here or before, by a task this shutdown aborted) is retired,
+    // so this joins them all.
+    let deadline = Instant::now() + SHUTDOWN_WAIT;
+    loop {
+        let batch: Vec<JoinHandle<()>> = rt
+            .retired
+            .lock()
+            .expect("slack retired tasks")
+            .drain(..)
+            .collect();
+        if batch.is_empty() {
+            break;
+        }
+        let ended = tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            futures_util::future::join_all(batch),
+        )
+        .await;
+        if ended.is_err() {
+            tracing::warn!(
+                "shutdown: aborted Slack tasks still running after 2 s; the store may stay locked"
+            );
+            break;
         }
     }
+    // A task aborted while it awaited a blocking store read has ended, but the read still holds
+    // the store until it returns.
+    while rt.store_reads.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    if rt.store_reads.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        tracing::warn!("shutdown: a Slack store read still running after 2 s");
+    }
+}
+
+/// Aborts (retires) every task of the runtime.
+fn abort_all(rt: &SlackRuntime) {
+    let owned: Vec<JoinHandle<()>> = rt.tasks.lock().expect("slack tasks").drain(..).collect();
+    rt.retire(owned);
+    let bridges: Vec<Bridge> = rt
+        .bridges
+        .lock()
+        .expect("slack bridges")
+        .drain()
+        .map(|(_, bridge)| bridge)
+        .collect();
+    rt.retire(bridges.into_iter().flat_map(|bridge| bridge.tasks));
 }
 
 fn open(host: &Host, factory: Option<TransportFactory>) -> Result<Arc<SlackRuntime>, String> {
@@ -369,6 +462,8 @@ fn open(host: &Host, factory: Option<TransportFactory>) -> Result<Arc<SlackRunti
         restarting: Mutex::default(),
         restart_delay_ms: std::sync::atomic::AtomicU64::new(RESTART_AFTER_EXIT.as_millis() as u64),
         bridge_ops: tokio::sync::Mutex::new(()),
+        retired: Mutex::default(),
+        store_reads: Arc::default(),
     });
     let events = tokio::spawn(event_loop(host.clone(), rt.clone(), events_rx));
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
@@ -743,8 +838,8 @@ async fn start_bridge_locked(
         lease.lease_seq,
     ));
     if rt.closing() {
-        renew.abort();
-        flush.abort();
+        // Retired before bridge_ops is released: host shutdown (waiting for it) joins them.
+        rt.retire([renew, flush]);
         let _ = rt
             .slot
             .request(
@@ -791,9 +886,8 @@ pub(crate) async fn stop_bridge(rt: &SlackRuntime, connection_id: &str, reason: 
     let Some(bridge) = removed else {
         return;
     };
-    for task in bridge.tasks {
-        task.abort();
-    }
+    // Retired before the await below: a shutdown that aborts this caller there still joins them.
+    rt.retire(bridge.tasks);
     let _ = rt
         .slot
         .request(

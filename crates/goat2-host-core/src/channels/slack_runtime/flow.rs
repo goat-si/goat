@@ -64,9 +64,7 @@ async fn helper_exited(host: &Host, rt: &Arc<SlackRuntime>, reason: &str) {
             .lock()
             .expect("slack bridges")
             .remove(&connection_id);
-        for task in removed.into_iter().flat_map(|b| b.tasks) {
-            task.abort();
-        }
+        rt.retire(removed.into_iter().flat_map(|b| b.tasks));
         let manager = rt.manager.clone();
         let id = connection_id.clone();
         let why = reason.to_owned();
@@ -481,11 +479,11 @@ pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: 
     let Some(lease_seq) = rt.running_lease(&conversation.connection_id) else {
         return;
     };
-    let log = host.inner.store.clone();
     let tid = ThreadId::new(conversation.thread_id.clone());
     let after = conversation.notified_seq;
-    let Ok(Ok(lines)) = tokio::task::spawn_blocking(move || log.read_after(&tid, after)).await
-    else {
+    let reading = rt.reading_store(host.inner.store.clone());
+    let read = tokio::task::spawn_blocking(move || reading.store().read_after(&tid, after));
+    let Ok(Ok(lines)) = read.await else {
         return;
     };
     let Some(last) = lines.last().map(|l| l.seq) else {
