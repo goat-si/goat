@@ -255,6 +255,8 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     } as Partial<Goat2SidebarCard>);
     const childFailed = makeCard("c-failed", "Child failed", {
       status: "failed",
+      // Unread: the red dot is an unread failure only (failed-marks.md); read, it is v1's green finished dot.
+      unread: true,
       launchedBy: launchOf,
       createdAt: "2026-12-03T10:00:00.000Z",
       latestUserMessageAt: "2026-12-03T10:00:00.000Z",
@@ -297,15 +299,16 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
 
     const toggle = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
     expect(toggle).not.toBeNull();
-    // Dots must reflect all four states in order: attention (warning), working (info x2), failed (destructive), finished (success).
+    // Dots: attention (warning), working (info x2), then finished work newest prompt first, an unread failure red
+    // (GOAT 1 launchFold.ts:261-271 sorts failed children with finished ones).
     const dots = [...toggle.querySelectorAll<HTMLElement>("span[aria-hidden] > span")];
     expect(dots).toHaveLength(5);
     expect(dots.map((d) => d.className)).toEqual([
       expect.stringContaining("bg-warning"),
       expect.stringContaining("bg-info"),
       expect.stringContaining("bg-info"),
-      expect.stringContaining("bg-destructive"),
       expect.stringContaining("bg-success"),
+      expect.stringContaining("bg-destructive"),
     ]);
 
     act(() => toggle.click());
@@ -314,8 +317,8 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
       "goat2-local:c-needs",
       "goat2-local:c-run-new",
       "goat2-local:c-run-old",
-      "goat2-local:c-failed",
       "goat2-local:c-done",
+      "goat2-local:c-failed",
     ]);
   });
 

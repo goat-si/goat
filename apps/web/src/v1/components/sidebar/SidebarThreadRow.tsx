@@ -1106,6 +1106,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </Tooltip>
                   ) : topStatus && topStatus.icon !== "done" && topStatus.icon !== "woke" ? (
                     <span
+                      // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
+                      title={topStatus.label}
+                      data-sidebar-row-status={topStatus.icon}
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
                         topStatus.className,
@@ -1348,6 +1351,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </Tooltip>
                       ) : (
                         <span
+                          title={topStatus.label}
+                          data-sidebar-row-status={topStatus.icon}
                           className={cn(
                             "inline-flex items-center gap-1 font-medium",
                             topStatus.className,

@@ -107,7 +107,8 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       epoch: "epoch-test-1",
       threads: {
         "t-main": {
-          card: { ...parentCard, epoch: "epoch-test-1", status: "running" as const, activeRunId: "run-1", appliedSeq: lines.length },
+          // Unread: a native subagent's failure follows its parent thread's read state (failed-marks.md).
+          card: { ...parentCard, epoch: "epoch-test-1", status: "running" as const, activeRunId: "run-1", appliedSeq: lines.length, unread: true },
           lines,
         },
       },
@@ -199,11 +200,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(expandedList).not.toBeNull();
     const prevRows = expandedList?.querySelectorAll("li") ?? [];
     expect(prevRows).toHaveLength(2);
-    // compareAgents orders failed before done.
-    expect(prevRows[0]?.textContent).toContain("Tycho");
-    expect(prevRows[0]?.textContent).toContain("Failed");
-    expect(prevRows[1]?.textContent).toContain("Kepler");
-    expect(prevRows[1]?.textContent).toContain("Done");
+    // Failed agents sink below done ones (owner 2026-12-04, failed-marks.md).
+    expect(prevRows[0]?.textContent).toContain("Kepler");
+    expect(prevRows[0]?.textContent).toContain("Done");
+    expect(prevRows[1]?.textContent).toContain("Tycho");
+    expect(prevRows[1]?.textContent).toContain("Failed");
 
     // Clicking an expanded previous agent focuses THAT exact agent in the right panel and closes the popover.
     const keplerBtn = expandedList?.querySelector<HTMLButtonElement>(
@@ -357,6 +358,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
           activeRunId: null,
           latestRunOutcome: spec.latestRunOutcome,
           needsYou: spec.needsYou ?? null,
+          unread: spec.status === "failed",
         } as ThreadCard,
         lines: [],
       };
@@ -391,6 +393,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
         activeRunId: "run-1",
         appliedSeq: parentLines.length,
         children: { total: 99, running: 0 },
+        unread: true,
       } as ThreadCard,
       lines: parentLines,
     };
@@ -579,6 +582,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
               status: i === 0 ? "running" : "idle",
               activeRunId: i === 0 ? "run-live" : undefined,
               latestRunOutcome: i === 1 ? "failed" : "completed",
+              unread: i === 1,
               updatedAt: ts,
             }
           : {
@@ -803,6 +807,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       status: "failed" as const,
       activeRunId: undefined,
       latestRunOutcome: "failed" as const,
+      unread: true,
     } as ThreadCard;
     const regularLaunched = {
       ...blankCard("t-launch-lane", "user", "Feature thread launch", AT, {

@@ -22,6 +22,8 @@
 // - The card carries no run start or creation time: both are the card's updatedAt.
 // - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
 //   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
+// - a run whose engine could not start (host start_failed_hold, cardSelectors.ts isFailedStartHold): a failed run with no
+//   pending request, as GOAT 1 shows it (docs/parity/failed-marks.md); an unconfirmed send's resend stays an input request.
 // - background children: a card whose own run is not running/queued lists its running children as v1
 //   pendingBackgroundTasks (kind subagent): its direct children (task.create / thread.start subagents on its machine) and
 //   its delegate_task launches (remote task.create), found in the cards map, plus the host's children.running count for
@@ -34,6 +36,7 @@ import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { assignSidebarHostHues, sidebarHostHueClassName } from "../../../components/Sidebar.logic.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
+import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
 export interface Goat2SidebarCard {
@@ -102,6 +105,8 @@ export interface Goat2SidebarCard {
   /** What can wake a snooze early (host ThreadCard; the snooze rule in host/cardSnooze.ts reads them). */
   readonly needsYouAt?: string | null | undefined;
   readonly openAsks?: number | null | undefined;
+  /** Open resend holds (host ThreadCard.openResends); with activeRunId they tell a failed start from a question. */
+  readonly openResends?: number | null | undefined;
   readonly latestRunCompletedAt?: string | null | undefined;
   readonly latestRunOutcome?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
@@ -298,14 +303,15 @@ function wireShellWith(
   pendingBackgroundTasks: ReadonlyArray<Record<string, unknown>>,
 ): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
+  const failedStart = !fenced && isFailedStartHold(card);
   // A failed workspace preparation (P5-W) is a failed run, never a live one, whatever the waiting input folds the card to.
-  const status = fenced || card.workspace?.preparation === "failed" ? "failed" : card.status;
+  const status = fenced || failedStart || card.workspace?.preparation === "failed" ? "failed" : card.status;
   const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
   const live = status === "queued" || status === "running" || status === "needs_you";
-  const kind = fenced ? undefined : card.needsYou?.kind;
+  const kind = fenced || failedStart ? undefined : card.needsYou?.kind;
   const request =
     kind === undefined
       ? null

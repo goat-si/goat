@@ -14,8 +14,8 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
 import { agentName as agentTitleName } from "../../../../agents/agentTitle";
-import { compareAgents } from "../../../../agents/select";
 import type { AgentEntry } from "../../../../agents/model";
+import { isFailedStartHold } from "../../../../host/cardSelectors.ts";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
@@ -42,6 +42,33 @@ import { cn } from "../../../lib/utils";
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
 
+// Owner 2026-12-04 (docs/parity/failed-marks.md): failed rows sink to the bottom and the "N failed" counts name only
+// failures the person has not read. GOAT 1 orders lineage newest first with no status rank (threadRelationships.ts:230-255)
+// and keeps running agents in their own list above Previous agents (ThreadRelationshipsControl.tsx:478-505).
+function previousAgentRank(agent: AgentEntry): number {
+  if (agent.needsYou) return 0;
+  return agent.lifecycle === "failed" ? 2 : 1;
+}
+
+/** Previous agents: needs you, then done and stopped, then failed; newest first within each. */
+function comparePreviousAgents(a: AgentEntry, b: AgentEntry): number {
+  const rank = previousAgentRank(a) - previousAgentRank(b);
+  if (rank !== 0) return rank;
+  const time = (b.updatedAt ?? -Infinity) - (a.updatedAt ?? -Infinity);
+  if (time) return time;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+/** Running agents: needs you first, then running before queued, oldest start first (as the Agents list). */
+function compareActiveAgents(a: AgentEntry, b: AgentEntry): number {
+  const rank = (agent: AgentEntry) => (agent.needsYou ? 0 : agent.lifecycle === "running" ? 1 : 2);
+  const diff = rank(a) - rank(b);
+  if (diff !== 0) return diff;
+  const time = (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity);
+  if (time) return time;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
 /** Defensive shape for ThreadCard.launchedBy (added by a sibling lane without requiring a contract bump here). */
 interface CardLaunchedBy {
   readonly threadId: string;
@@ -61,6 +88,8 @@ interface LaunchedRow {
   readonly title: string;
   readonly status: string;
   readonly updatedAt: string;
+  /** The person has not read this thread (host card.unread): a failure still counts in the header. */
+  readonly unread: boolean;
 }
 
 function readRawLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
@@ -112,6 +141,7 @@ function cardLineageStatus(card: ThreadCard): string {
   if (card.fenced !== undefined && card.fenced !== null) return "failed";
   if (card.workspace?.preparation === "failed") return "failed";
   if (card.status === "failed") return "failed";
+  if (isFailedStartHold(card)) return "failed";
   if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
   if (card.activeRunId || card.status === "running") return "running";
   if (card.status === "queued") return "queued";
@@ -155,7 +185,10 @@ function StatusBadgedIcon({
   readonly status: string | null;
 }) {
   return (
-    <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+    <span
+      className="relative inline-flex size-4 shrink-0 items-center justify-center"
+      title={status !== null ? lineageStatusLabel(status) : undefined}
+    >
       <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
       {status !== null ? (
         <span
@@ -192,8 +225,9 @@ function launchedRowPriority(status: string): number {
   if (status === "waiting") return 0;
   if (status === "running") return 1;
   if (status === "queued") return 2;
-  if (status === "failed") return 3;
-  return 4;
+  // Failed launched threads sink to the bottom (owner 2026-12-04).
+  if (status === "failed") return 4;
+  return 3;
 }
 
 function compareLaunchedRows(a: LaunchedRow, b: LaunchedRow): number {
@@ -223,7 +257,8 @@ function LaunchedThreadGroup({
   if (rows.length === 0) return null;
   const waitingCount = rows.filter((row) => row.status === "waiting").length;
   const runningCount = rows.filter((row) => row.status === "running" || row.status === "queued").length;
-  const failedCount = rows.filter((row) => row.status === "failed").length;
+  // Only failures not read yet: once read they stay listed (at the bottom, labelled Failed) without a red count.
+  const failedCount = rows.filter((row) => row.status === "failed" && row.unread).length;
   const doneCount = rows.filter((row) => row.status === "completed").length;
   const summaryDotStatus =
     waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : failedCount > 0 ? "failed" : null;
@@ -365,15 +400,18 @@ function agentLineageStatus(agent: AgentEntry): string {
 function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
   const archived = child.archivedAt !== null;
   const activeRunId = child.activeRunId ?? null;
+  const failedStart = !archived && isFailedStartHold(child);
   const status = archived
     ? child.latestRunOutcome ?? "unknown"
     : activeRunId
       ? "running"
-      : child.status === "needs_you"
-        ? "unknown"
-        : child.status === "idle"
-          ? child.latestRunOutcome ?? "unknown"
-          : child.status;
+      : failedStart
+        ? "failed"
+        : child.status === "needs_you"
+          ? "unknown"
+          : child.status === "idle"
+            ? child.latestRunOutcome ?? "unknown"
+            : child.status;
   let lifecycle: AgentEntry["lifecycle"];
   switch (status) {
     case "queued":
@@ -419,7 +457,7 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
     model: child.engine.modelSelection.model,
     effort: null,
     lifecycle,
-    needsYou: !archived && (child.needsYou !== null || child.status === "needs_you"),
+    needsYou: !archived && !failedStart && (child.needsYou !== null || child.status === "needs_you"),
     createdAt: null,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
     summary: child.latestAnswerExcerpt || null,
@@ -603,6 +641,7 @@ export function V1AgentsDetailsSection({
       title: candidate.title || candidate.id,
       status: cardLineageStatus(candidate),
       updatedAt: candidate.updatedAt,
+      unread: candidate.unread === true,
     }))
     .sort(compareLaunchedRows);
 
@@ -626,14 +665,20 @@ export function V1AgentsDetailsSection({
 
   const activeAgents = subagentEntries
     .filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
-    .sort(compareAgents);
+    .sort(compareActiveAgents);
   const previousAgents = subagentEntries
     .filter((entry) => entry.lifecycle !== "running" && entry.lifecycle !== "queued")
-    .sort(compareAgents);
+    .sort(comparePreviousAgents);
 
   const runningCount = activeAgents.filter((entry) => entry.lifecycle === "running").length;
   const previousCount = previousAgents.length;
-  const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed").length;
+  // A failure the person has read no longer shouts: an agent with its own thread follows that thread's read state, one
+  // without (a native subagent) follows this thread's.
+  const failureUnread = (entry: AgentEntry) => {
+    const own = (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined) ?? (entry.viewThreadId ? cards[entry.viewThreadId] : undefined);
+    return (own ?? card).unread === true;
+  };
+  const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed" && failureUnread(entry)).length;
   const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;

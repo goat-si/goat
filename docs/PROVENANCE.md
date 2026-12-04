@@ -3981,6 +3981,15 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 
 `crates/goat2-host-forge/src/forge/git_actions/text_context.rs` ports GOAT 1 `apps/server/src/vcs/commitConflictMarkers.ts:17-117` and `GitVcsDriverCore.ts:1988-1993` @ `064e2b2814d`: verify unmerged files before staging all and preserve an empty staged diff when completing a merge.
 
+## Failed marks in the sidebar and Lineage (lane goat2_failed_marks_sweep, 2026-12-04)
+
+GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
+
+| GOAT 2 | v1 reference | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/sidebar/Goat2SidebarLaunchGroup.tsx` (`resolveLaunchDotState`, `LAUNCH_DOT_RANK`, `launchDotLegend`) | `apps/web/src/components/sidebar/SidebarLaunchGroup.tsx:13-18,59-67`; `packages/client-runtime/src/state/launchFold.ts:56,261-271`; `packages/client-runtime/src/state/threadListPriority.ts:65-91` | adapted: v1's three dots and child order (failed children with finished ones, newest first); GOAT 2 keeps a red dot only while the failed child is unread (v1 `hasUnseenRunFailure` rule, cleared by mark_read), and adds a tooltip legend and the legend in the button label (owner 2026-12-04; v1 dots had no legend) |
+| `apps/web/src/host/cardSelectors.ts` `isFailedStartHold`; `sidebar/cardShell.ts`, `requests/needsYouCount.ts`, `notifications/cards.ts`, `agents/V1AgentsDetailsSection.tsx` | `threadListPriority.ts:35-63` (failed is not a request), `packages/shared/src/threadLaunchState.ts:36-47,106-107` | adapted: a run whose engine could not start (host `start_failed_hold`: resend hold, latest run failed, nothing running, no other ask) reads as a failed run, never as needs-you; an unconfirmed send's resend stays a needs-you item (O-2) |
+| `apps/web/src/v1/seam/goat2/agents/V1AgentsDetailsSection.tsx` (`comparePreviousAgents`, `compareActiveAgents`, `launchedRowPriority`, unread-only failed counts, status dot titles) | `apps/web/src/components/chat/ThreadRelationshipsControl.tsx:166-179,478-505,838-846`; `packages/client-runtime/src/state/threadRelationships.ts:230-255` | adapted: v1 orders lineage newest first with no status rank and always shows "N failed"; GOAT 2 (owner 2026-12-04) lets failed rows sink to the bottom (Previous agents: needs you, done/stopped, failed; Launched: needs you, running, queued, done, failed) and counts only failures not read yet (an agent without its own thread follows its parent's read state) |
 ## Right panel Git/PR: details card Version Control (lane goat2_right_panel_git_pr S1, 2026-12-04)
 
 | GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
