@@ -1047,6 +1047,30 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
         "{diff}"
     );
 
+    // 4b. vcs_diff_file_contents on Host B returns full old/new blobs for README.md
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff_file_contents",
+            "reqId": "g-fc",
+            "threadId": remote_tid.as_str(),
+            "from": diff["diff"]["from"],
+            "to": diff["diff"]["to"],
+            "oldPath": "README.md",
+            "newPath": "README.md",
+            "changeType": "change",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let fc = read_until(&mut ws, |v| {
+        v["type"] == "vcs_diff_file_contents" && v["reqId"] == "g-fc"
+    })
+    .await;
+    assert_eq!(fc["machine"]["nodeId"], "device-b", "{fc}");
+    assert_eq!(fc["contents"]["oldContents"], "base\n", "{fc}");
+    assert_eq!(fc["contents"]["newContents"], "modified-on-b\n", "{fc}");
+
     // 5. Authorization fail-closed: demote node-a to Worker -> ControlThreads denied!
     mesh.access.set_member_role("node-a", PeerRole::Worker);
     send_json(
@@ -1974,6 +1998,27 @@ async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_works
     })
     .await;
     assert_eq!(patch_err["code"], "not_allowed", "{patch_err}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_diff_file_contents",
+            "reqId": "parent-vcs-fc",
+            "threadId": sub_tid.as_str(),
+            "from": head_before,
+            "to": head_before,
+            "oldPath": "README.md",
+            "newPath": "README.md",
+            "changeType": "change",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let fc_err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["reqId"] == "parent-vcs-fc"
+    })
+    .await;
+    assert_eq!(fc_err["code"], "not_allowed", "{fc_err}");
 
     mesh.close().await;
 }

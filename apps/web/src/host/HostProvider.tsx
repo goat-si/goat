@@ -151,8 +151,14 @@ export function useMachineOpenState(nodeId: string | null): MachineOpenState {
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */
+const DEFAULT_HOST_NOW = () => new Date();
+
 export function useOptionalHostClient(): HostClient | null {
   return useContext(Ctx)?.client ?? null;
+}
+
+export function useOptionalHostNow(): () => Date {
+  return useContext(Ctx)?.now ?? DEFAULT_HOST_NOW;
 }
 
 export function useHostContext(): HostContextValue {

@@ -557,6 +557,22 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
     );
     assert_eq!(patch["patch"]["truncated"], false);
 
+    let contents = ask(
+        &mut ws,
+        json!({
+            "type":"vcs_diff_file_contents","reqId":"fc1","threadId":thread_id,
+            "from":list["diff"]["from"],"to":list["diff"]["to"],
+            "oldPath":"a.txt","newPath":"a.txt","changeType":"change"
+        }),
+    )
+    .await;
+    assert_eq!(contents["type"], "vcs_diff_file_contents", "{contents}");
+    assert_eq!(contents["contents"]["oldContents"], "a\n", "{contents}");
+    assert_eq!(
+        contents["contents"]["newContents"], "a changed\n",
+        "{contents}"
+    );
+
     // A second run: once it ends, no answer shows the first run's turn in its place (review r1:
     // run.finished clears the active run before the capture is ready).
     let first_run = list["diff"]["runId"].clone();
@@ -628,12 +644,41 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
             patch["patch"]["patch"].as_str().unwrap().contains(expected),
             "{patch}"
         );
+        let fc = ask(
+            &mut ws,
+            json!({
+                "type":"vcs_diff_file_contents","reqId":format!("fc-{scope}"),"threadId":thread_id,
+                "from":diff["diff"]["from"],"to":diff["diff"]["to"],
+                "oldPath":"a.txt","newPath":"a.txt","changeType":"change"
+            }),
+        )
+        .await;
+        assert_eq!(fc["type"], "vcs_diff_file_contents", "{fc}");
+        assert_eq!(
+            fc["contents"]["newContents"],
+            if scope == "staged" {
+                "a changed\n"
+            } else {
+                "later edit\n"
+            },
+            "{fc}"
+        );
     }
     assert_eq!(index, std::fs::read(repo.join(".git/index")).unwrap());
 
     let bad = ask(&mut ws, json!({"type":"vcs_patch","reqId":"x2","threadId":thread_id,"from":"HEAD","to":"HEAD","paths":["a.txt"]})).await;
     assert_eq!(bad["type"], "error");
     assert_eq!(bad["code"], "bad_frame");
+    let bad_fc = ask(
+        &mut ws,
+        json!({
+            "type":"vcs_diff_file_contents","reqId":"x2-fc","threadId":thread_id,
+            "from":"HEAD","to":"HEAD","oldPath":"a.txt","newPath":"a.txt","changeType":"change"
+        }),
+    )
+    .await;
+    assert_eq!(bad_fc["type"], "error", "{bad_fc}");
+    assert_eq!(bad_fc["code"], "bad_frame", "{bad_fc}");
     let missing = ask(
         &mut ws,
         json!({"type":"vcs_diff","reqId":"x3","threadId":"nope","scope":"turn"}),

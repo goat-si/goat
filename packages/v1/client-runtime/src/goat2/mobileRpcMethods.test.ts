@@ -446,6 +446,31 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(transient).toEqual({ status: "error" });
   });
 
+  it("answers a remote thread's secret request on its machine only when the paired host carries secret answers there", async () => {
+    const hello = { type: "phone_hello", hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: ["secret_requests"], hostVersion: "test" },
+      environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz" };
+    const answer = (forwarding: boolean) => run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ hello, command: () => ({ type: "command_result", ok: true }) });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      if (forwarding) host.push({ type: "host_status", subId: "sub-hs", remoteSecretAnswers: true });
+      const result = yield* Effect.result(answerGoat2SecretRequest(wire, {
+        threadId: ThreadId.make(encodeRemoteMachineThreadId("peer-1", "t-2")),
+        turnItemId: TurnItemId.make("sec-remote"),
+        answer: { type: "save", secret: "CANARY-REMOTE" },
+      }));
+      return { result, sent: host.sent };
+    })));
+    const older = await answer(false);
+    expect(older.result._tag).toBe("Failure");
+    expect(older.sent.some((f) => f.type === "answer_secret_request")).toBe(false);
+    const forwarded = await answer(true);
+    expect(forwarded.result._tag).toBe("Success");
+    expect(forwarded.sent.filter((f) => f.type === "answer_secret_request")).toEqual([
+      expect.objectContaining({ threadId: "t-2", machine: expect.objectContaining({ nodeId: "peer-1" }), requestId: "sec-remote" }),
+    ]);
+  });
+
   it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {
     const blocked = await run(
       Effect.scoped(
