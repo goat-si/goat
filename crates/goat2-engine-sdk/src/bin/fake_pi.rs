@@ -43,6 +43,20 @@ fn main() {
         }
         return;
     }
+    // FAKE_PI_RECORD: append the launch arguments, then every stdin line as it arrives, before it
+    // is handled (the send-gate tests read what Pi really received).
+    let record = std::env::var_os("FAKE_PI_RECORD");
+    let note = |line: &str| {
+        if let Some(path) = &record
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    };
+    note(&json!({ "argv": args }).to_string());
     let mut session = args
         .windows(2)
         .find(|w| w[0] == "--session")
@@ -68,6 +82,7 @@ fn main() {
     let mut usage_case = false;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
+        note(&line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };

@@ -581,11 +581,11 @@ mod screen_driver_tests {
                 true,
             ),
             ("acpRegistry", registry.factory("test-agent"), true),
-            ("pi", sdk["pi"].clone(), false),
-            ("omo", sdk["omo"].clone(), false),
-            ("cursor", sdk["cursor"].clone(), false),
-            ("opencode", sdk["opencode"].clone(), false),
-            ("muse", sdk["muse"].clone(), false),
+            ("pi", sdk["pi"].clone(), true),
+            ("omo", sdk["omo"].clone(), true),
+            ("cursor", sdk["cursor"].clone(), true),
+            ("opencode", sdk["opencode"].clone(), true),
+            ("muse", sdk["muse"].clone(), true),
         ];
         for (driver, factory, gated) in built_ins {
             assert_eq!(factory.send_gate_support(), gated, "{driver}");
