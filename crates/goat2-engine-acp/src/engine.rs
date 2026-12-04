@@ -6533,48 +6533,59 @@ mod protocol_v2_tests {
     }
 
     #[tokio::test]
-    async fn registry_settled_background_completion_is_projected() {
-        let (shared, mut events) = registry_shared();
-        let mut turn = active_turn(1, "");
-        turn.projector = TurnProjector::new("thread-1".into(), "grok", "sess-1", "turn-1", 0)
-            .with_flavor(Arc::new(crate::agents::grok::Grok::default()), Vec::new());
-        shared.state.lock().unwrap().turn = Some(turn);
-        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"Terminal","kind":"execute","status":"pending","rawInput":{"command":"build"}}}));
-        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskStarted","task_id":"call-1-0"}}}));
-        {
-            let mut state = shared.state.lock().unwrap();
-            assert!(deferred_work(&state, state.turn.as_ref().unwrap()));
-            state.turn.as_mut().unwrap().prompt_settled =
-                Some(Ok(json!({"stopReason":"end_turn"})));
+    async fn registry_agents_settle_and_offer_post_settle_output() {
+        for agy in [false, true] {
+            let (mut shared, mut events) = if agy {
+                test_shared()
+            } else {
+                registry_shared()
+            };
+            if agy {
+                Arc::get_mut(&mut shared).unwrap().flavor =
+                    Arc::new(crate::registry::RegistryAgentFlavor::new(
+                        "mock",
+                        crate::LaunchCommand::new("agy", Vec::<String>::new()),
+                        true,
+                    ));
+                shared
+                    .init
+                    .set(InitializeInfo {
+                        agent_name: Some("mock".into()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            let mut turn = active_turn(1, "");
+            turn.projector =
+                TurnProjector::new("thread-1".into(), "acpRegistry", "sess-1", "turn-1", 0)
+                    .with_flavor(Arc::clone(&shared.flavor), Vec::new());
+            shared.state.lock().unwrap().turn = Some(turn);
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"Terminal","kind":"execute","status":"pending","rawInput":{"command":"build"}}}));
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskStarted","task_id":"call-1-0"}}}));
+            {
+                let state = shared.state.lock().unwrap();
+                assert!(
+                    !deferred_work(&state, state.turn.as_ref().unwrap()),
+                    "registry does not track this background payload"
+                );
+            }
+            while events.try_recv().is_ok() {}
+            assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason":"end_turn"}))));
+            assert!(shared.state.lock().unwrap().turn.is_none());
+            let finished: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                finished
+                    .iter()
+                    .any(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+            );
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"background result"}}}));
+            assert!(matches!(
+                events.try_recv(),
+                Ok(EngineEvent::ContinuationRequested { .. })
+            ));
+            shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" more"}}}));
+            assert!(events.try_recv().is_err(), "one offer for streamed result");
         }
-        while events.try_recv().is_ok() {}
-        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","rawOutput":{"type":"BackgroundTaskCompleted","task_id":"call-1-0","output":"done","exit_code":0}}}));
-        assert!(
-            std::iter::from_fn(|| events.try_recv().ok())
-                .any(|e| matches!(e, EngineEvent::ItemCompleted { .. }))
-        );
-        let state = shared.state.lock().unwrap();
-        assert!(!deferred_work(&state, state.turn.as_ref().unwrap()));
-        drop(state);
-        shared.rearm_deferred_finalize();
-        let generation = shared
-            .state
-            .lock()
-            .unwrap()
-            .turn
-            .as_ref()
-            .unwrap()
-            .finalize_generation;
-        assert!(shared.finalize_deferred(
-            "turn-1",
-            1,
-            generation,
-            Ok(json!({"stopReason":"end_turn"}))
-        ));
-        assert!(
-            std::iter::from_fn(|| events.try_recv().ok())
-                .all(|e| !matches!(e, EngineEvent::ContinuationRequested { .. }))
-        );
     }
 
     #[tokio::test]
