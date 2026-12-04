@@ -134,6 +134,10 @@ export async function startTrace() {
           medianTotalObjects: median(layouts.map((e) => e.args?.beginData?.totalObjects ?? 0)),
           medianDirtyObjects: median(layouts.map((e) => e.args?.beginData?.dirtyObjects ?? 0)),
           forcedByMs: Object.fromEntries([...forcedBy].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => [k, Math.round(v)])),
+          // Every layout forced from LegendList code (any frame of the forcing stack), not only the top entries above.
+          forcedByLegendListMs: Math.round(layouts
+            .filter((e) => (e.args?.beginData?.stackTrace ?? []).some((f) => /legendapp/i.test(f.url) || f.functionName === 'measureContainersInLayoutEffect'))
+            .reduce((n, e) => n + (e.dur ?? 0) / 1000, 0)),
         },
         paint: stat('Paint'),
         functionCall: stat('FunctionCall'),
