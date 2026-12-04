@@ -2136,6 +2136,7 @@
   "pulls.group.authored": "Authored",
   "pulls.group.reviewRequested": "Review requested",
   "pulls.group.others": "Others",
+  "pulls.checksAria": "Checks: {status}",
   "fleetUpdates.trigger.updateCount": "Update {count}",
   "fleetUpdates.trigger.availableCount": "Updates available: {count}",
   "fleetUpdates.trigger.openModal": "Check updates",

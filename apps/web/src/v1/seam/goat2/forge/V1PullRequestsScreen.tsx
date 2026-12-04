@@ -85,6 +85,13 @@ export function V1PullRequestsScreen({
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
   const [filters, setFilters] = useState<PullRequestScreenFilters>(readPullRequestScreenFilters);
+  // A saved project filter whose project was removed or archived scopes to every project instead of
+  // leaving the list empty on each visit; the saved value stays until the person changes it.
+  const scopedProjectId = workspaceProjects.some((project) => project.id === filters.projectId)
+    ? filters.projectId
+    : "";
+  const scopedFilters: PullRequestScreenFilters =
+    scopedProjectId === filters.projectId ? filters : { ...filters, projectId: scopedProjectId };
   const [submittedQuery, setSubmittedQuery] = useState(() => filters.query.trim());
   const [entries, setEntries] = useState<ReadonlyArray<ListedPullRequest>>([]);
   const [involvementKeys, setInvolvementKeys] = useState<PullRequestInvolvementKeys | null>(null);
@@ -175,8 +182,8 @@ export function V1PullRequestsScreen({
       return;
     }
 
-    const targets = filters.projectId
-      ? workspaceProjects.filter((project) => project.id === filters.projectId)
+    const targets = scopedProjectId
+      ? workspaceProjects.filter((project) => project.id === scopedProjectId)
       : workspaceProjects;
     if (targets.length === 0) {
       setEntries([]);
@@ -284,7 +291,7 @@ export function V1PullRequestsScreen({
     enabled,
     projectsUnavailable,
     projectScopeKey,
-    filters.projectId,
+    scopedProjectId,
     filters.state,
     filters.involvement,
     submittedQuery,
@@ -362,14 +369,14 @@ export function V1PullRequestsScreen({
     }
   };
 
-  const visibleEntries = sortPullRequests(filterPullRequests(entries, filters), filters.sort);
+  const visibleEntries = sortPullRequests(filterPullRequests(entries, scopedFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
       ? partitionPullRequestsByInvolvement(visibleEntries, involvementKeys)
       : groupPullRequests(visibleEntries);
   const availableHosts = extractPullRequestHosts(entries);
   const availableAuthors = extractPullRequestAuthors(entries);
-  const anyNonDefaultFilter = hasAnyNonDefaultFilter(filters);
+  const anyNonDefaultFilter = hasAnyNonDefaultFilter(scopedFilters);
   const allNoRepoErrors =
     errors.length > 0 && errors.every((error) => isNoRepositoryError(error)) && entries.length === 0;
 
@@ -415,7 +422,7 @@ export function V1PullRequestsScreen({
         <ScrollArea className="min-h-0 flex-1">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
             <V1PullRequestsToolbar
-              filters={filters}
+              filters={scopedFilters}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
               availableAuthors={availableAuthors}

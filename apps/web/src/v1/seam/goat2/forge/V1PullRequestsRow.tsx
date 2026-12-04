@@ -54,7 +54,7 @@ function PullRequestRowChecks({
     <Popover onOpenChange={handleOpenChange}>
       <PopoverTrigger
         nativeButton={false}
-        aria-label={presentation.label}
+        aria-label={webT("pulls.checksAria", { status: presentation.label })}
         render={
           <span
             role="button"

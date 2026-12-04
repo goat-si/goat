@@ -2136,6 +2136,7 @@
   "pulls.group.authored": "내가 작성",
   "pulls.group.reviewRequested": "리뷰 요청됨",
   "pulls.group.others": "기타",
+  "pulls.checksAria": "체크: {status}",
   "fleetUpdates.trigger.updateCount": "{count}개 업데이트",
   "fleetUpdates.trigger.availableCount": "업데이트 {count}개",
   "fleetUpdates.trigger.openModal": "업데이트 확인",

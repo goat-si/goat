@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommandBody, PullRequestListResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { installForgePort } from "./forgePort.ts";
+import { DEFAULT_PULL_REQUEST_FILTERS, PULL_REQUEST_FILTERS_STORAGE_KEY } from "./pullRequestsScreen.logic.ts";
 import { createTestForgePort, PR_DETAIL, PR_OPEN } from "./forgeUi.fixtures.ts";
 import { V1PullRequestsScreen } from "./V1PullRequestsScreen.tsx";
 
@@ -141,6 +142,25 @@ describe("V1PullRequestsScreen", () => {
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.state === "merged")).toBe(true);
   });
+
+  it("ignores a saved project filter whose project is gone instead of showing an empty list", async () => {
+    window.localStorage.setItem(
+      PULL_REQUEST_FILTERS_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_PULL_REQUEST_FILTERS, projectId: "p-removed" }),
+    );
+    const calls = installListPort();
+    await renderScreen();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("[data-pulls-row]").length).toBe(3);
+  });
+
+  it("labels a row's CI icon as checks (v1 PullRequestChecksPopover.tsx:157)", async () => {
+    installListPort();
+    await renderScreen();
+    const trigger = container.querySelector('[data-pulls-row$="#11"] [data-pulls-row-checks]');
+    expect(trigger?.getAttribute("aria-label")).toBe("Checks: All checks have passed");
+  });
+
 
   it("filters the list by author (v1 PullRequestsPage.tsx:1244)", async () => {
     installListPort();
