@@ -310,8 +310,27 @@ function shell(
     const parentCard = byId.get(next);
     next = parentCard ? parentId(parentCard) : null;
   }
-  // M-B map G: v1 needs both marker and an earlier visit for the unread dot.
-  const visit = card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt;
+  // M-B map G: v1 needs both marker and an earlier visit for the unread dot and active timer wake.
+  const updatedAtMs = Date.parse(card.updatedAt);
+  let visitMs = updatedAtMs;
+  if (card.unread) {
+    let earliestMs = updatedAtMs;
+    for (const candidate of [
+      card.snoozedUntil,
+      card.wokeAt,
+      card.needsYouAt,
+      card.latestRunCompletedAt,
+    ]) {
+      if (candidate == null) continue;
+      const ms = Date.parse(candidate);
+      if (!Number.isNaN(ms) && ms < earliestMs) earliestMs = ms;
+    }
+    visitMs = earliestMs - 1;
+  } else if (card.wokeAt != null) {
+    const wokeMs = Date.parse(card.wokeAt);
+    if (!Number.isNaN(wokeMs) && wokeMs <= visitMs) visitMs = wokeMs - 1;
+  }
+  const visit = new Date(visitMs).toISOString();
   const fork = card.forkedFrom?.runId ? { type: "run", threadId: card.forkedFrom.threadId, runId: card.forkedFrom.runId } : null;
   const launchedBy = projectLaunchLineage(card.launchedBy);
   const goal = extractCardGoal(card);
@@ -363,6 +382,7 @@ function shell(
     createdAt: date(timing.createdAt ?? card.updatedAt), updatedAt: date(card.updatedAt), archivedAt: date(card.archivedAt),
     settledOverride: card.settledOverride ?? null, settledAt: date(card.settledAt),
     unsettledAt: date(card.unsettledAt), snoozedUntil: date(card.snoozedUntil), snoozedAt: date(card.snoozedAt),
+    wokeAt: date(card.wokeAt),
     pinnedAt: date(card.pinnedAt), pinOrderKey: card.pinOrderKey ?? null,
     autoSettleDisabledAt: date(card.autoSettleDisabledAt),
     notificationCompletedAt: null, markedUnreadCompletionAt: card.unread ? date(card.updatedAt) : null, lastVisitedAt: date(visit), deletedAt: null,

@@ -1,11 +1,15 @@
 import { RegistryContext } from "@effect/atom-react";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@goat/contracts";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@goat/contracts";
 import * as Exit from "effect/Exit";
 import { AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity.ts";
+import { projectThreadShell } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection.ts";
+
+type ThreadCard = Parameters<typeof projectThreadShell>[0];
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     secondaryAction: { label: string } | null | undefined;
   }>,
   menuActionsByLabel: new Map<string, Array<{ id?: string; title?: string }>>(),
+  menuPressByLabel: new Map<string, (e: { nativeEvent: { event: string } }) => void>(),
 }));
 
 vi.mock("react-native", () => ({
@@ -151,9 +156,13 @@ vi.mock("./thread-row-menu", () => ({
   ThreadRowMenu: (props: {
     accessibilityLabel?: string;
     actions: Array<{ id?: string; title?: string }>;
+    onPressAction?: (e: { nativeEvent: { event: string } }) => void;
     children: ReactNode;
   }) => {
     mocks.menuActionsByLabel.set(props.accessibilityLabel ?? "", props.actions);
+    if (props.onPressAction) {
+      mocks.menuPressByLabel.set(props.accessibilityLabel ?? "", props.onPressAction);
+    }
     return <>{props.children}</>;
   },
 }));
@@ -238,6 +247,7 @@ import { ThreadListV2Row } from "./thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
 import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "./thread-list-v2-row-meta";
 import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadListV2";
+import { resolveThreadListV2WokeAt } from "./threadListV2LaunchFold";
 
 const NOW = "2026-12-03T12:05:00.000Z";
 const ENV_ID = EnvironmentId.make("machine");
@@ -289,6 +299,7 @@ beforeEach(() => {
   mocks.interruptCalls = [];
   mocks.swipeableProps = [];
   mocks.menuActionsByLabel.clear();
+  mocks.menuPressByLabel.clear();
 });
 
 afterEach(() => {
@@ -684,5 +695,236 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       label.includes("Remote idle"),
     )?.[1];
     expect(remoteIdleMenu?.map((a) => a.id)).toEqual(["copy-thread", "copy-thread-id"]);
+  });
+
+  it("projects remote woken ThreadCards into Priority with Woke badge, dismiss, Read swipe/menu, and Mark all as read", async () => {
+    const cc02 = { nodeId: "cc-02", name: "cc-02" };
+    const wokeAt = "2026-12-03T12:04:00.000Z";
+    const projectRemoteCard = (card: ThreadCard): EnvironmentThreadShell => {
+      const { machine, ...localView } = card;
+      const projected = projectThreadShell(localView, new Map([[card.id, localView]]), [])!;
+      return presentThreadShell(ENV_ID, {
+        ...projected,
+        id: ThreadId.make(encodeRemoteMachineThreadId(machine!.nodeId, projected.id)),
+        projectId: ProjectId.make(`goat2-remote:${machine!.nodeId}:proj-1`),
+        remoteMachine: machine!,
+      });
+    };
+
+    // Card woken by remote host timer (snoozedUntil retired to null, host serves wokeAt = until,
+    // updatedAt >= wokeAt, unread=false).
+    const remoteTimerWokeCard = {
+      id: "thr-r-timer-woke",
+      kind: "human",
+      title: "Remote timer woke",
+      projectId: "proj-1",
+      botId: null,
+      parent: null,
+      machine: cc02,
+      engine: {
+        providerInstanceId: "codex",
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        cwd: "/repo",
+      },
+      engineRef: null,
+      status: "idle",
+      needsYou: null,
+      latestAnswerExcerpt: "",
+      children: { total: 0, running: 0, needsYou: 0 },
+      followUpMode: "steer",
+      archivedAt: null,
+      snoozedAt: null,
+      snoozedUntil: null,
+      lastSnoozeWakeAt: wokeAt,
+      wokeAt,
+      lastActivityAt: "2026-12-03T11:30:00.000Z",
+      updatedAt: "2026-12-03T12:04:00.050Z",
+      epoch: "e",
+      appliedSeq: 12,
+      cardSeq: 3,
+      unread: false,
+    } as ThreadCard;
+
+    // Card with manual unsnooze or host-dismissed wake: lastSnoozeWakeAt stays set, wokeAt omitted.
+    const remoteManualUnsnoozeCard = {
+      ...remoteTimerWokeCard,
+      id: "thr-r-manual-unsnooze",
+      title: "Remote manual unsnooze",
+      wokeAt: undefined,
+      cardSeq: 5,
+    } as ThreadCard;
+
+    // Card with expired snoozedUntil + unread completion updating after wokeAt.
+    const remoteExpiredUnreadCard = {
+      ...remoteTimerWokeCard,
+      id: "thr-r-expired-unread",
+      title: "Remote expired unread",
+      snoozedAt: "2026-12-03T11:20:00.000Z",
+      snoozedUntil: "2026-12-03T12:03:00.000Z",
+      lastSnoozeWakeAt: null,
+      wokeAt: undefined,
+      lastActivityAt: "2026-12-03T12:04:30.000Z",
+      updatedAt: "2026-12-03T12:04:30.000Z",
+      unread: true,
+      cardSeq: 4,
+    } as ThreadCard;
+
+    const timerWokeThread = projectRemoteCard(remoteTimerWokeCard);
+    const expiredUnreadThread = projectRemoteCard(remoteExpiredUnreadCard);
+    const manualUnsnoozeThread = projectRemoteCard(remoteManualUnsnoozeCard);
+
+    expect(resolveThreadListV2WokeAt(timerWokeThread, { now: NOW })).toBe(wokeAt);
+    expect(resolveThreadListV2WokeAt(expiredUnreadThread, { now: NOW })).toBe(
+      "2026-12-03T12:03:00.000Z",
+    );
+    expect(resolveThreadListV2WokeAt(manualUnsnoozeThread, { now: NOW })).toBeNull();
+
+    const layout = buildThreadListV2Items({
+      threads: [timerWokeThread, expiredUnreadThread],
+      environmentId: null,
+      searchQuery: "",
+      settlementEnvironmentIds: new Set([ENV_ID]),
+      snoozeEnvironmentIds: new Set([ENV_ID]),
+      now: NOW,
+    });
+    expect(layout.priorityCount).toBe(2);
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      priorityCount: layout.priorityCount,
+      snoozeLabelNow: NOW,
+    });
+    const timerRowEntry = listItems.find(
+      (entry) => entry.type === "v2-thread" && entry.item.thread.id === timerWokeThread.id,
+    );
+    expect(timerRowEntry?.type).toBe("v2-thread");
+    if (timerRowEntry?.type !== "v2-thread") throw new Error("expected v2-thread");
+    expect(timerRowEntry.item.wokeAt).toBe(wokeAt);
+
+    const rowEl = mount(
+      <ThreadListV2Row
+        thread={timerWokeThread}
+        variant={timerRowEntry.item.variant}
+        hasQueuedMessages={timerRowEntry.hasQueuedMessages}
+        snoozed={timerRowEntry.item.snoozed}
+        pinned={timerRowEntry.item.pinned}
+        wokeAt={timerRowEntry.item.wokeAt}
+        lift={timerRowEntry.item.lift}
+        timeLabel={timerRowEntry.timeLabel}
+        snoozePresetMinute="2026-12-03T12:05"
+        project={null}
+        providers={undefined}
+        providerInstance={null}
+        environmentLabel={timerWokeThread.source.remoteMachine?.name ?? null}
+        {...noopRowCallbacks}
+      />,
+    );
+
+    // Bold "Woke" + bell.badge + no "Manage this thread on …" footer.
+    expect(rowEl.textContent).toContain("Woke");
+    expect(rowEl.textContent).not.toContain("Manage this thread on");
+    const dismissBtn = rowEl.querySelector('button[aria-label="Dismiss Woke notification"]');
+    expect(dismissBtn).not.toBeNull();
+    expect(dismissBtn?.querySelector('[data-symbol="bell.badge"]')).not.toBeNull();
+    expect(dismissBtn?.querySelector("span.font-goat-bold")?.textContent).toBe("Woke");
+
+    // 1. Tapping "Dismiss Woke notification" visits with wokeAt.
+    act(() => {
+      (dismissBtn as HTMLButtonElement).click();
+    });
+    expect(mocks.visitCalls).toEqual([
+      {
+        environmentId: ENV_ID,
+        threadId: timerWokeThread.id,
+        visitedAt: wokeAt,
+      },
+    ]);
+
+    // 2. Swipe exposes ONLY "Read" and marks remote read.
+    mocks.visitCalls = [];
+    const wokeSwipe = mocks.swipeableProps.find(
+      (p) => p.threadKey === `${ENV_ID}:${timerWokeThread.id}`,
+    );
+    expect(wokeSwipe?.primaryAction.label).toBe("Read");
+    expect(wokeSwipe?.secondaryAction).toBeNull();
+    act(() => {
+      wokeSwipe?.primaryAction.onPress();
+    });
+    expect(mocks.visitCalls).toEqual([
+      expect.objectContaining({
+        environmentId: ENV_ID,
+        threadId: timerWokeThread.id,
+      }),
+    ]);
+
+    // 3. Long-press menu exposes ["mark-read", "copy-thread", "copy-thread-id"] and triggers mark-read.
+    mocks.visitCalls = [];
+    const wokeMenuEntry = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
+      label.includes("Remote timer woke"),
+    );
+    expect(wokeMenuEntry?.[1].map((a) => a.id)).toEqual([
+      "mark-read",
+      "copy-thread",
+      "copy-thread-id",
+    ]);
+    const wokeMenuPress = mocks.menuPressByLabel.get(wokeMenuEntry![0]);
+    act(() => {
+      wokeMenuPress?.({ nativeEvent: { event: "mark-read" } });
+    });
+    expect(mocks.visitCalls).toEqual([
+      expect.objectContaining({
+        environmentId: ENV_ID,
+        threadId: timerWokeThread.id,
+      }),
+    ]);
+
+    // 4. Priority header "Mark all as read" includes the woken remote row and restores on host refusal.
+    mocks.visitCalls = [];
+    const headerRows = [
+      {
+        thread: timerWokeThread,
+        variant: "card" as const,
+        snoozed: false,
+        pinned: false,
+        wokeAt,
+        timeLabel: timerRowEntry.timeLabel,
+        hasQueuedMessages: false,
+        isLast: true,
+      },
+    ];
+    const released: string[][] = [];
+    const restored: string[] = [];
+    const headerEl = mount(
+      <ThreadListV2PriorityHeader
+        rows={headerRows}
+        foldedUnseen={[]}
+        onRelease={(keys) => released.push([...keys])}
+        onRestore={(key) => restored.push(key)}
+      />,
+    );
+    const markAllBtn = Array.from(headerEl.querySelectorAll("button")).find(
+      (b) => b.textContent === "Mark all as read",
+    );
+    expect(markAllBtn).toBeDefined();
+    expect(markAllBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      markAllBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(released).toEqual([[`${ENV_ID}:${timerWokeThread.id}`]]);
+    expect(mocks.visitCalls.map((c) => c.threadId)).toEqual([timerWokeThread.id]);
+    expect(restored).toEqual([]);
+
+    mocks.visitCalls = [];
+    mocks.visitShouldFailRemote = true;
+    await act(async () => {
+      markAllBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(restored).toEqual([`${ENV_ID}:${timerWokeThread.id}`]);
   });
 });

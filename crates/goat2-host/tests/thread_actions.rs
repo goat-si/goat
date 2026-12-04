@@ -2021,8 +2021,281 @@ async fn an_expired_snooze_wakes_on_the_host_timer_and_reaches_card_subscribers(
     .expect("wake reached the card subscriber");
     assert_eq!(woke.last_snooze_wake_at.as_deref(), Some(until.as_str()));
     assert_eq!(woke.snoozed_at, None);
+    assert_eq!(
+        t.host.serve_card((*woke).clone()).woke_at.as_deref(),
+        Some(until.as_str())
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(wake_writes(&t, &id, &until), 1, "one wake write");
+}
+
+#[tokio::test]
+async fn timer_wake_woke_at_persists_through_restart_clears_on_mark_read_and_skips_manual_unsnooze()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id_dismissed = start_thread(&t, "timer-dismissed", None).await;
+    let id_kept = start_thread(&t, "timer-kept", None).await;
+    let id_manual = start_thread(&t, "manual-unsnooze", None).await;
+
+    // 1. Timer wakes both `id_dismissed` and `id_kept` (both have unread = false).
+    let until_dismissed = snooze_for(&t, &id_dismissed, 200).await;
+    let until_kept = snooze_for(&t, &id_kept, 200).await;
+    eventually("dismissed candidate timer-woken", || {
+        let c = t.host.serve_card(card(&t, &id_dismissed));
+        c.snoozed_until.is_none() && c.woke_at.as_deref() == Some(until_dismissed.as_str())
+    })
+    .await;
+    eventually("kept candidate timer-woken", || {
+        let c = t.host.serve_card(card(&t, &id_kept));
+        c.snoozed_until.is_none() && c.woke_at.as_deref() == Some(until_kept.as_str())
+    })
+    .await;
+    assert!(!t.host.serve_card(card(&t, &id_dismissed)).unread);
+
+    // 2. Manual unsnooze sets last_snooze_wake_at for auto-settle math, never woke_at.
+    let _ = snooze_for(&t, &id_manual, 60_000).await;
+    t.host
+        .organize(&id_manual, OrganizeOp::Unsnooze)
+        .await
+        .unwrap();
+    let manual_served = t.host.serve_card(card(&t, &id_manual));
+    assert!(manual_served.last_snooze_wake_at.is_some());
+    assert_eq!(manual_served.woke_at, None);
+
+    // 3. Second subscriber observes `mark_read` clearing `woke_at` on `id_dismissed`.
+    let mut second_client_rx = t.host.watch_cards();
+    let seq_dismissed = card(&t, &id_dismissed).applied_seq;
+    t.host
+        .command(ClientFrame::MarkRead {
+            machine: None,
+            req_id: "mr-1".into(),
+            client_request_id: "mr-1".into(),
+            thread_id: id_dismissed.clone(),
+            seq: seq_dismissed,
+        })
+        .await
+        .unwrap();
+    let refreshed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(goat2_host::api::CardUpdate::Refreshed(c)) = second_client_rx.recv().await
+                && c.id == id_dismissed
+            {
+                return c;
+            }
+        }
+    })
+    .await
+    .expect("second subscriber received mark_read refresh");
+    assert_eq!(refreshed.woke_at, None);
+    assert_eq!(t.host.serve_card(card(&t, &id_dismissed)).woke_at, None);
+    assert_eq!(
+        t.host.serve_card(card(&t, &id_kept)).woke_at.as_deref(),
+        Some(until_kept.as_str())
+    );
+
+    // 4. Host restart preserves dismissed wake (`None`), undismissed timer wake (`Some`), and
+    //    manual unsnooze (`None`).
+    t.host.shutdown().await;
+    drop(t);
+    let t2 = open(dir.path(), 1, None).await;
+    assert_eq!(t2.host.serve_card(card(&t2, &id_dismissed)).woke_at, None);
+    assert_eq!(
+        t2.host.serve_card(card(&t2, &id_kept)).woke_at.as_deref(),
+        Some(until_kept.as_str())
+    );
+    let manual_after_restart = t2.host.serve_card(card(&t2, &id_manual));
+    assert!(manual_after_restart.last_snooze_wake_at.is_some());
+    assert_eq!(manual_after_restart.woke_at, None);
+
+    // 5. Re-snoozing `id_dismissed` and letting the new timer expire sets `woke_at` again,
+    //    and a human reply clears it.
+    let until_second = snooze_for(&t2, &id_dismissed, 200).await;
+    eventually("second timer wake surfaces woke_at again", || {
+        let c = t2.host.serve_card(card(&t2, &id_dismissed));
+        c.snoozed_until.is_none() && c.woke_at.as_deref() == Some(until_second.as_str())
+    })
+    .await;
+    t2.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "si-1".into(),
+            client_request_id: "si-1".into(),
+            thread_id: id_dismissed.clone(),
+            text: "ack by reply".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(t2.host.serve_card(card(&t2, &id_dismissed)).woke_at, None);
+    t2.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read_race_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id_settled = start_thread(&t, "settled-snooze", None).await;
+    let id_race = start_thread(&t, "race-read", None).await;
+
+    // 1. Settle a thread, then snooze it: when the timer fires, the wake supersedes the earlier
+    //    settlement (activating the thread) and persists immediately to ui-state.json on disk.
+    t.host
+        .organize(
+            &id_settled,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        card(&t, &id_settled).settled_override,
+        Some(SettledOverride::Settled)
+    );
+    let until_settled = snooze_for(&t, &id_settled, 200).await;
+    eventually("settled-then-snoozed wakes active with woke_at", || {
+        let c = t.host.serve_card(card(&t, &id_settled));
+        c.snoozed_until.is_none()
+            && c.settled_at.is_none()
+            && c.settled_override == Some(SettledOverride::Active)
+            && c.woke_at.as_deref() == Some(until_settled.as_str())
+    })
+    .await;
+    // Immediately durable on disk without waiting for shutdown (`append_timer_wake` flushes right
+    // after releasing `publish_order`, so allow the small cross-thread hop to finish writing).
+    eventually("ui-state.json flushed immediately after timer wake", || {
+        let Ok(bytes) = std::fs::read(dir.path().join("ui-state.json")) else {
+            return false;
+        };
+        let Ok(ui_state) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return false;
+        };
+        ui_state["snoozeWake"][id_settled.as_str()]["at"].as_str() == Some(until_settled.as_str())
+    })
+    .await;
+
+    // 2. Deterministic expired-snooze mark_read interleaving: mark_read runs after begin_timer_wake
+    //    and before store.append_if commits; the acknowledgement wins and woke_at stays None.
+    //    Append a non-human notification first so unread=true lets the hook observe mark_read
+    //    completing attention::mark_read before publish_refreshed blocks on publish_order.
+    t.host
+        .store()
+        .append(
+            &id_race,
+            vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                run_id: None,
+                kind: goat2_contracts::NotifyKind::Result,
+                text: "ready".into(),
+                source: None,
+            })],
+        )
+        .unwrap();
+    assert!(t.host.serve_card(card(&t, &id_race)).unread);
+    let until_race = snooze_for(&t, &id_race, 200).await;
+    let race_host = t.host.clone();
+    let race_id = id_race.clone();
+    let race_seq = card(&t, &id_race).applied_seq;
+    let race_handle = tokio::runtime::Handle::current();
+    let mark_read_task = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let mark_read_task_hook = mark_read_task.clone();
+    let hook_observed_mark_read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_observed_mark_read_cb = hook_observed_mark_read.clone();
+    *t.before_append_if.lock().unwrap() =
+        Some(Box::new(move |_inner: &LaneAStore, hook_id: &ThreadId| {
+            if *hook_id != race_id {
+                return;
+            }
+            let h = race_host.clone();
+            let tid = race_id.clone();
+            // Spawn from outside the Tokio worker so the task enters the global queue instead of
+            // this blocked worker's unstealable LIFO slot.
+            let rh = race_handle.clone();
+            let task = std::thread::spawn(move || {
+                rh.spawn(async move {
+                    h.command(ClientFrame::MarkRead {
+                        machine: None,
+                        req_id: "mr-race".into(),
+                        client_request_id: "mr-race".into(),
+                        thread_id: tid,
+                        seq: race_seq,
+                    })
+                    .await
+                    .unwrap();
+                })
+            })
+            .join()
+            .unwrap();
+            *mark_read_task_hook.lock().unwrap() = Some(task);
+            // Wait deterministically until attention::mark_read has executed (clearing unread)
+            // before allowing store.append_if to commit.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if let Some(c) = race_host.store().card(&race_id)
+                    && !race_host.serve_card(c).unread
+                {
+                    hook_observed_mark_read_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
+    eventually("raced wake retired snooze", || {
+        card(&t, &id_race).snoozed_until.is_none()
+            && card(&t, &id_race).last_snooze_wake_at.as_deref() == Some(until_race.as_str())
+    })
+    .await;
+    assert!(
+        hook_observed_mark_read.load(std::sync::atomic::Ordering::SeqCst),
+        "mark_read must complete before store.append_if commits to exercise the race"
+    );
+    let task = mark_read_task.lock().unwrap().take();
+    if let Some(task) = task {
+        task.await.unwrap();
+    }
+    assert_eq!(t.host.serve_card(card(&t, &id_race)).woke_at, None);
+
+    // 3. Restart preserves settled-then-snoozed active wake and raced dismissal; pinning then
+    //    unpinning clears wake permanently so unpin never resurrects old Woke.
+    t.host.shutdown().await;
+    drop(t);
+    let t2 = open(dir.path(), 1, None).await;
+    let restarted = t2.host.serve_card(card(&t2, &id_settled));
+    assert_eq!(restarted.settled_override, Some(SettledOverride::Active));
+    assert_eq!(restarted.woke_at.as_deref(), Some(until_settled.as_str()));
+    assert_eq!(t2.host.serve_card(card(&t2, &id_race)).woke_at, None);
+
+    t2.host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "pin_thread",
+                "reqId": "r-pin",
+                "clientRequestId": "pin-wake-clear",
+                "threadId": id_settled,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2.host.serve_card(card(&t2, &id_settled)).woke_at, None);
+    t2.host
+        .command(
+            serde_json::from_value(serde_json::json!({
+                "type": "unpin_thread",
+                "reqId": "r-unpin",
+                "clientRequestId": "unpin-wake-clear",
+                "threadId": id_settled,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2.host.serve_card(card(&t2, &id_settled)).woke_at, None);
+    t2.host.shutdown().await;
 }
 
 #[tokio::test]

@@ -18,8 +18,17 @@ use crate::core::Host;
 
 const FILE: &str = "ui-state.json";
 const KEY: &str = "lastReadSeq";
+const WAKE_KEY: &str = "snoozeWake";
 const SCAN_PAGE: usize = 64;
 const SCAN_PAGES: usize = 4;
+
+/// A host snooze-timer wake persisted in `ui-state.json` until `lastReadSeq` passes `seq` or the
+/// thread is replied to, snoozed, settled, archived, or pinned. Manual unsnooze never writes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimerWake {
+    pub(crate) seq: u64,
+    pub(crate) at: String,
+}
 
 /// Read marks and the newest-news cache.
 #[derive(Debug, Default)]
@@ -28,6 +37,11 @@ pub struct Attention {
     /// The whole file, so keys this module does not own survive a rewrite.
     doc: Map<String, Value>,
     read: HashMap<ThreadId, u64>,
+    /// Active timer-driven snooze wakes keyed by thread id.
+    wakes: HashMap<ThreadId, TimerWake>,
+    /// Expired `snoozedUntil` timestamps already dismissed via `mark_read` before the host timer
+    /// retired them (memory only: closes the millisecond race before `timers::wake` runs).
+    acked_expired_snooze: HashMap<ThreadId, String>,
     /// Seq of the newest line not from the person, per thread (filled lazily, kept current by
     /// [noted]).
     news: HashMap<ThreadId, u64>,
@@ -72,7 +86,136 @@ fn load(host: &Host, a: &mut Attention) {
             }
         }
     }
+    if let Some(Value::Object(wakes)) = doc.get(WAKE_KEY) {
+        for (id, entry) in wakes {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(seq) = obj.get("seq").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(at) = obj.get("at").and_then(Value::as_str) else {
+                continue;
+            };
+            if crate::thread_actions::rules::parse_ms(at).is_some() {
+                a.wakes.insert(
+                    ThreadId::new(id.clone()),
+                    TimerWake {
+                        seq,
+                        at: at.to_owned(),
+                    },
+                );
+            }
+        }
+    }
     a.doc = doc;
+}
+
+fn active_woke_at(card: &ThreadCard, read: u64, wake: Option<&TimerWake>) -> Option<String> {
+    let wake = wake?;
+    if card.snoozed_until.is_some()
+        || card.settled_at.is_some()
+        || card.archived_at.is_some()
+        || card.applied_seq < wake.seq
+        || read >= wake.seq
+        || card.last_snooze_wake_at.as_deref() != Some(wake.at.as_str())
+    {
+        return None;
+    }
+    if let (Some(pinned), Some(wake_ms)) = (
+        card.pinned_at
+            .as_deref()
+            .and_then(crate::thread_actions::rules::parse_ms),
+        crate::thread_actions::rules::parse_ms(&wake.at),
+    ) && pinned >= wake_ms
+    {
+        return None;
+    }
+    Some(wake.at.clone())
+}
+
+/// Tentatively registers a timer-driven wake right before `store.append_if` commits under the
+/// thread's publish lock so the very first broadcast card already carries `woke_at`. Returns
+/// `(should_record, previous_wake)`; `should_record == false` when the user already dismissed this
+/// exact expired `snoozedUntil` via `mark_read` before the timer fired.
+pub(crate) fn begin_timer_wake(
+    host: &Host,
+    thread: &ThreadId,
+    expected_seq: u64,
+    at: &str,
+) -> (bool, Option<TimerWake>) {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    load(host, &mut a);
+    if a.acked_expired_snooze
+        .get(thread)
+        .is_some_and(|acked| acked == at)
+    {
+        return (false, None);
+    }
+    let prev = a.wakes.insert(
+        thread.clone(),
+        TimerWake {
+            seq: expected_seq,
+            at: at.to_owned(),
+        },
+    );
+    (true, prev)
+}
+
+/// Finalizes a committed timer wake and marks `ui-state.json` dirty for persistence.
+/// Returns `false` if `mark_read` acknowledged this exact expired snooze while the append was in
+/// flight (clearing the tentative wake instead of committing it).
+pub(crate) fn commit_timer_wake(host: &Host, thread: &ThreadId, actual_seq: u64, at: &str) -> bool {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    load(host, &mut a);
+    let read = a.read.get(thread).copied().unwrap_or(0);
+    if a.acked_expired_snooze.remove(thread).as_deref() == Some(at) || read >= actual_seq {
+        if a.wakes.remove(thread).is_some() {
+            a.dirty = true;
+        }
+        return false;
+    }
+    a.wakes.insert(
+        thread.clone(),
+        TimerWake {
+            seq: actual_seq,
+            at: at.to_owned(),
+        },
+    );
+    a.dirty = true;
+    true
+}
+
+/// Clears any pending expired-snooze acknowledgement after a suppressed timer wake commits.
+pub(crate) fn clear_acked_expired_snooze(host: &Host, thread: &ThreadId) {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    a.acked_expired_snooze.remove(thread);
+}
+
+/// Restores prior wake state if the conditional timer-wake write raced or failed.
+pub(crate) fn rollback_timer_wake(host: &Host, thread: &ThreadId, previous: Option<TimerWake>) {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    match previous {
+        Some(prev) => {
+            a.wakes.insert(thread.clone(), prev);
+        }
+        None => {
+            a.wakes.remove(thread);
+        }
+    }
+}
+
+/// Drops read and wake UI state when a thread is deleted.
+pub(crate) fn forget(host: &Host, thread: &ThreadId) {
+    let mut a = host.inner.bot.attention.lock().expect("attention");
+    load(host, &mut a);
+    let removed_read = a.read.remove(thread).is_some();
+    let removed_wake = a.wakes.remove(thread).is_some();
+    a.acked_expired_snooze.remove(thread);
+    a.news.remove(thread);
+    if removed_read || removed_wake {
+        a.dirty = true;
+    }
 }
 
 /// The newest news seq of a thread, from the end of its log.
@@ -96,28 +239,64 @@ fn scan_news(host: &Host, thread: &ThreadId) -> u64 {
     0
 }
 
-/// Hook (every appended batch): keep the news seq current.
+/// Hook (every appended batch): keep the news seq current and clear wakes superseded by human
+/// replies, re-snoozes, settlements, or archiving.
 pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
-    let Some(seq) = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq) else {
+    let news_seq = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq);
+    let clear_wake_seq = lines
+        .iter()
+        .rev()
+        .find(|line| match &line.event {
+            LogEvent::InputAccepted(i) => i.from.is_human(),
+            LogEvent::ThreadChanged(c) => {
+                matches!(c.snoozed_until, Some(Some(_)))
+                    || matches!(c.settled_at, Some(Some(_)))
+                    || matches!(c.archived_at, Some(Some(_)))
+                    || matches!(c.pinned_at, Some(Some(_)))
+            }
+            _ => false,
+        })
+        .map(|l| l.seq);
+    let clears_acked_snooze = lines.iter().any(|line| {
+        matches!(
+            &line.event,
+            LogEvent::ThreadChanged(c) if matches!(c.snoozed_until, Some(Some(_)))
+        )
+    });
+    if news_seq.is_none() && clear_wake_seq.is_none() && !clears_acked_snooze {
         return;
-    };
+    }
     let mut a = host.inner.bot.attention.lock().expect("attention");
-    if let Some(known) = a.news.get_mut(thread) {
-        *known = (*known).max(seq);
-    } else if a.scanning.contains(thread) {
-        // A scan is running without the lock: this newer line wins over what it finds.
-        a.news.insert(thread.clone(), seq);
+    if let Some(seq) = news_seq {
+        if let Some(known) = a.news.get_mut(thread) {
+            *known = (*known).max(seq);
+        } else if a.scanning.contains(thread) {
+            // A scan is running without the lock: this newer line wins over what it finds.
+            a.news.insert(thread.clone(), seq);
+        }
+    }
+    if clears_acked_snooze {
+        a.acked_expired_snooze.remove(thread);
+    }
+    if let Some(seq) = clear_wake_seq {
+        load(host, &mut a);
+        if a.wakes.get(thread).is_some_and(|wake| seq >= wake.seq) {
+            a.wakes.remove(thread);
+            a.dirty = true;
+        }
     }
 }
 
-/// The card as the UI sees it: `unread` derived from the read mark. Memory only once the
-/// thread's newest-news seq is cached; the first serve of a thread may read up to 256 log lines
-/// (never under the attention lock, which is dropped for the scan). Callers holding another lock
-/// (Host::publish_refreshed under the publish-order lock) serve once before taking it.
+/// The card as the UI sees it: `unread` and `woke_at` derived from persisted UI state. Memory
+/// only once the thread's newest-news seq is cached; the first serve of a thread may read up to
+/// 256 log lines (never under the attention lock, which is dropped for the scan). Callers holding
+/// another lock (Host::publish_refreshed under the publish-order lock) serve once before taking
+/// it.
 pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     let mut a = host.inner.bot.attention.lock().expect("attention");
     load(host, &mut a);
     let read = a.read.get(&card.id).copied().unwrap_or(0);
+    card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     if read >= card.applied_seq {
         card.unread = false;
         return card;
@@ -155,12 +334,33 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
             *mark = next;
             a.dirty = true;
         }
+        if a.wakes.get(thread).is_some_and(|wake| next >= wake.seq) {
+            a.wakes.remove(thread);
+            a.dirty = true;
+        }
+        if let Some(until) = card.snoozed_until.as_deref()
+            && crate::thread_actions::rules::parse_ms(until)
+                .is_some_and(|until_ms| until_ms <= crate::thread_actions::rules::now_ms())
+        {
+            a.acked_expired_snooze
+                .insert(thread.clone(), until.to_owned());
+            if a.wakes.get(thread).is_some_and(|wake| wake.at == until) {
+                a.wakes.remove(thread);
+                a.dirty = true;
+            }
+        }
     }
     Some(serve(host, card))
 }
 
-/// Write the file if marks changed (atomic replace).
+/// Write the file if marks changed (atomic replace, serialized per host).
 pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
+    let _flush_guard = host
+        .inner
+        .bot
+        .attention_flush
+        .lock()
+        .expect("attention flush");
     let bytes = {
         let mut a = host.inner.bot.attention.lock().expect("attention");
         if !a.dirty {
@@ -172,8 +372,19 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
             .iter()
             .map(|(id, seq)| (id.to_string(), Value::from(*seq)))
             .collect();
+        let wakes: Map<String, Value> = a
+            .wakes
+            .iter()
+            .map(|(id, wake)| {
+                let mut entry = Map::new();
+                entry.insert("seq".to_owned(), Value::from(wake.seq));
+                entry.insert("at".to_owned(), Value::from(wake.at.clone()));
+                (id.to_string(), Value::Object(entry))
+            })
+            .collect();
         let mut doc = a.doc.clone();
         doc.insert(KEY.to_owned(), Value::Object(marks));
+        doc.insert(WAKE_KEY.to_owned(), Value::Object(wakes));
         a.doc = doc.clone();
         serde_json::to_vec_pretty(&Value::Object(doc)).map_err(std::io::Error::other)?
     };

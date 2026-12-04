@@ -46,7 +46,17 @@ export const ThreadListV2PriorityHeader = memo(function ThreadListV2PriorityHead
   const plansNow = () => threadListV2PriorityReadPlans({ rows, foldedUnseen, canOperate });
 
   const run = (plan: Plan) => {
-    const visitedAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    let visitedAtMs = Date.parse(nowIso);
+    let visitedAt = nowIso;
+    for (const row of rows) {
+      if (row.wokeAt == null) continue;
+      const wokeMs = Date.parse(row.wokeAt);
+      if (!Number.isNaN(wokeMs) && wokeMs > visitedAtMs) {
+        visitedAtMs = wokeMs;
+        visitedAt = row.wokeAt;
+      }
+    }
     void markPriorityRead({
       plan,
       release: props.onRelease,

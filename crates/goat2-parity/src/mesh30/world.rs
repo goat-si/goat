@@ -252,6 +252,7 @@ impl World {
                     card_seq: index as u64 + 1,
                     open_asks: u32::from(needs_you),
                     unread: false,
+                    woke_at: None,
                     context_usage: None,
                     open_resends: None,
                 });

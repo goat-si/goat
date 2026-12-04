@@ -163,11 +163,16 @@ fn settle_quiet(host: &Host, card: &ThreadCard, at: i64, now: i64) -> bool {
 /// per-thread publish lock), seeded from the card index at start and again after a lag; it never
 /// reads a thread's log to decide. The write is conditional on the card it decided on, so an
 /// unsnooze, pin, message or archive landing first wins and the newer card decides again.
-fn wake_change(until: &str) -> goat2_contracts::ThreadChanged {
+fn wake_change(card: &ThreadCard, until: &str) -> goat2_contracts::ThreadChanged {
+    let was_settled = card.settled_at.is_some()
+        || card.settled_override == Some(goat2_contracts::SettledOverride::Settled);
     goat2_contracts::ThreadChanged {
         snoozed_until: Some(None),
         snoozed_at: Some(None),
         last_snooze_wake_at: Some(Some(until.to_owned())),
+        settled_at: was_settled.then_some(None),
+        settled_override: was_settled.then_some(Some(goat2_contracts::SettledOverride::Active)),
+        unsettled_at: was_settled.then_some(Some(until.to_owned())),
         ..Default::default()
     }
 }
@@ -319,10 +324,11 @@ pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
         return WakeResult::Done;
     }
     let snapshot = crate::store::card_cursor(card);
-    match host.append_if(
+    match host.append_timer_wake(
         &card.id,
         &snapshot,
-        vec![LogEvent::ThreadChanged(Box::new(wake_change(until)))],
+        until,
+        LogEvent::ThreadChanged(Box::new(wake_change(card, until))),
     ) {
         Ok(Some(_)) => WakeResult::Done,
         Ok(None) => WakeResult::Raced,

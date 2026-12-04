@@ -508,11 +508,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     });
   }, [markRemoteRead, props.wokeAt, remoteThread, thread.environmentId, thread.id, visitThread]);
   const handleMarkRemoteRead = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const visitedAt =
+      props.wokeAt !== null && Date.parse(props.wokeAt) > Date.parse(nowIso)
+        ? props.wokeAt
+        : nowIso;
     void markRemoteRead({
       environmentId: thread.environmentId,
-      input: { threadId: thread.id, visitedAt: new Date().toISOString() },
+      input: { threadId: thread.id, visitedAt },
     });
-  }, [markRemoteRead, thread.environmentId, thread.id]);
+  }, [markRemoteRead, props.wokeAt, thread.environmentId, thread.id]);
   const handleStopRemote = useCallback(() => {
     void stopRemoteThread({
       environmentId: thread.environmentId,
