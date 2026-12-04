@@ -6,6 +6,7 @@ import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { watchNotificationBadge } from '../notifications/badge.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
+import { threadKey } from '../host/threadIdentity.ts';
 import type { DesktopTrayBot, DesktopTrayComputerUse, Goat2DesktopBridge } from '../env.d.ts';
 
 type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
@@ -122,7 +123,8 @@ export function collectActiveComputerUse(
   for (const card of cards) {
     if (card.archivedAt !== null || card.fenced != null) continue;
     const isLive = Boolean(card.activeRunId) || card.status === 'running' || card.status === 'needs_you';
-    const view = threads?.[card.id];
+    const key = threadKey(card.id, card.machine);
+    const view = threads?.[key];
     let active = false;
 
     if (view) {
@@ -141,11 +143,11 @@ export function collectActiveComputerUse(
       }
     }
 
-    if (isLive && activeDesktopCursorThreadIds?.has(card.id)) {
+    if (isLive && activeDesktopCursorThreadIds?.has(key)) {
       active = true;
     }
 
-    if (active) threadIds.push(card.id);
+    if (active) threadIds.push(key);
   }
 
   return { threadIds, appCount: apps.size };
@@ -156,7 +158,7 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
   const cardRecord: Record<string, ThreadCard> = {};
   let hasBotCard = false;
   for (const card of cards) {
-    cardRecord[card.id] = card;
+    cardRecord[threadKey(card.id, card.machine)] = card;
     if (card.kind === 'bot' && card.botId) hasBotCard = true;
   }
   if (!hasBotCard && Object.keys(botsRecord).length === 0) return [];
@@ -214,7 +216,7 @@ export function deriveTrayMenu(
 ): Payload {
   const eligible = cards.filter(card => card.archivedAt === null && !card.sideChatOf && !card.parent);
   const recentThreads = eligible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20)
-    .map(card => ({ threadId: card.id, title: Array.from(card.title).slice(0, 200).join(''), project: null }));
+    .map(card => ({ threadId: threadKey(card.id, card.machine), title: Array.from(card.title).slice(0, 200).join(''), project: null }));
   const activeComputerUse = options?.computerUseEmergencyStopped === true
     ? { threadIds: [], appCount: 0 }
     : collectActiveComputerUse(cards, options?.threads, options?.activeDesktopCursorThreadIds);
@@ -284,8 +286,9 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const ids = new Set<string>(desktopCursorsByThread.keys());
     if (typeof client.getThreadDesktopAgentCursor === 'function') {
       for (const card of cards) {
-        if (client.getThreadDesktopAgentCursor(card.id) !== null) {
-          ids.add(card.id);
+        const key = threadKey(card.id, card.machine);
+        if (client.getThreadDesktopAgentCursor(key) !== null) {
+          ids.add(key);
         }
       }
     }

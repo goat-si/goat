@@ -8,6 +8,7 @@
 // its card's open asks plus open resends (at least one) until it loads, so the count stays per request while threads load; its items are
 // listed once it loads (v1 shows "Loading decisions…" meanwhile).
 import type { DecisionFeed } from "@goat/contracts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { dockRequests } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
@@ -57,7 +58,7 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
     : undefined;
   return {
     environmentId: GOAT2_ENVIRONMENT_ID,
-    threadId: card.id,
+    threadId: threadKey(card.id, card.machine),
     threadTitle: card.title,
     ...(parentId
       ? {

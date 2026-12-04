@@ -10,6 +10,7 @@ import { useClient, useHostContext, useHostSelector, useThread, useThreadView } 
 import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
@@ -951,7 +952,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   const now3 = useMemo(() => nowItems(cards), [cards]);
   const openNow = (card: ThreadCard) => {
     if (card.kind === "bot" && card.botId) select(card.botId);
-    else setUi({ mode: "threads", threadId: card.id });
+    else setUi({ mode: "threads", threadId: threadKey(card.id, card.machine) });
   };
   const drag = (id: string): P.El => ({
     draggable: true,
