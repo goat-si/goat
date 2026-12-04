@@ -460,7 +460,14 @@ export function refreshGoat2VcsBranch(
 
 export function runGoat2GitStackedAction(
   wire: Wire,
-  input: GitRunStackedActionInput & { cwdOnlyIntent?: "local_draft" },
+  input: GitRunStackedActionInput & {
+    cwdOnlyIntent?: "local_draft";
+    branchName?: string;
+    prTitle?: string;
+    prBody?: string;
+    prBaseBranch?: string;
+    prDraft?: boolean;
+  },
 ): Stream.Stream<GitActionProgressEvent, GitManagerError> {
   const started: GitActionProgressEvent = {
     actionId: input.actionId,
@@ -477,6 +484,11 @@ export function runGoat2GitStackedAction(
         action: input.action,
         ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
         ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
+        ...(input.branchName !== undefined ? { branchName: input.branchName } : {}),
+        ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
+        ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
+        ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
+        ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
         ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
         ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
         ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
