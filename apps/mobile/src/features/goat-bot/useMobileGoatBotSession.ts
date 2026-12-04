@@ -88,6 +88,9 @@ const NO_TASK_IDS: ReadonlyArray<string> = [];
 const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
   Atom.withLabel("goat-bot-history-status:none"),
 );
+const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
+  Atom.withLabel("goat-bot-history-error:none"),
+);
 
 interface Session {
   readonly machine: GoatBotEnsureMachine;
@@ -672,6 +675,10 @@ export function useMobileGoatBotSession(
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
+  // A stream that failed before anything arrived stays "empty"; its error says it will not arrive.
+  const historyError = useAtomValue(
+    historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
+  );
   const queue = session?.queue;
   useEffect(() => {
     if (!visible || !queue) return;
@@ -840,6 +847,11 @@ export function useMobileGoatBotSession(
       (target ? configs.get(target.environmentId) : undefined)?.environment.capabilities
         .goatBotOpenAsks === true,
     supportsTaskThreads,
+    /**
+     * Home can list this chat's work now: connected, or offline with the list last read here for
+     * this computer and bot. Opened offline before any read, Home has nothing to list it from.
+     */
+    homeListsWork: connected || keptTaskIds !== null,
     /** The bot's computer that Home and task screens read, for the main bot and members, is up. */
     homeConnected: connected,
     /** Changes when a task record in the conversation changes; null while the chat is hidden. */
@@ -858,13 +870,17 @@ export function useMobileGoatBotSession(
     /**
      * The conversation shows nothing yet because its history is still arriving from a connected
      * computer; the chat says it is loading instead of calling itself empty. Offline nothing more
-     * arrives, and rows already shown are never hidden behind it.
+     * arrives, a failed read arrives no more than that, and rows already shown are never hidden
+     * behind it.
      */
     historyLoading:
       connected &&
       historyRef !== null &&
       rows.length === 0 &&
+      historyError === null &&
       (historyStatus === "empty" || historyStatus === "synchronizing"),
+    /** The connected computer failed to send the conversation and nothing of it is shown. */
+    historyFailed: connected && historyRef !== null && rows.length === 0 && historyError !== null,
     replyingSince,
     activity,
     /** The bot's own turns asking a question in this chat, which the task list never shows. */
