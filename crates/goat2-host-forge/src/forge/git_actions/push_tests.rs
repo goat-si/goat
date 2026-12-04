@@ -286,3 +286,194 @@ async fn authentication_failure_is_classified() {
         GitActionError::Unavailable("Git command exited with a non-zero status.".into())
     );
 }
+
+#[tokio::test]
+async fn review_prefixed_branch_with_upstream_never_updates_main() {
+    let (_dir, bare, work) = repo();
+    let main = git_output(&bare, &["rev-parse", "refs/heads/main"]);
+    run(
+        &work,
+        &[
+            "checkout",
+            "-b",
+            "origin/main",
+            "--track",
+            "refs/remotes/origin/main",
+        ],
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(git_output(&bare, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/origin/main"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn review_prefixed_branch_without_upstream_never_updates_main() {
+    let (_dir, bare, work) = repo();
+    let main = git_output(&bare, &["rev-parse", "refs/heads/main"]);
+    run(&work, &["checkout", "-b", "origin/main", "--no-track"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(git_output(&bare, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/origin/main"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn review_push_publishes_feature_at_shared_base() {
+    let (_dir, bare, work) = repo();
+    run(
+        &work,
+        &["checkout", "-b", "feat/x", "--track", "origin/main"],
+    );
+    let result = perform_push(&work).await.unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::Pushed);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+struct FakePr;
+#[async_trait]
+impl ForgePrDriver for FakePr {
+    async fn check_ready(&self, _: &Path) -> Result<(), GitActionError> {
+        Ok(())
+    }
+    async fn find_open_pr(
+        &self,
+        _: &Path,
+        _: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        Ok(None)
+    }
+    async fn create_pr(
+        &self,
+        _: &Path,
+        input: CreatePrInput,
+    ) -> Result<PullRequestSummary, GitActionError> {
+        Ok(PullRequestSummary {
+            host: "test.invalid".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(1).unwrap(),
+            url: "https://test.invalid/pr/1".into(),
+            state: goat2_contracts::PullRequestState::Open,
+            title: input.title,
+            head_branch: input.head_branch,
+            base_branch: input.base_branch,
+            is_draft: false,
+            updated_at: None,
+            synced_at: "2026-01-01".into(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn review_create_pr_publishes_feature_at_shared_base() {
+    let (_dir, bare, work) = repo();
+    run(
+        &work,
+        &["checkout", "-b", "feat/x", "--track", "origin/main"],
+    );
+    let input = StackedActionInput {
+        cwd: work.clone(),
+        action: GitStackedAction::CreatePr,
+        commit_message: None,
+        feature_branch: false,
+        branch_name: None,
+        file_paths: None,
+        pr_title: None,
+        pr_body: None,
+        pr_base_branch: None,
+        pr_draft: false,
+    };
+    let result = run_stacked_action(&Git::default(), &FakePr, input)
+        .await
+        .unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::Pushed);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn review_push_republishes_deleted_remote_without_prior_fetch() {
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    run(&bare, &["update-ref", "-d", "refs/heads/feat/x"]);
+    let result = perform_push(&work).await.unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::Pushed);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn review_push_republishes_rewound_remote_without_prior_fetch() {
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    let earlier = git_output(&work, &["rev-parse", "HEAD^"]);
+    run(&bare, &["update-ref", "refs/heads/feat/x", &earlier]);
+    let result = perform_push(&work).await.unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::Pushed);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/feat/x"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
+async fn review_push_rejects_unresolvable_destination() {
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["tag", "base"]);
+    run(&work, &["push", "origin", "refs/tags/base"]);
+    run(
+        &work,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+    run(&work, &["config", "branch.feat/x.remote", "origin"]);
+    run(&work, &["config", "branch.feat/x.merge", "refs/tags/base"]);
+    run(&work, &["config", "push.default", "current"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    let status = read_git_status(&Git::default(), &work).await.unwrap();
+    assert!(status.has_upstream, "test needs a live non-branch upstream");
+    let error = perform_push(&work).await.unwrap_err().error;
+    assert!(
+        matches!(error, GitActionError::Precondition(_)),
+        "{error:?}"
+    );
+    let output = goat2_host_testkit::git()
+        .current_dir(&bare)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/feat/x"])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "raw git push published the feature branch"
+    );
+}

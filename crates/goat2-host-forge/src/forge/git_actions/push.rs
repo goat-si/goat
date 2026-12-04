@@ -39,13 +39,6 @@ async fn push_remote(
     resolve_primary_remote(git, cwd).await.ok().flatten()
 }
 
-fn publish_branch(branch: &str, remote: &str) -> String {
-    branch
-        .strip_prefix(&format!("{remote}/"))
-        .unwrap_or(branch)
-        .to_owned()
-}
-
 fn alias(branch: &str, upstream: &Upstream) -> bool {
     branch == upstream.branch
         || (branch.ends_with(&format!("/{}", upstream.branch))
@@ -76,7 +69,6 @@ pub(super) async fn destination(
             })
         });
     if !has_upstream {
-        let local = remote.as_deref() == Some(".");
         let gone = upstream.filter(|u| u.remote != ".");
         let own = gone.as_ref().is_some_and(|u| alias(branch, u));
         let remote = push_remote(
@@ -92,10 +84,10 @@ pub(super) async fn destination(
         .await?;
         let target = if own {
             gone.as_ref()?.branch.clone()
-        } else if local {
-            branch.to_owned()
         } else {
-            publish_branch(branch, &remote)
+            // Safety differs from v1 gitPublishBranchName.ts:4-5 @ 064e2b2814d:
+            // a local branch named origin/main is not an alias for main.
+            branch.to_owned()
         };
         return Some(Destination {
             remote,
@@ -135,7 +127,7 @@ pub(super) async fn destination(
         .await
         .unwrap_or_else(|| upstream.remote.clone());
     Some(Destination {
-        branch: publish_branch(branch, &remote),
+        branch: branch.to_owned(),
         remote,
         publishes: true,
         upstream: Some(upstream),
@@ -186,6 +178,37 @@ async fn contains_head(git: &Git, cwd: &Path, d: &Destination) -> bool {
             allow_non_zero_exit: true,
             env: non_interactive_env(),
             timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        },
+    )
+    .await
+    .is_ok_and(|out| out.success())
+}
+
+// GitVcsDriverCore.ts:2171-2173 @ 064e2b2814d refreshes the upstream before a
+// push. Refresh exactly the refs that inform a skip; a failed fetch cannot
+// turn stale local tracking data into a skip.
+async fn refresh_branch(git: &Git, cwd: &Path, remote: &str, branch: &str) -> bool {
+    if validate_ref_name(remote, "remote").is_err() || validate_ref_name(branch, "branch").is_err()
+    {
+        return false;
+    }
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    git.run(
+        "git_actions.push.refresh_branch",
+        cwd,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            remote,
+            &refspec,
+        ],
+        GitOptions {
+            allow_non_zero_exit: true,
+            env: non_interactive_env(),
+            timeout: Some(PUSH_TIMEOUT),
             ..Default::default()
         },
     )
@@ -362,120 +385,77 @@ pub(super) async fn execute(
     branch: &str,
     details: &GitStatusResult,
 ) -> Result<GitPushStep, GitActionError> {
-    // v1 refreshStatusUpstream performs a best-effort network fetch before status. This
-    // port lacks v1's stale-refresh cache and relies on local tracking refs; a separate
-    // pushRemote is refreshed below. See NOT PORTED in the lane report.
     let dest = destination(git, cwd, branch, details.has_upstream).await;
+    let Some(d) = dest else {
+        return Err(GitActionError::Precondition(
+            "Cannot push because the push destination could not be resolved from the branch configuration or configured remotes.".to_owned(),
+        ));
+    };
+    validate_ref_name(&d.remote, "remote")?;
+    validate_ref_name(&d.branch, "branch")?;
     let no_delta = details.ahead_count == 0 && details.behind_count == 0;
-    let tracks_local = read_config_value(git, cwd, &format!("branch.{branch}.remote"))
-        .await
-        .as_deref()
-        == Some(".");
-    if no_delta && details.has_upstream && !tracks_local {
-        let skip = if let Some(d) = &dest {
-            if let Some(remote) = &d.push_remote {
-                if only_fetch_url(git, cwd, remote).await {
-                    let refspec = format!(
-                        "+refs/heads/{}:refs/remotes/{remote}/{}",
-                        d.branch, d.branch
-                    );
-                    let fetched = git
-                        .run(
-                            "git_actions.push.refresh_remote",
-                            cwd,
-                            &["fetch", "--no-tags", "--", remote, &refspec],
-                            GitOptions {
-                                allow_non_zero_exit: true,
-                                env: non_interactive_env(),
-                                timeout: Some(PUSH_TIMEOUT),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .is_ok_and(|out| out.success());
-                    fetched && contains_head(git, cwd, d).await
-                } else {
-                    false
-                }
+    if no_delta && only_fetch_url(git, cwd, &d.remote).await {
+        // v1 GitVcsDriverCore.ts:2207-2217 @ 064e2b2814d skips a publish when
+        // the shared upstream is current; safety requires checking the actual target.
+        let upstream_fresh = if let Some(upstream) = &d.upstream {
+            if upstream.remote != "."
+                && (upstream.remote != d.remote || upstream.branch != d.branch)
+            {
+                refresh_branch(git, cwd, &upstream.remote, &upstream.branch).await
             } else {
-                only_fetch_url(git, cwd, &d.remote).await
+                true
             }
         } else {
             true
         };
-        if skip {
-            return Ok(GitPushStep {
-                status: GitPushStepStatus::SkippedUpToDate,
-                branch: Some(branch.to_owned()),
-                upstream_branch: dest
-                    .as_ref()
-                    .and_then(|d| {
-                        d.push_remote
-                            .as_ref()
-                            .map(|_| format!("{}/{}", d.remote, d.branch))
-                    })
-                    .or_else(|| details.upstream_ref.clone()),
-                set_upstream: None,
-            });
-        }
-    } else if no_delta && let Some(d) = &dest {
-        let remotes = list_remotes(git, cwd).await?;
-        let primary = crate::worktree::default_branch::resolve_primary_remote(&remotes);
-        let default =
-            crate::worktree::default_branch::resolve_primary_default_branch(git, cwd, &remotes)
+        let destination_fresh = refresh_branch(git, cwd, &d.remote, &d.branch).await;
+        let comparable = if details.has_upstream {
+            true
+        } else {
+            let remotes = list_remotes(git, cwd).await?;
+            let primary = crate::worktree::default_branch::resolve_primary_remote(&remotes);
+            let default =
+                crate::worktree::default_branch::resolve_primary_default_branch(git, cwd, &remotes)
+                    .await
+                    .map_err(map_git_error)?;
+            super::upstream::resolve_base(git, cwd, branch, primary, default.as_deref())
                 .await
-                .map_err(map_git_error)?;
-        let has_base = super::upstream::resolve_base(git, cwd, branch, primary, default.as_deref())
-            .await
-            .is_some();
-        // An existing publish ref containing HEAD is safe to skip only if push and fetch URLs agree.
-        if has_base && contains_head(git, cwd, d).await && only_fetch_url(git, cwd, &d.remote).await
-        {
+                .is_some()
+        };
+        if comparable && upstream_fresh && destination_fresh && contains_head(git, cwd, &d).await {
             return Ok(GitPushStep {
                 status: GitPushStepStatus::SkippedUpToDate,
                 branch: Some(branch.to_owned()),
-                upstream_branch: None,
+                upstream_branch: if d.push_remote.is_some() {
+                    Some(format!("{}/{}", d.remote, d.branch))
+                } else {
+                    details.upstream_ref.clone()
+                },
                 set_upstream: None,
             });
         }
     }
-    if dest.is_none() && (!details.has_upstream || tracks_local) {
-        return Err(GitActionError::Precondition(
-            "Cannot push because no git remote is configured for this repository.".to_owned(),
-        ));
+    if d.publishes
+        && let Some(upstream) = &d.upstream
+    {
+        preserve_base(git, cwd, branch, upstream).await?;
     }
-    if let Some(d) = dest {
-        validate_ref_name(&d.remote, "remote")?;
-        validate_ref_name(&d.branch, "branch")?;
-        if d.publishes
-            && let Some(upstream) = &d.upstream
-        {
-            preserve_base(git, cwd, branch, upstream).await?;
-        }
-        let refspec = format!("HEAD:refs/heads/{}", d.branch);
-        run_push(git, cwd, &["push", "--", &d.remote, &refspec]).await?;
-        let set_upstream = if d.publishes {
-            record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await?
-        } else {
-            false
-        };
-        let upstream = if d.publishes || d.push_remote.is_some() {
-            Some(format!("{}/{}", d.remote, d.branch))
-        } else {
-            d.upstream.map(|u| u.reference)
-        };
-        return Ok(GitPushStep {
-            status: GitPushStepStatus::Pushed,
-            branch: Some(branch.to_owned()),
-            upstream_branch: upstream,
-            set_upstream: Some(set_upstream),
-        });
-    }
-    run_push(git, cwd, &["push"]).await?;
+    let refspec = format!("HEAD:refs/heads/{}", d.branch);
+    run_push(git, cwd, &["push", "--", &d.remote, &refspec]).await?;
+    let set_upstream = if d.publishes {
+        record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await?
+    } else {
+        false
+    };
+    let upstream = if d.publishes || d.push_remote.is_some() {
+        Some(format!("{}/{}", d.remote, d.branch))
+    } else {
+        d.upstream.map(|u| u.reference)
+    };
     Ok(GitPushStep {
         status: GitPushStepStatus::Pushed,
         branch: Some(branch.to_owned()),
-        upstream_branch: details.upstream_ref.clone(),
-        set_upstream: Some(false),
+        upstream_branch: upstream,
+        set_upstream: Some(set_upstream),
     })
 }
