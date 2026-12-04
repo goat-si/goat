@@ -30,7 +30,11 @@ use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV
 
 mod upstream;
 #[cfg(test)]
+mod push;
+#[cfg(test)]
 mod upstream_tests;
+#[cfg(test)]
+mod push_tests;
 
 /// v1 `COMMIT_TIMEOUT_MS` / push network bound: generous timeout for hooks and network pushes.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);

@@ -1,6 +1,6 @@
 use super::*;
 
-fn run(cwd: &Path, args: &[&str]) {
+pub(super) fn run(cwd: &Path, args: &[&str]) {
     let out = goat2_host_testkit::git()
         .args(args)
         .current_dir(cwd)
@@ -17,7 +17,7 @@ fn run(cwd: &Path, args: &[&str]) {
     );
 }
 
-fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(super) fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("bare");
     let work = dir.path().join("work");

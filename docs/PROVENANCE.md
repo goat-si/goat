@@ -3943,3 +3943,4 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 
 - `crates/goat2-host-worktree/src/worktree/default_branch.rs`: ported to Rust from GOAT 1 `apps/server/src/vcs/primaryDefaultBranch.ts:6-66` and `GitVcsDriverCore.ts:1060-1067` @ `064e2b2814d`.
 - `crates/goat2-host-forge/src/forge/git_actions/upstream.rs` and `git_actions.rs`: ported to Rust from GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:1155-1325,1678-1710`, `gitPushDestinationChecks.ts:50-56`, and `gitBranchBaseKeys.ts:1-7` @ `064e2b2814d`.
+- `crates/goat2-host-forge/src/forge/git_actions/push.rs`: ported to Rust from GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:1085-1122,2101-2148`, `gitPushDestinationChecks.ts:58-111`, `localTrackingDestination.ts:4-32`, and `gitPublishBranchName.ts:4-5` @ `064e2b2814d`.
