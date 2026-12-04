@@ -687,6 +687,8 @@ pub struct Inner {
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) command_lock: command_lock::CommandLock,
+    /// One bot reconciliation pass at a time (see [crate::bot::models]).
+    pub(crate) bot_reconcile_lock: tokio::sync::Mutex<()>,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
@@ -1278,6 +1280,7 @@ impl Host {
                 in_flight: Mutex::new(HashMap::new()),
                 fork_cleanup_claims: Mutex::new(HashMap::new()),
                 command_lock: command_lock::CommandLock::default(),
+                bot_reconcile_lock: tokio::sync::Mutex::new(()),
                 change_fences: Mutex::new(HashMap::new()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
