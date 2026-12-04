@@ -11,7 +11,7 @@ import type {
   UpdateFeedArtifact, UpdateFeedManifest,
 } from "./release-types.ts";
 import {
-  assertCommonReportMatch, checkEntitlementsProblems, checkExpectedBundledKey,
+  assertCommonReportMatch, checkBundledPenVersion, checkEntitlementsProblems, checkExpectedBundledKey,
   checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
   inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
   isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
@@ -174,7 +174,8 @@ async function verifyAppBundle(
     const binFiles = (await readdir(resBinDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.isSymbolicLink());
     const binNames = new Set(binFiles.map((e) => e.name));
     if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
-    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc"]) {
+    // Every file here is codesign-verified and Mach-O arm64 checked below, goat2-pen (the Pen 2 node) included.
+    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", rt.GOAT2_PEN_BINARY]) {
       if (!binNames.has(reqBin)) ctx.problems.push(`${label}: missing required binary Contents/Resources/bin/${reqBin}`);
     }
     for (const entry of binFiles) {
@@ -416,7 +417,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin"), "hc", "node/bin/node"]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -433,13 +434,13 @@ export async function verifyMacArtifacts(
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: rt.GOAT2_CLI_BINARIES, runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, rt.serverPenRelPath("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
           });
           await checkServerPieces({
-            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks,
+            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
@@ -543,6 +544,7 @@ export async function verifyPlatformArtifacts(
               const hcVer = await runner(join(resBin, "hc"), ["--version"]);
               if (hcVer.exitCode !== 0) problems.push(`${desktopName}: resources/bin/hc --version failed (exit ${hcVer.exitCode})`);
               else checks.push(`${desktopName}: resources/bin/hc --version`);
+              if (tree.penOk) await checkBundledPenVersion({ runner, penPath: join(resBin, rt.GOAT2_PEN_BINARY), version, label: desktopName, problems, checks });
             }
           }
         } finally {
@@ -606,11 +608,11 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: expectedBins, runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, rt.serverPenRelPath(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({
-            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks,
+            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),

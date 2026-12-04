@@ -17,8 +17,10 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-acp-mcp-bridge",
   "goat2-screen-cell",
 ] as const;
+export const GOAT2_PEN_BINARY = "goat2-pen";
 
-// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
+// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
+// built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
 export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 
@@ -57,6 +59,8 @@ export const GOAT2_ORT_NUGET_PIN: PinnedDownload = {
 
 export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
+/** The Pen 2 node beside goat2-host in a server archive (goat2-host finds it there before PATH). */
+export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
 /** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
@@ -65,6 +69,7 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, _arch: "
   const ortRel = serverOrtRelPath(platform);
   const entries: string[] = [
     ...GOAT2_CLI_BINARIES.map((name) => `${name}${exe}`),
+    serverPenRelPath(platform),
     ...(ortRel !== null ? [ortRel] : []),
     "LICENSE", "NOTICE", "runtime-manifest.json", "release-public-key.pem",
     serverNodeRelPath(platform), "node/LICENSE",

@@ -5,6 +5,50 @@ const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const T: &str = "2026-11-30T00:00:00Z";
 
+/// A release bundle ships goat2-pen beside goat2-host (server archive root, desktop resources/bin, the macOS app's
+/// Contents/Resources/bin); that copy wins over one on PATH or in ~/.local/bin, so an installed GOAT runs the Pen it
+/// shipped with.
+#[test]
+fn pen_binary_prefers_the_copy_beside_the_host_executable() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let name = pen_binary_name(PenChannel::Release);
+    let bundle = root.path().join("bundle");
+    let on_path = root.path().join("path");
+    let home = root.path().join("home");
+    let local_bin = home.join(".local").join("bin");
+    for dir in [&bundle, &on_path, &local_bin] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        std::fs::write(dir.join(&name), b"pen").expect("write pen");
+    }
+    let path_var = || Some(std::env::join_paths([&on_path]).expect("PATH"));
+    assert_eq!(
+        resolve_pen_binary(&name, Some(&bundle), path_var(), Some(home.clone())),
+        Some(bundle.join(&name))
+    );
+    // Without a bundled copy: PATH, then ~/.local/bin.
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).expect("mkdir");
+    assert_eq!(
+        resolve_pen_binary(&name, Some(&empty), path_var(), Some(home.clone())),
+        Some(on_path.join(&name))
+    );
+    assert_eq!(
+        resolve_pen_binary(&name, Some(&empty), None, Some(home.clone())),
+        Some(local_bin.join(&name))
+    );
+    // A directory with the Pen's name beside the host is no binary.
+    let dir_named_pen = root.path().join("dirpen");
+    std::fs::create_dir_all(dir_named_pen.join(&name)).expect("mkdir");
+    assert_eq!(
+        resolve_pen_binary(&name, Some(&dir_named_pen), None, None),
+        None
+    );
+    assert_eq!(
+        pen_binary_name(PenChannel::Dev),
+        format!("goat2-dev-pen{}", std::env::consts::EXE_SUFFIX)
+    );
+}
+
 #[test]
 fn host_holds_fold_with_ui_and_survive_disconnect() {
     let mut state = InterestState::default();

@@ -12,6 +12,7 @@ import { copyLinkFreeHelperTree } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
+  GOAT2_PEN_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -23,6 +24,7 @@ import {
   parseTeamIdentifier,
   requireCommand,
   requiredServerArchiveEntries,
+  serverPenRelPath,
   shortShaOf,
   validateAppleTeamId,
   validateFullSha,
@@ -302,6 +304,15 @@ export async function buildCliArchive(
         runner,
       );
     }
+    // The Pen 2 node the desktop bundle signs beside goat2-host (Contents/Resources/bin); goat2-host finds it beside
+    // itself before PATH, so the server archive carries the same signed copy.
+    const penRel = serverPenRelPath("darwin");
+    const penSrc = join(binDir, penRel);
+    await assertRegularFile(penSrc, `Pen 2 node ${penRel}`);
+    const penDest = join(stageDir, penRel);
+    await copyFile(penSrc, penDest);
+    await chmod(penDest, 0o755);
+    await verifyCodeSignature(penDest, teamId, { deep: false, requireRuntime: true }, runner);
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -317,7 +328,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES],
+      binaries: [...GOAT2_CLI_BINARIES, penRel],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -452,6 +463,12 @@ export async function packageMacRelease(
 
   // Verify the built .app is already signed with the expected Apple Team ID.
   await verifyCodeSignature(appPath, teamId, { deep: true, requireRuntime: false }, runner);
+  // The Pen 2 node ships beside the goat2-host the app launches (apps/desktop/src/main.ts: <Resources>/bin/goat2-host),
+  // where goat2-host looks for it first. scripts/build-dev-app.sh copies it there before the app is signed; an app
+  // without it, or with a goat2-pen not signed by the team with hardened runtime, is refused before any notarization.
+  const appPen = join(appPath, "Contents", "Resources", "bin", GOAT2_PEN_BINARY);
+  await assertRegularFile(appPen, `desktop app Contents/Resources/bin/${GOAT2_PEN_BINARY}`);
+  await verifyCodeSignature(appPen, teamId, { deep: false, requireRuntime: true }, runner);
 
   await mkdir(outputDir, { recursive: true });
 

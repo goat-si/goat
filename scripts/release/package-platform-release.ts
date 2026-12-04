@@ -422,6 +422,14 @@ async function buildPlatformHostArchive(
         await chmod(destPath, 0o755);
       }
     }
+    // The Pen 2 node (scripts/release/build-pen.sh writes it into --bin-dir beside the Rust binaries); goat2-host finds
+    // it beside itself before PATH, so a server install runs the node this release was built with.
+    const penRel = rt.serverPenRelPath(options.platform);
+    const penSrc = join(options.binDir, penRel);
+    await assertRegularFile(penSrc, `Pen 2 node ${penRel} (build it with scripts/release/build-pen.sh)`);
+    await assertPlatformBinaryArch(penSrc, options.platform, options.arch, `Pen 2 node ${penRel}`);
+    await copyFile(penSrc, join(stageDir, penRel));
+    if (options.platform === "linux") await chmod(join(stageDir, penRel), 0o755);
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -436,7 +444,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins],
+      binaries: [...expectedBins, penRel],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -593,6 +601,16 @@ export async function packagePlatformRelease(
     await copyFile(hcSrc, hcDest);
     await assertPlatformBinaryArch(hcDest, platform, platform === "windows" ? "x64" : arch, `desktop resource ${hcRel}`);
     if (platform === "linux") await chmod(hcDest, 0o755);
+    // The Pen 2 node, in the folder of the goat2-host the app launches (apps/desktop/src/main.ts resolves
+    // <resources>/bin/goat2-host), where goat2-host looks for it first. scripts/release/build-pen.sh writes it into
+    // --bin-dir beside the Rust binaries. The NSIS uninstall list is built from this staged tree, so it is removed too.
+    const penName = `${rt.GOAT2_PEN_BINARY}${platform === "windows" ? ".exe" : ""}`;
+    const penSrc = join(binDir, penName);
+    await assertRegularFile(penSrc, `desktop resource ${penName}`);
+    const penDest = join(resBinDir, penName);
+    await copyFile(penSrc, penDest);
+    await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
+    if (platform === "linux") await chmod(penDest, 0o755);
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");

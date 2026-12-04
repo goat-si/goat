@@ -1698,7 +1698,7 @@ mod tests {
             };
             fs::write(&target, body).unwrap();
             // Programs ship runnable, as in the packager's archive.
-            if matches!(piece.as_str(), "node/bin/node" | "hc") {
+            if matches!(piece.as_str(), "node/bin/node" | "hc" | "goat2-pen") {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
             }
@@ -1792,6 +1792,7 @@ mod tests {
             "node/bin/node",
             "hc",
             "runtime-manifest.json",
+            "goat2-pen",
         ] {
             let err = match stage_server_archive(dir.path(), "7", &[missing]) {
                 Ok(_) => panic!("an archive without {missing} is refused"),

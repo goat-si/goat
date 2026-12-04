@@ -7,8 +7,8 @@ say() { printf '%s\n' "$*" >&2; }
 archive='' binary='' sha='' join=''; base=${GOAT2_RELEASE_BASE_URL:-}; version=''
 # Every piece a Linux or macOS server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts and server_archive.rs keep these equal).
-linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
-darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
+darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 # Seconds a started host gets to answer goat2-host status; a reused keepalive adds its check interval.
@@ -263,13 +263,13 @@ if [ -z "$version" ]; then
 fi
 mkdir "$work/version"
 if [ -n "$archive" ]; then
- for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell; do
+ for bin_name in goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen; do
   other=$(find "$work/files" -type f -name "$bin_name")
   [ -z "$other" ] || [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
  done
- # The archive folder is the version: helpers, Node and hc sit beside goat2-host, where it looks for them.
+ # The archive folder is the version: helpers, Node, hc and the Pen 2 node sit beside goat2-host, where it looks for them.
  cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
- for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell hc; do
+ for bin_name in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen hc; do
   [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
  done
  if [ "$os" = linux ] || [ "$os" = darwin ]; then
@@ -486,13 +486,16 @@ else say 'Service installation skipped.'; fi
 say "Manual start: $host serve --data-dir '$data'"
 if [ -n "$join" ]; then
  # A positional argument to identity prints its Pen 2 usage and exits before opening state.
- pen=$(command -v goat2-pen 2>/dev/null || :)
+ # The Pen 2 node this archive installed beside goat2-host comes first (goat2-host runs that one too), then PATH.
+ if [ -f "$target/goat2-pen" ] && [ -x "$target/goat2-pen" ]; then pen=$target/goat2-pen
+ else pen=$(command -v goat2-pen 2>/dev/null || :); fi
  verified=0
  if [ -n "$pen" ]; then
   probe_code=0; probe=$("$pen" identity --json goat2-installer-probe 2>&1) || probe_code=$?
   if [ "$probe_code" -eq 2 ] && [ "$probe" = 'usage: goat2-pen identity [--json]' ]; then verified=1; fi
  fi
- if [ "$verified" = 1 ]; then "$pen" join "$join" || fail 'Pen join failed; host is installed'
+ # The node goat2-host supervises is <data dir>/pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
+ if [ "$verified" = 1 ]; then say "Joining with $pen"; GOAT2_PEN_HOME=$data/pen "$pen" join "$join" || fail 'Pen join failed; host is installed'
  else say 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'
   say 'After installing Pen 2, run: goat2-pen join <code>'
  fi

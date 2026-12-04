@@ -45,7 +45,8 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `GOAT-2-<channel>-<version>-<shortSha>-linux-arm64.tar.gz`
     - `GOAT-2-<channel>-<version>-<shortSha>-win-x64-setup.exe`
     - `GOAT-2-<channel>-<version>-<shortSha>-win-arm64-setup.exe`
-  - **Server core** (each archive bundles the full runtime inventory installed by `install-goat2-server.{sh,ps1}`: `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, and `goat2-screen-cell`, plus `LICENSE`, `NOTICE`, and `runtime-manifest.json`):
+    - Every desktop bundle carries the Pen 2 node `goat2-pen` (`goat2-pen.exe` on Windows, Release Pen channel, stamped with the release version) in the same folder as the `goat2-host` the app launches: `Contents/Resources/bin/` in the macOS app (copied by `scripts/build-dev-app.sh` before signing, so it is signed with the app's Developer ID, hardened runtime and timestamp, sealed and notarized with the app), `resources/bin/` in the Linux tarball and the Windows NSIS install (removed again by the uninstaller). `apps/desktop/src/main.ts` starts `<resources>/bin/goat2-host`, and goat2-host looks for `goat2-pen` in its own folder first. It is built by `scripts/release/build-pen.sh`; `desktop_mac` builds it with Go from `pen/go.mod` and hands it to `build-dev-app.sh` as `GOAT2_PEN_BIN`. `package-mac-release.ts` refuses an app whose `goat2-pen` is missing or not Developer ID signed with hardened runtime, `package-platform-release.ts` refuses a missing or wrong-architecture one, and `verify-release-artifacts.ts` requires it (macOS: codesign and Mach-O arm64; Linux: executable ELF of the target arch and `goat2-pen version` printing `pen <version>`; Windows: PE of the target arch in the installed app). The Dev app (`--channel dev`) runs the Dev Pen channel (`goat2-dev-pen`) and bundles no Pen node.
+  - **Server core** (each archive bundles the full runtime inventory installed by `install-goat2-server.{sh,ps1}`: `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell`, and the Pen 2 node `goat2-pen` (release channel, static Go build from `pen/` by `scripts/release/build-pen.sh`; `.exe` on Windows), plus the engine, forge and browser helpers, the pinned Node, herdr-core `hc`, ONNX Runtime (Linux/Windows), `release-public-key.pem`, `LICENSE`, `NOTICE`, and `runtime-manifest.json`, whose `binaries` lists the four binaries and `goat2-pen`; the full list is `requiredServerArchiveEntries` in `scripts/release/release-types.ts`, and the packager, the verifier, both installers and the host updater refuse an archive without any of it):
     - `goat2-host-darwin-arm64.tar.gz`
     - `goat2-host-linux-x64.tar.gz`
     - `goat2-host-linux-arm64.tar.gz`
@@ -61,7 +62,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 
 ### Headless Server Installer Commands & Runtime Inventory
 
-`install-goat2-server.sh` and `install-goat2-server.ps1` unpack the platform server core archive (`goat2-host-<os>-<arch>.{tar.gz,zip}`), verify its SHA-256 against `SHA256SUMS`, and install the complete four-binary GOAT 2 host runtime inventory (`goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, and `goat2-screen-cell`, `.exe` on Windows) into the versioned prefix directory with `goat2-host` / `goat2` launchers. Host self-updates (`crates/goat2-host/src/update.rs`) also verify `SHA256SUMS.sig` against the release Ed25519 public key.
+`install-goat2-server.sh` and `install-goat2-server.ps1` unpack the platform server core archive (`goat2-host-<os>-<arch>.{tar.gz,zip}`), verify its SHA-256 against `SHA256SUMS`, and install the complete GOAT 2 host runtime inventory (`goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` and the Pen 2 node `goat2-pen`, `.exe` on Windows, with the helpers, Node and `hc`) into the versioned prefix directory with `goat2-host` / `goat2` launchers. `goat2-pen` stays in the version folder beside `goat2-host` (no launcher on PATH, so a separately installed Pen 2 in `~/.local/bin` is never replaced); `goat2-host` runs that copy for the node in `<data dir>/pen`, and `--join <code>` joins with it (falling back to a `goat2-pen` on PATH only for a `--binary` install). Host self-updates (`crates/goat2-host/src/update.rs`) also verify `SHA256SUMS.sig` against the release Ed25519 public key.
 
 - **macOS (arm64) & Linux (x64, arm64)**:
 
@@ -94,7 +95,7 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
   ```
 
   A second copy exits at once when one already holds `keepalive.lock`, so the platform's boot or start hook may run this line every time.
-- **The home folder was reset** (a rebuild from an image): rerun the installer with the same `--data-dir`. If the data folder was lost too, the host starts empty: pair it again and, if the machine was in a Pen 2 mesh, run `goat2-pen join <code>`.
+- **The home folder was reset** (a rebuild from an image): rerun the installer with the same `--data-dir`. If the data folder was lost too, the host starts empty: pair it again and, if the machine was in a Pen 2 mesh, rerun the installer with `--join <code>` (it joins with the bundled `goat2-pen`).
 - **Pen 2**: the keepalive never starts the Pen 2 node. If this machine is in a mesh, run `goat2-pen up` once the host answers.
 
 ### `trygoat.ai/goat2-download` API Contract
