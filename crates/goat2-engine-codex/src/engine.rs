@@ -880,6 +880,7 @@ async fn start_launched(
         next_steer: 0,
         stop_deadline: None,
         late_stops: HashMap::new(),
+        late_deferred: HashSet::new(),
         idle_deadline: None,
         native_code_mode_reported: native_code_mode,
         exited: false,
@@ -1808,8 +1809,12 @@ struct Actor {
     /// P0-03.2 (v1 #3444): turns Codex started after GOAT had settled their start (a late
     /// turn/start answer), each with the end of its stop grace. GOAT interrupted them; one still
     /// running at its deadline ends the process, as an owned turn's stop does ([Self::stop_deadline]).
+    /// One not seen running then (queued behind another turn) is checked again a grace later.
     /// Only these turns, never a foreign turn GOAT did not start (its stop kills nothing).
     late_stops: HashMap<String, Instant>,
+    /// Late answers that came while a newer start was out: that start may adopt the turn; if it
+    /// settles without owning it, the turn is stopped like any late turn.
+    late_deferred: HashSet<String>,
     idle_deadline: Option<Instant>,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
@@ -2421,7 +2426,14 @@ impl Actor {
         if let Some(mut dispatch) = self.dispatch.take()
             && let Some(reply) = dispatch.reply.take()
         {
+            let adopted = match &result {
+                TurnStartResult::Accepted { turn_id } => Some(turn_id.clone()),
+                _ => None,
+            };
             let _ = reply.send(result);
+            self.stop_deferred_late_turns(adopted.as_deref());
+        } else {
+            self.stop_deferred_late_turns(None);
         }
         self.interrupt_pending = false;
     }
@@ -2965,15 +2977,38 @@ impl Actor {
             return;
         };
         let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
-        if owned || self.settled.contains(&turn) || self.dispatch.is_some() {
+        if owned || self.settled.contains(&turn) {
             return;
         }
+        // A newer start is on its way and may adopt this turn (v1 CodexAdapterV2.ts:6622-6628);
+        // once it settles without owning it, the turn is stopped ([Self::stop_deferred_late_turns]).
+        if self.dispatch.is_some() {
+            self.late_deferred.insert(turn);
+            return;
+        }
+        self.stop_late_turn(turn);
+    }
+
+    /// Interrupts a late turn no run owns and bounds it with the stop grace: Codex may accept the
+    /// interrupt and keep the turn running (v1 #3444), and the thread reads idle, so no Stop can
+    /// reach it.
+    fn stop_late_turn(&mut self, turn: String) {
         self.stopped_turns.insert(turn.clone());
-        // v1 #3444: Codex may accept the interrupt and keep the turn running. No run owns it and
-        // the thread reads idle, so no Stop can reach it: bound it with the stop grace.
         self.late_stops
             .insert(turn.clone(), Instant::now() + self.options.stop_grace);
         self.spawn_interrupt(&turn);
+    }
+
+    /// After a start settled: each late turn that arrived meanwhile and that this start did not
+    /// adopt is stopped as a late turn.
+    fn stop_deferred_late_turns(&mut self, adopted: Option<&str>) {
+        for turn in std::mem::take(&mut self.late_deferred) {
+            let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
+            if owned || adopted == Some(turn.as_str()) || self.settled.contains(&turn) {
+                continue;
+            }
+            self.stop_late_turn(turn);
+        }
     }
 
     async fn on_notification(&mut self, notification: Notification) {
@@ -3020,8 +3055,6 @@ impl Actor {
                 self.thread_active = status.is_active();
                 if matches!(status, ThreadStatusWire::Idle | ThreadStatusWire::NotLoaded) {
                     self.native_running = None;
-                    // An idle thread runs no turn: a late turn GOAT stopped has ended.
-                    self.late_stops.clear();
                 }
                 self.after_quiet().await;
             }
@@ -3171,8 +3204,12 @@ impl Actor {
                         self.native_running = None;
                     }
                     self.stopped_turns.remove(&turn);
+                    // A late turn/start answer for this turn may still come: it then finds the
+                    // turn ended and stops nothing.
+                    self.remember_settled(turn.clone());
                 }
                 self.late_stops.remove(&turn);
+                self.late_deferred.remove(&turn);
                 self.after_quiet().await;
             }
             Notification::ItemStarted(n) => {
@@ -4834,14 +4871,29 @@ impl Actor {
             .await;
             return;
         }
-        if self.late_stops.values().any(|at| now >= *at) {
-            self.late_stops.clear();
-            self.exit(
-                "the stop did not finish within the grace period; GOAT ended the Codex process",
-                false,
-            )
-            .await;
-            return;
+        let due: Vec<String> = self
+            .late_stops
+            .iter()
+            .filter(|(_, at)| now >= **at)
+            .map(|(turn, _)| turn.clone())
+            .collect();
+        for turn in due {
+            // Ended (or never ran here): nothing to stop. Seen running and not ended within the
+            // grace: end the process. Not seen running yet (queued behind another turn): look
+            // again a grace later.
+            if self.settled.contains(&turn) {
+                self.late_stops.remove(&turn);
+            } else if self.native_running.as_deref() == Some(turn.as_str()) {
+                self.late_stops.clear();
+                self.exit(
+                    "the stop did not finish within the grace period; GOAT ended the Codex process",
+                    false,
+                )
+                .await;
+                return;
+            } else {
+                self.late_stops.insert(turn, now + self.options.stop_grace);
+            }
         }
         // The goal's next turn did not start within the grace: the goal is paused, so Codex does
         // not continue it unowned, and the run ends as its last turn did (v1 pauseClaimedGoal,
