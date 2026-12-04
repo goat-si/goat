@@ -782,6 +782,8 @@ pub enum PhoneFramePolicy {
     SessionControl,
     /// Requires this GOAT 1 scope (`AuthEnvironmentScope`) in the pairing record's scopes.
     Scope(&'static str),
+    /// Requires every listed scope.
+    Scopes(&'static [&'static str]),
     /// Strictly local-UI-only by explicit product or security decision (never allowed over Pen).
     LocalUiOnly,
 }
@@ -952,6 +954,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
+        ClientFrame::GitPreparePullRequestThread { mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree, thread_id: Some(_), .. } => PhoneFramePolicy::Scopes(&["source-control:write", "orchestration:operate"]),
         ClientFrame::GitRunAction { .. } | ClientFrame::GitPreparePullRequestThread { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
@@ -1059,6 +1062,9 @@ pub fn phone_frame_allowed_for_scopes<S: AsRef<str>>(frame: &ClientFrame, scopes
     match phone_frame_policy(frame) {
         PhoneFramePolicy::SessionControl => true,
         PhoneFramePolicy::Scope(required) => scopes.iter().any(|s| s.as_ref() == required),
+        PhoneFramePolicy::Scopes(required) => required
+            .iter()
+            .all(|scope| scopes.iter().any(|s| s.as_ref() == *scope)),
         PhoneFramePolicy::LocalUiOnly => false,
     }
 }
@@ -1179,6 +1185,30 @@ mod tests {
             &checkout,
             &["orchestration:read"]
         ));
+        let with_thread: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"worktree", "threadId":"t"})).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["source-control:write"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["orchestration:operate"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &with_thread,
+            &["source-control:write", "orchestration:operate"]
+        ));
+        for (mode, thread) in [("local", Some("t")), ("worktree", None)] {
+            let mut value = json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":mode});
+            if let Some(id) = thread {
+                value["threadId"] = id.into();
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert!(phone_frame_allowed_for_scopes(
+                &frame,
+                &["source-control:write"]
+            ));
+        }
         for kind in [
             "pull_request_timeline",
             "pull_request_diff",
