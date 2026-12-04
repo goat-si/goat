@@ -3827,6 +3827,39 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
     handle_peer_rpc_with_access(host, peer, req, None).await
 }
 
+#[inline(never)]
+async fn handle_peer_rpc_ui_settings(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
+        host, frame,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The settings result could not be encoded",
+            true,
+        ),
+    }
+}
+
 pub async fn handle_peer_rpc_with_access(
     host: &Host,
     peer: &Peer,
@@ -4139,29 +4172,10 @@ pub async fn handle_peer_rpc_with_access(
             };
         }
         PeerRpcBody::UiSettings { frame } => {
-            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Peer is not permitted to manage settings on this machine",
-                    false,
-                );
-            }
-            let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
-                host, frame,
+            return Box::pin(handle_peer_rpc_ui_settings(
+                host, peer, access, req_id, frame,
             ))
             .await;
-            return match serde_json::to_value(reply) {
-                Ok(value) => PeerRpcResponse::ok(req_id, value),
-                Err(_) => PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::UnknownOutcome,
-                    "unknown_outcome",
-                    "The settings result could not be encoded",
-                    true,
-                ),
-            };
         }
         PeerRpcBody::UiPatchProviderInstance {
             client_request_id,

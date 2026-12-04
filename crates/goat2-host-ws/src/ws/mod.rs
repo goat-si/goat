@@ -1009,9 +1009,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Remote-thread Files, terminal and Git panel streams (lane N9).
-    let mut remote_panel_conn = remote_panel::RemotePanelConn::default();
+    let mut remote_panel_conn = Box::new(remote_panel::RemotePanelConn::default());
     // Machine-scoped remote settings and providers streams/RPCs.
-    let mut remote_settings_conn = remote_settings::RemoteSettingsConn::default();
+    let mut remote_settings_conn = Box::new(remote_settings::RemoteSettingsConn::default());
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     struct AbortOnDrop(JoinHandle<()>);
@@ -1108,14 +1108,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
-                        let Some(frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
+                        let Some(mut frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
                         // Machine-scoped settings and provider frames route to the named peer over Pen 2.
-                        let frame = if remote_settings::is_settings_frame(&frame) {
-                            let Some(frame) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
-                            frame
-                        } else {
-                            frame
-                        };
+                        if remote_settings::is_settings_frame(&frame) {
+                            let Some(next) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                            frame = next;
+                        }
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
                         if matches!(
