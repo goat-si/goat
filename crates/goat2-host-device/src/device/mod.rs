@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
-use self::config::{PersistedDeviceConfig, load_persisted_config, save_persisted_config};
+use self::config::{
+    PersistedDeviceConfig, config_allows_project, load_persisted_config, save_persisted_config,
+};
 
 use self::agent::{
     AgentSessionReleaser, AgentSessionTarget, agent_device_config_path_for,
@@ -217,6 +219,8 @@ impl DeviceService {
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
+        self.agent_proxy
+            .revoke_dropped_sessions(&prev.sessions, &next.sessions);
         guard.state = next.clone();
         let _ = self.events_tx.send(next.clone());
         next
@@ -900,6 +904,7 @@ impl DeviceService {
     ) -> Result<AgentDeviceTargetInfo, DeviceError> {
         let host = Self::ensure_local_host_id(Some(host_id))?;
         operations::validate_udid(device_id)?;
+        let session = agent_device_session(thread_id, host, device_id);
         let (config_path, shim_path) = {
             let _lifecycle = self.lifecycle_lock.lock().await;
             let Some(agent_ready) = self.agent_readiness_locked(host, project_id).await? else {
@@ -922,6 +927,7 @@ impl DeviceService {
                 )
                 .await?;
             let proxy_token = self.agent_proxy.issue_token(host, project_id);
+            self.grant_open_session(thread_id, &session, host, project_id, device_id, platform)?;
             let config_path = agent_device_config_path_for(&self.data_dir, host, project_id);
             write_agent_device_config_for(
                 &config_path,
@@ -942,7 +948,6 @@ impl DeviceService {
         let target = AgentSessionTarget::new(thread_id, host, device_id);
         self.agent_releaser
             .record_target_config(&target, config_path.clone());
-        let session = agent_device_session(thread_id, host, device_id);
         let target_args = agent_device_target_args(device_id, platform, &config_path, &session);
         let command = shim_path.to_string_lossy().into_owned();
         let state = self.state().await;
@@ -984,15 +989,6 @@ impl DeviceService {
         self.agent_proxy.shutdown().await;
         self.host.shutdown().await;
     }
-}
-
-fn config_allows_project(cfg: &PersistedDeviceConfig, project_id: Option<&str>) -> bool {
-    if let Some(pid) = project_id
-        && let Some(&allowed) = cfg.project_agent_access.get(pid)
-    {
-        return allowed;
-    }
-    cfg.enable_agent_device_access
 }
 
 #[cfg(test)]

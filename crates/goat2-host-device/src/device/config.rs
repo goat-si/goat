@@ -7,6 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use super::DeviceError;
 
+/// Whether agents of `project_id` (or the host default when `None`) may drive devices.
+pub(super) fn config_allows_project(cfg: &PersistedDeviceConfig, project_id: Option<&str>) -> bool {
+    if let Some(pid) = project_id
+        && let Some(&allowed) = cfg.project_agent_access.get(pid)
+    {
+        return allowed;
+    }
+    cfg.enable_agent_device_access
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PersistedDeviceConfig {

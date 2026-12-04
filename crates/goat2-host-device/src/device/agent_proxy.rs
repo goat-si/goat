@@ -4,6 +4,11 @@
 //! Each authorized project (or host-default scope) receives its own per-scope proxy token;
 //! every proxied request checks BOTH the active token registry and live project authorization
 //! before rewriting the credential to the upstream daemon token.
+//!
+//! Every session operation is also checked for project ownership: `device.open` grants the
+//! thread's session name to its project and device, an RPC or diagnostics read must name a session
+//! granted to the token's own project, and the RPC is pinned to that session's device. The grant
+//! ends when the thread's device session closes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock as StdRwLock};
@@ -17,11 +22,22 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
-use super::{DeviceError, LOCAL_DEVICE_HOST_ID};
+use super::agent::agent_device_session;
+use super::{DeviceError, DevicePlatform, DeviceSession, LOCAL_DEVICE_HOST_ID};
+
+#[path = "agent_proxy_scope.rs"]
+mod scope;
+use scope::{ArtifactGrants, pin_session_request};
 
 const MAX_RPC_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD_PREFLIGHT_BYTES: usize = 256 * 1024;
 const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// RPC methods the proxy forwards. Lease and install-from-source requests carry no device the
+/// proxy can pin (the daemon picks one), so they stay unavailable to project tokens.
+const SESSION_COMMAND_METHODS: [&str; 2] = ["agent_device.command", "agent-device.command"];
+const NOT_OPEN_FOR_PROJECT: &str = "This agent-device session is not open for this project. Call device.open and pass its --config and --session flags.";
+const NOT_THIS_PROJECTS_ARTIFACT: &str =
+    "This artifact was not produced by this project's agent-device session.";
 
 type AuthCheckFn = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
@@ -37,10 +53,20 @@ struct ProxyTokenScope {
     project_id: Option<String>,
 }
 
+/// The project and device `device.open` named one agent-device session for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionGrant {
+    scope: ProxyTokenScope,
+    device_id: String,
+    platform: DevicePlatform,
+}
+
 struct AgentProxyState {
     upstream: StdRwLock<Option<UpstreamTarget>>,
     proxy_base_url: StdRwLock<Option<String>>,
     tokens: StdRwLock<HashMap<String, ProxyTokenScope>>,
+    sessions: StdRwLock<HashMap<String, SessionGrant>>,
+    artifacts: std::sync::Mutex<ArtifactGrants>,
     http: reqwest::Client,
     auth_check: AuthCheckFn,
 }
@@ -81,6 +107,8 @@ impl AgentDaemonProxy {
                 upstream: StdRwLock::new(None),
                 proxy_base_url: StdRwLock::new(None),
                 tokens: StdRwLock::new(HashMap::new()),
+                sessions: StdRwLock::new(HashMap::new()),
+                artifacts: std::sync::Mutex::new(ArtifactGrants::default()),
                 http,
                 auth_check: Arc::new(auth_check),
             }),
@@ -174,6 +202,47 @@ impl AgentDaemonProxy {
         token
     }
 
+    /// Grant `session` to `(host_id, project_id)` on `device_id`; a later grant of the same name
+    /// (the thread reopened its device) replaces it.
+    pub fn grant_session(
+        &self,
+        session: &str,
+        host_id: &str,
+        project_id: Option<&str>,
+        device_id: &str,
+        platform: DevicePlatform,
+    ) {
+        let grant = SessionGrant {
+            scope: ProxyTokenScope {
+                host_id: host_id.to_owned(),
+                project_id: project_id.map(str::to_owned),
+            },
+            device_id: device_id.to_owned(),
+            platform,
+        };
+        self.state
+            .sessions
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(session.to_owned(), grant);
+    }
+
+    /// End the grants of device sessions present in `previous` and absent from `next`.
+    pub fn revoke_dropped_sessions(&self, previous: &[DeviceSession], next: &[DeviceSession]) {
+        let mut guard = self
+            .state
+            .sessions
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        for gone in previous.iter().filter(|s| !next.contains(s)) {
+            guard.remove(&agent_device_session(
+                &gone.thread_id,
+                &gone.host_id,
+                &gone.device_id,
+            ));
+        }
+    }
+
     /// Evict every issued proxy token whose scope is no longer authorized.
     pub fn reconcile_tokens<F>(&self, is_allowed: F)
     where
@@ -181,6 +250,17 @@ impl AgentDaemonProxy {
     {
         let mut guard = self.state.tokens.write().unwrap_or_else(|p| p.into_inner());
         guard.retain(|_, scope| is_allowed(scope.project_id.as_deref()));
+        drop(guard);
+        self.state
+            .sessions
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, grant| is_allowed(grant.scope.project_id.as_deref()));
+        self.state
+            .artifacts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|scope| is_allowed(scope.project_id.as_deref()));
     }
 
     /// Revoke every issued proxy token and clear the upstream daemon target.
@@ -190,6 +270,16 @@ impl AgentDaemonProxy {
             .write()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+        self.state
+            .sessions
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        *self
+            .state
+            .artifacts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = ArtifactGrants::default();
         *self
             .state
             .upstream
@@ -241,9 +331,10 @@ impl AgentProxyState {
             .clone()
     }
 
-    fn authorize_token(&self, candidate: &str) -> bool {
+    /// The scope of `candidate` when it is an issued token whose project is still authorized.
+    fn authorize_token(&self, candidate: &str) -> Option<ProxyTokenScope> {
         if candidate.is_empty() {
-            return false;
+            return None;
         }
         let scope = {
             let guard = self.tokens.read().unwrap_or_else(|p| p.into_inner());
@@ -254,11 +345,18 @@ impl AgentProxyState {
                 }
             }
             matched
-        };
-        let Some(scope) = scope else {
-            return false;
-        };
-        (self.auth_check)(scope.project_id.as_deref())
+        }?;
+        (self.auth_check)(scope.project_id.as_deref()).then_some(scope)
+    }
+
+    /// The grant of `session` when `device.open` named it for exactly `scope`.
+    fn owned_session(&self, scope: &ProxyTokenScope, session: &str) -> Option<SessionGrant> {
+        self.sessions
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(session)
+            .filter(|grant| grant.scope == *scope)
+            .cloned()
     }
 }
 
@@ -268,7 +366,9 @@ enum ProxyRouteKind {
     Rpc,
     UploadPreflight,
     UploadBody,
-    ArtifactOrDiagnostics,
+    Artifact,
+    /// `GET /sessions/<session>/requests/<id>/diagnostics`; the session must be the caller's.
+    Diagnostics,
 }
 
 fn normalize_proxy_route(raw_path: &str) -> Option<&str> {
@@ -313,13 +413,13 @@ fn classify_route(method: &Method, path: &str) -> Option<ProxyRouteKind> {
     }
     if *method == Method::GET {
         if path == "/artifacts" || path == "/artifacts/" {
-            return Some(ProxyRouteKind::ArtifactOrDiagnostics);
+            return Some(ProxyRouteKind::Artifact);
         }
         if let Some(rest) = path.strip_prefix("/artifacts/")
             && !rest.is_empty()
             && !rest.contains('/')
         {
-            return Some(ProxyRouteKind::ArtifactOrDiagnostics);
+            return Some(ProxyRouteKind::Artifact);
         }
         let segs: Vec<&str> = path.split('/').collect();
         if segs.len() == 6
@@ -329,7 +429,7 @@ fn classify_route(method: &Method, path: &str) -> Option<ProxyRouteKind> {
             && !segs[4].is_empty()
             && segs[5] == "diagnostics"
         {
-            return Some(ProxyRouteKind::ArtifactOrDiagnostics);
+            return Some(ProxyRouteKind::Diagnostics);
         }
     }
     None
@@ -395,6 +495,24 @@ fn unauthorized_response(is_rpc: bool, rpc_id: Value) -> Response {
     (StatusCode::UNAUTHORIZED, axum::Json(payload)).into_response()
 }
 
+/// A valid token asking for a session, device or method its project was not granted.
+fn forbidden_response(is_rpc: bool, rpc_id: Value, message: &str) -> Response {
+    let payload = if is_rpc {
+        json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {
+                "code": -32001,
+                "message": message,
+                "data": { "code": "UNAUTHORIZED", "message": message }
+            }
+        })
+    } else {
+        json!({ "ok": false, "code": "UNAUTHORIZED", "error": message })
+    };
+    (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
+}
+
 fn build_upstream_url(base_url: &str, normalized_path: &str, uri: &Uri) -> String {
     match uri.query() {
         Some(q) if !q.is_empty() => format!("{base_url}{normalized_path}?{q}"),
@@ -420,7 +538,11 @@ fn copy_safe_request_headers(
                 | "x-artifact-hash"
                 | "x-artifact-hash-algorithm"
                 | "x-request-id"
-        ) || (lower.starts_with("x-agent-device-") && lower != "x-agent-device-token");
+        ) || (lower.starts_with("x-agent-device-")
+            && !matches!(
+                lower.as_str(),
+                "x-agent-device-token" | "x-agent-device-tenant" | "x-agent-device-lease-id"
+            ));
         if allow
             && let Ok(hname) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes())
             && let Ok(hval) = reqwest::header::HeaderValue::from_bytes(value.as_bytes())
@@ -536,16 +658,32 @@ async fn handle_proxy_request(
             let Some(client_tok) = reconcile_client_token(bearer, header_tok, body_tok) else {
                 return unauthorized_response(true, rpc_id);
             };
-            if !state.authorize_token(client_tok) {
+            let Some(scope) = state.authorize_token(client_tok) else {
                 return unauthorized_response(true, rpc_id);
+            };
+            let method = payload.get("method").and_then(Value::as_str);
+            if !method.is_some_and(|m| SESSION_COMMAND_METHODS.contains(&m)) {
+                return forbidden_response(
+                    true,
+                    rpc_id,
+                    "This agent-device method is not available through GOAT's device proxy.",
+                );
             }
-
-            if let Some(obj) = payload.as_object_mut() {
-                let params = obj.entry("params").or_insert_with(|| json!({}));
-                if let Some(params_obj) = params.as_object_mut() {
-                    params_obj.insert("token".to_owned(), Value::String(upstream.token.clone()));
-                }
+            let Some(params) = payload.get_mut("params").and_then(Value::as_object_mut) else {
+                return forbidden_response(true, rpc_id, NOT_OPEN_FOR_PROJECT);
+            };
+            let session = params
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let Some(grant) = state.owned_session(&scope, &session) else {
+                return forbidden_response(true, rpc_id, NOT_OPEN_FOR_PROJECT);
+            };
+            if let Err(message) = pin_session_request(params, &session, &grant) {
+                return forbidden_response(true, rpc_id, message);
             }
+            params.insert("token".to_owned(), Value::String(upstream.token.clone()));
             let Ok(rewritten_body) = serde_json::to_vec(&payload) else {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -554,21 +692,30 @@ async fn handle_proxy_request(
                     .into_response();
             };
             let fwd_headers = copy_safe_request_headers(&headers, &upstream.token, true);
-            forward_reqwest(
-                state
-                    .http
-                    .post(&upstream_url)
-                    .headers(fwd_headers)
-                    .body(rewritten_body),
-            )
-            .await
+            let sent = state
+                .http
+                .post(&upstream_url)
+                .headers(fwd_headers)
+                .body(rewritten_body)
+                .send()
+                .await;
+            let Ok(resp) = sent else {
+                return upstream_unreachable();
+            };
+            let status =
+                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let resp_headers = copy_safe_response_headers(resp.headers());
+            let body = Body::from_stream(recording_rpc_stream(state.clone(), scope, resp));
+            let mut out = (status, body).into_response();
+            *out.headers_mut() = resp_headers;
+            out
         }
         ProxyRouteKind::UploadPreflight => {
             let (bearer, header_tok) = extract_header_tokens(&headers);
             let Some(client_tok) = reconcile_client_token(bearer, header_tok, None) else {
                 return unauthorized_response(false, Value::Null);
             };
-            if !state.authorize_token(client_tok) {
+            if state.authorize_token(client_tok).is_none() {
                 return unauthorized_response(false, Value::Null);
             }
             let client_tok = client_tok.to_owned();
@@ -644,13 +791,31 @@ async fn handle_proxy_request(
             *out.headers_mut() = resp_headers;
             out
         }
-        ProxyRouteKind::UploadBody | ProxyRouteKind::ArtifactOrDiagnostics => {
+        ProxyRouteKind::UploadBody | ProxyRouteKind::Artifact | ProxyRouteKind::Diagnostics => {
             let (bearer, header_tok) = extract_header_tokens(&headers);
             let Some(client_tok) = reconcile_client_token(bearer, header_tok, None) else {
                 return unauthorized_response(false, Value::Null);
             };
-            if !state.authorize_token(client_tok) {
+            let Some(scope) = state.authorize_token(client_tok) else {
                 return unauthorized_response(false, Value::Null);
+            };
+            if kind == ProxyRouteKind::Diagnostics {
+                let session = normalized.split('/').nth(2).unwrap_or_default();
+                if state.owned_session(&scope, session).is_none() {
+                    return forbidden_response(false, Value::Null, NOT_OPEN_FOR_PROJECT);
+                }
+            }
+            if kind == ProxyRouteKind::Artifact {
+                // The inventory lists every project's artifacts; a download needs an id this project was returned.
+                let id = normalized.strip_prefix("/artifacts/").unwrap_or_default();
+                let owned = state
+                    .artifacts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .owned_by(id, &scope);
+                if !owned {
+                    return forbidden_response(false, Value::Null, NOT_THIS_PROJECTS_ARTIFACT);
+                }
             }
             let reqwest_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
                 .unwrap_or(reqwest::Method::GET);
@@ -741,16 +906,73 @@ fn rewrite_preflight_response(
     upload.insert("headers".to_owned(), Value::Object(next_headers));
 }
 
+fn upstream_unreachable() -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        axum::Json(json!({
+            "ok": false,
+            "error": "Upstream agent-device daemon unreachable"
+        })),
+    )
+        .into_response()
+}
+
+/// Forward an RPC response (one JSON body, or NDJSON progress records and the final response) line by line, recording
+/// the artifacts of each complete line before it reaches the client: the CLI downloads them right after reading it.
+fn recording_rpc_stream(
+    state: Arc<AgentProxyState>,
+    scope: ProxyTokenScope,
+    resp: reqwest::Response,
+) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> {
+    use futures_util::StreamExt as _;
+    let upstream = resp.bytes_stream().boxed();
+    futures_util::stream::unfold(
+        (upstream, Vec::<u8>::new(), false),
+        move |(mut upstream, mut pending, done)| {
+            let (state, scope) = (state.clone(), scope.clone());
+            async move {
+                if done {
+                    return None;
+                }
+                let record = |lines: &[u8]| {
+                    state
+                        .artifacts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .record_lines(&scope, lines);
+                };
+                loop {
+                    match upstream.next().await {
+                        Some(Ok(chunk)) => {
+                            pending.extend_from_slice(&chunk);
+                            if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
+                                let lines: Vec<u8> = pending.drain(..=end).collect();
+                                record(&lines);
+                                return Some((Ok(lines.into()), (upstream, pending, false)));
+                            }
+                        }
+                        Some(Err(err)) => {
+                            return Some((
+                                Err(std::io::Error::other(err)),
+                                (upstream, pending, true),
+                            ));
+                        }
+                        None if pending.is_empty() => return None,
+                        None => {
+                            let rest = std::mem::take(&mut pending);
+                            record(&rest);
+                            return Some((Ok(rest.into()), (upstream, pending, true)));
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
 async fn forward_reqwest(builder: reqwest::RequestBuilder) -> Response {
     let Ok(resp) = builder.send().await else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            axum::Json(json!({
-                "ok": false,
-                "error": "Upstream agent-device daemon unreachable"
-            })),
-        )
-            .into_response();
+        return upstream_unreachable();
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let headers = copy_safe_response_headers(resp.headers());

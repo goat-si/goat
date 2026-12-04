@@ -476,14 +476,33 @@ fn fake_agent_router(state: Arc<FakeAgentState>) -> Router {
             }),
         )
         .route("/rpc", post(agent_rpc))
+        .route("/artifacts", get(agent_artifact))
+        .route("/artifacts/{id}", get(agent_artifact))
         .with_state(state)
+}
+
+/// `GET /artifacts[/<id>]` of the fake daemon: like the real one, it serves any artifact to its own token.
+async fn agent_artifact(
+    State(state): State<Arc<FakeAgentState>>,
+    headers: HeaderMap,
+    id: Option<AxumPath<String>>,
+) -> (StatusCode, String) {
+    let token_ok = headers
+        .get("x-agent-device-token")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == state.token);
+    match (token_ok, id) {
+        (false, _) => (StatusCode::UNAUTHORIZED, String::new()),
+        (true, Some(AxumPath(id))) => (StatusCode::OK, format!("bytes-of-{id}")),
+        (true, None) => (StatusCode::OK, "inventory".to_owned()),
+    }
 }
 
 async fn agent_rpc(
     State(state): State<Arc<FakeAgentState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
+) -> Response {
     let expected = state.token.as_str();
     let bearer_ok = headers
         .get(AUTHORIZATION)
@@ -508,20 +527,42 @@ async fn agent_rpc(
                 "id": id,
                 "error": { "code": -32001, "message": "Invalid daemon token" },
             })),
-        );
+        )
+            .into_response();
     }
     if let Some(obj) = params.as_object_mut() {
         obj.remove("token");
     }
+    // A screenshot returns one downloadable artifact named after its session, as the real daemon's `data.artifacts`;
+    // the JSON-RPC id is echoed as given, as the real daemon does.
+    let result = match (params["command"].as_str(), params["session"].as_str()) {
+        (Some("screenshot"), Some(session)) => json!({
+            "ok": true,
+            "data": { "artifacts": [{ "artifactId": format!("art-{session}"), "field": "path", "fileName": "shot.png" }] }
+        }),
+        _ => json!({ "ok": true }),
+    };
+    let progress = params["meta"]["requestProgress"] == json!("command");
     state
         .commands
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .push(params);
+    let response = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+    if !progress {
+        return (StatusCode::OK, Json(response)).into_response();
+    }
+    // meta.requestProgress = "command": NDJSON progress records, then the final response (server-startup.js rr).
+    let lines = format!(
+        "{}\n{response}\n",
+        json!({ "type": "progress", "phase": "capturing" })
+    );
     (
         StatusCode::OK,
-        Json(json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })),
+        [(CONTENT_TYPE, "application/x-ndjson")],
+        lines,
     )
+        .into_response()
 }
 
 /// `DeviceHost` backed by the in-process fake hub and fake daemon (no Node.js, no simulator).
