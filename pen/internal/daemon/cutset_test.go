@@ -5,6 +5,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,10 +26,12 @@ func TestFinishJoinFailsWhenAListedMachineTheServedViewCallsRevokedRefusesThisOn
 	rs := relaytest.New()
 	defer rs.Close()
 	f := loginFake(t)
-	a := founder(t, ctx, rs, "a", nil)
-	x := joiner(t, ctx, rs, a.invite(t, time.Minute), "x")
+	a, ag := quietFounder(t, ctx, rs, "a")
+	x, xg := quietJoiner(t, ctx, rs, a.invite(t, time.Minute), "x")
 	aPub := ident.B64.EncodeToString(a.d.id.SignPub)
 	xPub := ident.B64.EncodeToString(x.d.id.SignPub)
+	// x must never hear of its revoke: no push between a and x may be running when a signs it.
+	shutPushes(t, ag, xg)
 	var res struct{ Results []PushResult }
 	if err := Call(a.st, Request{Op: "revoke", Subject: xPub, Compromised: true}, &res); err != nil {
 		t.Fatal(err)
@@ -67,10 +70,12 @@ func TestFinishJoinFailsOnACutCopyFromAPlainlyRevokedMachineThatWonTheRevokeRace
 	rs := relaytest.New()
 	defer rs.Close()
 	f := loginFake(t)
-	a := founder(t, ctx, rs, "a", nil)
-	x := joiner(t, ctx, rs, a.invite(t, time.Minute), "x")
+	a, ag := quietFounder(t, ctx, rs, "a")
+	x, xg := quietJoiner(t, ctx, rs, a.invite(t, time.Minute), "x")
 	aPub := ident.B64.EncodeToString(a.d.id.SignPub)
 	xPub := ident.B64.EncodeToString(x.d.id.SignPub)
+	// Neither hears of the other's revoke: no push between a and x may be running when they take them.
+	shutPushes(t, ag, xg)
 	// a revokes x plainly, and x, which never hears of it, revokes a over the same heads, as a
 	// stolen key can. Both records are signed here, at varied times, until x's sorts first: each
 	// pair does with probability one half, so 64 pairs fail by 2^-64.
@@ -153,4 +158,86 @@ func counter(s *mesh.Store, by string) uint64 {
 		}
 	}
 	return n
+}
+
+// pushGate stands between a test node and its pushes (pushFunc): it counts the pushes running and, once shut, refuses
+// new ones as offline. A push already running when a member signs a record carries it to the peer, so a test whose
+// peer must never hear a record shuts the gates and waits for the running pushes to end, a proven milestone, before
+// it signs it. Under load the joiner's uplink-up push to the founder was still running when the founder revoked it
+// and handed the revoke over (~10/100 of the cut-copy tests failed at "the cut join itself").
+type pushGate struct {
+	mu      sync.Mutex
+	shut    bool
+	running int
+}
+
+func (g *pushGate) wrap(push func(context.Context, mesh.Member, time.Duration) string) func(context.Context, mesh.Member, time.Duration) string {
+	return func(ctx context.Context, m mesh.Member, limit time.Duration) string {
+		g.mu.Lock()
+		if g.shut {
+			g.mu.Unlock()
+			return "offline"
+		}
+		g.running++
+		g.mu.Unlock()
+		defer func() {
+			g.mu.Lock()
+			g.running--
+			g.mu.Unlock()
+		}()
+		return push(ctx, m, limit)
+	}
+}
+
+// shutPushes shuts every gate, then waits, bounded, until none has a push running.
+func shutPushes(t *testing.T, gates ...*pushGate) {
+	t.Helper()
+	for _, g := range gates {
+		g.mu.Lock()
+		g.shut = true
+		g.mu.Unlock()
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for _, g := range gates {
+		for {
+			g.mu.Lock()
+			running := g.running
+			g.mu.Unlock()
+			if running == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d push(es) still running after 20s", running)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// quietFounder is founder with a push gate.
+func quietFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, name string) (*node, *pushGate) {
+	t.Helper()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, name)
+	if _, err := mesh.Found(st, id, name, 1); err != nil {
+		t.Fatal(err)
+	}
+	g := &pushGate{}
+	return startWithDaemon(t, ctx, rs, st, func(*Options) {}, func(d *Daemon) { d.pushFunc = g.wrap(d.push) }), g
+}
+
+// quietJoiner is joiner with a push gate.
+func quietJoiner(t *testing.T, ctx context.Context, rs *relaytest.Server, tok mesh.Token, name string) (*node, *pushGate) {
+	t.Helper()
+	st := shortDir(t)
+	id := identity(t, st, tok.Relays[0], name)
+	s, err := Join(ctx, st, id, tok, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	g := &pushGate{}
+	return startWithDaemon(t, ctx, rs, st, func(*Options) {}, func(d *Daemon) { d.pushFunc = g.wrap(d.push) }), g
 }
