@@ -1867,15 +1867,23 @@ async fn standalone_remote_terminal_input_before_subscribe_routes_via_rpc() {
 #[tokio::test]
 async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_workspace() {
     let mesh = Mesh::new(true).await;
-    let outer_repo = tempfile::tempdir().unwrap();
-    git(outer_repo.path(), &["init", "-q", "-b", "main"]);
-    std::fs::write(outer_repo.path().join("outer.txt"), "parent\n").unwrap();
-    let sub_ws = outer_repo.path().join("sub");
+    let outer_repo = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods/review_peer_boundary");
+    if outer_repo.exists() {
+        std::fs::remove_dir_all(&outer_repo).unwrap();
+    }
+    std::fs::create_dir_all(&outer_repo).unwrap();
+    git(outer_repo.as_path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(outer_repo.as_path().join("outer.txt"), "parent\n").unwrap();
+    let sub_ws = outer_repo.as_path().join("sub");
     std::fs::create_dir_all(&sub_ws).unwrap();
     std::fs::write(sub_ws.join("inside.txt"), "inside\n").unwrap();
-    git(outer_repo.path(), &["add", "."]);
-    git(outer_repo.path(), &["commit", "-q", "-m", "initial outer"]);
-    let head_before = git(outer_repo.path(), &["rev-parse", "HEAD"]);
+    git(outer_repo.as_path(), &["add", "."]);
+    git(
+        outer_repo.as_path(),
+        &["commit", "-q", "-m", "initial outer"],
+    );
+    let head_before = git(outer_repo.as_path(), &["rev-parse", "HEAD"]);
 
     let outside_dir = tempfile::tempdir().unwrap();
     std::fs::write(outside_dir.path().join("secret.txt"), "secret\n").unwrap();
@@ -1954,10 +1962,21 @@ async fn remote_panel_refuses_symlink_cwd_escape_and_parent_git_repo_above_works
     assert_eq!(git_br["ok"], false, "{git_br}");
     assert_eq!(git_br["error"]["reason"], "not_allowed", "{git_br}");
     assert_eq!(
-        git(outer_repo.path(), &["branch", "--show-current"]),
+        git(outer_repo.as_path(), &["branch", "--show-current"]),
         "main"
     );
-    assert_eq!(git(outer_repo.path(), &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        git(outer_repo.as_path(), &["rev-parse", "HEAD"]),
+        head_before
+    );
+
+    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"parent-pr-local", "clientRequestId":"c-parent-pr-local", "cwd":sub_str, "threadId":sub_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"local", "machine":remote_machine()})).await;
+    let checkout = read_until(&mut ws, |v| v["reqId"] == "parent-pr-local").await;
+    assert_eq!(checkout["error"]["reason"], "not_allowed", "{checkout}");
+    assert_eq!(
+        git(outer_repo.as_path(), &["rev-parse", "HEAD"]),
+        head_before
+    );
 
     send_json(
         &mut ws,

@@ -774,7 +774,11 @@ async fn execute_forge_panel(
                     .ok_or_else(|| {
                         command_error(Reason::NotAvailable, "Thread has no workspace folder.")
                     })?;
-            validate_peer_git_repo_boundary(&ws).await?;
+            // PR checkout checks the Git boundary in its durable command handler, after its
+            // reservation is persisted. Other panel writes retain the check here.
+            if !matches!(&frame, ClientFrame::GitPreparePullRequestThread { .. }) {
+                validate_peer_git_repo_boundary(&ws).await?;
+            }
             let canonical = canonical_project_text(&ws.canonical_cwd)?;
             match &mut frame {
                 ClientFrame::GitRunAction { cwd, .. }

@@ -237,6 +237,7 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     let missing = recv_until(&mut ws, |v| v["reqId"] == "missing").await;
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
     let mut frame = json!({"type":"git_prepare_pull_request_thread", "reqId":"one", "clientRequestId":"checkout-once", "cwd":work, "threadId":tid, "reference":"#42", "mode":"local"});
+    let original = frame.clone();
     send_json(&mut ws, frame.clone()).await;
     let first = recv_until(&mut ws, |v| v["reqId"] == "one").await;
     assert_eq!(first["ok"], true, "{first}");
@@ -295,7 +296,83 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
         backend.checkout_calls.load(Ordering::SeqCst),
         calls_after_worktrees
     );
+    ws.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while ws.next().await.is_some() {}
+    })
+    .await
+    .unwrap();
     host.shutdown().await;
+    server.abort();
+    let _ = server.await;
+    drop(ws);
+    drop(host);
+    let mut crash = original.clone();
+    crash["reqId"] = "crash-replay".into();
+    crash["clientRequestId"] = "checkout-crash".into();
+    let mut crash_args = crash.clone();
+    crash_args.as_object_mut().unwrap().remove("reqId");
+    let keys = goat2_host_ports::mcp::keys::KeysHandle(goat2_host_ports::mcp::keys::Keys::Durable(
+        Arc::new(
+            goat2_host_ports::mcp::keys::KeyStore::open(
+                &data,
+                goat2_host_ports::mcp::keys::now_ms(),
+            )
+            .unwrap(),
+        ),
+    ));
+    assert!(matches!(
+        goat2_host_ports::core::command_receipts::reserve_checkout(
+            &keys,
+            "checkout-crash",
+            &crash_args
+        )
+        .await
+        .unwrap(),
+        goat2_host_ports::core::command_receipts::CheckoutReservation::Fresh
+    ));
+    std::fs::write(work.join("README.md"), "simulated crash mutation\n").unwrap();
+    run_git(&work, &["add", "README.md"]);
+    run_git(&work, &["commit", "-m", "simulated mutation"]);
+    let crash_head = run_git(&work, &["rev-parse", "HEAD"]);
+    drop(keys);
+    let (restarted, mut ws, server) =
+        start_ws_host(&data, backend.clone(), MockPrDriver::new()).await;
+    send_json(&mut ws, crash.clone()).await;
+    let unknown = recv_until(&mut ws, |v| v["reqId"] == "crash-replay").await;
+    assert_eq!(unknown["error"]["reason"], "unknown_outcome", "{unknown}");
+    assert_eq!(unknown["error"]["retryable"], false);
+    crash["reqId"] = "crash-replay-again".into();
+    send_json(&mut ws, crash).await;
+    let unknown_again = recv_until(&mut ws, |v| v["reqId"] == "crash-replay-again").await;
+    assert_eq!(unknown_again["error"], unknown["error"]);
+    assert_eq!(run_git(&work, &["rev-parse", "HEAD"]), crash_head);
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
+    let mut replay = original;
+    replay["reqId"] = "after-restart".into();
+    send_json(&mut ws, replay.clone()).await;
+    let after = recv_until(&mut ws, |v| v["reqId"] == "after-restart").await;
+    assert_eq!(after["ok"], true, "{after}");
+    assert_eq!(
+        after["value"]["gitPreparePullRequestThread"],
+        first["value"]["gitPreparePullRequestThread"]
+    );
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
+    replay["reqId"] = "conflict-after-restart".into();
+    replay["reference"] = "#43".into();
+    send_json(&mut ws, replay).await;
+    let conflict = recv_until(&mut ws, |v| v["reqId"] == "conflict-after-restart").await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    restarted.shutdown().await;
     server.abort();
 }
 

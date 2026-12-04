@@ -1698,6 +1698,7 @@ async fn handle_merge_back_inner(
             value
         });
     }
+    let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
@@ -1706,7 +1707,15 @@ async fn handle_merge_back_inner(
         Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
         _ => None,
     };
+    let checkout_running = checkout_receipt
+        && host
+            .inner
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .contains_key(&key);
     if durable
+        && !checkout_running
         && let Some(reply) =
             box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
     {
@@ -2125,6 +2134,29 @@ async fn handle_merge_back_inner(
         drop(guard);
         return reply;
     }
+    // Persist the uncertain outcome while admission is serialized and before any Git work.
+    if checkout_receipt {
+        let key_host = host.clone();
+        let keys = tokio::task::spawn_blocking(move || key_host.keys())
+            .await
+            .map_err(|_| {
+                command_error(Reason::NotAvailable, "checkout receipt store unavailable")
+            })?;
+        match super::command_receipts::reserve_checkout(&keys, &key, &args)
+            .await
+            .map_err(|_| {
+                command_error(Reason::NotAvailable, "checkout receipt store unavailable")
+            })? {
+            super::command_receipts::CheckoutReservation::Fresh => {}
+            super::command_receipts::CheckoutReservation::Conflict => {
+                return Err(command_error(
+                    Reason::IdempotencyConflict,
+                    "clientRequestId was already used with different arguments",
+                ));
+            }
+            super::command_receipts::CheckoutReservation::Replay(reply) => return *reply,
+        }
+    }
     // External work runs outside the lock so other commands can proceed.
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
@@ -2243,7 +2275,25 @@ async fn handle_merge_back_inner(
         Some(guard) => guard,
         None => host.inner.command_lock.lock(command_label).await,
     };
-    let executed = if durable && !passing_refusal(&executed) {
+    let executed = if checkout_receipt {
+        let reply_ref = match &executed {
+            Ok(v) => Ok(v),
+            Err(r) => Err(&r.error),
+        };
+        let key_host = host.clone();
+        let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
+        let stored = match keys {
+            Ok(keys) => {
+                super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
+            }
+            Err(_) => Err(()),
+        };
+        if stored.is_err() {
+            Err(command_error(Reason::UnknownOutcome, "PR checkout may have changed the repository; its outcome could not be recorded. Check the repository before using a new request.").into())
+        } else {
+            executed.map_err(Refused::cached)
+        }
+    } else if durable && !passing_refusal(&executed) {
         let reply_ref = match &executed {
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
@@ -6583,6 +6633,25 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             crate::forge::ws::validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref())
                 .await
                 .map_err(Refused::from)?;
+            if let Some(thread_id) = thread_id.as_ref() {
+                let ws = crate::ws::remote_panel::validate_peer_thread_cwd(
+                    host,
+                    thread_id,
+                    cwd.to_str(),
+                    crate::ws::remote_panel::WorkspaceAccess::Write,
+                )
+                .await
+                .map_err(Refused::from)?
+                .ok_or_else(|| {
+                    Refused::from(command_error(
+                        Reason::NotAvailable,
+                        "Thread has no workspace folder.",
+                    ))
+                })?;
+                crate::ws::remote_panel::validate_peer_git_repo_boundary(&ws)
+                    .await
+                    .map_err(Refused::from)?;
+            }
             let store = host.inner.store.clone();
             let own_thread = thread_id.clone();
             let available = move |target: &std::path::Path| {
