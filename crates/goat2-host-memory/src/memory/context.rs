@@ -54,6 +54,22 @@ pub struct FrozenL1Context {
     pub exclude_shared_memory: bool,
     /// Per-slot budget and truncation breakdown.
     pub slots: Vec<MemoryEffectivePromptSlot>,
+    /// P0-01.8: the memory policy this block was built under. A resumed session reuses a
+    /// persisted block only when memory was not turned off since (the durable withdrawal epoch)
+    /// and the thread's effective ceiling is still this one; a block without it (older sidecars)
+    /// is never reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<FrozenL1Policy>,
+}
+
+/// P0-01.8: the memory policy a [FrozenL1Context] was built under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenL1Policy {
+    /// [MemoryService::withdrawal_epoch] when the block was built.
+    pub withdrawal_epoch: u64,
+    /// The thread's effective memory ceiling when the block was built.
+    pub ceiling: MemoryAccessCeiling,
 }
 
 /// Persisted per-session memory metadata stored at `<memory_root>/.sessions/<thread>.json` so
@@ -182,6 +198,7 @@ pub fn build_l1_context_v2(
         bot_memory_included,
         exclude_shared_memory,
         slots: res.slots,
+        policy: None,
     }))
 }
 
@@ -229,6 +246,8 @@ pub async fn build_frozen_session_l1(
     if opts.incognito {
         return None;
     }
+    // Read before the block is built: a turn-off during the build leaves it on the older epoch.
+    let withdrawal_epoch = service.withdrawal_epoch();
     let effective = opts.ceiling.resolve(opts.memory_enabled, &opts.thread_kind);
     if effective == MemoryAccessCeiling::None {
         return None;
@@ -248,7 +267,13 @@ pub async fn build_frozen_session_l1(
     })
     .await
     {
-        Ok(Ok(ctx)) => ctx,
+        Ok(Ok(ctx)) => ctx.map(|mut ctx| {
+            ctx.policy = Some(FrozenL1Policy {
+                withdrawal_epoch,
+                ceiling: effective,
+            });
+            ctx
+        }),
         Ok(Err(err)) => {
             tracing::warn!(%err, "failed to render frozen session <goat_memory> L1 block");
             None
@@ -261,16 +286,23 @@ pub async fn build_frozen_session_l1(
 }
 
 /// Loads persisted session memory state for `thread_id` if and only if its stored `engine_ref`
-/// matches `resume_ref` and its isolation flag matches `expected_exclude_shared_memory`.
+/// matches `resume_ref`, its isolation flag matches `expected_exclude_shared_memory`, and its
+/// frozen block (if any) was built under the current policy (P0-01.8: no turn-off since, same
+/// effective ceiling `expected_ceiling`).
 pub async fn load_resumed_session_memory_state(
     service: &MemoryService,
     thread_id: &ThreadId,
     resume_ref: &EngineRef,
     expected_exclude_shared_memory: bool,
+    expected_ceiling: MemoryAccessCeiling,
 ) -> Option<PersistedSessionMemoryState> {
     let root = service.memory_root().to_path_buf();
     let tid = thread_id.clone();
     let expected_ref = resume_ref.clone();
+    let expected_policy = FrozenL1Policy {
+        withdrawal_epoch: service.withdrawal_epoch(),
+        ceiling: expected_ceiling,
+    };
     tokio::task::spawn_blocking(move || {
         let rel = session_state_rel_path(&tid);
         let abs = resolve_no_symlinks(&root, &rel).ok()?;
@@ -279,11 +311,10 @@ pub async fn load_resumed_session_memory_state(
         if parsed.engine_ref != expected_ref {
             return None;
         }
-        if parsed
-            .frozen_l1
-            .as_ref()
-            .is_some_and(|l1| l1.exclude_shared_memory != expected_exclude_shared_memory)
-        {
+        if parsed.frozen_l1.as_ref().is_some_and(|l1| {
+            l1.exclude_shared_memory != expected_exclude_shared_memory
+                || l1.policy != Some(expected_policy)
+        }) {
             return None;
         }
         Some(parsed)

@@ -1323,10 +1323,6 @@ struct Actor {
     /// engine starts the run until the run ends, so cleanup never moves the folder under it.
     workspace_hold: Option<crate::worktree::lease::SharedHold>,
     portable_delivered: bool,
-    /// P0-01.8: the last session was stopped because its frozen memory was withdrawn: the next
-    /// start builds the session's memory afresh under the current policy and never reuses the
-    /// persisted frozen block of the conversation it resumes.
-    memory_withdrawn: bool,
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
@@ -1456,7 +1452,6 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
         portable_delivered: false,
-        memory_withdrawn: false,
         start_only: None,
         start_reply: None,
         starts_admitted: false,
@@ -5032,9 +5027,6 @@ impl Actor {
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
         let memory_withdrawn = self.session_memory_withdrawn();
-        if memory_withdrawn {
-            self.memory_withdrawn = true;
-        }
         if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed || memory_withdrawn)
             && self.session.is_some()
         {
@@ -5118,7 +5110,6 @@ impl Actor {
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
-        let memory_withdrawn = std::mem::take(&mut self.memory_withdrawn);
         let task = tokio::spawn(async move {
             let _slot = match held_slot {
                 Some(slot) => slot,
@@ -5236,7 +5227,8 @@ impl Actor {
                     .unwrap_or_default();
                     // P0-01.8: the memory policy this session's memory is gathered under; checked
                     // again right before the engine starts.
-                    let memory_generation = host.inner.memory.policy_generation();
+                    let memory_generation =
+                        host.inner.memory.policy_generation_for(&spec.thread_id);
                     let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
@@ -5251,7 +5243,6 @@ impl Actor {
                             // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
                             // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
                             if effective != goat2_contracts::MemoryAccessCeiling::None
-                                && !memory_withdrawn
                                 && let Some(resume_ref) = &spec.resume
                                 && let Some(persisted) =
                                     crate::memory::context::load_resumed_session_memory_state(
@@ -5259,6 +5250,7 @@ impl Actor {
                                         &spec.thread_id,
                                         resume_ref,
                                         exclude_shared_memory,
+                                        effective,
                                     )
                                     .await
                             {
@@ -5434,9 +5426,7 @@ impl Actor {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
-                                generation: memory_generation,
-                                ceiling: memory_ceiling_at_build,
-                                session: None,
+                                policies: vec![(memory_generation, memory_ceiling_at_build)],
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -6143,7 +6133,7 @@ impl Actor {
         };
         // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
         // block) is gathered under; checked again right before the send.
-        let turn_memory_generation = self.host.inner.memory.policy_generation();
+        let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
         let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
         let mut brief = (!native_compact)
             .then(|| self.brief_due.take())
@@ -6386,15 +6376,13 @@ impl Actor {
             .as_ref()
             .filter(|s| s.frozen_l1.is_some())
             .and_then(|s| s.memory_policy);
-        let mut withdraw_session = self.session_memory_withdrawn();
-        #[cfg(test)]
-        super::commands::pause_test_memory(&format!("session-check-pause:{}", self.id)).await;
-        if !memory_send_allowed(
+        let turn_memory_allowed = memory_send_allowed(
             &self.host,
             &self.id,
             turn_memory_generation,
             turn_memory_ceiling,
-        ) {
+        );
+        if !turn_memory_allowed {
             if let Some((before, prior_chunks)) = recall_fence.take() {
                 if let Some(last_input) = inputs.last_mut() {
                     last_input.text = before;
@@ -6410,15 +6398,23 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
-        } else if session.send_gate_support()
-            && (recall_fence.is_some() || brief.is_some() || session_policy.is_some())
-        {
+        }
+        #[cfg(test)]
+        super::commands::pause_test_memory(&format!("session-check-pause:{}", self.id)).await;
+        // After the turn's check: a change that lands between the two is seen here, and one
+        // after this by the gate below (whatever the turn check found, the session's own memory
+        // is gated on its own policy).
+        let mut withdraw_session = self.session_memory_withdrawn();
+        let mut policies: Vec<MemoryPolicy> = Vec::new();
+        if turn_memory_allowed && (recall_fence.is_some() || brief.is_some()) {
+            policies.push((turn_memory_generation, turn_memory_ceiling));
+        }
+        policies.extend(session_policy);
+        if session.send_gate_support() && !policies.is_empty() && !withdraw_session {
             memory_gate = Some(Arc::new(MemorySendGate {
                 host: self.host.clone(),
                 thread: self.id.clone(),
-                generation: turn_memory_generation,
-                ceiling: turn_memory_ceiling,
-                session: session_policy,
+                policies,
             }));
         }
         let current = self.host.inner.store.card(&self.id);
@@ -6708,7 +6704,6 @@ impl Actor {
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.memory_withdrawn = true;
                 self.stop_session(MEMORY_WITHDRAWN_RESTART).await;
                 self.maybe_start();
             }
@@ -9852,24 +9847,21 @@ const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5
 /// send fence (shared; a memory-off change holds it exclusively around storing the change) it
 /// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
 /// provider after it. A turn on a session that carries frozen memory checks that session's
-/// policy too (`session`): the engine may send the session's instructions with the turn.
+/// policy too: the engine may send the session's instructions with the turn.
 struct MemorySendGate {
     host: Host,
     thread: ThreadId,
-    generation: u64,
-    ceiling: crate::memory::LaunchMemoryCeiling,
-    session: Option<MemoryPolicy>,
+    /// Every policy the write's memory was gathered under (the turn's, the session's).
+    policies: Vec<MemoryPolicy>,
 }
 
 #[async_trait::async_trait]
 impl crate::engine::SendGate for MemorySendGate {
     async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
         let fence = self.host.inner.memory.send_fence_read().await;
-        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling)
-            && self.session.is_none_or(|(generation, ceiling)| {
-                memory_send_allowed(&self.host, &self.thread, generation, ceiling)
-            })
-        {
+        if self.policies.iter().all(|&(generation, ceiling)| {
+            memory_send_allowed(&self.host, &self.thread, generation, ceiling)
+        }) {
             Ok(crate::engine::SendPermit::new(fence))
         } else {
             Err(crate::engine::SendRefused)
@@ -9896,7 +9888,7 @@ fn memory_send_allowed(
     ceiling: crate::memory::LaunchMemoryCeiling,
 ) -> bool {
     let memory = &host.inner.memory;
-    memory.policy_generation() == generation
+    memory.policy_generation_for(thread) == generation
         && memory.is_enabled()
         && host.inner.settings.get().memory_enabled
         && memory.thread_ceiling(thread) == ceiling
