@@ -2403,8 +2403,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         .expect("owner card projects watched PR");
     assert_eq!(prs_on.len(), 1);
     assert_eq!(prs_on[0].number.get(), 42);
-    assert_eq!(prs_on[0].watching, Some(true));
-    assert_eq!(prs_on[0].watch_holding, Some(true));
+    assert!(prs_on[0].watching);
+    assert!(prs_on[0].watch_holding);
 
     // Stopping the watch remotely must also forward cleanly and clear watching on Host B.
     send_json(
@@ -2439,7 +2439,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         .as_deref()
         .expect("owner card retains linked PR");
     assert_eq!(prs_off.len(), 1);
-    assert_eq!(prs_off[0].watching, None);
+    assert!(!prs_off[0].watching);
+    assert!(!prs_off[0].watch_holding);
 
     mesh.close().await;
 }
