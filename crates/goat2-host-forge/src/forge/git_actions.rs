@@ -26,9 +26,9 @@ pub use pull::pull_current_branch;
 use async_trait::async_trait;
 use goat2_contracts::{
     GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
-    GitCommitStepStatus, GitCreateBranchResult, GitDeleteBranchResult, GitPrStep, GitPrStepStatus,
-    GitPushStep, GitPushStepStatus, GitStackedAction, GitStatusFile, GitStatusResult,
-    GitWorkingTreeStatus, PullRequestSummary,
+    GitCommitStepStatus, GitCreateBranchResult, GitDeleteBranchResult, GitInitResult, GitPrStep,
+    GitPrStepStatus, GitPushStep, GitPushStepStatus, GitStackedAction, GitStatusFile,
+    GitStatusResult, GitWorkingTreeStatus, PullRequestSummary,
 };
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
@@ -2443,6 +2443,27 @@ pub async fn checkout_branch(
         branch: target_local,
         upstream_ref,
         commit_sha,
+    })
+}
+
+/// Initialize Git in the requested folder, matching v1 `GitVcsDriver.init`.
+pub async fn init_repository(git: &Git, cwd: &Path) -> Result<GitInitResult, GitActionError> {
+    git.run(
+        "git_actions.init",
+        cwd,
+        &["init"],
+        GitOptions {
+            env: non_interactive_env(),
+            timeout: Some(Duration::from_secs(10)),
+            max_stdout: Some(64 * 1024),
+            max_stderr: Some(64 * 1024),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)?;
+    Ok(GitInitResult {
+        cwd: cwd.to_string_lossy().into_owned(),
     })
 }
 

@@ -100,6 +100,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitInit { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. } => {
@@ -672,11 +673,13 @@ async fn execute_forge_panel(
         mut frame @ (ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitInit { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
                 ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
                 _ => unreachable!(),
             };
@@ -692,6 +695,7 @@ async fn execute_forge_panel(
                 ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
                 _ => unreachable!(),
             }

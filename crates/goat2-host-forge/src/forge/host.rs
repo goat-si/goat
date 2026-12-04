@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
     ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
-    GitDeleteBranchResult, GitPushStepStatus, GitStatusResult, PullRequestDetail, PullRequestState,
-    PullRequestSummary, ThreadId, ThreadPullRequestStatus,
+    GitDeleteBranchResult, GitInitResult, GitPushStepStatus, GitStatusResult, PullRequestDetail,
+    PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
     GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
-    read_git_status, resolve_common_dir, run_stacked_action,
+    init_repository, read_git_status, resolve_common_dir, run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -961,6 +961,18 @@ impl ForgeHost {
         };
         let cwd = input.cwd.clone();
         let result = checkout_branch(&self.git, input).await?;
+        self.invalidate_discovery_cache(&cwd, None);
+        Ok(result)
+    }
+
+    /// Initialize Git, serialized with other writes to the same repository.
+    pub async fn git_init(&self, cwd: PathBuf) -> Result<GitInitResult, ForgeHostError> {
+        let key = resolve_common_dir(&self.git, &cwd)
+            .await?
+            .unwrap_or_else(|| cwd.join(".git"));
+        let lock = self.repo_lock(key);
+        let _guard = lock.lock().await;
+        let result = init_repository(&self.git, &cwd).await?;
         self.invalidate_discovery_cache(&cwd, None);
         Ok(result)
     }

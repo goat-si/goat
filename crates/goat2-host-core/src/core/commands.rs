@@ -2122,6 +2122,7 @@ async fn handle_merge_back_inner(
             | Command::GitRunAction { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
+            | Command::GitInit { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
@@ -2170,6 +2171,7 @@ async fn handle_merge_back_inner(
                 Command::GitRunAction { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
+                    | Command::GitInit { .. }
                     | Command::GitDeleteBranch { .. }
                     | Command::StartThread {
                         machine: Some(_),
@@ -3421,6 +3423,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitRunAction { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
+        | Command::GitInit { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
@@ -6567,6 +6570,50 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             match host.inner.forge.git_checkout_branch(input).await {
                 Ok(result) => Ok(CommandValue {
                     git_checkout_branch: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
+        Command::GitInit {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_init(cwd_path).await {
+                Ok(result) => Ok(CommandValue {
+                    git_init: Some(result),
                     ..Default::default()
                 }),
                 Err(err) => {
