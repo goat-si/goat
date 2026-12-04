@@ -4763,4 +4763,96 @@ mod site_note_delivery_tests {
             "failed reply write must release the site note delivery reservation"
         );
     }
+
+    #[tokio::test]
+    async fn site_note_write_preserves_landed_when_send_frame_fails() {
+        use crate::screen::relay::fake::tab;
+        use crate::screen::site_notes::SiteNotesStore;
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
+        let request = CellRequest {
+            run_id: "run",
+            turn_id: "turn",
+            cell_id: "cell",
+            code: "",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: &HINTS,
+            upload_roots: &[],
+        };
+
+        let thread = "thread";
+        let store = Arc::new(SiteNotesStore::new());
+        store.record_visit(thread, "https://github.com/org/repo");
+        let bindings = Arc::new(std::sync::Mutex::new(Bindings::default()));
+        let target_ref = super::super::tabs::seed_tab_for_child_test(
+            &bindings,
+            thread,
+            "run",
+            "turn",
+            "target-write",
+            tab("env:thread", "tab-write", 1),
+            Some("https://github.com/org/repo"),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protocol-child");
+        let source = dir.path().join("protocol-child.src");
+        let call_frame = json!({
+            "t": "call",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": "cell",
+            "callId": 1,
+            "method": "write_site_note",
+            "targetRef": target_ref,
+            "args": [{"targetRef": target_ref, "text": "committed before pipe break"}]
+        });
+        let script = format!(
+            "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\nexec <&-\nprintf '%s\\n' '{}'\n",
+            serde_json::to_string(&call_frame).unwrap()
+        );
+        std::fs::write(&source, script).unwrap();
+        assert!(
+            std::process::Command::new("cp")
+                .arg(&source)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let landed = Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        child.set_site_notes(Some(store.clone()));
+
+        let err = child
+            .run_with_engine(
+                request,
+                thread,
+                None,
+                None,
+                None,
+                bindings,
+                landed.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(err.is_err(), "closed stdin must fail send_frame: {err:?}");
+        assert!(
+            landed.lock().unwrap().contains(&1),
+            "committed write_site_note must remain in landed set after reply write failure"
+        );
+        assert_eq!(
+            store.read_note("https://github.com").unwrap().unwrap().text,
+            "committed before pipe break"
+        );
+    }
 }

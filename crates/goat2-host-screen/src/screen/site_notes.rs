@@ -445,7 +445,8 @@ impl SiteNotesStore {
         }
     }
 
-    /// Look up the effective note for `origin_or_url` (stored overrides seed; hidden seed returns `None`).
+    /// Look up the effective note passively for `origin_or_url` (stored overrides seed; hidden
+    /// seed returns `None`; read-only degraded mode still returns static seeds for passive `tab.note`).
     pub fn note_for(&self, origin_or_url: &str) -> Option<SiteNote> {
         let origin = origin_of(origin_or_url)?;
         let backend = self.state.lock().expect("site notes state lock");
@@ -461,6 +462,28 @@ impl SiteNotesStore {
             }
             StoreBackend::Unavailable(_) => {
                 seed_for(&origin).map(|text| Self::seed_note(&origin, text))
+            }
+        }
+    }
+
+    /// Explicitly read the persisted or built-in note for `origin_or_url`.
+    /// Fails closed with [`SiteNoteError::StorageUnavailable`] when the SQLite store could not open
+    /// so explicit reads never misreport durable custom notes as absent.
+    pub fn read_note(&self, origin_or_url: &str) -> Result<Option<SiteNote>, SiteNoteError> {
+        let origin = origin_of(origin_or_url).ok_or(SiteNoteError::InvalidOrigin)?;
+        let backend = self.state.lock().expect("site notes state lock");
+        match &*backend {
+            StoreBackend::Unavailable(reason) => {
+                Err(SiteNoteError::StorageUnavailable(reason.clone()))
+            }
+            StoreBackend::Sqlite(db) => {
+                if let Some(row) = db.stored.get(&origin) {
+                    return Ok(Some(row.clone()));
+                }
+                Ok((!db.hidden.contains(&origin))
+                    .then(|| seed_for(&origin))
+                    .flatten()
+                    .map(|text| Self::seed_note(&origin, text)))
             }
         }
     }

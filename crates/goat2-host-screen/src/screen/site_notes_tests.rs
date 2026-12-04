@@ -98,7 +98,18 @@ fn open_enforces_0600_permissions_and_refuses_symlinks() {
 fn unavailable_store_delivers_static_seeds_and_fails_closed_on_writes() {
     let store = SiteNotesStore::unavailable("sqlite open refused");
 
-    // Static built-in seeds remain readable and deliverable once per thread.
+    // Explicit reads fail closed with StorageUnavailable so callers never mistake degraded
+    // storage for "no custom note stored".
+    assert_eq!(
+        store.read_note("https://github.com").unwrap_err(),
+        SiteNoteError::StorageUnavailable("sqlite open refused".to_owned())
+    );
+    assert_eq!(
+        store.read_note("https://custom.example").unwrap_err(),
+        SiteNoteError::StorageUnavailable("sqlite open refused".to_owned())
+    );
+
+    // Passive built-in seeds remain deliverable once per thread in read-only degraded mode.
     let gh = store.note_for("https://github.com").expect("github seed");
     assert_eq!(gh.author, SiteNoteEntryAuthor::Seed);
     let (origin, formatted) = store

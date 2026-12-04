@@ -93,10 +93,18 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
 
     let thread_key = host.inner.tab_port.thread_key(&card.id).unwrap();
     let _desktop = FakeDesktop::attach(&host.inner.screen_relay, move |req| match req {
-        ScreenTabRequest::Open { url } => Some(ScreenTabOutcome::Ok {
+        // Real desktop ScreenRelay.ts:191 returns only `{ tabRef }` on `open` (no `url`).
+        ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab(thread_key.as_str(), "tab-host-1", 1)),
+            value: None,
+            truncated: false,
+            receipt: None,
+        }),
+        ScreenTabRequest::Status { .. } => Some(ScreenTabOutcome::Ok {
+            tab_ref: None,
             value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
-                "url": url.as_str()
+                "url": "https://host-wired.example/home",
+                "navPhase": "loaded"
             })),
             truncated: false,
             receipt: None,
@@ -114,7 +122,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
         .screen_run(
             &caller,
             serde_json::from_value(json!({
-                "code": "const t = await screen.openTab({ url: 'https://host-wired.example/home' }); \
+                "code": "const t = await screen.openTab({ url: 'http://redirect.example/login' }); \
                          const initialNote = t.note ?? null; \
                          await t.writeSiteNote('agent-updated guidance'); \
                          const updatedTabNote = t.note ?? null; \
@@ -151,6 +159,16 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
     );
     assert_eq!(cell_val["untouchedErr"], json!("invalid_argument"));
     assert_eq!(cell_val["secretErr"], json!("invalid_argument"));
+    assert!(
+        host.site_notes()
+            .has_touched(card.id.as_str(), "https://host-wired.example")
+    );
+    assert!(
+        !host
+            .site_notes()
+            .has_touched(card.id.as_str(), "http://redirect.example"),
+        "pre-redirect requested origin must never be recorded as touched"
+    );
 
     host.shutdown().await;
     drop(host);
@@ -191,8 +209,8 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
     let stall3 = StallRecorder::open(&bad_dir).unwrap();
     let host3 = Host::open(opts3, store3, fake3, stall3).unwrap();
     assert!(
-        host3.site_notes().note_for("https://github.com").is_some(),
-        "read-only degraded mode must still serve built-in seeds"
+        host3.site_notes().read_note("https://github.com").is_err(),
+        "explicit read_note must fail closed in degraded mode"
     );
     let card3 = crate::core::commands::create_thread(
         &host3,
@@ -228,10 +246,17 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
     });
     let thread_key3 = host3.inner.tab_port.thread_key(&card3.id).unwrap();
     let _desktop3 = FakeDesktop::attach(&host3.inner.screen_relay, move |req| match req {
-        ScreenTabRequest::Open { url } => Some(ScreenTabOutcome::Ok {
+        ScreenTabRequest::Open { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab(thread_key3.as_str(), "tab-bad-1", 1)),
+            value: None,
+            truncated: false,
+            receipt: None,
+        }),
+        ScreenTabRequest::Status { .. } => Some(ScreenTabOutcome::Ok {
+            tab_ref: None,
             value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
-                "url": url.as_str()
+                "url": "https://github.com/org/repo",
+                "navPhase": "loaded"
             })),
             truncated: false,
             receipt: None,
@@ -249,9 +274,11 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
             &caller3,
             serde_json::from_value(json!({
                 "code": "const t = await screen.openTab({ url: 'https://github.com/org/repo' }); \
+                         let readErr = null; \
+                         try { await t.readSiteNote(); } catch (e) { readErr = e.code; } \
                          let writeErr = null; \
                          try { await t.writeSiteNote('should fail closed'); } catch (e) { writeErr = e.code; } \
-                         return { seedNote: t.note ?? null, writeErr };"
+                         return { seedNote: t.note ?? null, readErr, writeErr };"
             }))
             .unwrap(),
             true,
@@ -266,6 +293,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
             .is_some_and(|s| s.contains("Search repositories")),
         "{v3}"
     );
+    assert_eq!(v3["value"]["readErr"], json!("storage_unavailable"), "{v3}");
     assert_eq!(
         v3["value"]["writeErr"],
         json!("storage_unavailable"),
