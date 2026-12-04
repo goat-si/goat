@@ -466,6 +466,8 @@ export class HostClient {
   private remoteAssetsSupported: boolean | null = null;
   /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
   private remoteSkillsSupported: boolean | null = null;
+  /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
+  private checkpointRevertMarkersSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -578,7 +580,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -606,6 +608,7 @@ export class HostClient {
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
+      this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -2105,6 +2108,11 @@ export class HostClient {
   /** Whether this host reads a remote thread's skills from its machine (host_status remoteSkills); null before a status. */
   remoteSkills(): boolean | null {
     return this.remoteSkillsSupported;
+  }
+
+  /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
+  checkpointRevertMarkers(): boolean | null {
+    return this.checkpointRevertMarkersSupported;
   }
 
   /**

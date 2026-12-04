@@ -123,6 +123,19 @@ pub struct BrowserHelperConfig {
     pub init_timeout: Duration,
 }
 
+/// V8 old-space ceiling of the browser helper (PERF-P1-04). Idle it holds about 30 MB of heap; page snapshots and
+/// screenshots pass through it. Past the ceiling it dies with V8's out-of-memory error and the next browser call
+/// starts it again.
+const BROWSER_HELPER_HEAP_MB: u32 = 512;
+
+/// The heap ceiling, then the helper's entry.
+fn helper_args(entry: OsString) -> Vec<OsString> {
+    vec![
+        goat2_engine_api::process::node_heap_limit_arg(BROWSER_HELPER_HEAP_MB),
+        entry,
+    ]
+}
+
 impl BrowserHelperConfig {
     /// Builds configuration strictly from environment variables.
     ///
@@ -177,7 +190,7 @@ impl BrowserHelperConfig {
         let program = resolve_node_program(node.as_deref(), path_var.as_deref())?;
         Some(Self {
             program,
-            args: vec![entry_path.into_os_string()],
+            args: helper_args(entry_path.into_os_string()),
             run_as_node: run_as_node.as_deref() == Some(OsStr::new("1")),
             executable_path: executable_path.filter(|v| !v.is_empty()).map(PathBuf::from),
             max_tabs_per_thread: None,
@@ -235,7 +248,7 @@ impl BrowserHelperConfig {
             };
         Some(Self {
             program,
-            args: vec![found_entry.into_os_string()],
+            args: helper_args(found_entry.into_os_string()),
             run_as_node: effective_run_as_node,
             executable_path: executable_path.filter(|v| !v.is_empty()).map(PathBuf::from),
             max_tabs_per_thread: None,
@@ -266,11 +279,14 @@ impl BrowserHelperConfig {
         if !program_ok {
             return false;
         }
-        if let Some(first_arg) = self.args.first() {
-            let is_flag = first_arg.to_str().is_some_and(|s| s.starts_with('-'));
-            if !is_flag && !Path::new(first_arg).is_file() {
-                return false;
-            }
+        // The entry is the first argument that is not a flag (the heap ceiling comes before it).
+        if let Some(entry) = self
+            .args
+            .iter()
+            .find(|arg| !arg.to_str().is_some_and(|s| s.starts_with('-')))
+            && !Path::new(entry).is_file()
+        {
+            return false;
         }
         true
     }
@@ -2984,6 +3000,19 @@ rl.on("line", (line) => {
 
     // goat2_server_full_archive: a headless install (no variables, no Node on PATH) runs the browser helper on the
     // Node the server archive ships beside goat2-host.
+    // PERF-P1-04 review: the heap ceiling now leads the arguments; the entry check must still look at the entry.
+    #[test]
+    fn helper_files_present_checks_the_entry_after_the_heap_flag() {
+        let dir = TempDir::new().unwrap();
+        let entry = dir.path().join("main.js");
+        fs::write(&entry, "// helper").unwrap();
+        let mut cfg = make_config(entry.clone(), None);
+        cfg.args = helper_args(entry.clone().into_os_string());
+        assert!(cfg.helper_files_present());
+        fs::remove_file(&entry).unwrap();
+        assert!(!cfg.helper_files_present(), "a missing entry is not ready");
+    }
+
     #[test]
     fn a_headless_install_runs_the_browser_helper_on_the_node_beside_the_host() {
         let dir = TempDir::new().unwrap();
@@ -3021,7 +3050,14 @@ rl.on("line", (line) => {
             BrowserHelperConfig::discover_with(None, None, None, None, None, no_path, Some(&exe))
                 .expect("browser helper on the bundled Node");
         assert_eq!(cfg.program, node);
-        assert_eq!(cfg.args, vec![entry.into_os_string()]);
+        // PERF-P1-04: the heap ceiling goes before the entry.
+        assert_eq!(
+            cfg.args,
+            vec![
+                OsString::from("--max-old-space-size=512"),
+                entry.into_os_string()
+            ]
+        );
         assert!(!cfg.run_as_node);
     }
 
@@ -3066,7 +3102,7 @@ rl.on("line", (line) => {
             Some(&fake_exe),
         )
         .expect("should discover src/main.ts");
-        assert_eq!(cfg.args, vec![src_entry.clone().into_os_string()]);
+        assert_eq!(cfg.args, helper_args(src_entry.clone().into_os_string()));
 
         // Prefers dist/main.js over src/main.ts when both exist.
         fs::write(&dist_entry, "// dist").unwrap();
@@ -3080,7 +3116,7 @@ rl.on("line", (line) => {
             Some(&fake_exe),
         )
         .expect("should prefer dist/main.js");
-        assert_eq!(cfg_dist.args, vec![dist_entry.into_os_string()]);
+        assert_eq!(cfg_dist.args, helper_args(dist_entry.into_os_string()));
         assert!(cfg_dist.run_as_node);
 
         // GOAT2_BROWSER_HELPER=0 disables discovery.
@@ -3179,7 +3215,7 @@ rl.on("line", (line) => {
             Some(&fake_exe),
         )
         .expect("should discover packaged entry next to current_exe");
-        assert_eq!(cfg.args, vec![packaged_entry.into_os_string()]);
+        assert_eq!(cfg.args, helper_args(packaged_entry.into_os_string()));
     }
 
     #[test]
@@ -3230,8 +3266,11 @@ rl.on("line", (line) => {
                 Some(&host_exe),
             )
             .unwrap_or_else(|| panic!("expected packaged discovery for {app_name}"));
+            // The heap ceiling, then the entry (the app's Electron as Node reads V8 flags from its arguments).
+            assert_eq!(cfg.args.len(), 2);
+            assert_eq!(cfg.args[0], OsString::from("--max-old-space-size=512"));
             assert_eq!(
-                fs::canonicalize(&cfg.args[0]).unwrap(),
+                fs::canonicalize(&cfg.args[1]).unwrap(),
                 fs::canonicalize(&helper_entry).unwrap()
             );
             assert_eq!(

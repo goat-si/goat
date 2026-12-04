@@ -51,7 +51,16 @@ export class HubProxyConnectionTarget extends Schema.TaggedClass<HubProxyConnect
 
 export class Goat2PenConnectionTarget extends Schema.TaggedClass<Goat2PenConnectionTarget>()(
   "Goat2PenConnectionTarget",
-  { ...ConnectionTargetBase, connectionId: Schema.String, nodeId: Schema.String, noisePub: Schema.String, relays: Schema.Array(Schema.String), phoneKeyRef: Schema.String },
+  {
+    ...ConnectionTargetBase,
+    connectionId: Schema.String,
+    nodeId: Schema.String,
+    noisePub: Schema.String,
+    relays: Schema.Array(Schema.String),
+    /** A pairing QR v2's direct addresses (CONTRACT v1.7); absent for a machine paired from a v1 QR. */
+    direct: Schema.optionalKey(Schema.Array(Schema.String)),
+    phoneKeyRef: Schema.String,
+  },
 ) {}
 
 export const hubProxyConnectionId = (hubEnvironmentId: string, nodeId: string): string =>

@@ -19,7 +19,9 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/session"
 )
 
-// A hint that is not a dialable LAN/overlay endpoint is dropped, never failing the node; the relays stay required.
+// A hint that is not a dialable LAN/overlay endpoint is dropped, never failing the node. A node needs a relay or a
+// usable hint: one paired from a pairing QR version 2 without a relay (CONTRACT v1.7 "Pairing QR") is dialled on its
+// addresses alone.
 func TestNodeFromHintsDropsUnusableHintsAndKeepsTheRelays(t *testing.T) {
 	id, err := ident.Generate(rand.Reader)
 	if err != nil {
@@ -35,8 +37,15 @@ func TestNodeFromHintsDropsUnusableHintsAndKeepsTheRelays(t *testing.T) {
 	if got, want := n.DirectAddrs(), "ws://192.168.1.10:47021\nws://100.101.1.2:47022"; got != want {
 		t.Fatalf("DirectAddrs() = %q, want %q", got, want)
 	}
-	if _, err := NodeFromHints(nid, pub, "192.168.1.10:47021", ""); err == nil {
-		t.Fatal("a node with hints and no relay was accepted")
+	n, err = NodeFromHints(nid, pub, "8.8.8.8:47021\n100.101.1.2:47021", "")
+	if err != nil {
+		t.Fatalf("a node with a usable hint and no relay: %v", err)
+	}
+	if got, want := n.DirectAddrs(), "ws://100.101.1.2:47021"; got != want {
+		t.Fatalf("DirectAddrs() = %q, want %q", got, want)
+	}
+	if _, err := NodeFromHints(nid, pub, "8.8.8.8:47021\nnot an address", ""); err == nil {
+		t.Fatal("a node with no relay and no usable hint was accepted")
 	}
 	if _, err := NodeFromHints("bad", pub, "", "https://relay.example"); err == nil {
 		t.Fatal("a bad node id was accepted")
@@ -246,3 +255,61 @@ func TestMeasureTimeToFirstByte(t *testing.T) {
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// A machine with no relay a phone may dial (pairing QR version 2 without relays, CONTRACT v1.7 "Pairing QR") pairs and
+// is dialled over its direct address alone, with the same Noise handshake. With that address gone there is no path: the
+// dial fails with no close code (a direct path never carries the node's verdict), so the phone shows it as unreachable,
+// never as a refusal that would forget the machine.
+func TestAPhoneWithNoRelayPairsAndDialsOverItsDirectHintAlone(t *testing.T) {
+	allowLoopbackDirect.Store(true)
+	defer allowLoopbackDirect.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	nid, directAddr := fakeDualNode(t, ctx, rs, secret)
+	pub := ident.B64.EncodeToString(nid.NoisePub)
+	node, err := NodeFromHints(nid.NodeID(), pub, directAddr, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Pair(phone, node, "goat2", secret, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Path() != relay.DirectLabel {
+		t.Fatalf("pair Path() = %q, want direct", p.Path())
+	}
+	p.Close()
+	d, err := Dial(phone, node, "goat2", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Path() != relay.DirectLabel {
+		t.Fatalf("dial Path() = %q, want direct", d.Path())
+	}
+	roundTrip(t, d, "relayless-direct")
+	d.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	ln.Close()
+	gone, err := NodeFromHints(nid.NodeID(), pub, closed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dial(phone, gone, "goat2", 3000); err == nil {
+		t.Fatal("a dial with no relay and no listening address succeeded")
+	} else if code := RelayCloseCode(err); code != 0 {
+		t.Fatalf("no path gave close code %d, want none (unreachable, not refused)", code)
+	}
+}

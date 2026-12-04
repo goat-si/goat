@@ -51,6 +51,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_secret_answers: false,
         remote_assets: false,
         remote_skills: false,
+        checkpoint_revert_markers: false,
         sub_id: "hs-1".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
@@ -77,6 +78,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_mark_read: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
+        remote_settings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,
@@ -87,6 +89,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         forge: false,
         vcs_live_status: false,
         secrets: false,
+        slack_channel: false,
         remote_thread_context: false,
         dev_import: Some(DevImportStatus {
             available: true,

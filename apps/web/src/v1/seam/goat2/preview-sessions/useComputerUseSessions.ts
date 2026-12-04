@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
 import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -14,6 +14,26 @@ const RECENT_MS = 60_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
 const noopSubscribe = () => () => {};
+const readEmptySnapshot = () => EMPTY_SNAPSHOT;
+
+type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
+
+/** Each local thread with an active run: its card, its thread view, and the view's running items and lines (what
+ * collectComputerUseSessions reads), in card order. */
+function activeRunInputs(snapshot: HostSnapshotLike): unknown[] {
+  const out: unknown[] = [];
+  for (const card of Object.values(snapshot.state.cards)) {
+    if (!card.activeRunId || card.archivedAt !== null || card.fenced || card.machine) continue;
+    const view = snapshot.state.threads[card.id];
+    out.push(card, view, view?.running, view?.lines);
+  }
+  return out;
+}
+
+/** The local threads with an active run, as one stable string (equal strings keep the subscriber quiet). */
+function activeRunThreadIds(state: HostState): string {
+  return Object.values(state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
+}
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
 
@@ -110,11 +130,29 @@ export function hasActiveDesktopControl(state: HostState, cursors: readonly Curs
 
 export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly trackPreviewExpiry?: boolean } = {}) {
   const client = useOptionalHostClient();
-  const snapshot = useSyncExternalStore(client?.subscribe ?? noopSubscribe, client?.getSnapshot ?? (() => EMPTY_SNAPSHOT));
+  const subscribe = client?.subscribe ?? noopSubscribe;
+  const read: () => HostSnapshotLike = client?.getSnapshot ?? readEmptySnapshot;
+  // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
+  // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
+  // change (card changes, streamed text). The preview stack reads the whole snapshot.
+  const lastActive = useRef<{ snapshot: HostSnapshotLike; active: unknown[] } | null>(null);
+  // The preview stack draws the local threads with an active run and their thread views: a snapshot whose active cards
+  // and views are the same objects keeps the previous one (other card frames, other threads' streamed text).
+  const readActive = () => {
+    const snapshot = read();
+    const active = activeRunInputs(snapshot);
+    const prev = lastActive.current;
+    if (prev && prev.snapshot.computerUseState === snapshot.computerUseState && prev.active.length === active.length && prev.active.every((item, i) => item === active[i])) return prev.snapshot;
+    lastActive.current = { snapshot, active };
+    return snapshot;
+  };
+  const snapshot = useSyncExternalStore<HostSnapshotLike>(subscribe, trackPreviewExpiry ? readActive : readEmptySnapshot);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
   const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
-  const activeIds = Object.values(snapshot.state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
+  const activeIds = useSyncExternalStore(subscribe, () => activeRunThreadIds(read().state));
+  const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
+  const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(read().state, cursors));
   useEffect(() => {
     if (!client) return;
     const unwatch = activeIds ? activeIds.split("\0").map((id) => client.watchThread(id)) : [];
@@ -129,7 +167,6 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     const timer = trackPreviewExpiry && activeIds ? window.setInterval(tick, 1000) : null;
     return () => { off(); reset(); if (timer !== null) window.clearInterval(timer); };
   }, [client, trackPreviewExpiry, activeIds]);
-  const stopped = snapshot.computerUseState?.emergencyStopped === true;
   const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, Date.now()) : [];
   if (trackPreviewExpiry) {
     for (const session of Object.values(sessions)) {
@@ -164,6 +201,6 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       }
     }
   }
-  const desktopActive = !stopped && hasActiveDesktopControl(snapshot.state, cursors);
+  const desktopActive = !stopped && desktopControl;
   return { cards, desktopActive, stopped, client };
 }

@@ -13,6 +13,25 @@ let snapshots: ReadonlyArray<MobileFleetSnapshot> = [];
 let hidden = false;
 let selected: { environmentId: string; nodeId: string } | null = null;
 
+/**
+ * What the phone shows of a machine: who it is and whether it is online. A reading-only change (lastSeenAt, CPU) of
+ * any machine used to republish the whole list and re-render every list reading it (PERF fleet).
+ */
+function sameMembers(a: ReadonlyArray<FleetMachine>, b: ReadonlyArray<FleetMachine>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]?.status;
+    const right = b[i]?.status;
+    if (
+      left?.machine.nodeId !== right?.machine.nodeId ||
+      left?.machine.name !== right?.machine.name ||
+      left?.state !== right?.state
+    )
+      return false;
+  }
+  return true;
+}
+
 function publish() {
   snapshots = [...sessions].map((session) => ({
     environmentId: session.environmentId,
@@ -46,6 +65,7 @@ export class FleetInterestSession {
   readonly environmentId: string;
   readonly localNodeId: string;
   machines: ReadonlyArray<FleetMachine> = [];
+  private published = false;
   private readonly visible = new Map<string, () => void>();
   private focus: { nodeId: string; release: () => void } | null = null;
 
@@ -58,7 +78,10 @@ export class FleetInterestSession {
   }
 
   update(machines: ReadonlyArray<FleetMachine>): void {
+    const changed = !this.published || !sameMembers(this.machines, machines);
     this.machines = machines;
+    if (!changed) return;
+    this.published = true;
     this.syncFocus();
     // Every remote fleet member stays "visible" whatever its momentary state: peer links flap online/offline under
     // load, and releasing the hold on each flap made the host drop that machine's cards again (live, 2026-12-03).

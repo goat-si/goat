@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use super::directory::{is_managed_worktree_location, managed_worktrees_directories};
 use super::git::{Git, GitOptions, complete};
-use super::list::parse_worktree_list_z;
+use super::list::{WorktreeRecord, parse_worktree_list_z};
 
 /// v1 scans worktrees of one repository 8 at a time (`WorktreeInventoryService.ts:397`).
 const SCAN_CONCURRENCY: usize = 8;
@@ -254,12 +254,123 @@ async fn read(git: &Git, cwd: &Path, args: &[&str]) -> Option<String> {
     Some(out.stdout)
 }
 
+/// Tests: `git status` probes per repository (main checkout path), to measure what a sweep reads
+/// (GOAT 1 #3757 / PR #4032).
+#[cfg(test)]
+pub(crate) static STATUS_PROBES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn count_status_probe(repository: &Path) {
+    *STATUS_PROBES
+        .lock()
+        .unwrap()
+        .entry(real(repository))
+        .or_default() += 1;
+}
+
+/// One record of `git worktree list` as facts. `probe` reads its status and its commits on no
+/// remote (the git calls that cost); without it both stay unread, which every check that needs
+/// them reads as "could not be read" (GOAT 1 #3757 / PR #4032: probe only what a sweep reaches).
+#[allow(clippy::too_many_arguments)]
+async fn facts_of(
+    git: &Git,
+    ctx: &InventoryContext,
+    cwd: &Path,
+    repository: &Path,
+    main: bool,
+    record: &WorktreeRecord,
+    managed_roots: &[PathBuf],
+    project_roots: &[PathBuf],
+    probe: bool,
+) -> WorktreeFacts {
+    let path = cwd.join(&record.path);
+    let key = real(&path);
+    let holders = threads_within(&ctx.threads, &key);
+    // Only a folder known to be absent is missing. One that cannot be checked (a parent
+    // without permission; git then also lists it as prunable) keeps its status unread,
+    // so it is kept (review P3). v1 also counted every prunable record as missing.
+    let missing = matches!(path.try_exists(), Ok(false));
+    let status = if missing || !probe {
+        None
+    } else {
+        #[cfg(test)]
+        count_status_probe(repository);
+        read(
+            git,
+            &path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+            ],
+        )
+        .await
+    };
+    let ahead = match &record.head {
+        _ if !probe => None,
+        None => None,
+        Some(head) => read(
+            git,
+            repository,
+            &["rev-list", "--count", head, "--not", "--remotes"],
+        )
+        .await
+        .and_then(|s| s.trim().parse::<u64>().ok()),
+    };
+    let key_folded = fold(&key);
+    WorktreeFacts {
+        entry: InventoryEntry {
+            path: path.clone(),
+            repository: repository.to_path_buf(),
+            branch: record.branch.clone(),
+            main,
+            missing,
+            managed: managed_roots
+                .iter()
+                .any(|root| is_managed_worktree_location(root, &key)),
+            threads: holders
+                .iter()
+                .map(|t| InventoryThread {
+                    thread_id: t.thread_id.clone(),
+                    title: t.title.clone(),
+                    status: t.status.clone(),
+                    archived: t.archived,
+                    busy: t.busy,
+                })
+                .collect(),
+            dirty_count: status.as_deref().map(count_status_entries),
+            ahead_count: ahead,
+        },
+        head: record.head.clone(),
+        holds_project: project_roots.iter().any(|root| {
+            let r = fold(root);
+            r == key_folded || r.starts_with(&format!("{key_folded}{}", std::path::MAIN_SEPARATOR))
+        }),
+        unfinished: holders
+            .iter()
+            .find(|t| !t.archived && t.unfinished)
+            .map(|t| (t.thread_id.clone(), t.title.clone())),
+    }
+}
+
 /// `scanRepository`: every non-bare worktree of the repository at `cwd`; `None` when it is
 /// not one.
 pub async fn scan_repository(
     git: &Git,
     cwd: &Path,
     ctx: &InventoryContext,
+) -> Option<Vec<WorktreeFacts>> {
+    scan_repository_with(git, cwd, ctx, true).await
+}
+
+async fn scan_repository_with(
+    git: &Git,
+    cwd: &Path,
+    ctx: &InventoryContext,
+    probe: bool,
 ) -> Option<Vec<WorktreeFacts>> {
     if !cwd.exists() {
         return None;
@@ -276,74 +387,18 @@ pub async fn scan_repository(
         let managed_roots = &managed_roots;
         let project_roots = &project_roots;
         async move {
-            let path = cwd.join(&record.path);
-            let key = real(&path);
-            let holders = threads_within(&ctx.threads, &key);
-            // Only a folder known to be absent is missing. One that cannot be checked (a parent
-            // without permission; git then also lists it as prunable) keeps its status unread,
-            // so it is kept (review P3). v1 also counted every prunable record as missing.
-            let missing = matches!(path.try_exists(), Ok(false));
-            let status = if missing {
-                None
-            } else {
-                read(
-                    git,
-                    &path,
-                    &[
-                        "status",
-                        "--porcelain=v1",
-                        "-z",
-                        "--untracked-files=normal",
-                        "--ignore-submodules=none",
-                    ],
-                )
-                .await
-            };
-            let ahead = match &record.head {
-                None => None,
-                Some(head) => read(
-                    git,
-                    &repository,
-                    &["rev-list", "--count", head, "--not", "--remotes"],
-                )
-                .await
-                .and_then(|s| s.trim().parse::<u64>().ok()),
-            };
-            let key_folded = fold(&key);
-            WorktreeFacts {
-                entry: InventoryEntry {
-                    path: path.clone(),
-                    repository: repository.clone(),
-                    branch: record.branch.clone(),
-                    main,
-                    missing,
-                    managed: managed_roots
-                        .iter()
-                        .any(|root| is_managed_worktree_location(root, &key)),
-                    threads: holders
-                        .iter()
-                        .map(|t| InventoryThread {
-                            thread_id: t.thread_id.clone(),
-                            title: t.title.clone(),
-                            status: t.status.clone(),
-                            archived: t.archived,
-                            busy: t.busy,
-                        })
-                        .collect(),
-                    dirty_count: status.as_deref().map(count_status_entries),
-                    ahead_count: ahead,
-                },
-                head: record.head.clone(),
-                holds_project: project_roots.iter().any(|root| {
-                    let r = fold(root);
-                    r == key_folded
-                        || r.starts_with(&format!("{key_folded}{}", std::path::MAIN_SEPARATOR))
-                }),
-                unfinished: holders
-                    .iter()
-                    .find(|t| !t.archived && t.unfinished)
-                    .map(|t| (t.thread_id.clone(), t.title.clone())),
-            }
+            facts_of(
+                git,
+                ctx,
+                cwd,
+                &repository,
+                main,
+                &record,
+                managed_roots,
+                project_roots,
+                probe,
+            )
+            .await
         }
     }))
     .buffered(SCAN_CONCURRENCY)
@@ -359,6 +414,30 @@ async fn repository_of(git: &Git, cwd: &Path) -> Option<PathBuf> {
     Some(real(&cwd.join(first.path)))
 }
 
+/// `repo` is inside the repository of a registered GOAT project, or why not.
+async fn registered(git: &Git, ctx: &InventoryContext, repo: &Path) -> Result<(), InventoryError> {
+    if !repo.is_absolute() {
+        return Err(InventoryError::InvalidRequest(
+            "repo must be an absolute path.".into(),
+        ));
+    }
+    let Some(repository) = repository_of(git, repo).await else {
+        return Err(InventoryError::InvalidRequest(format!(
+            "{} is not inside a git repository.",
+            repo.display()
+        )));
+    };
+    for root in &ctx.project_roots {
+        if repository_of(git, root).await.as_ref() == Some(&repository) {
+            return Ok(());
+        }
+    }
+    Err(InventoryError::InvalidRequest(format!(
+        "{} is not a repository of a GOAT project. project.list lists them.",
+        repo.display()
+    )))
+}
+
 /// `scan`: worktrees of `repo`, or of every project repository, each repository once. Only
 /// registered projects' repositories count, so these tools never reach a checkout GOAT does
 /// not know.
@@ -367,37 +446,26 @@ pub async fn scan(
     ctx: &InventoryContext,
     repo: Option<&Path>,
 ) -> Result<Vec<WorktreeFacts>, InventoryError> {
+    scan_with(git, ctx, repo, true).await
+}
+
+/// `scan` that probes the worktrees only when `probe` (see [facts_of]).
+pub async fn scan_with(
+    git: &Git,
+    ctx: &InventoryContext,
+    repo: Option<&Path>,
+    probe: bool,
+) -> Result<Vec<WorktreeFacts>, InventoryError> {
     if let Some(repo) = repo {
-        if !repo.is_absolute() {
-            return Err(InventoryError::InvalidRequest(
-                "repo must be an absolute path.".into(),
-            ));
-        }
-        let Some(repository) = repository_of(git, repo).await else {
-            return Err(InventoryError::InvalidRequest(format!(
-                "{} is not inside a git repository.",
-                repo.display()
-            )));
-        };
-        let mut registered = false;
-        for root in &ctx.project_roots {
-            if repository_of(git, root).await.as_ref() == Some(&repository) {
-                registered = true;
-                break;
-            }
-        }
-        if !registered {
-            return Err(InventoryError::InvalidRequest(format!(
-                "{} is not a repository of a GOAT project. project.list lists them.",
-                repo.display()
-            )));
-        }
-        return Ok(scan_repository(git, repo, ctx).await.unwrap_or_default());
+        registered(git, ctx, repo).await?;
+        return Ok(scan_repository_with(git, repo, ctx, probe)
+            .await
+            .unwrap_or_default());
     }
     let mut seen = HashSet::new();
     let mut facts = Vec::new();
     for root in &ctx.project_roots {
-        let Some(scanned) = scan_repository(git, root, ctx).await else {
+        let Some(scanned) = scan_repository_with(git, root, ctx, probe).await else {
             continue;
         };
         let Some(repository) = scanned.first().map(|f| f.entry.repository.clone()) else {
@@ -408,6 +476,69 @@ pub async fn scan(
         }
     }
     Ok(facts)
+}
+
+/// The probed facts of the one worktree at `target`, reading none of the repository's other
+/// worktrees (GOAT 1 #3757 / PR #4032: a removal used to scan every worktree of the repository,
+/// twice). `None` when `target` is no worktree of it. Same registration check as `scan`.
+pub async fn scan_one(
+    git: &Git,
+    ctx: &InventoryContext,
+    target: &Path,
+) -> Result<Option<WorktreeFacts>, InventoryError> {
+    registered(git, ctx, target).await?;
+    if !target.exists() {
+        return Ok(None);
+    }
+    let Some(listed) = read(git, target, &["worktree", "list", "--porcelain", "-z"]).await else {
+        return Ok(None);
+    };
+    let records = parse_worktree_list_z(&listed);
+    let Some(first) = records.first().map(|r| r.path.clone()) else {
+        return Ok(None);
+    };
+    let repository = target.join(&first);
+    let key = real(target);
+    let Some(record) = records
+        .iter()
+        .filter(|r| !r.bare)
+        .find(|r| real(&target.join(&r.path)) == key)
+    else {
+        return Ok(None);
+    };
+    let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
+    let project_roots: Vec<PathBuf> = ctx.project_roots.iter().map(|r| real(r)).collect();
+    Ok(Some(
+        facts_of(
+            git,
+            ctx,
+            target,
+            &repository,
+            record.path == first,
+            record,
+            &managed_roots,
+            &project_roots,
+            true,
+        )
+        .await,
+    ))
+}
+/// The facts with their commits-on-no-remote count read now when an unprobed scan left it unread
+/// (GOAT 1 #3757: the scheduled plan reads it only for a worktree its rules reach).
+pub(crate) async fn with_ahead(git: &Git, facts: &WorktreeFacts) -> WorktreeFacts {
+    let mut out = facts.clone();
+    if out.entry.ahead_count.is_none()
+        && let Some(head) = out.head.as_deref()
+    {
+        out.entry.ahead_count = read(
+            git,
+            &out.entry.repository,
+            &["rev-list", "--count", head, "--not", "--remotes"],
+        )
+        .await
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    }
+    out
 }
 
 /// `savedBy`: why the worktree's commits survive its removal, or `None` when some exist only

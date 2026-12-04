@@ -982,10 +982,13 @@ pub(crate) async fn run_close_agent_session_with_config(
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
-    let output = tokio::time::timeout(AGENT_CLOSE_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| close_cmd_err("agent-device close timed out."))?
-        .map_err(|err| close_cmd_err(format!("Failed running agent-device close: {err}")))?;
+    let output = tokio::time::timeout(
+        AGENT_CLOSE_TIMEOUT,
+        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+    )
+    .await
+    .map_err(|_| close_cmd_err("agent-device close timed out."))?
+    .map_err(|err| close_cmd_err(format!("Failed running agent-device close: {err}")))?;
     drop(config_file);
 
     let stdout = String::from_utf8_lossy(&output.stdout);

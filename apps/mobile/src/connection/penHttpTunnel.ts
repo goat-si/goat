@@ -438,7 +438,8 @@ async function loadPenNodeOptions(
   if (noiseKey === null) {
     throw new Error("This device's connection key is unavailable.");
   }
-  const relays = allowedPenRelays(allowed, target.relays);
+  const direct = [...(target.direct ?? [])];
+  const relays = allowedPenRelays(allowed, target.relays, direct);
   return {
     Pen,
     node: {
@@ -447,6 +448,7 @@ async function loadPenNodeOptions(
       nodeId: target.nodeId,
       noisePub: target.noisePub,
       relays,
+      ...(direct.length > 0 ? { direct } : {}),
       service: PEN_HTTP_SERVICE,
       timeoutMs: Math.min(120_000, Math.max(1, Math.trunc(timeoutMs))),
     },
