@@ -23,17 +23,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Linux jobs except the Rust gate run on the lidge pool (ephemeral JIT runners a scaler creates on the self-hosted `linux` box, one
+  # per job, user ghr-goat, own HOME per slot, /opt/lidge-ci/README there) for pushes, manual runs and same-repository
+  # pull requests while the repository variable LIDGE_RUNNERS is on; a fork pull request, or LIDGE_RUNNERS off, runs on
+  # ubuntu-latest (the scaler also cancels an untrusted run that asks for lidge). The box keeps pnpm, Go and cargo
+  # registry caches in the slot HOME, so the GitHub caches for those are hosted-only; rust-cache keeps a separate
+  # "lidge" key because the box (Ubuntu 26.04) links build scripts against a newer glibc than ubuntu-latest has.
+  # "Prepare the lidge slot" (self-hosted only, before checkout): a slot keeps _work between jobs (GOAT 1 dev checkouts
+  # with .repos/ included) and checkout cannot always switch such a tree (CI run 47241826743), so the workspace is
+  # emptied. The box's 32 cores serve up to 14 jobs, so each job is sized like a large hosted runner (CARGO_BUILD_JOBS,
+  # RUST_TEST_THREADS, VITEST_MAX_WORKERS, GOMAXPROCS): with the whole box visible Vitest started ~31 workers beside five
+  # cargo builds and three web tests hit their 5 s timeout (CI run 47243291419). TMPDIR=/tmp/t keeps temp paths short
+  # and inside the unit's private /tmp, away from the runner's XDG_RUNTIME_DIR /tmp/x that core_behaviour's
+  # an_unsafe_instance_id_is_refused_before_any_folder_exists would see beside its temp dir.
   # Rust is three jobs so landing waits on the slowest test shard instead of one 27-minute job (CI run
   # 47138377133: clippy 4 min, then 11m45s compiling and 9m15s running tests, nearly all goat2-host).
   # "Rust" stays the required check name (scripts/goat2-release.ts REQUIRED_CI_JOBS, goat2-release.yml).
   rust-lint:
     name: Rust lint
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
@@ -45,12 +73,15 @@ jobs:
           components: rustfmt, clippy
       # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
       # version, another on the next) split the key and missed the cache on about half the shards. Keep only the pin.
+      # Hosted only: a lidge slot's HOME (and its rustup) persists across jobs, so a job never deletes toolchains there.
       - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false).
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
           cache-on-failure: true
 
       - name: Check formatting
@@ -62,7 +93,7 @@ jobs:
 
   rust-tests:
     name: Rust tests (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -75,6 +106,21 @@ jobs:
       CARGO_INCREMENTAL: "0"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@master
@@ -82,19 +128,27 @@ jobs:
           toolchain: "1.95"
       # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
       # version, another on the next) split the key and missed the cache on about half the shards. Keep only the pin.
+      # Hosted only: a lidge slot's HOME (and its rustup) persists across jobs, so a job never deletes toolchains there.
       - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       # One dependency cache per shard: each shard builds a different set of test targets.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.shard }}
+          key: ${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           cache-on-failure: true
 
       # ort-sys records a link path under its separate download cache, which
       # rust-cache does not restore. Rerun its build script on each fresh runner.
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
+
+      # seam_contracts runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache: false
 
       # Host integration tests start the TypeScript helpers (tests/forge_helper.rs runs the forge
       # helper with node), so this job needs the repo's Node and pnpm like the Web & Desktop job.
@@ -103,7 +157,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
 
       - name: Install Node dependencies for host tests
         run: pnpm install --frozen-lockfile
@@ -123,6 +177,8 @@ jobs:
     # always(): a failed, cancelled or skipped lint or shard turns this check red; a skipped required check
     # would count as passing.
     if: ${{ always() }}
+    # The required gate stays hosted (as goat-ci.yml keeps its gates): a full or stopped lidge pool must not hold back
+    # the verdict once the shards are done.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -135,18 +191,34 @@ jobs:
           [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
   pen:
     name: Pen (Go)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
         working-directory: pen
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       # Matches go 1.26.0 in pen/go.mod.
       - uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: pen/go.sum
 
       - name: Check Go formatting
@@ -166,11 +238,26 @@ jobs:
 
   web-desktop:
     name: Web & Desktop
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
@@ -180,7 +267,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -220,11 +307,26 @@ jobs:
 
   mobile:
     name: Mobile
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
@@ -234,7 +336,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -247,9 +349,24 @@ jobs:
 
   hygiene:
     name: Repo Hygiene
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - name: Reject *.dSYM bundles
