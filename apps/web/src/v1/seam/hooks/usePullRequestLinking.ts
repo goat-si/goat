@@ -13,7 +13,6 @@ import type { PullRequestRef, ThreadPullRequestStatus } from "../../../host/wire
 import { webT } from "../../../i18n/index.ts";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { getForgePort } from "../goat2/forge/forgePort.ts";
-import { holdThreadPrDiscovery, releaseThreadPrDiscovery } from "../goat2/forge/threadPrDiscoveryHold.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
 
 interface LinkedPullRequestsStoreState {
@@ -263,10 +262,7 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
         return false;
       }
       tracker.hydrated.add(threadRef.threadId);
-      // The header chip reads the forge port's per-thread cache: drop it so the change shows now, and keep the
-      // chip's discovery from linking an unlinked PR again (threadPrDiscoveryHold.ts).
-      if (linked) releaseThreadPrDiscovery(threadRef.threadId);
-      else holdThreadPrDiscovery(threadRef.threadId);
+      // Host unlink tombstones skip re-discovery; drop the forge port's per-thread cache so the change shows now.
       getForgePort(client).invalidateThreadPullRequest?.({ threadId: threadRef.threadId });
       const status = result.value?.threadPullRequest;
       if (status) {

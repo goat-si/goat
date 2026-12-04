@@ -740,6 +740,35 @@ describe("where a notification opens (P5-N)", () => {
     expect(openThreadPatch("w", { cards, bots })).toEqual({ mode: "bots", botId: "builder", panelThreadId: "w", panelOpen: true });
     expect(openThreadPatch("u", { cards, bots })).toEqual({ mode: "threads", threadId: "u" });
   });
+
+  it("holds completion notifications for the 5s background-wake grace and pauses/resumes across outages", () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ threadAlerts: "needs_you_and_results" });
+      h.push(card("t-bg", { status: "running", latestRunCompletedAt: null }));
+      // Progress-wake completion arrives: must wait out the 5s grace rather than notifying immediately.
+      h.push(card("t-bg", { status: "idle", latestRunCompletedAt: at(2), latestRunOutcome: "completed", backgroundWake: true }));
+      expect(h.shown).toHaveLength(0);
+      expect(h.sounds).toHaveLength(0);
+
+      // Outage pauses the pending grace timer; time advancing during outage must not fire it.
+      vi.advanceTimersByTime(3_000);
+      h.connection("closed");
+      vi.advanceTimersByTime(10_000);
+      expect(h.shown).toHaveLength(0);
+
+      // Reconnecting resumes the paused grace timer and notifies once the 5s grace elapses.
+      h.connection("open");
+      expect(h.shown).toHaveLength(0);
+      vi.advanceTimersByTime(5_000);
+      expect(h.shown).toHaveLength(1);
+      expect(h.shown[0]?.title).toBe("Thread completed");
+      expect(h.sounds).toEqual(["completion"]);
+      h.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("notification preferences (P5-N)", () => {

@@ -418,7 +418,7 @@ export function partitionPullRequestsByInvolvement(
   };
   for (const entry of entries) {
     if (keys.authored.has(entry.key)) buckets.authored.push(entry);
-    else if (keys.reviewing.has(entry.key)) buckets.reviewRequested.push(entry);
+    else if (keys.reviewing.has(entry.key) || entry.summary.viewerReviewRequested === true) buckets.reviewRequested.push(entry);
     else buckets.others.push(entry);
   }
   return (["authored", "reviewRequested", "others"] as const)

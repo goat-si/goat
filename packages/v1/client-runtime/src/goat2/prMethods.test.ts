@@ -7,6 +7,7 @@ import {
 import type { AgentSurfaceErrorCode } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import {
   getGoat2PullRequestDetail,
   getGoat2PullRequestFilterOptions,
@@ -15,6 +16,7 @@ import {
   getGoat2ReviewDiffPreview,
   getGoat2ThreadPullRequest,
   listGoat2PullRequests,
+  subscribeGoat2PullRequestRefreshes,
 } from "./prMethods.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { recordGoat2ProjectRoot, recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
@@ -690,5 +692,169 @@ describe("GOAT 2 review diff file contents", () => {
       "vcs_diff",
       "vcs_diff_file_contents",
     ]);
+  });
+
+  it("preserves viewerReviewRequested on list entries and mergedAt/closedAt on PR summary & detail", async () => {
+    const mergedAt = "2026-12-03T13:00:00Z";
+    const closedAt = "2026-12-03T13:05:00Z";
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "pull_request_list") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    pullRequestList: {
+                      scopeId: "scope-1",
+                      host: "github.com",
+                      repository: "acme/app",
+                      items: [
+                        { ...SAMPLE_PR_SUMMARY, number: 101, viewerReviewRequested: true },
+                        { ...SAMPLE_PR_SUMMARY, number: 102, viewerReviewRequested: false },
+                      ],
+                      truncated: false,
+                      continues: false,
+                    },
+                  },
+                };
+              }
+              if (frame.type === "pull_request_get") {
+                const summary = {
+                  ...SAMPLE_PR_SUMMARY,
+                  state: "merged",
+                  mergedAt,
+                  closedAt,
+                  viewerReviewRequested: true,
+                };
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: frame.includeDetail
+                    ? {
+                        pullRequestDetail: {
+                          summary,
+                          body: "Merged body",
+                          changedFiles: 2,
+                          additions: 10,
+                          deletions: 1,
+                          commitsCount: 1,
+                          checks: [],
+                          comments: [],
+                          reviewThreads: [],
+                        },
+                      }
+                    : { pullRequest: summary },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
+          const list = yield* listGoat2PullRequests(wire, { state: "open" });
+          const ref = { projectId: ProjectId.make("proj-repo"), host: "github.com", repository: "acme/app", number: 42 };
+          const summary = yield* getGoat2PullRequestSummary(wire, ref);
+          const detail = yield* getGoat2PullRequestDetail(wire, ref);
+          return { list, summary, detail };
+        }),
+      ),
+    );
+
+    expect(result.list.entries.map((e) => [e.number, e.viewerReviewRequested])).toEqual([
+      [101, true],
+      [102, false],
+    ]);
+    expect(result.summary).toMatchObject({ mergedAt, closedAt });
+    expect(result.detail).toMatchObject({ mergedAt, closedAt });
+  });
+
+  it("streams live pull_request_refreshes epochs when threadPrTracking is advertised and skips sending on older hosts", async () => {
+    let subId = "";
+    const liveHost = makeHostDouble({
+      subscriptions: {
+        subscribe_host_status: [{ type: "host_status", threadPrTracking: true } as never],
+      },
+      onSend(frame, { push }) {
+        if (frame.type === "subscribe_pull_request_refreshes") {
+          subId = frame.subId;
+          push({ type: "pull_request_refreshes", subId: frame.subId, epoch: 1 });
+        }
+      },
+    });
+    const liveEpochs = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(liveHost.socket);
+          yield* wire.hello;
+          const fiber = yield* Effect.forkChild(
+            Stream.runCollect(subscribeGoat2PullRequestRefreshes(wire).pipe(Stream.take(2))),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          liveHost.push({ type: "pull_request_refreshes", subId, epoch: 2 });
+          return Array.from(yield* Fiber.join(fiber));
+        }),
+      ),
+    );
+    expect(liveHost.sent.some((f) => f.type === "subscribe_pull_request_refreshes")).toBe(true);
+    expect(liveEpochs).toEqual([1, 2]);
+
+    // Older host omits threadPrTracking from host_status -> must NOT send subscribe_pull_request_refreshes!
+    const olderHost = makeHostDouble({
+      subscriptions: {
+        subscribe_host_status: [{ type: "host_status" } as never],
+      },
+    });
+    const olderEpochs = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(olderHost.socket);
+          yield* wire.hello;
+          const fiber = yield* Effect.forkChild(
+            Stream.runCollect(subscribeGoat2PullRequestRefreshes(wire)),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          olderHost.drop(1000, "done");
+          return Array.from(yield* Fiber.join(fiber));
+        }),
+      ),
+    );
+    expect(olderHost.sent.some((f) => f.type === "subscribe_pull_request_refreshes")).toBe(false);
+    expect(olderEpochs).toEqual([0]);
+
+    // Host advertises threadPrTracking but forge is disabled -> subscribe returns not_available -> falls back to 0.
+    const forgeDisabledHost = makeHostDouble({
+      subscriptions: {
+        subscribe_host_status: [{ type: "host_status", threadPrTracking: true } as never],
+        subscribe_pull_request_refreshes: [
+          {
+            type: "error",
+            code: "not_available",
+            message: "forge is not available on this host",
+          },
+        ],
+      },
+    });
+    const fallbackEpochs = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(forgeDisabledHost.socket);
+          yield* wire.hello;
+          const fiber = yield* Effect.forkChild(
+            Stream.runCollect(subscribeGoat2PullRequestRefreshes(wire)),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          forgeDisabledHost.drop(1000, "done");
+          return Array.from(yield* Fiber.join(fiber));
+        }),
+      ),
+    );
+    expect(fallbackEpochs).toEqual([0]);
   });
 });

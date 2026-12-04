@@ -1436,3 +1436,58 @@ it("closes the wire when a probe cannot be sent on a socket that still reports o
   expect(closed._tag).toBe("Some");
   expect(host.socket.readyState).toBe(3);
 });
+
+it("advertises threadPullRequestWatch when host_status sets threadPrTracking and emits updated config snapshots", async () => {
+  const { Fiber, Stream } = await import("effect");
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+
+  let hostStatusSubId = "";
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_host_status") {
+        hostStatusSubId = frame.subId;
+        push({ type: "host_status", subId: frame.subId, threadPrTracking: false });
+      }
+    },
+  });
+
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        const fiber = yield* Effect.forkChild(
+          Stream.runCollect(session.subscribeServerConfig().pipe(Stream.take(2))),
+        );
+        yield* Effect.sleep("20 millis");
+        host.push({ type: "host_status", subId: hostStatusSubId, threadPrTracking: true });
+        return Array.from(yield* Fiber.join(fiber));
+      }),
+    ),
+  );
+
+  expect(events.map((e) => e.type)).toEqual(["snapshot", "snapshot"]);
+  const firstCap = events[0]?.type === "snapshot" ? events[0].config.environment.capabilities : undefined;
+  const secondCap = events[1]?.type === "snapshot" ? events[1].config.environment.capabilities : undefined;
+  expect(firstCap?.threadPullRequestWatch).toBeUndefined();
+  expect(secondCap?.threadPullRequestWatch).toBe(true);
+});

@@ -313,13 +313,17 @@ export function toForgeReadError(
 export interface ForgePort {
   /** True only when the host has advertised `host_status.forge === true`. */
   isEnabled(): boolean;
-  /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
+  /** True when the host advertises card PR tracking, PR watch toggle, and PR refresh stream (`host_status.threadPrTracking`). */
+  supportsThreadPrTracking?(): boolean;
+  /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed` / `pull_request_refreshes`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
+  /** Start or stop explicit host pull request watching for a thread. */
+  watchThreadPullRequest?(input: Omit<CommandBody<"watch_thread_pull_request">, "type">): Promise<ThreadPullRequestStatus>;
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
@@ -440,7 +444,9 @@ function unavailableError(): Error {
 /** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
+  let threadPrTracking = false;
   let version = 0;
+  let lastRefreshEpoch: number | null = null;
   const listeners = new Set<() => void>();
   const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
   // Bumped per thread by invalidateThreadPullRequest: a read started before a link change neither joins a later
@@ -449,6 +455,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
   let stopCapability: (() => void) | null = null;
+  let stopPrTracking: (() => void) | null = null;
+  let stopPrRefreshes: (() => void) | null = null;
 
   const notify = () => {
     version += 1;
@@ -468,12 +476,39 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         notify();
       }
     });
+    stopPrTracking =
+      typeof client.watchThreadPrTrackingCapability === "function"
+        ? client.watchThreadPrTrackingCapability((flag) => {
+            const next = flag === true;
+            if (next !== threadPrTracking) {
+              threadPrTracking = next;
+              notify();
+            }
+          })
+        : null;
+    stopPrRefreshes =
+      typeof client.subscribePullRequestRefreshes === "function"
+        ? client.subscribePullRequestRefreshes((epoch) => {
+            if (lastRefreshEpoch !== null && epoch !== lastRefreshEpoch) {
+              threadCache.clear();
+              prCache.clear();
+              notify();
+            }
+            lastRefreshEpoch = epoch;
+          })
+        : null;
   };
 
   const stopWatching = () => {
     stopCapability?.();
     stopCapability = null;
+    stopPrTracking?.();
+    stopPrTracking = null;
+    stopPrRefreshes?.();
+    stopPrRefreshes = null;
     enabled = false;
+    threadPrTracking = false;
+    lastRefreshEpoch = null;
     threadCache.clear();
     prCache.clear();
   };
@@ -537,6 +572,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
 
   return {
     isEnabled: () => enabled,
+    supportsThreadPrTracking: () => threadPrTracking,
     getVersion: () => version,
     subscribe(listener) {
       listeners.add(listener);
@@ -634,6 +670,23 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return status;
       });
     },
+    async watchThreadPullRequest(input) {
+      if (!enabled) throw unavailableError();
+      if (!threadPrTracking) {
+        throw new Error("Pull request watching is not supported on this host.");
+      }
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const cacheKey = scopedThreadCacheKey(input.threadId, machineNodeId);
+      const result = await client.watchThreadPullRequest(input);
+      if (!result.ok) {
+        throw toForgeReadError(result.error, "Could not update pull request watch.");
+      }
+      const status = result.value?.threadPullRequest ?? { pullRequest: null };
+      threadGeneration.set(cacheKey, (threadGeneration.get(cacheKey) ?? 0) + 1);
+      threadCache.set(cacheKey, { value: status, expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS });
+      notify();
+      return status;
+    },
     invalidateThreadPullRequest(input) {
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const cacheKey = scopedThreadCacheKey(input.threadId, machineNodeId);
@@ -722,6 +775,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
 
 const DISABLED_PORT: ForgePort = {
   isEnabled: () => false,
+  supportsThreadPrTracking: () => false,
   getVersion: () => 0,
   subscribe: () => () => {},
   getGitStatus: async () => { throw unavailableError(); },

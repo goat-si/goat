@@ -425,6 +425,8 @@ export class HostClient {
   private softDeleteReceiptsValue: boolean | null = null;
   /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
   private remoteSecretAnswersSupported: boolean | null = null;
+  /** The host supports card PR tracking, watch_thread_pull_request, and subscribe_pull_request_refreshes. */
+  private threadPrTrackingSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -434,6 +436,8 @@ export class HostClient {
   private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
+  private readonly pullRequestRefreshWatchers = new Set<(epoch: number) => void>();
+  private pullRequestRefreshSubId: string | null = null;
   private readonly previewFrameWatches = new Set<PreviewFrameWatch>();
   private readonly previewFrameSubs = new Map<string, PreviewFrameWatch>();
   private previewDisconnectEpoch = 0;
@@ -552,6 +556,13 @@ export class HostClient {
       this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
+      const prevThreadPrTracking = this.threadPrTrackingSupported;
+      this.threadPrTrackingSupported = event === "status" ? typed?.threadPrTracking === true : null;
+      if (this.threadPrTrackingSupported === true && prevThreadPrTracking !== true) {
+        this.ensurePullRequestRefreshSubscription();
+      } else if (this.threadPrTrackingSupported !== true && this.pullRequestRefreshSubId !== null) {
+        this.dropPullRequestRefreshSubscription(this.snapshot.connection === "open");
+      }
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -817,6 +828,7 @@ export class HostClient {
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
+      if (this.threadPrTrackingSupported === true) this.ensurePullRequestRefreshSubscription();
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
@@ -843,6 +855,7 @@ export class HostClient {
       for (const watch of this.workspaceWatches) watch.subId = null;
       this.pullRequestSubs.clear();
       for (const watch of this.pullRequestWatches) watch.subId = null;
+      this.pullRequestRefreshSubId = null;
       this.previewDisconnectEpoch += 1;
       this.previewFrameSubs.clear();
       for (const watch of this.previewFrameWatches) {
@@ -1252,6 +1265,14 @@ export class HostClient {
     }
     if (frame.type === "pull_request_changed") {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.pullRequestRefreshSubId) {
+      this.pullRequestRefreshSubId = null;
+      return;
+    }
+    if (frame.type === "pull_request_refreshes" && frame.subId === this.pullRequestRefreshSubId) {
+      for (const cb of this.pullRequestRefreshWatchers) cb(frame.epoch);
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && this.previewFrameSubs.has(frame.subId)) {
@@ -2785,6 +2806,36 @@ export class HostClient {
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** True when the host advertises card PR tracking, PR watch toggle, and PR refresh stream (`host_status.threadPrTracking`). */
+  watchThreadPrTrackingCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "threadPrTracking"); }
+  hasThreadPrTrackingCapability(): boolean { return this.threadPrTrackingSupported === true; }
+  /** Live `subscribe_pull_request_refreshes` / `pull_request_refreshes` epoch stream, gated on `host_status.threadPrTracking`. */
+  subscribePullRequestRefreshes(cb: (epoch: number) => void): () => void {
+    this.pullRequestRefreshWatchers.add(cb);
+    if (this.snapshot.connection === "open" && this.threadPrTrackingSupported === true) {
+      this.ensurePullRequestRefreshSubscription();
+    }
+    return () => {
+      this.pullRequestRefreshWatchers.delete(cb);
+      if (this.pullRequestRefreshWatchers.size === 0) {
+        this.dropPullRequestRefreshSubscription(this.snapshot.connection === "open");
+      }
+    };
+  }
+  private ensurePullRequestRefreshSubscription() {
+    if (this.pullRequestRefreshWatchers.size === 0 || this.pullRequestRefreshSubId !== null) return;
+    if (this.snapshot.connection !== "open" || this.threadPrTrackingSupported !== true) return;
+    const subId = `pr-refreshes-${++this.subCounter}`;
+    this.pullRequestRefreshSubId = subId;
+    this.send({ type: "subscribe_pull_request_refreshes", subId });
+  }
+  private dropPullRequestRefreshSubscription(sendUnsubscribe: boolean) {
+    const subId = this.pullRequestRefreshSubId;
+    this.pullRequestRefreshSubId = null;
+    if (sendUnsubscribe && subId !== null) {
+      this.send({ type: "unsubscribe", subId });
+    }
+  }
   /** True when the host advertises remote-thread Files, terminal, and Git/Version Control routing (`host_status.remotePanels`). */
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
@@ -3423,6 +3474,18 @@ export class HostClient {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
     return this.command(
       { type: "unlink_thread_pull_request", ...input, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}) },
+      clientRequestId,
+    );
+  }
+
+  /** Start or stop explicit host pull request watching for a thread. */
+  watchThreadPullRequest(
+    input: Omit<CommandBody<"watch_thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    return this.command(
+      { type: "watch_thread_pull_request", ...input, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}) },
       clientRequestId,
     );
   }

@@ -820,6 +820,48 @@ function buildCommandBody(
         ...(worktree !== undefined ? { worktree } : {}),
       });
     }
+    case "thread.pull-request.link":
+      return Effect.succeed<CommandBody>({
+        type: "link_thread_pull_request",
+        threadId: input.threadId,
+        pullRequest: {
+          host: input.host,
+          repository: input.repository,
+          number: input.number,
+        },
+        url: input.url,
+      });
+    case "thread.pull-request.unlink":
+      return Effect.succeed<CommandBody>({
+        type: "unlink_thread_pull_request",
+        threadId: input.threadId,
+        pullRequest: {
+          host: input.host,
+          repository: input.repository,
+          number: input.number,
+        },
+      });
+    case "thread.pull-request.watch":
+      if (wire.threadPrTracking() === false) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            "Pull request watching is not supported by this host.",
+            "unsupported",
+          ),
+        );
+      }
+      return Effect.succeed<CommandBody>({
+        type: "watch_thread_pull_request",
+        threadId: input.threadId,
+        pullRequest: {
+          host: input.host,
+          repository: input.repository,
+          number: input.number,
+        },
+        watching: input.watching,
+        ...(input.link?.url ? { url: input.link.url } : {}),
+      });
     default:
       return Effect.fail(
         dispatchError(input, `Command "${input.type}" is not supported by this host`),
@@ -864,6 +906,7 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
 const REMOTE_CONTROL_COMMANDS: ReadonlyArray<string> = ["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"];
 const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
   "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
+  "thread.pull-request.link", "thread.pull-request.unlink", "thread.pull-request.watch",
   "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
   "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
   // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.

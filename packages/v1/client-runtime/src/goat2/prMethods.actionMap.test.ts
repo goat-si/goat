@@ -19,7 +19,7 @@ const SERVED = {
   "pullRequests.preview": "pull_request_get",
   "pullRequests.checks": "pull_request_get",
   "pullRequests.invalidate": "refresh flag on the next pull_request_get",
-  "pullRequests.subscribeRefreshes": "subscribe_pull_request",
+  "pullRequests.subscribeRefreshes": "subscribe_pull_request_refreshes",
 } as const;
 
 const prMethods = Object.values(WS_METHODS).filter((method) => method.startsWith("pullRequests."));

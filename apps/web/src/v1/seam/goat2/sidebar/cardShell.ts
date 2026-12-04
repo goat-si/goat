@@ -34,6 +34,7 @@ import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type Orchestration
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { effectiveSnoozed, threadWokeAt, type ThreadSnoozeShell } from "@goat/client-runtime/state/thread-settled";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import type { ThreadCardPullRequest } from "@goat2/contracts-rs";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { extractThreadGoal } from "../composer/threadComposerBanners.ts";
@@ -121,6 +122,93 @@ export interface Goat2SidebarCard {
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
+  /** Compact wire-only linked pull request & watch state projected by the host. */
+  readonly pullRequests?: ReadonlyArray<ThreadCardPullRequest> | undefined;
+  /** True when the latest run started solely from a non-terminal PR watch progress wake. */
+  readonly backgroundWake?: boolean | undefined;
+}
+
+const PR_STATES: ReadonlySet<string> = new Set(["open", "closed", "merged"]);
+const PR_REVIEW_DECISIONS: ReadonlySet<string> = new Set(["approved", "changes-requested", "review-required"]);
+const PR_CHECKS_STATES: ReadonlySet<string> = new Set(["passing", "failing", "pending"]);
+const PR_MERGEABILITIES: ReadonlySet<string> = new Set(["mergeable", "conflicting", "unknown"]);
+
+function validIsoDateTime(value: string | null | undefined): string | null {
+  const trimmed = nonEmptyTrimmed(value);
+  return trimmed !== null && Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+function wirePullRequestsOf(card: Goat2SidebarCard): ReadonlyArray<Record<string, unknown>> {
+  const items = card.pullRequests;
+  if (!items || items.length === 0) return [];
+  const fallbackIso = validIsoDateTime(card.updatedAt) ?? "1970-01-01T00:00:00.000Z";
+  const out: Array<Record<string, unknown>> = [];
+  for (const pr of items) {
+    const host = nonEmptyTrimmed(pr.host)?.trim() ?? null;
+    const repository = nonEmptyTrimmed(pr.repository)?.trim() ?? null;
+    const url = nonEmptyTrimmed(pr.url)?.trim() ?? null;
+    if (host === null || repository === null || url === null) continue;
+    if (!Number.isInteger(pr.number) || pr.number <= 0) continue;
+    const linkedAt = validIsoDateTime(pr.linkedAt) ?? fallbackIso;
+    const title = nonEmptyTrimmed(pr.title)?.trim() ?? null;
+    const headBranch = nonEmptyTrimmed(pr.headBranch)?.trim() ?? null;
+    const baseBranch = nonEmptyTrimmed(pr.baseBranch)?.trim() ?? null;
+    const state = PR_STATES.has(pr.state) ? pr.state : "open";
+    const updatedAt = validIsoDateTime(pr.updatedAt);
+    const mergedAt = validIsoDateTime(pr.mergedAt);
+    const closedAt = validIsoDateTime(pr.closedAt);
+    const snapshot =
+      title !== null && headBranch !== null && baseBranch !== null
+        ? {
+            state,
+            title,
+            headBranch,
+            baseBranch,
+            isDraft: pr.isDraft === true,
+            updatedAt,
+            syncedAt: updatedAt ?? linkedAt,
+            ...(mergedAt !== null ? { mergedAt } : {}),
+            ...(closedAt !== null ? { closedAt } : {}),
+            ...(typeof pr.reviewDecision === "string" && PR_REVIEW_DECISIONS.has(pr.reviewDecision)
+              ? { reviewDecision: pr.reviewDecision }
+              : {}),
+            ...(typeof pr.checksState === "string" && PR_CHECKS_STATES.has(pr.checksState)
+              ? { checksState: pr.checksState }
+              : {}),
+            ...(typeof pr.mergeability === "string" && PR_MERGEABILITIES.has(pr.mergeability)
+              ? { mergeability: pr.mergeability }
+              : {}),
+          }
+        : null;
+    const watchStartedAt = validIsoDateTime(pr.watchStartedAt) ?? linkedAt;
+    const watch =
+      pr.watching === true
+        ? {
+            startedAt: watchStartedAt,
+            headSha: null,
+            failedChecks: [],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: watchStartedAt,
+            remarkIds: [],
+            conflicting: pr.mergeability === "conflicting",
+            wakes: 0,
+            checksPending: pr.watchHolding === true,
+          }
+        : undefined;
+    out.push({
+      host,
+      repository,
+      number: pr.number,
+      url,
+      source: "manual",
+      linkedAt,
+      snapshot,
+      stack: null,
+      ...(watch !== undefined ? { watch } : {}),
+    });
+  }
+  return out;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));
@@ -225,6 +313,22 @@ function backgroundTasksOf(
   const running = card.children?.running ?? 0;
   for (let i = direct; i < running; i++) {
     tasks.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  // Active explicit PR watches project as v1 monitor tasks (orchestrationV2PendingBackgroundWork.ts:328-350):
+  // awaited iff checks have not finished (`watchHolding === true`), skipped once merged.
+  for (const pr of card.pullRequests ?? []) {
+    if (pr.watching !== true || pr.state === "merged") continue;
+    const host = nonEmptyTrimmed(pr.host);
+    const repository = nonEmptyTrimmed(pr.repository);
+    if (host === null || repository === null || !Number.isInteger(pr.number) || pr.number <= 0) continue;
+    const startedAt = validIsoDateTime(pr.watchStartedAt);
+    tasks.push({
+      taskId: `pull-request-watch:${host.toLowerCase()}/${repository.toLowerCase()}#${pr.number}`,
+      kind: "monitor",
+      description: `Watching pull request #${pr.number}`,
+      ...(startedAt !== null ? { startedAt } : {}),
+      ...(pr.watchHolding === true ? { awaited: true } : {}),
+    });
   }
   return tasks;
 }
@@ -377,6 +481,7 @@ function wireShellWith(
   const readVisitedAt = Number.isFinite(cappedReadMs) ? new Date(cappedReadMs).toISOString() : card.updatedAt;
   const unreadVisitedMs = (Number.isFinite(completedMs) ? completedMs : updatedMs) - 1;
   const parsedGoal = extractThreadGoal(card as never);
+  const pullRequests = wirePullRequestsOf(card);
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -420,7 +525,9 @@ function wireShellWith(
     activityRunStartedAt: live ? (card.activeRunStartedAt ?? null) : null,
     activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
+    ...(card.backgroundWake === true ? { latestRunBackgroundWake: true } : {}),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
+    ...(pullRequests.length > 0 ? { pullRequests } : {}),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,
     latestUserMessageAt,

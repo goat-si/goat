@@ -8,7 +8,6 @@ import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { installForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_OPEN } from "./forgeUi.fixtures.ts";
-import { resetThreadPrDiscoveryHoldForTests } from "./threadPrDiscoveryHold.ts";
 import { resetThreadPrDiscoveryForTest, V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
 
 const host = vi.hoisted(() => ({ client: null as HostClient | null }));
@@ -21,7 +20,6 @@ let root: Root;
 
 beforeEach(() => {
   resetThreadPrDiscoveryForTest();
-  resetThreadPrDiscoveryHoldForTests();
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
       writable: true,
@@ -56,6 +54,14 @@ afterEach(() => {
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function flushPopoverClose(): Promise<void> {
+  // Base UI Popover unmounts on the next animation frame after `data-ending-style`.
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await Promise.resolve();
   });
 }
@@ -95,11 +101,12 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     expect(calls.filter(Boolean)).toHaveLength(2);
   });
 
-  it("unlinks the shown PR from the popover, drops the chip, and a later reopen does not bring it back", async () => {
+  it("unlinks the shown PR from the popover, drops the chip, and host tombstones keep a later reopen from bringing it back", async () => {
     let now = 100_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    // Host model: discovery links the branch PR again whenever the thread has none (host.rs thread_pull_request).
+    // Host model: unlink persists a tombstone on the host so later discovery refreshes skip it.
     let linked: PullRequestSummary[] = [];
+    let dismissed = false;
     const unlinkCalls: unknown[] = [];
     host.client = {
       subscribe: () => () => {},
@@ -107,6 +114,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
       unlinkThreadPullRequest: async (input: unknown) => {
         unlinkCalls.push(input);
         linked = [];
+        dismissed = true;
         return { ok: true, value: {} };
       },
     } as unknown as HostClient;
@@ -119,7 +127,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
       subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       getThreadPullRequest: async (input) => {
         calls.push(input.refresh);
-        if (input.refresh && linked.length === 0) linked = [PR_OPEN];
+        if (input.refresh && linked.length === 0 && !dismissed) linked = [PR_OPEN];
         return { pullRequest: linked[0] ?? null, ...(linked.length > 0 ? { pullRequests: linked } : {}) };
       },
       invalidateThreadPullRequest: () => { version++; for (const listener of listeners) listener(); },
@@ -141,14 +149,85 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     ]);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
 
-    // The person comes back to the thread after the discovery throttle: the chip stays gone.
+    // The person comes back to the thread after the discovery throttle: host tombstone keeps it unlinked without localStorage holds.
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     now += 120_000;
     await act(async () => { root.render(chip); });
     await flush();
-    expect(calls.filter(Boolean)).toHaveLength(1);
+    expect(calls.filter(Boolean)).toHaveLength(2);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
+  });
+
+  it("toggles explicit PR watching via watchThreadPullRequest when host advertises threadPrTracking", async () => {
+    const hostListeners = new Set<() => void>();
+    const watchCalls: unknown[] = [];
+    const buildSnapshot = (watching: boolean) => ({
+      connection: "open",
+      state: {
+        cards: {
+          "watch-thread": {
+            id: "watch-thread",
+            pullRequests: [
+              {
+                host: PR_OPEN.host,
+                repository: PR_OPEN.repository,
+                number: PR_OPEN.number,
+                url: PR_OPEN.url,
+                state: PR_OPEN.state,
+                title: PR_OPEN.title,
+                headBranch: PR_OPEN.headBranch,
+                baseBranch: PR_OPEN.baseBranch,
+                isDraft: PR_OPEN.isDraft,
+                watching,
+                watchHolding: watching,
+              },
+            ],
+          },
+        },
+      },
+    });
+    let currentSnapshot = buildSnapshot(false);
+    const notifyHost = () => { for (const l of hostListeners) l(); };
+    host.client = {
+      subscribe: (listener: () => void) => { hostListeners.add(listener); return () => { hostListeners.delete(listener); }; },
+      getSnapshot: () => currentSnapshot,
+    } as unknown as HostClient;
+    installForgePort({
+      ...createTestForgePort({ enabled: true }),
+      supportsThreadPrTracking: () => true,
+      getThreadPullRequest: async () => ({ pullRequest: PR_OPEN, pullRequests: [PR_OPEN] }),
+      watchThreadPullRequest: async (input) => {
+        watchCalls.push(input);
+        currentSnapshot = buildSnapshot(input.watching);
+        notifyHost();
+        return { pullRequest: PR_OPEN, pullRequests: [PR_OPEN] };
+      },
+    });
+    await act(async () => { root.render(<V1ThreadPrChip threadId="watch-thread" cwd="/repo" onOpenPullRequest={() => {}} />); });
+    await flush();
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
+    await flush();
+
+    const watchBtn = document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]");
+    expect(watchBtn?.textContent).toBe("Watch");
+    await act(async () => { watchBtn?.click(); });
+    await flush();
+    expect(watchCalls).toEqual([
+      {
+        threadId: "watch-thread",
+        pullRequest: { host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number },
+        watching: true,
+        url: PR_OPEN.url,
+      },
+    ]);
+    expect(document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]")?.textContent).toBe("Stop watching");
+
+    await act(async () => { document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]")?.click(); });
+    await flush();
+    expect(watchCalls).toHaveLength(2);
+    expect(watchCalls[1]).toMatchObject({ watching: false });
+    expect(document.body.querySelector<HTMLButtonElement>("[data-thread-pr-watch]")?.textContent).toBe("Watch");
   });
 
   it("a discovery still in flight when the person unlinks does not put the PR back on the chip", async () => {
@@ -314,7 +393,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     await act(async () => {
       item125?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    await flush();
+    await flushPopoverClose();
     expect(opened.map((pr) => pr.number)).toEqual([125]);
     expect(document.body.querySelector("[data-thread-pr-popover]")).toBeNull();
 
@@ -328,7 +407,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
       reopened125?.focus();
       reopened125?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    await flush();
+    await flushPopoverClose();
     expect(document.body.querySelector("[data-thread-pr-popover]")).toBeNull();
     expect(document.activeElement).toBe(trigger);
 
@@ -342,7 +421,7 @@ describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localiz
     await act(async () => {
       clickable121?.click();
     });
-    await flush();
+    await flushPopoverClose();
     expect(opened.map((pr) => pr.number)).toEqual([125, 121]);
     expect(document.body.querySelector("[data-thread-pr-popover]")).toBeNull();
   });

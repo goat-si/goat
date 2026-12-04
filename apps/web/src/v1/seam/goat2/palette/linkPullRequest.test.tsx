@@ -10,11 +10,6 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { openCommandPalette } from "../../../commandPaletteBus";
 import { installForgePort } from "../forge/forgePort.ts";
 import { createTestForgePort } from "../forge/forgeUi.fixtures.ts";
-import {
-  holdThreadPrDiscovery,
-  isThreadPrDiscoveryHeld,
-  resetThreadPrDiscoveryHoldForTests,
-} from "../forge/threadPrDiscoveryHold.ts";
 import { clearPalettePortStateForTests } from "./palettePort";
 import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette";
 
@@ -124,7 +119,6 @@ describe("Link pull request to thread (v1 LinkPullRequestDialog.tsx @916b5ccc1b2
   beforeEach(() => {
     setupJsdom();
     clearPalettePortStateForTests();
-    resetThreadPrDiscoveryHoldForTests();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -143,8 +137,6 @@ describe("Link pull request to thread (v1 LinkPullRequestDialog.tsx @916b5ccc1b2
     const listPullRequests = vi.fn(async () => ({ scopeId: "s", host: "github.com", repository: "acme/app", items: [], truncated: false, continues: false }));
     const invalidateThreadPullRequest = vi.fn();
     installForgePort({ ...createTestForgePort({ enabled: true }), listPullRequests, invalidateThreadPullRequest });
-    // An earlier unlink on this device held the chip's discovery for this thread; linking again lifts it.
-    holdThreadPrDiscovery("t1");
     await act(async () => {
       root.render(createElement(HostProvider, { value: { client: h.client, now: () => new Date(), desktop: false, build: null } }, createElement(V1CommandPalette, paletteProps())));
     });
@@ -181,7 +173,6 @@ describe("Link pull request to thread (v1 LinkPullRequestDialog.tsx @916b5ccc1b2
     await flush();
     expect(document.body.querySelector('input[placeholder="Pull request URL or #42"]')).toBeNull();
     expect(invalidateThreadPullRequest).toHaveBeenCalledWith({ threadId: "t1" });
-    expect(isThreadPrDiscoveryHeld("t1")).toBe(false);
   });
 
   it("does not offer linking when the host has no forge", async () => {

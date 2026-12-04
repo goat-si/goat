@@ -494,4 +494,129 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     expect(localShell.worktreePath).toBeNull();
     expect(localShell.branch).toBe("main");
   });
+
+  it("projects card.pullRequests, watch-hold monitor tasks, fallback empty-branch links, and backgroundWake onto the v1 shell", () => {
+    const all = cards();
+    const base = Object.values(all).find((c) => c.kind === "user")!;
+
+    const watchedCard: Goat2SidebarCard = {
+      ...base,
+      id: "x-pr-watched",
+      status: "idle",
+      needsYou: null,
+      activeRunId: null,
+      children: { running: 0 },
+      backgroundWake: true,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "goat-si/goat",
+          number: 42,
+          url: "https://github.com/goat-si/goat/pull/42",
+          state: "open",
+          title: "Wire card PR state",
+          headBranch: "feat/pr-card",
+          baseBranch: "goat2",
+          isDraft: false,
+          updatedAt: "2026-12-04T09:00:00Z",
+          linkedAt: "2026-12-04T08:00:00Z",
+          reviewDecision: "approved",
+          checksState: "pending",
+          mergeability: "mergeable",
+          watching: true,
+          watchHolding: true,
+          watchStartedAt: "2026-12-04T08:30:00Z",
+        },
+        {
+          host: "github.com",
+          repository: "goat-si/goat",
+          number: 43,
+          url: "https://github.com/goat-si/goat/pull/43",
+          state: "open",
+          title: "",
+          headBranch: "",
+          baseBranch: "",
+          isDraft: false,
+        },
+      ],
+    };
+
+    const shell = cardShell(watchedCard, { ...all, [watchedCard.id]: watchedCard });
+    expect(shell).not.toBeNull();
+    expect(shell!.pullRequests).toHaveLength(2);
+    expect(shell!.pullRequests[0]).toMatchObject({
+      host: "github.com",
+      repository: "goat-si/goat",
+      number: 42,
+      url: "https://github.com/goat-si/goat/pull/42",
+      snapshot: {
+        state: "open",
+        title: "Wire card PR state",
+        headBranch: "feat/pr-card",
+        baseBranch: "goat2",
+        reviewDecision: "approved",
+        checksState: "pending",
+        mergeability: "mergeable",
+      },
+      watch: {
+        checksPending: true,
+      },
+    });
+    // Fallback link with empty title/branches must emit snapshot: null so v1 schema decode never fails.
+    expect(shell!.pullRequests[1]?.snapshot).toBeNull();
+    // Active holding watch emits awaited monitor task and holds thread in Waiting status.
+    expect(shell!.pendingBackgroundTasks).toEqual([
+      expect.objectContaining({
+        taskId: "pull-request-watch:github.com/goat-si/goat#42",
+        kind: "monitor",
+        description: "Watching pull request #42",
+        awaited: true,
+      }),
+    ]);
+    expect(resolveThreadListStatus(shell!)).toBe("waiting");
+    expect(shell!.source.latestRunBackgroundWake).toBe(true);
+
+    // Watch with checks finished (watchHolding = false) does NOT hold Working/Waiting.
+    const notHoldingCard: Goat2SidebarCard = {
+      ...watchedCard,
+      id: "x-pr-watched-done-checks",
+      backgroundWake: false,
+      pullRequests: [
+        {
+          ...watchedCard.pullRequests![0]!,
+          checksState: "passing",
+          watchHolding: false,
+        },
+      ],
+    };
+    const notHoldingShell = cardShell(notHoldingCard, { ...all, [notHoldingCard.id]: notHoldingCard })!;
+    expect(notHoldingShell.pullRequests[0]?.watch?.checksPending).toBe(false);
+    expect(notHoldingShell.pendingBackgroundTasks).toEqual([
+      expect.objectContaining({
+        taskId: "pull-request-watch:github.com/goat-si/goat#42",
+        kind: "monitor",
+      }),
+    ]);
+    expect(notHoldingShell.pendingBackgroundTasks?.[0]?.awaited).toBeUndefined();
+    expect(resolveThreadListStatus(notHoldingShell)).not.toBe("waiting");
+    expect(notHoldingShell.source.latestRunBackgroundWake).toBeUndefined();
+
+    // Merged PR watch holds nothing in pendingBackgroundTasks (matches v1 orchestrationV2PendingBackgroundWork.ts:336).
+    const mergedCard: Goat2SidebarCard = {
+      ...watchedCard,
+      id: "x-pr-merged",
+      pullRequests: [
+        {
+          ...watchedCard.pullRequests![0]!,
+          state: "merged",
+          mergedAt: "2026-12-04T09:10:00Z",
+          closedAt: "2026-12-04T09:10:00Z",
+        },
+      ],
+    };
+    const mergedShell = cardShell(mergedCard, { ...all, [mergedCard.id]: mergedCard })!;
+    expect(mergedShell.pendingBackgroundTasks).toEqual([]);
+    expect(mergedShell.pullRequests[0]?.snapshot?.mergedAt).toBe("2026-12-04T09:10:00Z");
+    expect(mergedShell.pullRequests[0]?.snapshot?.closedAt).toBe("2026-12-04T09:10:00Z");
+  });
 });

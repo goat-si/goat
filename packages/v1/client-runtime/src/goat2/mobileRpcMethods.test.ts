@@ -1036,8 +1036,8 @@ describe("GOAT 2 mobile RPC methods", () => {
               snoozePresets: [],
               snoozeLimitedThreads: false,
               autoResumeLimitedThreads: false,
-              sidebarAutoSettleOnMerge: true,
-              sidebarAutoSettleKeepPullRequests: false,
+              sidebarAutoSettleOnMerge: false,
+              sidebarAutoSettleKeepPullRequests: true,
               keepAwakeWhileAgentsWork: true,
               computerUseEnabled: false,
             },
@@ -1084,6 +1084,8 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.updatedConfig.settings.enableCua).toBe(false);
     expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
     expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
+    expect(result.updatedConfig.settings.sidebarAutoSettleOnMerge).toBe(false);
+    expect(result.updatedConfig.settings.sidebarAutoSettleKeepPullRequests).toBe(true);
 
     expect(result.cuaStatus).toMatchObject({
       platform: "darwin",

@@ -192,6 +192,24 @@ describe("pullRequestsScreen.logic", () => {
     ]);
   });
 
+  it("classifies PRs with summary.viewerReviewRequested=true into reviewRequested without duplicating authored PRs", () => {
+    const entries = buildListedPullRequests(PROJ_A, [
+      makePr({ number: 10, viewerReviewRequested: true }),
+      makePr({ number: 11, viewerReviewRequested: true }),
+      makePr({ number: 12, viewerReviewRequested: false }),
+    ]);
+    const keyOf = (n: number) => entries.find((entry) => entry.summary.number === n)?.key ?? "";
+    const groups = partitionPullRequestsByInvolvement(entries, {
+      authored: new Set([keyOf(10)]),
+      reviewing: new Set(),
+    });
+    expect(groups.map((group) => [group.involvement, group.entries.map((entry) => entry.summary.number)])).toEqual([
+      ["authored", [10]],
+      ["reviewRequested", [11]],
+      ["others", [12]],
+    ]);
+  });
+
   it("restores saved filters and drops malformed or unknown values", () => {
     const saved = new Map<string, string>();
     const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) };

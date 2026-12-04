@@ -439,4 +439,36 @@ describe("phone wire", () => {
     expect((err as Goat2CommandError).code).toBe("permission_denied");
     expect((err as Goat2CommandError).reason).toBe("not_authorized");
   });
+
+  it("tracks host_status.threadPrTracking lifecycle from null to boolean and back to null on close", async () => {
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_host_status: [{ type: "host_status", threadPrTracking: true } as never],
+      },
+    });
+    const transitions = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const before = wire.threadPrTracking();
+          yield* Stream.runDrain(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.take(1)));
+          const enabled = wire.threadPrTracking();
+          host.push({ type: "host_status", subId: "hs", threadPrTracking: false });
+          yield* Effect.yieldNow;
+          const disabled = wire.threadPrTracking();
+          host.drop(1000, "done");
+          yield* Effect.flip(wire.closed);
+          const afterClose = wire.threadPrTracking();
+          return { before, enabled, disabled, afterClose };
+        }),
+      ),
+    );
+    expect(transitions).toEqual({
+      before: null,
+      enabled: true,
+      disabled: false,
+      afterClose: null,
+    });
+  });
 });

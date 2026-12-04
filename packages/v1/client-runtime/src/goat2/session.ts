@@ -19,6 +19,7 @@ import {
   WS_METHODS,
   type ServerConfigStreamProviderStatusesEvent,
   type ServerConfigStreamSettingsUpdatedEvent,
+  type ServerConfigStreamSnapshotEvent,
   type ServerProvider,
 } from "@goat/contracts";
 import type {
@@ -70,7 +71,7 @@ import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
-import type { HostFrame } from "./frames.ts";
+import type { HostFrame, PhoneHello } from "./frames.ts";
 import {
   makeGoat2Wire,
   Goat2CommandError,
@@ -605,6 +606,8 @@ interface Goat2ServerSettingsInput {
   readonly enableCua: boolean;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly disabledGlobalSkills: ReadonlyArray<string>;
+  readonly sidebarAutoSettleOnMerge: boolean;
+  readonly sidebarAutoSettleKeepPullRequests: boolean;
 }
 
 function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
@@ -612,6 +615,8 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
     enableCua: hostSettings.computerUseEnabled ?? true,
     disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
     disabledGlobalSkills: [...hostSettings.disabledGlobalSkills],
+    sidebarAutoSettleOnMerge: hostSettings.sidebarAutoSettleOnMerge ?? true,
+    sidebarAutoSettleKeepPullRequests: hostSettings.sidebarAutoSettleKeepPullRequests ?? false,
   };
 }
 
@@ -768,17 +773,13 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
-      yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
-        Effect.catch(() => Effect.void),
-        Effect.forkIn(sessionScope),
-      );
     }
     const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly providerHandoff: boolean;
       readonly settingsInput: Goat2ServerSettingsInput;
+      readonly threadPrTracking: boolean;
     }>({
       revision: 0,
       providers: [],
@@ -787,14 +788,137 @@ export const makeGoat2RpcSession = (
         enableCua: true,
         disabledBuiltInSkills: [],
         disabledGlobalSkills: [],
+        sidebarAutoSettleOnMerge: true,
+        sidebarAutoSettleKeepPullRequests: false,
       },
+      threadPrTracking: wire.threadPrTracking() === true,
     });
     const configUpdates = yield* PubSub.sliding<{
       readonly revision: number;
       readonly event:
+        | ServerConfigStreamSnapshotEvent
         | ServerConfigStreamProviderStatusesEvent
         | ServerConfigStreamSettingsUpdatedEvent;
     }>(32);
+    const buildServerConfig = (
+      h: PhoneHello,
+      state: {
+        readonly providers: ReadonlyArray<ServerProvider>;
+        readonly settingsInput: Goat2ServerSettingsInput;
+        readonly threadPrTracking: boolean;
+      },
+    ) => {
+      const hostCapabilities = new Set(h.hello.capabilities);
+      const attachmentsSupported =
+        hostCapabilities.has("attachments") || hostCapabilities.has("http_tunnel");
+      return Schema.decodeUnknownSync(ServerConfig)({
+        environment: {
+          environmentId: h.environmentId,
+          label: h.label,
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: h.hello.hostVersion,
+          capabilities: {
+            builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
+            devDisciplineSkill: true,
+            inlineMessageContext: true,
+            serverResolvedCommandContext: true,
+            threadStop: true,
+            threadForkWorkspace: true,
+            vcsBranchStatus: true,
+            ...(attachmentsSupported
+              ? {
+                  attachmentUploads: true,
+                  fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+                  goatBotAttachments: true,
+                }
+              : {}),
+            pullRequests: true,
+            pullRequestChecks: true,
+            threadPullRequests: true,
+            ...(state.threadPrTracking ? { threadPullRequestWatch: true } : {}),
+            threadSettlement: true,
+            threadAutoSettlement: true,
+            threadAutoSettleOptOut: true,
+            threadSnooze: true,
+            threadPinning: true,
+            threadPinReorder: true,
+            threadTitleRegeneration: true,
+            threadVisitedTracking: true,
+            projectOrganization: true,
+            commandOutputStreaming: true,
+            channelLedger: true,
+            goatBotStatus: true,
+            goatBotTaskChanges: true,
+            goatBotProfiles: true,
+            goatBotProfileEdit: true,
+            goatBotMemberModelEdit: true,
+            goatBotMembers: true,
+            goatBotNotes: true,
+            goatBotInstructions: true,
+            goatBotProfileColor: true,
+            hostProviderEnablement: true,
+          },
+        },
+        auth: {
+          policy: "loopback-browser",
+          bootstrapMethods: ["one-time-token"],
+          sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+          sessionCookieName: "goat-session",
+        },
+        cwd: "/",
+        keybindingsConfigPath: "/",
+        keybindings: [],
+        issues: [],
+        providers: [...state.providers],
+        availableEditors: [],
+        observability: {
+          logsDirectoryPath: "/",
+          localTracingEnabled: false,
+          otlpTracesEnabled: false,
+          otlpMetricsEnabled: false,
+          otlpLogsEnabled: false,
+        },
+        settings: state.settingsInput,
+        threadSnapshotPagination: true,
+        threadResumeCompletionMarker: true,
+      });
+    };
+    const hostStatusStreamStarted = yield* Ref.make(false);
+    const ensureHostStatusSubscription = Effect.gen(function* () {
+      if (yield* Ref.getAndSet(hostStatusStreamStarted, true)) return;
+      yield* getHello.pipe(
+        Effect.andThen(
+          wire.subscribe({ type: "subscribe_host_status" }).pipe(
+            Stream.runForEach(() =>
+              Effect.gen(function* () {
+                const h = yield* getHello;
+                const tracking = wire.threadPrTracking() === true;
+                const updated = yield* Ref.modify(liveConfigStateRef, (current) => {
+                  if (current.threadPrTracking === tracking) {
+                    return [null, current] as const;
+                  }
+                  const next = {
+                    ...current,
+                    revision: current.revision + 1,
+                    threadPrTracking: tracking,
+                  };
+                  return [next, next] as const;
+                });
+                if (updated !== null) {
+                  const config = buildServerConfig(h, updated);
+                  yield* PubSub.publish(configUpdates, {
+                    revision: updated.revision,
+                    event: { version: 1, type: "snapshot", config },
+                  });
+                }
+              }),
+            ),
+          ),
+        ),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
+    });
     const providersStreamStarted = yield* Ref.make(false);
     const settingsStreamStarted = yield* Ref.make(false);
     const ensureProvidersSubscription = Effect.gen(function* () {
@@ -852,6 +976,9 @@ export const makeGoat2RpcSession = (
     });
     const shouldSubscribeProvidersOnConnect =
       options.subscribeProvidersOnConnect ?? options.recordIdentity !== false;
+    if (options.recordIdentity !== false || shouldSubscribeProvidersOnConnect) {
+      yield* ensureHostStatusSubscription;
+    }
     if (shouldSubscribeProvidersOnConnect) {
       yield* ensureProvidersSubscription;
       yield* ensureSettingsSubscription;
@@ -894,81 +1021,20 @@ export const makeGoat2RpcSession = (
     // Paths, platform, auth and settings are stand-ins until GOAT 2 exposes configuration.
     const initialConfigWithRevision = Effect.gen(function* () {
       const h = yield* getHello;
-      const hostCapabilities = new Set(h.hello.capabilities);
-      const attachmentsSupported =
-        hostCapabilities.has("attachments") || hostCapabilities.has("http_tunnel");
-      const { revision, providers, settingsInput } = yield* Ref.get(liveConfigStateRef);
-      const config = Schema.decodeUnknownSync(ServerConfig)({
-        environment: {
-          environmentId: h.environmentId,
-          label: h.label,
-          platform: { os: "linux", arch: "x64" },
-          serverVersion: h.hello.hostVersion,
-          capabilities: {
-            builtInSkills: [...MESSAGE_NAMED_BUILTIN_SKILLS],
-            devDisciplineSkill: true,
-            inlineMessageContext: true,
-            serverResolvedCommandContext: true,
-            threadStop: true,
-            threadForkWorkspace: true,
-            vcsBranchStatus: true,
-            ...(attachmentsSupported
-              ? {
-                  attachmentUploads: true,
-                  fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
-                  goatBotAttachments: true,
-                }
-              : {}),
-            pullRequests: true,
-            pullRequestChecks: true,
-            threadPullRequests: true,
-            threadSettlement: true,
-            threadAutoSettlement: true,
-            threadAutoSettleOptOut: true,
-            threadSnooze: true,
-            threadPinning: true,
-            threadPinReorder: true,
-            threadTitleRegeneration: true,
-            threadVisitedTracking: true,
-            projectOrganization: true,
-            commandOutputStreaming: true,
-            channelLedger: true,
-            goatBotStatus: true,
-            goatBotTaskChanges: true,
-            goatBotProfiles: true,
-            goatBotProfileEdit: true,
-            goatBotMemberModelEdit: true,
-            goatBotMembers: true,
-            goatBotNotes: true,
-            goatBotInstructions: true,
-            goatBotProfileColor: true,
-            hostProviderEnablement: true,
-          },
-        },
-        auth: {
-          policy: "loopback-browser",
-          bootstrapMethods: ["one-time-token"],
-          sessionMethods: ["browser-session-cookie", "bearer-access-token"],
-          sessionCookieName: "goat-session",
-        },
-        cwd: "/",
-        keybindingsConfigPath: "/",
-        keybindings: [],
-        issues: [],
-        providers: [...providers],
-        availableEditors: [],
-        observability: {
-          logsDirectoryPath: "/",
-          localTracingEnabled: false,
-          otlpTracesEnabled: false,
-          otlpMetricsEnabled: false,
-          otlpLogsEnabled: false,
-        },
-        settings: settingsInput,
-        threadSnapshotPagination: true,
-        threadResumeCompletionMarker: true,
-      });
-      return { revision, config };
+      const wireTracking = wire.threadPrTracking();
+      const state =
+        wireTracking === null
+          ? yield* Ref.get(liveConfigStateRef)
+          : yield* Ref.modify(liveConfigStateRef, (current) => {
+              if (current.threadPrTracking === wireTracking) return [current, current] as const;
+              const next = {
+                ...current,
+                revision: current.revision + 1,
+                threadPrTracking: wireTracking,
+              };
+              return [next, next] as const;
+            });
+      return { revision: state.revision, config: buildServerConfig(h, state) };
     });
     const initialConfig = initialConfigWithRevision.pipe(Effect.map(({ config }) => config));
     const sessionState = getHello.pipe(Effect.map((h) => buildGoat2SessionState(h.scopes)));
@@ -1007,6 +1073,7 @@ export const makeGoat2RpcSession = (
         Stream.unwrap(
           Effect.gen(function* () {
             const subscription = yield* PubSub.subscribe(configUpdates);
+            yield* ensureHostStatusSubscription;
             yield* ensureProvidersSubscription;
             yield* ensureSettingsSubscription;
             const { revision, config } = yield* initialConfigWithRevision;

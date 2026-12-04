@@ -158,7 +158,8 @@ const sameForNotifications = (a: ThreadCard, b: ThreadCard) =>
   a.kind === b.kind &&
   a.botId === b.botId &&
   a.sideChatOf === b.sideChatOf &&
-  a.parent?.threadId === b.parent?.threadId;
+  a.parent?.threadId === b.parent?.threadId &&
+  Boolean(a.backgroundWake) === Boolean(b.backgroundWake);
 
 const sameRoute = (a: NotificationRoute, b: NotificationRoute) =>
   a.kind === "thread" ? b.kind === "thread" : b.kind === "bot" && a.botId === b.botId && a.botName === b.botName && a.own === b.own;
@@ -400,8 +401,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset they are briefly missing;
     // pausing keeps their gates and history, and the re-check after it notifies only for what really changed.
     if (snapshot.connection !== "open" || !cardsSettled(snapshot.state) || snapshot.fromCache) {
-      // v1 paused the gate here to stop background-wake grace timers; GOAT 2 cards have no background wakes
-      // (observeCard sets backgroundWake false), so the gates hold no timers and nothing walks them.
+      // Pause background-wake grace timers while the snapshot is stale (v1 ThreadNotificationCoordinator.logic.ts:111).
+      for (const gate of gates.values()) gate.pause();
       paused = true;
       return;
     }
@@ -409,8 +410,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     // After an outage every card is compared with what was last seen in one pass (v1 entry.reconnecting, :536-544). A
     // card the host did not change keeps its object across a cursor resume, so it is skipped by identity; a cards reset
     // sends fresh objects, which are looked at again and notify only for what really changed (PRD perf.md #14: O(T),
-    // no JSON comparisons, no banners from re-evaluation itself). v1 re-observed every thread to restart paused
-    // background-wake timers; GOAT 2 cards have no background wakes.
+    // no JSON comparisons, no banners from re-evaluation itself). Threads with a settled background-wake card are still
+    // re-observed after an outage so paused 5 s background-wake grace timers resume cleanly.
     // A new cards subscription is a reconnect even when the wakes coalesced the outage away (review P1 on bfc8673), and
     // so is a cards_reset the host sends on the same subscription after the client fell behind (ws/mod.rs cards_reset,
     // too_far_behind): the client counts accepted resets (review P1 on 9203d13).
@@ -445,7 +446,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       }
       const route = notificationRoute(card, cards, bots, botsByThread);
       if (route === null) return null;
-      if (prior && (prior.card === card || sameForNotifications(prior.card, card))) {
+      const resumePendingGrace = afterOutage && prior !== undefined && prior.backgroundWake && prior.settled;
+      if (prior && !resumePendingGrace && (prior.card === card || sameForNotifications(prior.card, card))) {
         return prior.card === card && sameRoute(prior.route, route) ? prior : { ...prior, card, route };
       }
       const seen = observeCard(card, asks.get(card.id));

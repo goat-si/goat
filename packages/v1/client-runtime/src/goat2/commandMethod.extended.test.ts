@@ -3,6 +3,7 @@ import {
   CheckpointScopeId,
   CommandId,
   NodeId,
+  OrchestrationV2DispatchCommandError,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -381,5 +382,131 @@ describe("extended GOAT 2 command mappings", () => {
         }),
       ]),
     );
+  });
+
+  it("maps thread.pull-request.watch locally and routes remotely only when host_status.remoteThreadCommands is enabled", async () => {
+    const localSent = await run(
+      withWire((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.pull-request.watch",
+            commandId: cid("c-pr-watch-local"),
+            threadId: tid("t-local"),
+            host: "github.com",
+            repository: "acme/app",
+            number: 42,
+            watching: true,
+            link: { url: "https://github.com/acme/app/pull/42", source: "manual" },
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.pull-request.watch",
+            commandId: cid("c-pr-unwatch-local"),
+            threadId: tid("t-local"),
+            host: "github.com",
+            repository: "acme/app",
+            number: 42,
+            watching: false,
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.pull-request.link",
+            commandId: cid("c-pr-link-local"),
+            threadId: tid("t-local"),
+            host: "github.com",
+            repository: "acme/app",
+            number: 42,
+            url: "https://github.com/acme/app/pull/42",
+            source: "manual",
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.pull-request.unlink",
+            commandId: cid("c-pr-unlink-local"),
+            threadId: tid("t-local"),
+            host: "github.com",
+            repository: "acme/app",
+            number: 42,
+          });
+          return host.sent;
+        }),
+      ),
+    );
+    expect(localSent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "watch_thread_pull_request",
+          threadId: "t-local",
+          pullRequest: { host: "github.com", repository: "acme/app", number: 42 },
+          watching: true,
+        }),
+        expect.objectContaining({
+          type: "watch_thread_pull_request",
+          threadId: "t-local",
+          pullRequest: { host: "github.com", repository: "acme/app", number: 42 },
+          watching: false,
+        }),
+        expect.objectContaining({
+          type: "link_thread_pull_request",
+          threadId: "t-local",
+          pullRequest: { host: "github.com", repository: "acme/app", number: 42 },
+          url: "https://github.com/acme/app/pull/42",
+        }),
+        expect.objectContaining({
+          type: "unlink_thread_pull_request",
+          threadId: "t-local",
+          pullRequest: { host: "github.com", repository: "acme/app", number: 42 },
+        }),
+      ]),
+    );
+
+    const remoteId = tid("goat2-remote:peer-1:thread-pr-1");
+    const watchRemote = {
+      type: "thread.pull-request.watch" as const,
+      commandId: cid("c-pr-watch-remote"),
+      threadId: remoteId,
+      host: "github.com",
+      repository: "acme/app",
+      number: 77,
+      watching: true,
+    };
+
+    const older = await run(
+      withWire((host, wire) =>
+        Effect.gen(function* () {
+          host.push({ type: "host_status", subId: "sub-hs" });
+          const err = yield* Effect.flip(dispatchGoat2Command(wire, watchRemote));
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(older.sent.some((f) => f.type === "watch_thread_pull_request")).toBe(false);
+    expect((older.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+
+    const olderNoPrTracking = await run(
+      withWire((host, wire) =>
+        Effect.gen(function* () {
+          host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true });
+          const err = yield* Effect.flip(dispatchGoat2Command(wire, watchRemote));
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(olderNoPrTracking.sent.some((f) => f.type === "watch_thread_pull_request")).toBe(false);
+    expect((olderNoPrTracking.err as OrchestrationV2DispatchCommandError).detail).toBe("unsupported");
+
+    const forwarded = await run(
+      withWire((host, wire) =>
+        Effect.gen(function* () {
+          host.push({ type: "host_status", subId: "sub-hs", remoteThreadCommands: true, threadPrTracking: true });
+          yield* dispatchGoat2Command(wire, watchRemote);
+          return host.sent;
+        }),
+      ),
+    );
+    expect(forwarded.find((f) => f.type === "watch_thread_pull_request")).toMatchObject({
+      type: "watch_thread_pull_request",
+      threadId: "thread-pr-1",
+      machine: { nodeId: "peer-1" },
+      pullRequest: { host: "github.com", repository: "acme/app", number: 77 },
+      watching: true,
+    });
   });
 });

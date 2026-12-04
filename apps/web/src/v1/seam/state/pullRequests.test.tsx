@@ -381,4 +381,83 @@ describe("pullRequests seam", () => {
       checksState: "passing",
     });
   });
+
+  it("preserves real mergedAt and closedAt from wire PullRequestSummary instead of faking updatedAt", async () => {
+    const mergedWithRealTimes: WirePullRequestSummary = {
+      ...PR_MERGED,
+      number: 7719,
+      url: "https://github.com/goat-si/goat/pull/7719",
+      updatedAt: "2026-12-01T10:30:00Z",
+      mergedAt: "2026-12-01T10:05:00Z",
+      closedAt: "2026-12-01T10:05:00Z",
+    };
+    const mergedWithoutTimes: WirePullRequestSummary = {
+      ...PR_MERGED,
+      number: 7720,
+      url: "https://github.com/goat-si/goat/pull/7720",
+      updatedAt: "2026-12-01T11:00:00Z",
+    };
+    const h = makeHarness();
+    appAtomRegistry.set(timelineHostAtom, h.client);
+    h.open();
+
+    const atomWithTimes = linkedPullRequestDetailAtom({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      input: {
+        projectId: ProjectId.make("forge"),
+        host: "github.com",
+        repository: "goat-si/goat",
+        number: 7719,
+        url: "https://github.com/goat-si/goat/pull/7719",
+      },
+    });
+    const atomWithoutTimes = linkedPullRequestDetailAtom({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      input: {
+        projectId: ProjectId.make("forge"),
+        host: "github.com",
+        repository: "goat-si/goat",
+        number: 7720,
+        url: "https://github.com/goat-si/goat/pull/7720",
+      },
+    });
+    const unmountA = appAtomRegistry.mount(atomWithTimes!);
+    const unmountB = appAtomRegistry.mount(atomWithoutTimes!);
+    try {
+      for (const sub of h.sent.filter((f) => f.type === "subscribe_host_status")) {
+        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, forge: true } as HostFrame);
+      }
+      for (const frame of h.sent.filter((f) => f.type === "pull_request_get") as Array<{
+        reqId: string;
+        pullRequest: { number: number };
+      }>) {
+        const summary = frame.pullRequest.number === 7719 ? mergedWithRealTimes : mergedWithoutTimes;
+        h.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { pullRequest: summary, pullRequestDetail: { summary, body: "" } },
+        } as HostFrame);
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const resWithTimes = appAtomRegistry.get(atomWithTimes!);
+      expect(AsyncResult.isSuccess(resWithTimes)).toBe(true);
+      if (AsyncResult.isSuccess(resWithTimes)) {
+        expect(resWithTimes.value.mergedAt).toBe("2026-12-01T10:05:00Z");
+        expect(resWithTimes.value.closedAt).toBe("2026-12-01T10:05:00Z");
+      }
+
+      const resWithoutTimes = appAtomRegistry.get(atomWithoutTimes!);
+      expect(AsyncResult.isSuccess(resWithoutTimes)).toBe(true);
+      if (AsyncResult.isSuccess(resWithoutTimes)) {
+        expect(resWithoutTimes.value.mergedAt).toBeNull();
+        expect(resWithoutTimes.value.closedAt).toBeNull();
+      }
+    } finally {
+      unmountA();
+      unmountB();
+    }
+  });
 });

@@ -53,10 +53,12 @@ import {
   type Goat2Wire,
 } from "./threadRegistry.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
+import type { HostFrame } from "./frames.ts";
 import {
   Goat2CommandError,
   Goat2ReadError,
   Goat2ResultUnknownError,
+  Goat2SubscriptionError,
   Goat2WireClosedError,
   Goat2WireError,
 } from "./wire.ts";
@@ -232,6 +234,8 @@ function toV1PullRequestSummary(
     isDraft: summary.isDraft,
     headBranch: summary.headBranch,
     baseBranch: summary.baseBranch,
+    closedAt: summary.closedAt ?? null,
+    mergedAt: summary.mergedAt ?? null,
     updatedAt,
     ...(summary.author !== undefined ? { author: summary.author } : {}),
     ...(summary.additions !== undefined ? { additions: summary.additions } : {}),
@@ -291,8 +295,8 @@ function toV1PullRequestDetail(
     baseBranch: summary.baseBranch,
     createdAt: updatedAt,
     updatedAt,
-    mergedAt: null,
-    closedAt: null,
+    mergedAt: summary.mergedAt ?? null,
+    closedAt: summary.closedAt ?? null,
     reviewers: detail.reviewers ?? [],
     labels: [],
     checks: (detail.checks ?? []).map((check) => ({
@@ -515,7 +519,7 @@ export function subscribeGoat2PullRequest(
 }
 
 export function subscribeGoat2PullRequestRefreshes(wire: Goat2Wire): Stream.Stream<number, never> {
-  return Stream.callback<number, never>(
+  const fallback = Stream.callback<number, never>(
     (queue) =>
       Effect.gen(function* () {
         Queue.offerUnsafe(queue, 0);
@@ -526,6 +530,39 @@ export function subscribeGoat2PullRequestRefreshes(wire: Goat2Wire): Stream.Stre
         );
       }),
     { bufferSize: Infinity },
+  );
+  const live = wire.subscribe({ type: "subscribe_pull_request_refreshes" }).pipe(
+    Stream.filter(
+      (frame): frame is Extract<HostFrame, { type: "pull_request_refreshes" }> =>
+        frame.type === "pull_request_refreshes",
+    ),
+    Stream.map((frame) => frame.epoch),
+    Stream.catch((error) =>
+      error instanceof Goat2SubscriptionError ? fallback : Stream.empty,
+    ),
+  );
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const known = wire.threadPrTracking();
+      if (known === true) return live;
+      if (known === false) return fallback;
+      // Confirm host_status.threadPrTracking before sending subscribe_pull_request_refreshes:
+      // an older host rejects unknown ClientFrame variants with an unscoped bad_frame (no subId).
+      const probed = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
+        Stream.filter(
+          (frame): frame is Extract<HostFrame, { type: "host_status" }> =>
+            frame.type === "host_status",
+        ),
+        Stream.runHead,
+        Effect.map((head) => (Option.isSome(head) ? head.value.threadPrTracking === true : false)),
+        Effect.catch((error) =>
+          error instanceof Goat2SubscriptionError
+            ? Effect.succeed(false)
+            : Effect.fail(error),
+        ),
+      );
+      return probed ? live : fallback;
+    }).pipe(Effect.catch(() => Effect.succeed(Stream.empty))),
   );
 }
 
@@ -903,7 +940,7 @@ function toV1PullRequestListEntry(
     deletions: summary.deletions ?? 0,
     createdAt: updatedAt,
     updatedAt,
-    viewerReviewRequested: false,
+    viewerReviewRequested: summary.viewerReviewRequested ?? false,
     labels: [],
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(checksState !== undefined ? { checksState } : {}),

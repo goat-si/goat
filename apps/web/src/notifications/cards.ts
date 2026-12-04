@@ -107,7 +107,7 @@ export function observeCard(
       requestId: status === "approval" || status === "input" ? String(generation) : null,
       settled: completedAt !== null,
       completedAt,
-      backgroundWake: false,
+      backgroundWake: card.backgroundWake === true,
     },
   };
 }

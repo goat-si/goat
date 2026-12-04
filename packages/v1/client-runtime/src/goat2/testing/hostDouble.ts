@@ -15,7 +15,8 @@ type SubType =
   | "subscribe_host_status"
   | "subscribe_usage"
   | "subscribe_memory"
-  | "subscribe_storage_cleanup";
+  | "subscribe_storage_cleanup"
+  | "subscribe_pull_request_refreshes";
 type SubHandler<K extends SubType> =
   | Array<WithoutSubId<HostFrame>>
   | ((frame: Extract<ClientFrame, { type: K }>) => Array<WithoutSubId<HostFrame>>);
@@ -82,6 +83,10 @@ const resolveSubscription = (
       const entry = subs?.subscribe_storage_cleanup;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
+    case "subscribe_pull_request_refreshes": {
+      const entry = subs?.subscribe_pull_request_refreshes;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
   }
 };
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => {
@@ -141,7 +146,8 @@ export function makeHostDouble(options: Options = {}) {
         frame.type === "subscribe_host_status" ||
         frame.type === "subscribe_usage" ||
         frame.type === "subscribe_memory" ||
-        frame.type === "subscribe_storage_cleanup"
+        frame.type === "subscribe_storage_cleanup" ||
+        frame.type === "subscribe_pull_request_refreshes"
       ) {
         const items = resolveSubscription(options.subscriptions, frame);
         if (items.length > 0) {

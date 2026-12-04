@@ -5,6 +5,9 @@ import {
   OrchestrationV2ThreadLauncher,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
+  type ThreadPullRequestLink,
+  type ThreadPullRequestSnapshot,
+  type ThreadPullRequestWatch,
 } from "@goat/contracts";
 import type { DecisionItem, LaunchLineage, Project, ThreadCard } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
@@ -13,6 +16,11 @@ import * as Option from "effect/Option";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const date = (value: string | null | undefined) => value == null ? null : DateTime.makeUnsafe(value);
+const validIso = (value: string | null | undefined): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+};
 const decodeThreadLauncher = Schema.decodeUnknownOption(OrchestrationV2ThreadLauncher);
 const decodeProviderGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal);
 
@@ -134,6 +142,152 @@ interface PendingBackgroundSubagentTask {
   readonly startedAt?: string;
 }
 
+interface PendingBackgroundMonitorTask {
+  readonly taskId: string;
+  readonly kind: "monitor";
+  readonly description: string;
+  readonly startedAt?: string;
+  readonly awaited?: true;
+}
+
+type PendingBackgroundTaskEntry =
+  | PendingBackgroundSubagentTask
+  | PendingBackgroundMonitorTask;
+
+type CardPullRequest = NonNullable<ThreadCard["pullRequests"]>[number];
+
+interface ProjectedCardPullRequest {
+  readonly cardPr: CardPullRequest;
+  readonly link: ThreadPullRequestLink;
+}
+
+function projectValidCardPullRequest(
+  pr: CardPullRequest,
+  cardUpdatedAt: string,
+): ProjectedCardPullRequest | null {
+  const host = typeof pr.host === "string" ? pr.host.trim() : "";
+  const repository = typeof pr.repository === "string" ? pr.repository.trim() : "";
+  const url = typeof pr.url === "string" ? pr.url.trim() : "";
+  if (host.length === 0 || repository.length === 0 || url.length === 0) return null;
+  if (typeof pr.number !== "number" || !Number.isInteger(pr.number) || pr.number <= 0) return null;
+
+  const fallbackIso = validIso(cardUpdatedAt) ?? new Date(0).toISOString();
+  const linkedAt = validIso(pr.linkedAt) ?? fallbackIso;
+  const updatedAt = validIso(pr.updatedAt);
+  const syncedAt = updatedAt ?? linkedAt;
+
+  const title = typeof pr.title === "string" ? pr.title.trim() : "";
+  const headBranch = typeof pr.headBranch === "string" ? pr.headBranch.trim() : "";
+  const baseBranch = typeof pr.baseBranch === "string" ? pr.baseBranch.trim() : "";
+
+  let snapshot: ThreadPullRequestSnapshot | null = null;
+  if (title.length > 0 && headBranch.length > 0 && baseBranch.length > 0) {
+    const state: ThreadPullRequestSnapshot["state"] =
+      pr.state === "closed" ? "closed" : pr.state === "merged" ? "merged" : "open";
+    const reviewDecision: ThreadPullRequestSnapshot["reviewDecision"] =
+      pr.reviewDecision === "approved"
+        ? "approved"
+        : pr.reviewDecision === "changes-requested"
+          ? "changes-requested"
+          : pr.reviewDecision === "review-required"
+            ? "review-required"
+            : undefined;
+    const checksState: ThreadPullRequestSnapshot["checksState"] =
+      pr.checksState === "passing"
+        ? "passing"
+        : pr.checksState === "failing"
+          ? "failing"
+          : pr.checksState === "pending"
+            ? "pending"
+            : undefined;
+    const mergeability: ThreadPullRequestSnapshot["mergeability"] =
+      pr.mergeability === "mergeable"
+        ? "mergeable"
+        : pr.mergeability === "conflicting"
+          ? "conflicting"
+          : pr.mergeability === "unknown"
+            ? "unknown"
+            : undefined;
+
+    snapshot = {
+      state,
+      title,
+      headBranch,
+      baseBranch,
+      isDraft: Boolean(pr.isDraft),
+      updatedAt,
+      syncedAt,
+      mergedAt: validIso(pr.mergedAt) ?? null,
+      closedAt: validIso(pr.closedAt) ?? null,
+      ...(reviewDecision !== undefined ? { reviewDecision } : {}),
+      ...(checksState !== undefined ? { checksState } : {}),
+      ...(mergeability !== undefined ? { mergeability } : {}),
+    };
+  }
+
+  let watch: ThreadPullRequestWatch | undefined;
+  if (pr.watching === true) {
+    const watchStartedAt = validIso(pr.watchStartedAt) ?? linkedAt;
+    watch = {
+      startedAt: watchStartedAt,
+      headSha: null,
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      remarksThrough: watchStartedAt,
+      remarkIds: [],
+      conflicting: pr.mergeability === "conflicting",
+      wakes: 0,
+      checksPending: pr.watchHolding === true,
+    };
+  }
+
+  return {
+    cardPr: pr,
+    link: {
+      host,
+      repository,
+      number: pr.number,
+      url,
+      source: "manual",
+      linkedAt,
+      snapshot,
+      stack: null,
+      ...(watch !== undefined ? { watch } : {}),
+    },
+  };
+}
+
+function projectCardPullRequests(card: ThreadCard): ReadonlyArray<ProjectedCardPullRequest> {
+  if (!Array.isArray(card.pullRequests) || card.pullRequests.length === 0) return [];
+  const projected: Array<ProjectedCardPullRequest> = [];
+  for (const pr of card.pullRequests) {
+    const entry = projectValidCardPullRequest(pr, card.updatedAt);
+    if (entry !== null) projected.push(entry);
+  }
+  return projected;
+}
+
+function pullRequestWatchTasksFor(
+  card: ThreadCard,
+  projectedPullRequests: ReadonlyArray<ProjectedCardPullRequest>,
+): ReadonlyArray<PendingBackgroundMonitorTask> {
+  if (hasActiveParentRun(card) || card.fenced) return [];
+  const tasks: Array<PendingBackgroundMonitorTask> = [];
+  for (const { cardPr, link } of projectedPullRequests) {
+    if (cardPr.watching !== true || cardPr.state === "merged") continue;
+    const startedAt = validIso(cardPr.watchStartedAt);
+    tasks.push({
+      taskId: `pull-request-watch:${link.host.toLowerCase()}/${link.repository.toLowerCase()}#${link.number}`,
+      kind: "monitor",
+      description: `Watching pull request #${link.number}`,
+      ...(startedAt !== null ? { startedAt } : {}),
+      ...(cardPr.watchHolding === true ? { awaited: true as const } : {}),
+    });
+  }
+  return tasks;
+}
+
 function isRemoteDelegatedChildCard(card: ThreadCard): boolean {
   if (card.parent !== null) return false;
   const launcher = card.launchedBy;
@@ -220,10 +374,16 @@ function pendingBackgroundTasksFor(
   byId: ReadonlyMap<string, ThreadCard>,
   activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
   localNodeId?: string,
-): ReadonlyArray<PendingBackgroundSubagentTask> {
+  projectedPullRequests: ReadonlyArray<ProjectedCardPullRequest> = [],
+): ReadonlyArray<PendingBackgroundTaskEntry> {
   // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
   if (hasActiveParentRun(card)) return [];
-  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent, localNodeId));
+  const childTasks = withCountedChildren(
+    card,
+    childTasksFor(card, byId, activeChildrenByParent, localNodeId),
+  );
+  const watchTasks = pullRequestWatchTasksFor(card, projectedPullRequests);
+  return watchTasks.length > 0 ? [...childTasks, ...watchTasks] : childTasks;
 }
 
 /** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
@@ -327,6 +487,11 @@ function shell(
     rawNeedsKind === "handoff"
       ? { kind: "approval" as const, title: card.needsYou?.summary?.trim() || "Handoff" }
       : undefined;
+  const projectedPullRequests = projectCardPullRequests(card);
+  const pullRequests =
+    projectedPullRequests.length > 0
+      ? projectedPullRequests.map((entry) => entry.link)
+      : undefined;
   return Schema.decodeUnknownSync(OrchestrationV2ThreadShell)({
     id: card.id, projectId: card.projectId ?? folderId(card), title: card.title,
     providerInstanceId: card.engine.providerInstanceId,
@@ -335,17 +500,25 @@ function shell(
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
     ...(card.effectiveCwd?.trim() ? { effectiveCwd: card.effectiveCwd.trim() } : {}),
     ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),
+    ...(pullRequests !== undefined ? { pullRequests } : {}),
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
     // P0 "A turn waits forever when the model never answers": the run's wait on its model.
     ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
+    ...(card.backgroundWake === true ? { latestRunBackgroundWake: true } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
     ...(goal !== null ? { goal } : {}),
-    pendingBackgroundTasks: pendingBackgroundTasksFor(card, byId, activeChildrenByParent, localNodeId),
+    pendingBackgroundTasks: pendingBackgroundTasksFor(
+      card,
+      byId,
+      activeChildrenByParent,
+      localNodeId,
+      projectedPullRequests,
+    ),
     pendingRuntimeRequest:
       item && item.dock?.requestId && kind
         ? {

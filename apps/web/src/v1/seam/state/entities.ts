@@ -289,6 +289,19 @@ interface QuietCardKey {
   /** Whether the host counts running children: an idle thread with any is held (cardShell pendingBackgroundTasks). Only
    * the hold is quiet; the count itself stays noisy. */
   readonly childrenHold: boolean;
+  /** Compact signature of wire-projected PR & watch state so quiet sidebar/details rows re-render live. */
+  readonly pullRequestsKey: string;
+  readonly backgroundWake: boolean;
+}
+
+function pullRequestsSignature(prs: ThreadCard["pullRequests"]): string {
+  if (!prs || prs.length === 0) return "";
+  return prs
+    .map(
+      (pr) =>
+        `${pr.host}/${pr.repository}#${pr.number}:${pr.state}:${pr.isDraft ? 1 : 0}:${pr.title}:${pr.headBranch}:${pr.baseBranch}:${pr.reviewDecision ?? ""}:${pr.checksState ?? ""}:${pr.mergeability ?? ""}:${pr.mergedAt ?? ""}:${pr.closedAt ?? ""}:${pr.watching ? 1 : 0}:${pr.watchHolding ? 1 : 0}:${pr.watchStartedAt ?? ""}`,
+    )
+    .join("|");
 }
 
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
@@ -341,6 +354,8 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     engineCwd: card.engine.cwd,
     effectiveCwd: card.effectiveCwd,
     childrenHold: (card.children?.running ?? 0) > 0,
+    pullRequestsKey: pullRequestsSignature(card.pullRequests),
+    backgroundWake: card.backgroundWake === true,
   };
 }
 
@@ -390,7 +405,9 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.engineRuntimeMode === b.engineRuntimeMode &&
     a.engineCwd === b.engineCwd &&
     a.effectiveCwd === b.effectiveCwd &&
-    a.childrenHold === b.childrenHold
+    a.childrenHold === b.childrenHold &&
+    a.pullRequestsKey === b.pullRequestsKey &&
+    a.backgroundWake === b.backgroundWake
   );
 }
 

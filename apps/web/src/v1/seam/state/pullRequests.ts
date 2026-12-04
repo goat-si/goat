@@ -237,6 +237,8 @@ function toV1PullRequestSummary(
     ...(checksState === undefined ? {} : { checksState }),
     ...(wire.mergeability === undefined ? {} : { mergeability: normalizeMergeability(wire.mergeability) }),
     ...(wire.rebaseRequired === undefined ? {} : { rebaseRequired: wire.rebaseRequired }),
+    ...(wire.mergedAt === undefined ? {} : { mergedAt: wire.mergedAt }),
+    ...(wire.closedAt === undefined ? {} : { closedAt: wire.closedAt }),
   };
 }
 
@@ -300,8 +302,8 @@ function toV1PullRequestDetail(
     createdAt: v1Summary.updatedAt,
     updatedAt: v1Summary.updatedAt,
     ...(v1Summary.observedAt === undefined ? {} : { observedAt: v1Summary.observedAt }),
-    mergedAt: v1Summary.state === "merged" ? v1Summary.updatedAt : null,
-    closedAt: v1Summary.state === "closed" ? v1Summary.updatedAt : null,
+    mergedAt: summary.mergedAt ?? null,
+    closedAt: summary.closedAt ?? null,
     reviewers: detail?.reviewers ?? [],
     labels: [],
     checks,
@@ -345,7 +347,9 @@ function summariesEqual(a: PullRequestSummary, b: PullRequestSummary): boolean {
     a.baseBranch === b.baseBranch &&
     a.reviewDecision === b.reviewDecision &&
     a.checksState === b.checksState &&
-    a.mergeability === b.mergeability
+    a.mergeability === b.mergeability &&
+    a.mergedAt === b.mergedAt &&
+    a.closedAt === b.closedAt
   );
 }
 

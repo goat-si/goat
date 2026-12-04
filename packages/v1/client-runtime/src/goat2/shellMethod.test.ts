@@ -1159,4 +1159,79 @@ describe("GOAT 2 shell stream", () => {
       }),
     );
   });
+
+  it("projects PR links, watch monitor tasks, and latestRunBackgroundWake onto remote machine cards", async () => {
+    const cc02 = { nodeId: "cc-02", name: "Build VM 02" };
+    const remoteCard = {
+      ...card("thr-remote-pr"),
+      machine: cc02,
+      backgroundWake: true,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "acme/app",
+          number: 108,
+          url: "https://github.com/acme/app/pull/108",
+          title: "Remote PR",
+          state: "open",
+          isDraft: false,
+          headBranch: "feat/remote-pr",
+          baseBranch: "main",
+          updatedAt: "2026-11-02T00:00:00.000Z",
+          linkedAt: "2026-11-01T00:00:00.000Z",
+          watching: true,
+          watchStartedAt: "2026-11-01T00:00:00.000Z",
+          watchHolding: true,
+        },
+      ],
+    } as ThreadCard;
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: remoteCard },
+          { type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const snapshot = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const first = yield* subscribeGoat2Shell(wire, {}, { includeRemote: true }).pipe(
+            Stream.filter((item) => item.kind === "snapshot"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+          return first.snapshot;
+        }),
+      ),
+    );
+    const remoteThread = snapshot.threads.find(
+      (t) => t.id === encodeRemoteMachineThreadId("cc-02", "thr-remote-pr"),
+    );
+    expect(remoteThread).toMatchObject({
+      latestRunBackgroundWake: true,
+      pullRequests: [
+        expect.objectContaining({
+          host: "github.com",
+          repository: "acme/app",
+          number: 108,
+          snapshot: expect.objectContaining({ title: "Remote PR", state: "open" }),
+          watch: expect.objectContaining({ checksPending: true }),
+        }),
+      ],
+      pendingBackgroundTasks: [
+        {
+          taskId: "pull-request-watch:github.com/acme/app#108",
+          kind: "monitor",
+          description: "Watching pull request #108",
+          startedAt: "2026-11-01T00:00:00.000Z",
+          awaited: true,
+        },
+      ],
+    });
+  });
 });

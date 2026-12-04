@@ -13,6 +13,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { stackedThreadToast, toastManager } from "../../../components/ui/toast";
 import { V1Boundary } from "../../V1Boundary";
 import { usePullRequestLinking } from "../../hooks/usePullRequestLinking.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -29,7 +30,6 @@ import {
   PullRequestChecksList,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
-import { isThreadPrDiscoveryHeld } from "./threadPrDiscoveryHold.ts";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.checks.passingLabel",
@@ -127,6 +127,22 @@ export function V1ThreadPrChip({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  const [watchPending, setWatchPending] = useState(false);
+  const watchedPrKeys = useSyncExternalStore(
+    client?.subscribe ?? subscribeNoHost,
+    () => {
+      const prs = client ? findThreadCard(client.getSnapshot().state.cards, threadId)?.pullRequests : undefined;
+      if (!prs || prs.length === 0) return "";
+      let keys = "";
+      for (const entry of prs) {
+        if (!entry.watching) continue;
+        const key = `${entry.host.toLowerCase()}/${entry.repository.toLowerCase()}#${entry.number}`;
+        keys = keys ? `${keys}\u0000${key}` : key;
+      }
+      return keys;
+    },
+    () => "",
+  );
   const linking = usePullRequestLinking(GOAT2_ENVIRONMENT_ID);
   const scopeRef = useRef(currentScope);
   const checksTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -192,7 +208,6 @@ export function V1ThreadPrChip({
     const last = lastDiscovery.get(threadId);
     const refresh =
       shouldDiscover &&
-      !isThreadPrDiscoveryHeld(threadId) &&
       (last === undefined || Date.now() - last >= DISCOVERY_INTERVAL_MS);
     if (refresh) lastDiscovery.set(threadId, Date.now());
     // A discovery started before a port change (a link or unlink, a PR update) may answer with the old list.
@@ -388,6 +403,36 @@ export function V1ThreadPrChip({
       setUnlinking(false);
     }
     if (done) setPopoverOpen(false);
+  };
+
+  const activePrKey = `${activeSummary.host.toLowerCase()}/${activeSummary.repository.toLowerCase()}#${activeSummary.number}`;
+  const activeWatching = watchedPrKeys !== "" && watchedPrKeys.split("\u0000").includes(activePrKey);
+  const canToggleWatch =
+    port.supportsThreadPrTracking?.() === true &&
+    typeof port.watchThreadPullRequest === "function" &&
+    (activeWatching || activeSummary.state === "open");
+
+  const toggleWatchActive = async () => {
+    if (watchPending || typeof port.watchThreadPullRequest !== "function") return;
+    setWatchPending(true);
+    try {
+      await port.watchThreadPullRequest({
+        threadId,
+        pullRequest: summaryToRef(activeSummary),
+        watching: !activeWatching,
+        url: activeSummary.url,
+      });
+    } catch (error) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: webT("threadPr.watchFailedTitle"),
+          description: error instanceof Error ? error.message : "An error occurred.",
+        }),
+      );
+    } finally {
+      setWatchPending(false);
+    }
   };
 
   const focusSwitcherAt = (index: number) => {
@@ -650,6 +695,17 @@ export function V1ThreadPrChip({
                   <span>{webT("threadPr.openOnHost", { host: activeSummary.host })}</span>
                 </a>
                 <div className="flex items-center gap-1.5">
+                  {canToggleWatch ? (
+                    <Button
+                      size="xs"
+                      variant={activeWatching ? "secondary" : "ghost"}
+                      data-thread-pr-watch={activeWatching ? "watching" : "idle"}
+                      disabled={watchPending}
+                      onClick={() => void toggleWatchActive()}
+                    >
+                      {webT(activeWatching ? "threadPr.stopWatching" : "threadPr.watch")}
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant="ghost"

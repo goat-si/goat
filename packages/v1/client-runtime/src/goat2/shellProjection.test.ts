@@ -97,4 +97,195 @@ describe("GOAT 2 shell projection", () => {
     const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null } as unknown as ThreadCard;
     expect(projectShellSnapshot([absent], [], "host").threads[0]?.latestUserMessageAt).toBeNull();
   });
+
+  it("projects card pull requests, watch monitor tasks, and latestRunBackgroundWake", () => {
+    const cards: ThreadCard[] = [
+      card("pr-active", {
+        pullRequests: [
+          {
+            host: " github.com ",
+            repository: " acme/app ",
+            number: 42,
+            url: " https://github.com/acme/app/pull/42 ",
+            title: "Add PR cards",
+            state: "open",
+            isDraft: true,
+            headBranch: "feat/pr-cards",
+            baseBranch: "main",
+            reviewDecision: "approved",
+            checksState: "passing",
+            mergeability: "mergeable",
+            updatedAt: later,
+            linkedAt: at,
+            watching: true,
+            watchStartedAt: at,
+            watchHolding: true,
+          },
+          {
+            host: "gitlab.com",
+            repository: "acme/lib",
+            number: 7,
+            url: "https://gitlab.com/acme/lib/-/merge_requests/7",
+            title: "  ",
+            state: "future_state",
+            isDraft: false,
+            headBranch: "",
+            baseBranch: "",
+            reviewDecision: "future_review",
+            checksState: "future_checks",
+            mergeability: "conflicting",
+            updatedAt: "not-a-date",
+            watching: true,
+            watchHolding: false,
+          },
+          {
+            host: "",
+            repository: "acme/invalid",
+            number: 0,
+            url: "not-trimmed",
+            title: "Skipped",
+            state: "open",
+            isDraft: false,
+            headBranch: "a",
+            baseBranch: "b",
+            updatedAt: later,
+          },
+        ],
+      }),
+      card("pr-merged-wake", {
+        backgroundWake: true,
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/app",
+            number: 99,
+            url: "https://github.com/acme/app/pull/99",
+            title: "Merged PR",
+            state: "merged",
+            isDraft: false,
+            headBranch: "feat/merged",
+            baseBranch: "main",
+            updatedAt: later,
+            mergedAt: later,
+            closedAt: later,
+            watching: true,
+            watchStartedAt: at,
+            watchHolding: true,
+          },
+        ],
+      }),
+      card("pr-running", {
+        status: "running",
+        activeRunId: "run-1",
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/app",
+            number: 55,
+            url: "https://github.com/acme/app/pull/55",
+            title: "Running PR",
+            state: "open",
+            isDraft: false,
+            headBranch: "feat/running",
+            baseBranch: "main",
+            updatedAt: later,
+            watching: true,
+            watchStartedAt: at,
+            watchHolding: true,
+          },
+        ],
+      }),
+      card("pr-fenced", {
+        fenced: { at, reason: "write_failed" } as NonNullable<ThreadCard["fenced"]>,
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/app",
+            number: 56,
+            url: "https://github.com/acme/app/pull/56",
+            title: "Fenced PR",
+            state: "open",
+            isDraft: false,
+            headBranch: "feat/fenced",
+            baseBranch: "main",
+            updatedAt: later,
+            watching: true,
+            watchStartedAt: at,
+            watchHolding: true,
+          },
+        ],
+      }),
+    ];
+
+    const snap = projectShellSnapshot(cards, [], "host");
+    valid(snap);
+
+    const active = snap.threads.find((t) => t.id === "pr-active")!;
+    expect(active.latestRunBackgroundWake).toBeUndefined();
+    expect(active.pullRequests).toHaveLength(2);
+    expect(active.pullRequests?.[0]).toMatchObject({
+      host: "github.com",
+      repository: "acme/app",
+      number: 42,
+      url: "https://github.com/acme/app/pull/42",
+      source: "manual",
+      snapshot: {
+        state: "open",
+        title: "Add PR cards",
+        headBranch: "feat/pr-cards",
+        baseBranch: "main",
+        isDraft: true,
+        reviewDecision: "approved",
+        checksState: "passing",
+        mergeability: "mergeable",
+        mergedAt: null,
+        closedAt: null,
+      },
+      stack: null,
+      watch: {
+        conflicting: false,
+        checksPending: true,
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarkIds: [],
+        wakes: 0,
+      },
+    });
+    expect(active.pullRequests?.[1]).toMatchObject({
+      host: "gitlab.com",
+      repository: "acme/lib",
+      number: 7,
+      url: "https://gitlab.com/acme/lib/-/merge_requests/7",
+      source: "manual",
+      snapshot: null,
+      stack: null,
+      watch: {
+        conflicting: true,
+        checksPending: false,
+      },
+    });
+    expect(active.pendingBackgroundTasks).toEqual([
+      {
+        taskId: "pull-request-watch:github.com/acme/app#42",
+        kind: "monitor",
+        description: "Watching pull request #42",
+        startedAt: at,
+        awaited: true,
+      },
+      {
+        taskId: "pull-request-watch:gitlab.com/acme/lib#7",
+        kind: "monitor",
+        description: "Watching pull request #7",
+      },
+    ]);
+
+    const mergedWake = snap.threads.find((t) => t.id === "pr-merged-wake")!;
+    expect(mergedWake.latestRunBackgroundWake).toBe(true);
+    expect(mergedWake.pullRequests?.[0]?.snapshot?.state).toBe("merged");
+    expect(mergedWake.pendingBackgroundTasks).toEqual([]);
+
+    expect(snap.threads.find((t) => t.id === "pr-running")?.pendingBackgroundTasks).toEqual([]);
+    expect(snap.threads.find((t) => t.id === "pr-fenced")?.pendingBackgroundTasks).toEqual([]);
+  });
 });

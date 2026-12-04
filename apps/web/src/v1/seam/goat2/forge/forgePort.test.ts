@@ -461,4 +461,97 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     stopSub();
     unsub();
   });
+
+  it("gates subscribe_pull_request_refreshes and watch_thread_pull_request on host_status.threadPrTracking and invalidates caches on newer epochs", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+
+    // Host advertises forge only (older host without threadPrTracking): no refresh subscription, watch fails cleanly.
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    expect(statusSub).toBeDefined();
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true } as HostFrame);
+    }
+    expect(port.supportsThreadPrTracking?.()).toBe(false);
+    expect(h.sent.some((f) => f.type === "subscribe_pull_request_refreshes")).toBe(false);
+    await expect(
+      port.watchThreadPullRequest?.({
+        threadId: "t1",
+        pullRequest: { host: SAMPLE_PR.host, repository: SAMPLE_PR.repository, number: SAMPLE_PR.number },
+        watching: true,
+      }),
+    ).rejects.toThrow(/not supported/i);
+    expect(h.sent.some((f) => f.type === "watch_thread_pull_request")).toBe(false);
+
+    // Host upgrades capability to threadPrTracking: true -> subscribes to pull_request_refreshes.
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true, threadPrTracking: true } as HostFrame);
+    }
+    expect(port.supportsThreadPrTracking?.()).toBe(true);
+    const refreshSub = h.sent.find((f) => f.type === "subscribe_pull_request_refreshes");
+    expect(refreshSub).toBeDefined();
+
+    // Initial epoch 0 establishes baseline without spurious invalidation.
+    const vBaseline = port.getVersion();
+    if (refreshSub?.type === "subscribe_pull_request_refreshes") {
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 0 });
+      expect(port.getVersion()).toBe(vBaseline);
+    }
+
+    // Populate thread_pull_request cache.
+    const p1 = port.getThreadPullRequest({ threadId: "t1" });
+    const tpr1 = h.sent.find((f) => f.type === "thread_pull_request");
+    if (tpr1?.type === "thread_pull_request") {
+      h.emit({ type: "command_result", reqId: tpr1.reqId, ok: true, value: { threadPullRequest: { pullRequest: SAMPLE_PR } } });
+    }
+    await p1;
+    expect(h.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(1);
+
+    // Epoch 1 invalidates caches and bumps version; duplicate epoch 1 is ignored; host restart epoch 0 also invalidates.
+    const v0 = port.getVersion();
+    if (refreshSub?.type === "subscribe_pull_request_refreshes") {
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 1 });
+      expect(port.getVersion()).toBe(v0 + 1);
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 1 });
+      expect(port.getVersion()).toBe(v0 + 1);
+      h.emit({ type: "pull_request_refreshes", subId: refreshSub.subId, epoch: 0 });
+      expect(port.getVersion()).toBe(v0 + 2);
+    }
+
+    // Cache was cleared by epoch 1, so next read fetches fresh from host.
+    const p2 = port.getThreadPullRequest({ threadId: "t1" });
+    const tprFrames = h.sent.filter((f) => f.type === "thread_pull_request");
+    expect(tprFrames).toHaveLength(2);
+    const tpr2 = tprFrames[1];
+    if (tpr2?.type === "thread_pull_request") {
+      h.emit({ type: "command_result", reqId: tpr2.reqId, ok: true, value: { threadPullRequest: { pullRequest: { ...SAMPLE_PR, state: "merged" } } } });
+    }
+    expect((await p2).pullRequest?.state).toBe("merged");
+
+    // watch_thread_pull_request sends exact wire frame and bumps version.
+    const vBeforeWatch = port.getVersion();
+    const watchPromise = port.watchThreadPullRequest!({
+      threadId: "t1",
+      pullRequest: { host: SAMPLE_PR.host, repository: SAMPLE_PR.repository, number: SAMPLE_PR.number },
+      watching: true,
+      url: SAMPLE_PR.url,
+    });
+    const watchFrame = h.sent.find((f) => f.type === "watch_thread_pull_request");
+    expect(watchFrame).toMatchObject({
+      type: "watch_thread_pull_request",
+      threadId: "t1",
+      pullRequest: { host: SAMPLE_PR.host, repository: SAMPLE_PR.repository, number: SAMPLE_PR.number },
+      watching: true,
+      url: SAMPLE_PR.url,
+    });
+    if (watchFrame?.type === "watch_thread_pull_request") {
+      h.emit({ type: "command_result", reqId: watchFrame.reqId, ok: true, value: { threadPullRequest: { pullRequest: SAMPLE_PR } } });
+    }
+    await watchPromise;
+    expect(port.getVersion()).toBeGreaterThan(vBeforeWatch);
+
+    unsub();
+  });
 });
