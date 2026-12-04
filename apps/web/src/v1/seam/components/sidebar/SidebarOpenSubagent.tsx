@@ -8,10 +8,14 @@ import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
 import { createStopAgentsPort } from "../../../../agents/stopAgents.ts";
 import { delegatedChildState } from "../../goat2/sidebar/delegatedChildState.ts";
 import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 
 export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
   const client = useClient();
-  const card = useHostSelector(s => s.state.cards[thread.id], Object.is);
+  const machine = thread.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: thread.environmentId };
+  const childKey = threadKey(thread.id, machine);
+  const card = useHostSelector(s => s.state.cards[childKey], Object.is);
   const cards = useHostSelector(s => s.state.cards, Object.is);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +31,7 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
     if (!runId || !ownerId || pending || !enabled) return;
     setPending(true); setError(null);
     try {
-      const results = await createStopAgentsPort(client, ownerId)([{ key: thread.id, target: { kind: "thread", threadId: thread.id, expectedRunId: runId } }]);
+      const results = await createStopAgentsPort(client, threadKey(ownerId, machine))([{ key: childKey, target: { kind: "thread", threadId: thread.id, expectedRunId: runId } }]);
       if (!results[0] || !["stopped", "stopping"].includes(results[0].status)) setError(results[0]?.message ?? `Could not stop task: ${results[0]?.status ?? "no result"}`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setPending(false); }
