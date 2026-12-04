@@ -229,6 +229,50 @@ expect "overlap: Rust goat2 move re-gates in full" 0 "with overlap \(paths: crat
 expect "overlap: Rust re-gate lands the train" 0 "^MERGED train of 1 squashes \(goat2_rsm@$RSM\)"
 grep -q "without cargo" <<<"$OUT" && fail "overlap: Rust move skipped cargo" || ok "overlap: Rust move never skips cargo"
 
+# ---- gate budget (P1 backlog: host-test OOM kills on 48/64 GB Macs) ---------------------------------------------
+# The real gate runs against a fake cargo and pnpm that record what they were given. A Rust squash (crates/k) must reach
+# cargo clippy and cargo test with the gate's budget: RUST_TEST_THREADS=4 and CARGO_BUILD_JOBS from RAM and cores, even
+# when the caller's shell sets bigger values; GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS override it.
+D=$WORK/budget; mkdir -p "$D"; fixture "$D"
+FAKE="$D/fakebin"; mkdir -p "$FAKE"
+cat > "$FAKE/cargo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  printf '{"workspace_root":"%s","packages":[{"name":"k","manifest_path":"%s/crates/k/Cargo.toml"}]}\n' "$PWD" "$PWD"; exit 0
+fi
+echo "$* | CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS-unset} RUST_TEST_THREADS=${RUST_TEST_THREADS-unset}" >> "$CARGO_LOG"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/pnpm"
+chmod +x "$FAKE/cargo" "$FAKE/pnpm"
+CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
+export CARGO_LOG="$D/cargo.log"
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 RUST_TEST_THREADS=64 CARGO_BUILD_JOBS=99 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: a Rust squash gates with fake cargo and merges (dry run)" 0 "^MERGED goat2_rsm -> goat2 .*\[DRY RUN\]"
+WANT_THREADS=4; [ "$CORES" -lt 4 ] && WANT_THREADS=$CORES
+expect "budget: the gate prints its budget" 0 "^gate budget: CARGO_BUILD_JOBS=[0-9]+ RUST_TEST_THREADS=$WANT_THREADS "
+for sub in clippy test; do
+  line=$(grep "^$sub .*-p k" "$CARGO_LOG" | head -1 || true)
+  jobs=$(sed -n 's/.*CARGO_BUILD_JOBS=\([0-9]*\) .*/\1/p' <<<"$line")
+  if grep -q "RUST_TEST_THREADS=$WANT_THREADS\$" <<<"$line" && [ -n "$jobs" ] && [ "$jobs" -ge 1 ] && [ "$jobs" -le "$CORES" ]; then
+    ok "budget: cargo $sub -p k ran with RUST_TEST_THREADS=$WANT_THREADS and CARGO_BUILD_JOBS=$jobs (<= $CORES cores), not the caller's 64/99"
+  else
+    fail "budget: cargo $sub -p k ran without the budget: '${line:-not run}'"
+  fi
+done
+: > "$CARGO_LOG"
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_JOBS=1 GOAT2_MERGE_TEST_THREADS=2 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: overrides still merge (dry run)" 0 "^MERGED goat2_rsm -> goat2 "
+grep -q '^test .*-p k.*| CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=2$' "$CARGO_LOG" &&
+  ok "budget: GOAT2_MERGE_JOBS / GOAT2_MERGE_TEST_THREADS override the budget" ||
+  { fail "budget: overrides not applied:"; sed 's/^/    /' "$CARGO_LOG"; }
+PATH="$FAKE:$PATH" GOAT2_MERGE_SKIP_GATES="" GOAT2_MERGE_DRY=1 GOAT2_MERGE_GB_PER_JOB=0 \
+  run "$D" "$NEW_SCRIPT" "$D/desk" goat2_rsm "rsm"
+expect "budget: a bad GOAT2_MERGE_GB_PER_JOB stops the gate with a message" 1 "^gate budget: GOAT2_MERGE_GB_PER_JOB"
+unset CARGO_LOG
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-lane-merge: $FAILS failure(s)"; exit 1; fi
 echo "test-lane-merge: all passed"

@@ -200,16 +200,21 @@ export function ThreadSidebarHeader(props: {
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const keybindings = useResolvedKeybindings();
   const hostClient = useOptionalHostClient();
-  const hostCards = useSyncExternalStore(
-    hostClient ? hostClient.subscribe : NO_HOST_SUBSCRIBE,
-    hostClient ? () => hostClient.getSnapshot().state.cards : READ_EMPTY_HOST_CARDS,
-    READ_EMPTY_HOST_CARDS,
-  );
-  const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects), {
-    grouping: projectGroupingSettings,
-    sortOrder: projectSortOrder,
-    cards: hostCards,
-  });
+  // PERF-P0-05: the cards only order the project groups (by recent activity), so the header subscribes to that order:
+  // a card frame that leaves it unchanged keeps the previous groups array and re-renders nothing.
+  const lastGroups = useRef<ReturnType<typeof sidebarProjectGroupsOf> | null>(null);
+  const readGroups = () => {
+    const next = sidebarProjectGroupsOf(environmentProjectsOf(props.projects), {
+      grouping: projectGroupingSettings,
+      sortOrder: projectSortOrder,
+      cards: hostClient ? hostClient.getSnapshot().state.cards : READ_EMPTY_HOST_CARDS(),
+    });
+    const prev = lastGroups.current;
+    if (prev && prev.length === next.length && prev.every((group, i) => group === next[i])) return prev;
+    lastGroups.current = next;
+    return next;
+  };
+  const groups = useSyncExternalStore(hostClient ? hostClient.subscribe : NO_HOST_SUBSCRIBE, readGroups, readGroups);
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
   const newThreadShortcutLabel = shortcutLabelForCommand(keybindings, "chat.new");
   const isSearching = search.query.trim().length > 0;

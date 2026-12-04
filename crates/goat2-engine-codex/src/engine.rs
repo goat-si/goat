@@ -487,6 +487,90 @@ fn launch_for(
     Ok((launch, redact))
 }
 
+/// Map Codex's goal; objective redaction and bounding happen together before publication.
+fn provider_goal(value: &Value) -> Option<Option<goat2_contracts::ProviderGoal>> {
+    use goat2_contracts::{ProviderGoal, ProviderGoalStatus};
+    if value.is_null() {
+        return Some(None);
+    }
+    let objective = value.get("objective")?.as_str()?.trim();
+    if objective.is_empty() {
+        return Some(None);
+    }
+    let objective = objective.to_owned();
+    let status = match value.get("status")?.as_str()? {
+        "active" => ProviderGoalStatus::Active,
+        "paused" => ProviderGoalStatus::Paused,
+        "blocked" => ProviderGoalStatus::Blocked,
+        "usageLimited" => ProviderGoalStatus::UsageLimited,
+        "budgetLimited" => ProviderGoalStatus::BudgetLimited,
+        "complete" => ProviderGoalStatus::Complete,
+        _ => return None,
+    };
+    let count = |key| {
+        value
+            .get(key)?
+            .as_i64()
+            .map(|n| (n.max(0) as u64).min(goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER))
+    };
+    let token_budget = match value.get("tokenBudget") {
+        None => Some(None),
+        Some(Value::Null) => Some(None),
+        Some(_) => Some(Some(count("tokenBudget")?)),
+    };
+    Some(Some(ProviderGoal {
+        objective,
+        status,
+        tokens_used: Some(count("tokensUsed")?),
+        token_budget,
+        time_used_seconds: Some(count("timeUsedSeconds")?),
+        checks: None,
+        last_check: None,
+    }))
+}
+
+fn bound_goal_objective(objective: &str) -> String {
+    if objective.chars().count() > 4_000 {
+        let mut bounded = goat2_contracts::text::clamp_chars(objective, 3_999);
+        bounded.push('…');
+        bounded
+    } else {
+        objective.to_owned()
+    }
+}
+
+fn redact_goal(
+    redact: &Redactor,
+    goal: Option<goat2_contracts::ProviderGoal>,
+) -> Option<goat2_contracts::ProviderGoal> {
+    goal.map(|goal| {
+        let mut goal = redact.value(goal);
+        goal.objective = bound_goal_objective(&goal.objective);
+        goal
+    })
+}
+
+#[derive(Default)]
+struct GoalDelivery {
+    last: Option<Option<goat2_contracts::ProviderGoal>>,
+}
+
+impl GoalDelivery {
+    fn should_publish(&mut self, goal: &Option<goat2_contracts::ProviderGoal>) -> bool {
+        if self.last.as_ref() == Some(goal) {
+            return false;
+        }
+        self.last = Some(goal.clone());
+        true
+    }
+
+    fn recorded(&mut self, goal: &Option<goat2_contracts::ProviderGoal>, recorded: bool) {
+        if !recorded && self.last.as_ref() == Some(goal) {
+            self.last = None;
+        }
+    }
+}
+
 /// The turn an item, request or delta belongs to: such an event of the turn GOAT started is
 /// preceded by its TurnStarted. Exhaustive, so a new event kind needs a decision here.
 fn turn_scoped(event: &EngineEvent) -> Option<&str> {
@@ -504,6 +588,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
         | EngineEvent::ProviderUsage { .. }
+        | EngineEvent::GoalUpdated { .. }
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
@@ -556,6 +641,7 @@ fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<Str
         }
         EngineEvent::TurnStarted { turn, .. } => fix(&mut turn.id),
         EngineEvent::ProviderUsage { .. }
+        | EngineEvent::GoalUpdated { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
         | EngineEvent::ContinuationRequested { .. }
@@ -665,6 +751,9 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         }
         // Numbers, labels and times from the rate-limit payload: nothing from the home.
         EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
+        EngineEvent::GoalUpdated { goal } => EngineEvent::GoalUpdated {
+            goal: redact_goal(redact, goal),
+        },
         EngineEvent::SubagentUpdate {
             turn_id,
             subagent_id,
@@ -815,6 +904,7 @@ async fn start_launched(
     let (commands, command_rx) = mpsc::unbounded_channel();
     let (events, event_rx) = mpsc::unbounded_channel();
     let (internal, internal_rx) = mpsc::unbounded_channel();
+    let goal_delivery = Arc::new(std::sync::Mutex::new(GoalDelivery::default()));
     if let Some(has_native_code_mode) = native_code_mode {
         let _ = events.send(EngineEvent::NativeCodeModeDetected {
             has_native_code_mode,
@@ -864,6 +954,9 @@ async fn start_launched(
         // lists turns before sending (v1 CodexTurnStartGuard.ts:58-73,113-116).
         thread_active: opened_active,
         goal_active: false,
+        goal_revision: 0,
+        goal_delivery: Arc::clone(&goal_delivery),
+        held_goal: None,
         goal_activating: false,
         goal_activation_stopped: false,
         goal_activation_generation: 0,
@@ -884,6 +977,8 @@ async fn start_launched(
         steers: HashMap::new(),
         next_steer: 0,
         stop_deadline: None,
+        late_stops: HashMap::new(),
+        late_deferred: HashSet::new(),
         idle_deadline: None,
         native_code_mode_reported: native_code_mode,
         start_hold: None,
@@ -897,10 +992,18 @@ async fn start_launched(
         actor.usage.generation(),
     )
     .await;
+    read_goal(
+        actor.conn.clone(),
+        actor.internal.clone(),
+        actor.codex_thread.clone(),
+        actor.goal_revision,
+    )
+    .await;
     tokio::spawn(actor.run());
     Ok(EngineHandle {
         session: Box::new(CodexSession {
             commands,
+            goal_delivery,
             pgid,
             redact,
             output_redaction,
@@ -1298,6 +1401,7 @@ enum Command {
 /// The handle the host holds.
 pub struct CodexSession {
     commands: mpsc::UnboundedSender<Command>,
+    goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
     pgid: u32,
     conn: Connection,
     thread_id: ThreadId,
@@ -1338,6 +1442,12 @@ impl CodexSession {
 
 #[async_trait]
 impl EngineSession for CodexSession {
+    fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
+        self.goal_delivery
+            .lock()
+            .expect("goal delivery")
+            .recorded(&goal, recorded);
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -1573,7 +1683,36 @@ async fn read_usage(conn: Connection, internal: mpsc::UnboundedSender<Internal>,
     tokio::spawn(read);
 }
 
+/// Begin the session's optional goal reconciliation without waiting on Codex's answer.
+async fn read_goal(
+    conn: Connection,
+    internal: mpsc::UnboundedSender<Internal>,
+    thread: String,
+    revision: u64,
+) {
+    let mut read = Box::pin(async move {
+        let result = conn
+            .optional_read(
+                methods::THREAD_GOAL_GET,
+                &json!({"threadId":thread}),
+                Duration::from_secs(10),
+            )
+            .await;
+        let _ = internal.send(Internal::GoalRead { revision, result });
+    });
+    let pending =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(read.as_mut().poll(cx).is_pending()))
+            .await;
+    if pending {
+        tokio::spawn(read);
+    }
+}
+
 enum Internal {
+    GoalRead {
+        revision: u64,
+        result: Result<Value, CallError>,
+    },
     GoalActivated {
         generation: u64,
         result: Result<Value, CallError>,
@@ -1623,7 +1762,7 @@ enum Internal {
     },
     /// thread/goal/set paused answered: the goal's status it reports, or None when the pause
     /// failed or did not answer within 10 s.
-    GoalPaused { status: Option<String> },
+    GoalPaused { goal: Option<Value> },
     /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
     UsageRead {
         generation: u64,
@@ -1800,6 +1939,9 @@ struct Actor {
     /// Codex reported this thread's goal active (thread/goal/updated): it starts the next turn
     /// by itself whenever a turn completes, also right after a resume.
     goal_active: bool,
+    goal_revision: u64,
+    goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
+    held_goal: Option<Option<goat2_contracts::ProviderGoal>>,
     goal_activating: bool,
     goal_activation_stopped: bool,
     goal_activation_generation: u64,
@@ -1835,6 +1977,15 @@ struct Actor {
     steers: HashMap<u64, WaitingSteer>,
     next_steer: u64,
     stop_deadline: Option<Instant>,
+    /// P0-03.2 (v1 #3444): turns Codex started after GOAT had settled their start (a late
+    /// turn/start answer), each with the end of its stop grace. GOAT interrupted them; one still
+    /// running at its deadline ends the process, as an owned turn's stop does ([Self::stop_deadline]).
+    /// One not seen running then (queued behind another turn) is checked again a grace later.
+    /// Only these turns, never a foreign turn GOAT did not start (its stop kills nothing).
+    late_stops: HashMap<String, Instant>,
+    /// Late answers that came while a newer start was out: that start may adopt the turn; if it
+    /// settles without owning it, the turn is stopped like any late turn.
+    late_deferred: HashSet<String>,
     idle_deadline: Option<Instant>,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
@@ -1934,6 +2085,9 @@ impl Actor {
             }
         };
         take(self.stop_deadline);
+        for at in self.late_stops.values() {
+            take(Some(*at));
+        }
         take(self.idle_deadline);
         if let Some(Dispatch {
             phase: DispatchPhase::CompactWaiting { deadline: at, .. },
@@ -2126,6 +2280,9 @@ impl Actor {
         } else {
             None
         };
+        if goal_control.is_some() {
+            self.goal_revision = self.goal_revision.wrapping_add(1);
+        }
         if goal_control.is_some_and(|command| !matches!(command, GoalControl::Show))
             && (self.goal_activating || self.goal_pausing > 0)
         {
@@ -2511,7 +2668,17 @@ impl Actor {
         if let Some(mut dispatch) = self.dispatch.take()
             && let Some(reply) = dispatch.reply.take()
         {
+            let adopted = match &result {
+                TurnStartResult::Accepted { turn_id } => Some(turn_id.clone()),
+                _ => None,
+            };
             let _ = reply.send(result);
+            self.stop_deferred_late_turns(adopted.as_deref());
+        } else {
+            self.stop_deferred_late_turns(None);
+        }
+        if !self.goal_activating {
+            self.flush_goal();
         }
         self.interrupt_pending = false;
     }
@@ -2898,6 +3065,7 @@ impl Actor {
     /// bounded at 10 s (v1 CodexAdapterV2.ts:5604-5610); until it answers, a turn Codex starts
     /// counts as continuing the goal.
     fn spawn_goal_pause(&mut self, targets: Vec<(String, String)>) {
+        self.goal_revision = self.goal_revision.wrapping_add(1);
         self.goal_pausing += 1;
         self.spawn_ordered(Some(self.internal.clone()), targets);
     }
@@ -2921,16 +3089,12 @@ impl Actor {
                 // CodexAdapterV2.ts:4080-4090, 5605-5620).
                 let params = json!({ "threadId": thread, "status": "paused" });
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
-                let status = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
+                let goal = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(|v| {
-                        v.pointer("/goal/status")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    });
-                let _ = internal.send(Internal::GoalPaused { status });
+                    .and_then(|v| v.get("goal").cloned());
+                let _ = internal.send(Internal::GoalPaused { goal });
             }
             calls.extend(targets.into_iter().map(|(thread_id, turn_id)| {
                 let conn = conn.clone();
@@ -3092,20 +3256,85 @@ impl Actor {
             return;
         };
         let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
-        if owned || self.settled.contains(&turn) || self.dispatch.is_some() {
+        if owned || self.settled.contains(&turn) {
             return;
         }
+        // A newer start is on its way and may adopt this turn (v1 CodexAdapterV2.ts:6622-6628);
+        // once it settles without owning it, the turn is stopped ([Self::stop_deferred_late_turns]).
+        if self.dispatch.is_some() {
+            self.late_deferred.insert(turn);
+            return;
+        }
+        self.stop_late_turn(turn);
+    }
+
+    /// Interrupts a late turn no run owns and bounds it with the stop grace: Codex may accept the
+    /// interrupt and keep the turn running (v1 #3444), and the thread reads idle, so no Stop can
+    /// reach it.
+    fn stop_late_turn(&mut self, turn: String) {
         self.stopped_turns.insert(turn.clone());
+        self.late_stops
+            .insert(turn.clone(), Instant::now() + self.options.stop_grace);
         self.spawn_interrupt(&turn);
+    }
+
+    fn publish_goal(&mut self, goal: Option<goat2_contracts::ProviderGoal>) {
+        let redacted = redact_goal(&self.redact, goal.clone());
+        let publish = self
+            .goal_delivery
+            .lock()
+            .expect("goal delivery")
+            .should_publish(&redacted);
+        if publish {
+            self.emit(EngineEvent::GoalUpdated { goal });
+        }
+    }
+
+    fn observe_goal(&mut self, goal: Option<goat2_contracts::ProviderGoal>) {
+        if self.goal_updates_held() {
+            self.held_goal = Some(goal);
+        } else {
+            self.publish_goal(goal);
+        }
+    }
+
+    fn flush_goal(&mut self) {
+        if let Some(goal) = self.held_goal.take() {
+            self.publish_goal(goal);
+        }
+    }
+
+    fn goal_updates_held(&self) -> bool {
+        self.goal_activating || self.dispatch.as_ref().is_some_and(|d| d.activate_goal)
+    }
+
+    /// After a start settled: each late turn that arrived meanwhile and that this start did not
+    /// adopt is stopped as a late turn.
+    fn stop_deferred_late_turns(&mut self, adopted: Option<&str>) {
+        for turn in std::mem::take(&mut self.late_deferred) {
+            let owned = self.owned.as_ref().is_some_and(|o| o.turn_id == turn);
+            if owned || adopted == Some(turn.as_str()) || self.settled.contains(&turn) {
+                continue;
+            }
+            self.stop_late_turn(turn);
+        }
     }
 
     async fn on_notification(&mut self, notification: Notification) {
         match &notification {
-            Notification::GoalUpdated { thread_id, status } if *thread_id == self.codex_thread => {
+            Notification::GoalUpdated {
+                thread_id,
+                status,
+                goal,
+            } if *thread_id == self.codex_thread => {
+                self.goal_revision = self.goal_revision.wrapping_add(1);
                 if self.goal_activating && self.goal_activation_stopped {
                     return;
                 }
                 self.goal_active = status == "active";
+                if let Some(goal) = provider_goal(goal) {
+                    self.observe_goal(goal);
+                }
                 // A goal that is no longer active ends a run held for its next turn (v1
                 // releaseGoalHold, CodexAdapterV2.ts:4106-4118).
                 if !self.goal_active && !self.goal_activating {
@@ -3114,7 +3343,9 @@ impl Actor {
                 return;
             }
             Notification::GoalCleared { thread_id } if *thread_id == self.codex_thread => {
+                self.goal_revision = self.goal_revision.wrapping_add(1);
                 self.goal_active = false;
+                self.observe_goal(None);
                 if !self.goal_activating {
                     self.release_hold();
                 }
@@ -3292,7 +3523,12 @@ impl Actor {
                         self.native_running = None;
                     }
                     self.stopped_turns.remove(&turn);
+                    // A late turn/start answer for this turn may still come: it then finds the
+                    // turn ended and stops nothing.
+                    self.remember_settled(turn.clone());
                 }
+                self.late_stops.remove(&turn);
+                self.late_deferred.remove(&turn);
                 self.after_quiet().await;
             }
             Notification::ItemStarted(n) => {
@@ -4334,6 +4570,28 @@ impl Actor {
 
     async fn on_internal(&mut self, internal: Internal) {
         match internal {
+            Internal::GoalRead { revision, result } => {
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    Box::pin(self.on_inbound_event(Some(inbound))).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                if revision != self.goal_revision {
+                    return;
+                }
+                if let Ok(value) = result
+                    && let Some(goal) = value.get("goal").and_then(provider_goal)
+                {
+                    self.goal_active = goal.as_ref().is_some_and(|goal| {
+                        goal.status == goat2_contracts::ProviderGoalStatus::Active
+                    });
+                    self.observe_goal(goal);
+                    if !self.goal_active && !self.goal_activating {
+                        self.release_hold();
+                    }
+                }
+            }
             Internal::GoalActivated { generation, result } => {
                 // As with TurnsListed and ConfigRead, apply queued notifications first so the
                 // RPC answer wins over frames read before it. A notification read after the
@@ -4355,6 +4613,7 @@ impl Actor {
                 if stopped {
                     if matches!(result, Err(CallError::Rpc(_))) {
                         self.note("goal_activation", "Goal activation failed after Stop");
+                        self.flush_goal();
                     } else {
                         self.spawn_goal_pause(Vec::new());
                     }
@@ -4366,6 +4625,10 @@ impl Actor {
                             == Some("active") =>
                     {
                         self.goal_active = true;
+                        if let Some(goal) = value.get("goal").and_then(provider_goal) {
+                            self.held_goal = Some(goal);
+                        }
+                        self.flush_goal();
                         if self.goal_activation_stopped && self.goal_active {
                             self.spawn_goal_pause(Vec::new());
                         }
@@ -4380,6 +4643,7 @@ impl Actor {
                         }
                     }
                     _ => {
+                        self.flush_goal();
                         self.goal_active = false;
                         self.goal_activation_failure_notice();
                         self.release_hold();
@@ -4467,6 +4731,9 @@ impl Actor {
                         return;
                     }
                     if matches!(command, GoalControl::Show) {
+                        if let Some(goal) = provider_goal(goal) {
+                            self.publish_goal(goal);
+                        }
                         let text = if goal.is_null() {
                             "No goal is set.".into()
                         } else {
@@ -4484,6 +4751,7 @@ impl Actor {
                     } else if goal.is_null()
                         && matches!(command, GoalControl::Pause | GoalControl::Resume)
                     {
+                        self.publish_goal(None);
                         self.complete_goal_control("No goal is set.".into());
                     } else if matches!(command, GoalControl::Resume) {
                         if let Some(dispatch) = self.dispatch.as_mut() {
@@ -4516,6 +4784,7 @@ impl Actor {
                             });
                             return;
                         }
+                        self.held_goal = Some(None);
                         if let Some(dispatch) = self.dispatch.as_mut() {
                             dispatch.phase = DispatchPhase::GoalMutation {
                                 command: GoalControl::SetPaused,
@@ -4530,6 +4799,9 @@ impl Actor {
                                 reason: "Malformed goal set response".into(),
                             });
                             return;
+                        }
+                        if let Some(goal) = value.get("goal").and_then(provider_goal) {
+                            self.held_goal = Some(goal);
                         }
                         self.goal_active = false;
                         if let Some(dispatch) = self.dispatch.as_mut() {
@@ -4569,6 +4841,15 @@ impl Actor {
                         }
                     };
                     self.goal_active = false;
+                    match command {
+                        GoalControl::Clear => self.publish_goal(None),
+                        GoalControl::Pause => {
+                            if let Some(goal) = value.get("goal").and_then(provider_goal) {
+                                self.publish_goal(goal);
+                            }
+                        }
+                        _ => {}
+                    }
                     self.complete_goal_control(text.into());
                 }
             }
@@ -4792,10 +5073,20 @@ impl Actor {
                     });
                 }
             }
-            Internal::GoalPaused { status } => {
+            Internal::GoalPaused { goal } => {
                 self.goal_pausing = self.goal_pausing.saturating_sub(1);
-                match status {
-                    Some(status) => self.goal_active = status == "active",
+                match goal
+                    .as_ref()
+                    .and_then(|g| g.get("status"))
+                    .and_then(Value::as_str)
+                {
+                    Some(status) => {
+                        self.goal_active = status == "active";
+                        if let Some(goal) = goal.as_ref().and_then(provider_goal) {
+                            self.held_goal = None;
+                            self.publish_goal(goal);
+                        }
+                    }
                     // Codex may continue the goal; a turn it starts is stopped as an orphan while
                     // the goal reads active.
                     None => self.note(
@@ -4954,6 +5245,33 @@ impl Actor {
             )
             .await;
             return;
+        }
+        let due: Vec<String> = self
+            .late_stops
+            .iter()
+            .filter(|(_, at)| now >= **at)
+            .map(|(turn, _)| turn.clone())
+            .collect();
+        for turn in due {
+            // Ended: nothing to stop. Running and not ended within the grace: end the process.
+            // Running means Codex named it (turn/started) or reports the thread active with no
+            // other turn it named and no run of GOAT's (the late answer said it started). Not
+            // running (queued, or the thread idle): it costs nothing yet; look again a grace later.
+            let running = self.native_running.as_deref() == Some(turn.as_str())
+                || (self.native_running.is_none() && self.owned.is_none() && self.thread_active);
+            if self.settled.contains(&turn) {
+                self.late_stops.remove(&turn);
+            } else if running {
+                self.late_stops.clear();
+                self.exit(
+                    "the stop did not finish within the grace period; GOAT ended the Codex process",
+                    false,
+                )
+                .await;
+                return;
+            } else {
+                self.late_stops.insert(turn, now + self.options.stop_grace);
+            }
         }
         // The goal's next turn did not start within the grace: the goal is paused, so Codex does
         // not continue it unowned, and the run ends as its last turn did (v1 pauseClaimedGoal,
@@ -6011,5 +6329,59 @@ mod external_mcp_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod goal_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_goal_is_bounded_and_fits_a_log_line() {
+        for input in ["x".repeat(20_000), "\"\\\u{0000}雪".repeat(5_000)] {
+            let value =
+                json!({"objective": input, "status":"active", "tokensUsed":1, "timeUsedSeconds":2});
+            let goal = redact_goal(&Redactor::default(), provider_goal(&value).unwrap()).unwrap();
+            assert!(goal.objective.chars().count() <= 4_000);
+            assert!(goal.objective.ends_with('…'));
+            assert_eq!(goal.token_budget, Some(None));
+            let line = goat2_contracts::LogLine::new(
+                2,
+                "2026-12-04T00:00:00Z",
+                goat2_contracts::LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                    goal: Some(goal),
+                }),
+            );
+            assert!(serde_json::to_vec(&line).unwrap().len() < 64 * 1024);
+        }
+        let goal = provider_goal(&json!({"objective":"x".repeat(4_000), "status":"active", "tokensUsed":1, "timeUsedSeconds":2})).unwrap();
+        let redactor = Redactor::default().with_extra_secrets(["x".to_string()]);
+        let redacted = redact_goal(&redactor, goal).unwrap();
+        assert_eq!(redacted.objective.chars().count(), 4_000);
+        assert!(redacted.objective.ends_with('…'));
+        // Redact before truncating, including a secret straddling the cutoff.
+        let crossing = format!("{}secret", "x".repeat(3_996));
+        let goal = provider_goal(
+            &json!({"objective":crossing,"status":"active","tokensUsed":1,"timeUsedSeconds":2}),
+        )
+        .unwrap();
+        let redactor = Redactor::default().with_extra_secrets(["secret".to_string()]);
+        let redacted = redact_goal(&redactor, goal).unwrap();
+        assert!(!redacted.objective.contains("sec"));
+    }
+
+    #[test]
+    fn failed_goal_delivery_allows_identical_retry() {
+        let goal = provider_goal(
+            &json!({"objective":"Ship", "status":"active", "tokensUsed":1, "timeUsedSeconds":2}),
+        )
+        .unwrap();
+        let mut delivery = GoalDelivery::default();
+        assert!(delivery.should_publish(&goal));
+        assert!(!delivery.should_publish(&goal));
+        delivery.recorded(&goal, false);
+        assert!(delivery.should_publish(&goal));
+        delivery.recorded(&goal, true);
+        assert!(!delivery.should_publish(&goal));
     }
 }

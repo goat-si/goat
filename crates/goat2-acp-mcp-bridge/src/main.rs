@@ -4,6 +4,33 @@ use goat2_acp_mcp_bridge::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+const HELP: &str = "\
+Usage: goat2-acp-mcp-bridge
+       goat2-acp-mcp-bridge acp-mcp-call <path> [json_args|-]
+
+Bridges an ACP agent's MCP stdio to GOAT 2's ACP MCP endpoint. Both forms need
+GOAT_ACP_MCP_ENDPOINT and GOAT_ACP_MCP_AUTHORIZATION, which goat2-host sets.
+
+Options:
+  -h, --help     Print this help
+  -V, --version  Print the version
+";
+
+/// The release stamp, as goat2-host's `server::version()`: GOAT2_BUILD_VERSION when a release build set it, else the
+/// crate version plus GOAT2_BUILD_COMMIT's first 12 characters when set.
+fn version() -> String {
+    if let Some(ver) = option_env!("GOAT2_BUILD_VERSION")
+        && !ver.is_empty()
+    {
+        return ver.to_owned();
+    }
+    let base = env!("CARGO_PKG_VERSION");
+    match option_env!("GOAT2_BUILD_COMMIT") {
+        Some(commit) if !commit.is_empty() => format!("{base}+{}", &commit[..commit.len().min(12)]),
+        _ => base.to_owned(),
+    }
+}
+
 async fn read_call_args(raw_arg: Option<&str>) -> Result<Value, String> {
     let raw = match raw_arg {
         None => return Ok(json!({})),
@@ -39,6 +66,18 @@ async fn read_call_args(raw_arg: Option<&str>) -> Result<Value, String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Answer before reading the environment: the release smoke test runs --help with nothing set.
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            print!("{HELP}");
+            return;
+        }
+        Some("--version" | "-V") => {
+            println!("goat2-acp-mcp-bridge {}", version());
+            return;
+        }
+        _ => {}
+    }
     if args.first().map(String::as_str) == Some("acp-mcp-call") {
         let (Ok(endpoint), Ok(authorization)) = (
             std::env::var("GOAT_ACP_MCP_ENDPOINT").and_then(|v| {

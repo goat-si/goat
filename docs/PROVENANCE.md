@@ -399,6 +399,11 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,
   no engine copy) is a calm muted line, "This run's output wasn't kept.". Pinned as adapted in timeline_render.txt;
   seam/goat2/timeline/outputPanels.test.ts strips the hunks and checks v1's hashes.
+- `components/ui/button.tsx` (owner backlog row PERF-P0-04, docs/backlog/P0.md "Performance (PRD Part 11, owner
+  2026-12-05)"; lane goat2_perf_renderer): the standing `will-change: scale` class on enabled Buttons is removed (one class
+  token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
+  140 cards: 31 layers while streaming, 22 without it). Pinned as adapted in timeline.txt;
+  seam/goat2/perf/buttonAdaptation.test.ts puts the class back and checks v1's hash. See docs/parity/button-will-change.md.
 - \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
   and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
   \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
@@ -802,7 +807,7 @@ The bridge table records every adapted terminal seam. Vite's existing asset hand
 
 | GOAT 2 path | v1 path @916b5ccc1b2 | How |
 |---|---|---|
-| `apps/web/src/v1/components/ThreadTerminalDrawer{,.test}.ts[x]`, `components/chat/ChatTerminalDrawers.tsx`, `components/ui/panel-tab-close-button.tsx` | Same paths under `apps/web/src/` | Verbatim. The existing `types.ts` lift supplies `MAX_TERMINALS_PER_GROUP = 4`. The provider sign-in seam imports `terminalThemeFromApp` directly from the lifted drawer. |
+| `apps/web/src/v1/components/ThreadTerminalDrawer{,.test}.ts[x]`, `components/chat/ChatTerminalDrawers.tsx`, `components/ui/panel-tab-close-button.tsx` | Same paths under `apps/web/src/` | Verbatim. The existing `types.ts` lift supplies `MAX_TERMINALS_PER_GROUP = 4`. The provider sign-in seam imports `terminalThemeFromApp` directly from the lifted drawer. `ChatTerminalDrawers.tsx` adapted twice (`scripts/v1-lift.d/terminal.txt`): server thread keys from `useExistingServerThreadKeys`, and (PERF-P1-04) hidden drawers of threads whose terminal printed or took input in the last two minutes stay mounted past GOAT 2's three, up to v1's ten (`ChatView.logic.ts` `reconcileMountedTerminalThreadIds`). |
 | `apps/web/src/v1/terminalUiStateStore{,.test}.ts`, `state/terminalSessions{,.test}.ts`, `lib/{terminalFocus,revealThreadTerminal}.ts`, `lib/{terminalCloseConfirm,terminalCloseShortcut}{,.test}.ts` | Same paths under `apps/web/src/` | Verbatim. The store owns drawer layout persistence and the session atoms combine metadata with the replay buffer. |
 | `apps/web/src/v1/{panelAnimations,contextMenuFallback}.ts`, `lib/previewFocus.ts` | Same paths under `apps/web/src/` | Verbatim. The drawer uses v1's presence animation, browser context menu, and preview focus attributes. |
 | `apps/web/src/v1/seam/lib/{terminalFocus,revealThreadTerminal}.test.ts` | `apps/web/src/lib/{terminalFocus,revealThreadTerminal}.test.ts` | Adapted. The pinned tests depend on v1 panel commands outside the GOAT 2 seam. Fixtures supply the before and after panel state directly to the lifted helpers. Vitest runs both files from the seam. |
@@ -3999,6 +4004,20 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 `crates/goat2-host-forge/src/forge/git_actions/text_generation.rs` also ports `packages/provider-core/src/server/textGenerationUtils.ts:52-76` @ `064e2b2814d`: generated subjects are truncated on grapheme boundaries before the 72 UTF-16-unit limit.
 
 `crates/goat2-host-forge/src/forge/git_actions/text_context.rs` ports GOAT 1 `apps/server/src/vcs/commitConflictMarkers.ts:17-117` and `GitVcsDriverCore.ts:1988-1993` @ `064e2b2814d`: verify unmerged files before staging all and preserve an empty staged diff when completing a merge.
+## Codex provider goals (`goat2_codex_goal_card`)
+
+| GOAT 2 path | GOAT 1 source at `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/card.rs`, `log.rs`; `crates/goat2-thread-store/src/fold.rs` | `packages/contracts/src/orchestrationV2.ts:931-985` | Goal shape ported to Rust; the additive `goal.updated` event and card fold are GOAT 2's log-backed projection. |
+| `crates/goat2-engine-codex/src/engine.rs`, `protocol/server.rs` | `apps/server/src/orchestration-v2/Adapters/CodexGoals.ts:30-49`, `CodexAdapterV2.ts:1304-1323,4106-4118` | Adapted status mapping, usage, deduplication and held set transitions. |
+| `crates/goat2-engine-codex/src/probe.rs`, `capabilities.rs` | `apps/server/src/provider/CodexProvider.ts:982-992`, `packages/contracts/src/providerCapabilityParts.ts:104` | Adapted goal command description; native-goal capability advertised after GOAT 2 wiring. |
+| `crates/goat2-host-core/src/core/actor.rs`, `packages/v1/client-runtime/src/goat2/{shellProjection,threadProjection,threadProjectionDetails}.ts`, `apps/web/src/v1/seam/goat2/composer/threadComposerBanners.ts` | `apps/server/src/orchestration-v2/ProjectionShellProvider.ts:30-34`, `packages/contracts/src/orchestrationV2.ts:931-985` | GOAT 2 boundary and replay adapters project the provider goal to existing banners. |
+
+Goal events use line version 3, and checkpoints and cached cards retaining a goal also use version 3. This extends the version-2 provider-handoff fence (`crates/goat2-contracts/src/log.rs` and `card.rs`): older hosts reject the cache and stop at the event or compacted checkpoint instead of writing over a goal they cannot fold. A clear event is also v3; after the goal is cleared, ordinary checkpoints and caches can use their prior versions. The header and earlier log lines are not migrated.
+
+Codex goal objectives are redacted before they are capped at 4,000 Unicode scalar values with an ellipsis, so a secret crossing the cutoff is not exposed and a JSON-escaped goal event stays within the log limit. The engine API's goal-recording acknowledgment is GOAT 2-specific: the host acknowledges a successful append or an already-matching card, and reports a failed append so a later identical provider update can be emitted again.
+
+GOAT 2 also clears a provider's goal in the same durable batch as a provider switch, and reconciles the goal after opening a Codex thread. The startup read extends the user-triggered `thread/goal/get` in v1 `CodexAdapterV2.ts:6758` @ `916b5ccc1b2`: it is bounded, ignores unsupported reads and yields to a newer goal notification.
 
 ## Failed marks in the sidebar and Lineage (lane goat2_failed_marks_sweep, 2026-12-04)
 
@@ -4096,3 +4115,21 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 |---|---|---|
 | `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
 | `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |
+
+## Host load warnings (`goat2_perf_load_warnings`, P1-03.7 (c), 2026-12-04)
+
+GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its pressure reading is the Fleet hub's,
+`apps/web/src/components/fleet/fleetTelemetry.ts:592-610`); these come from upstream t3code (MIT).
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/hostLoad.ts` | t3code `70709c4d4d` (#44713) `packages/contracts` `severeHostPressureKinds`; GOAT 1 `fleetTelemetry.ts:592-610` | New: reads each machine's `HostSample` from the fleet feed; a reason's signal maps to memory / disk / CPU (cpu, load, event_loop), only `critical` warns, offline or cached samples and a closed connection show nothing. |
+| `apps/web/src/v1/seam/goat2/RailHostPressureWarning.tsx` | t3code `70709c4d4d` `apps/web/src/components/sidebar/SidebarHostPressureWarning.tsx` | Adapted: titles and explanations lifted ("T3 Code" -> "GOAT"); a rail icon with a popover beside ProviderUpdatesAction instead of a sidebar pill; no heaviest-agents list or Force stop (the host sends no per-agent memory or CPU). |
+| `apps/web/src/v1/seam/components/chat/ThreadDetailsMachineLoad.tsx`, `seam/goat2/details/V1ThreadDetailsPopover.tsx` | t3code `9f887c5a39` (#44714) `apps/web/src/components/chat/ThreadDetailsMachineLoad.tsx` | Adapted: CPU, memory and disk of the thread's machine (the card's machine, else this one) from the fleet sample, colored by that machine's pressure reasons; shown at full density (GOAT 2's details have no item toggles). |
+## Direct / Tailscale phone pairing (goat2_mobile_direct_tailscale, 2026-12-04)
+
+| GOAT 2 path | v1 source @ `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `apps/mobile/src/connection/penPairing.ts` (`UNREACHABLE_TAILNET`, `UNREACHABLE_NETWORK`) | `apps/mobile/src/features/connection/pairingDiagnosticsCopy.ts:20-22` | adapted copy: "hub" becomes "machine"; shown only when a pairing QR v2 that names no relay reached nobody |
+| `packages/v1/shared/src/goatConnect.ts` (Tailscale guide URL) | `packages/shared/src/goatConnect.ts:15` | adapted: Tailscale's install page in place of its HTTPS page, since GOAT 2 reaches a machine over Tailscale through Pen's direct path |
+| pairing QR v2, `service.invite` `direct` (`pen/protocol/CONTRACT.md` "Pairing QR", `crates/goat2-mesh/src/pen/invite.rs`, `packages/v1/pen-protocol/src/client/pairing.ts`, `crates/goat2-host-mesh/src/phones.rs`) | `apps/server/src/environment/DirectEndpoints.ts:57-96`, `apps/desktop/src/backend/tailscaleEndpointProvider.ts:38-73`, `apps/mobile/src/features/connection/pairing.ts:38-53` | written new on Pen 2: v1 put the machine's LAN or Tailscale HTTP address in the QR with a bearer pairing token; GOAT 2 puts the node's private and Tailscale addresses in the Pen QR as dial hints, and the Noise handshake with the invite psk stays the authority |

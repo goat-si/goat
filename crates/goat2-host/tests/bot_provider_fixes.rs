@@ -160,6 +160,7 @@ async fn setup_multi_provider_host(
         client_request_id: "ref-init".into(),
         instance_id: None,
         refresh_models: Some(true),
+        machine: None,
     })
     .await
     .unwrap();
@@ -225,6 +226,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
         display_name: None,
         config: Default::default(),
         environment: vec![],
+        machine: None,
     })
     .await
     .unwrap();

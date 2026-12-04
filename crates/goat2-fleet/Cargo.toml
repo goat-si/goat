@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
+# The process-wide spawn lock (spawn_guard): the friendly-label probe spawns under it.
+goat2-engine-api = { path = "../goat2-engine-api" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -20,4 +22,4 @@ tempfile = "3"
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-contracts"]
+same_layer_deps = ["goat2-contracts", "goat2-engine-api"]

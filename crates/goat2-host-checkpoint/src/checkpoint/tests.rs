@@ -3058,3 +3058,159 @@ async fn file_contents_refuses_unissued_invalid_binary_and_over_limit_files() {
         );
     }
 }
+
+// GOAT 1 #3703 (R2 P1, goat2_p0_worktree_safety): a run start in a folder around or inside a
+// folder being restored waits for the restore, as v1 reserveTurnStart, not only one in the same folder.
+#[tokio::test]
+async fn a_run_start_in_an_overlapping_folder_waits_for_a_restore() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    write(&fx.repo, "a.txt", "dirty\n");
+    std::fs::create_dir_all(fx.repo.join("sub")).unwrap();
+    let (entered, release) = fx.svc.arm_restore_pause();
+    let restore = {
+        let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 1).await })
+    };
+    entered.await.unwrap();
+    let around = fx.repo.parent().unwrap().to_string_lossy().into_owned();
+    let inside = fx.repo.join("sub").to_string_lossy().into_owned();
+    for folder in [&around, &inside] {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fx.svc.wait_while_restoring(folder)
+            )
+            .await
+            .is_err(),
+            "a run start in {folder} went ahead during the restore"
+        );
+    }
+    release.send(()).unwrap();
+    restore.await.unwrap().unwrap();
+    for folder in [&around, &inside] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            fx.svc.wait_while_restoring(folder),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+// The other order (R2 P1): a run start already under way in an overlapping folder (here inside it,
+// held in its baseline by the folder lock) when a restore begins: the restore waits for it.
+#[tokio::test]
+async fn a_restore_waits_for_an_overlapping_run_start_under_way() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    write(&fx.repo, "a.txt", "dirty\n");
+    let sub = fx.repo.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(fx.data.join("threads").join("thread-2")).unwrap();
+    let lock = fx.svc.lock_for(&sub);
+    let idle = std::sync::Arc::strong_count(&lock);
+    let held = lock.clone().lock_owned().await;
+    let start = {
+        let (svc, cwd) = (fx.svc.clone(), sub.to_string_lossy().into_owned());
+        tokio::spawn(async move {
+            svc.before_run(&ThreadId::new("thread-2"), &cwd, &RunId::new("run-other"))
+                .await
+        })
+    };
+    // Under way: its baseline took the folder lock's handle and waits on it (bounded poll).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::sync::Arc::strong_count(&lock) <= idle + 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the start never reached its baseline"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let mut restore = {
+        let (svc, thread, cwd) = (fx.svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.restore_checkpoint(&thread, &cwd, 1).await })
+    };
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), &mut restore)
+            .await
+            .is_err(),
+        "the restore rewrote files while a run start was under way inside its folder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+    drop(held);
+    start.await.unwrap();
+    restore.await.unwrap().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn1\n"
+    );
+}
+
+// backlog P1.md:318 (marker half): the host marks the turns a file restore undid, keeps the marks
+// across a restart (not in a browser), takes them back on Undo and puts them back on a second
+// Undo; a new run start keeps the marks but drops what an Undo took back; a bad file is no marks.
+#[tokio::test]
+async fn reverted_turns_are_marked_by_the_host_and_follow_undo() {
+    let fx = Fixture::new();
+    for (run, text) in [("run-1", "one\n"), ("run-2", "two\n"), ("run-3", "three\n")] {
+        fx.run_turn(run, |repo| write(repo, "a.txt", text)).await;
+    }
+    let marked = |list: &goat2_contracts::DiffList| -> Vec<u32> {
+        list.turns
+            .iter()
+            .filter(|t| t.reverted)
+            .map(|t| t.turn)
+            .collect()
+    };
+    assert!(marked(&fx.list(DiffScope::Turn).await).is_empty());
+
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .unwrap();
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
+    // A restart (another service on the same data folder) reads them back.
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    let fx = restarted;
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![2, 3]);
+
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    assert!(
+        marked(&fx.list(DiffScope::Turn).await).is_empty(),
+        "Undo takes them back"
+    );
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    assert_eq!(
+        marked(&fx.list(DiffScope::Turn).await),
+        vec![2, 3],
+        "Undo of the Undo"
+    );
+
+    fx.svc.undo_restore(&fx.thread, fx.cwd()).await.unwrap();
+    fx.run_turn("run-4", |repo| write(repo, "a.txt", "four\n"))
+        .await;
+    assert!(marked(&fx.list(DiffScope::Turn).await).is_empty());
+
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 2)
+        .await
+        .unwrap();
+    assert_eq!(marked(&fx.list(DiffScope::Turn).await), vec![3, 4]);
+    let file = fx.data.join("threads/thread-1/checkpoints/reverts.json");
+    std::fs::write(&file, b"{ not json").unwrap();
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.state, DiffListState::Ready);
+    assert!(
+        marked(&list).is_empty(),
+        "an unreadable file is no marks, never a failure"
+    );
+}

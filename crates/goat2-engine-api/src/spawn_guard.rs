@@ -79,14 +79,70 @@ pub fn unix_stream_pair() -> std::io::Result<(
     create_locked(std::os::unix::net::UnixStream::pair)
 }
 
+/// tokio's `Command::output()` with the spawn under the lock: stdout and stderr piped (overriding what
+/// the caller set, as tokio does), the child spawned now and the output collected by the returned future,
+/// outside the lock. A spawn error comes out of the future, as from tokio.
+pub fn tokio_output(
+    cmd: &mut tokio::process::Command,
+) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let child = spawn_locked(|| cmd.spawn());
+    async move { child?.wait_with_output().await }
+}
+
+/// tokio's `Command::status()` with the spawn under the lock: the stdio the caller set, the child
+/// spawned now; the returned future closes the child's stdio handles and waits, outside the lock.
+pub fn tokio_status(
+    cmd: &mut tokio::process::Command,
+) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + use<> {
+    let child = spawn_locked(|| cmd.spawn());
+    async move {
+        let mut child = child?;
+        // As tokio does: no deadlock on a pipe the child waits for while we wait for the child.
+        child.stdin.take();
+        child.stdout.take();
+        child.stderr.take();
+        child.wait().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{create_locked, spawn_locked};
+    use super::{create_locked, spawn_locked, tokio_output, tokio_status};
 
     #[test]
     fn a_nested_call_panics_and_the_thread_can_lock_again() {
         let nested = std::panic::catch_unwind(|| create_locked(|| spawn_locked(|| ())));
         assert!(nested.is_err(), "a nested call must panic");
         assert_eq!(spawn_locked(|| 7), 7, "the mark is cleared after the panic");
+    }
+
+    /// Same results as tokio's output()/status(): both streams captured even when the caller nulled
+    /// stderr, the exit status, and a spawn error delivered by the future.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tokio_output_and_status_match_tokio() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo out; echo err >&2; exit 3"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let out = tokio_output(&mut cmd).await.expect("output");
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+        assert_eq!(out.status.code(), Some(3));
+
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 4"])
+            .stdout(std::process::Stdio::piped());
+        assert_eq!(
+            tokio_status(&mut cmd).await.expect("status").code(),
+            Some(4)
+        );
+
+        let mut missing = tokio::process::Command::new("/nonexistent/goat2-spawn-guard");
+        let error = tokio_output(&mut missing).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(tokio_status(&mut missing).await.is_err());
     }
 }
