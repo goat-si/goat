@@ -228,10 +228,8 @@ impl Context<'_> {
         if expected.is_some() && old != expected {
             return Err("task process changed before stop".into());
         }
-        if old.is_none() {
-            if self.scheduler_state()?.0 {
-                return Err("task is running without a verifiable EnginePID".into());
-            }
+        if old.is_none() && self.scheduler_state()?.0 {
+            return Err("task is running without a verifiable EnginePID".into());
         }
         if let Some(old) = old {
             let timeout = self.runner.stop_timeout().min(self.remaining()?);
