@@ -100,12 +100,15 @@ final class AgentOverlayView: NSView {
 }
 
 /// Thread-safe window-server visibility check using CoreGraphics only (safe off the main thread).
+/// Returns `nil` when visibility cannot be confirmed (caller fails closed).
 func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool? {
-  guard windowId != kCGNullWindowID,
-    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
-    let info = list.first
-  else { return nil }
-  return HelperSafety.windowVisibility(info)
+  guard windowId != kCGNullWindowID else { return nil }
+  let including =
+    CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]]
+  let onScreen =
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+  return HelperSafety.overlayPanelVisible(
+    windowId: windowId, including: including, onScreen: onScreen)
 }
 
 /// The window server's frame of a window, in Cocoa screen coordinates. Bounds need no Screen

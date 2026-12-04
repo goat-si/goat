@@ -255,9 +255,12 @@ struct Inner {
     cursor_synced: Option<(u64, HostCursorConfig)>,
     /// Open `(thread, app_key)` approval waits used to drive the cursor name badge.
     pending_approvals: HashSet<(ThreadId, String)>,
-    /// True after a driver shutdown failed to confirm exit; fences mutating follow-up actions
-    /// until recovery confirms a clean state.
+    /// True after a driver shutdown failed to confirm exit; fences follow-up actions, driver
+    /// restart, and cursor sync until positive termination proof + recovery confirmation.
     unconfirmed_stop_fence: bool,
+    /// Kill handles of driver processes whose shutdown did not confirm exit yet; recovery cannot
+    /// lift `unconfirmed_stop_fence` or clear `capture_cancel_dirty` while any handle is alive.
+    unconfirmed_stops: Vec<DriverKillHandle>,
     approvals: AppApprovals,
     /// Whether a person started each run seen (asked once per run; fails closed).
     person_runs: HashMap<(ThreadId, RunId), bool>,
@@ -275,6 +278,15 @@ struct Inner {
     foreground_ended: HashSet<(ThreadId, RunId)>,
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
+}
+
+impl Inner {
+    /// Prunes unconfirmed stop handles whose process has positively exited.
+    /// Returns `true` when at least one unconfirmed driver process is still alive.
+    fn retain_alive_unconfirmed_stops(&mut self) -> bool {
+        self.unconfirmed_stops.retain(|handle| handle.is_alive());
+        !self.unconfirmed_stops.is_empty()
+    }
 }
 
 fn pause_all_cursors_with(
@@ -1163,6 +1175,7 @@ impl CaptureOverlayGuard<'_> {
             return;
         };
         if self.engine.is_secure_input_active()
+            || self.engine.is_stop_fenced()
             || self
                 .engine
                 .capture_cancel_dirty
@@ -1479,6 +1492,7 @@ impl CuaAppEngine {
                 cursor_synced: None,
                 pending_approvals: HashSet::new(),
                 unconfirmed_stop_fence: false,
+                unconfirmed_stops: Vec::new(),
                 approvals: AppApprovals::default(),
                 person_runs: HashMap::new(),
                 leases: AppLeases::default(),
@@ -1645,12 +1659,15 @@ impl CuaAppEngine {
                 }
             }
             inner.resume_cards.clear();
-            let _ = Self::stop_driver_and_monitor(
+            let confirmed = Self::stop_driver_and_monitor(
                 &self.active_kill,
                 &self.capture_cancel_dirty,
                 &mut inner,
             )
             .await;
+            if !confirmed {
+                self.mark_unconfirmed_stop_locked(&mut inner);
+            }
             self.activity_handle().clear_all();
         } else {
             if !self.uses_helper() {
@@ -2024,6 +2041,7 @@ impl CuaAppEngine {
             || self.pause().is_paused()
             || self.is_session_locked()
             || self.is_secure_input_active()
+            || self.is_stop_fenced()
             || self
                 .capture_cancel_dirty
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -2182,9 +2200,10 @@ impl CuaAppEngine {
         if inner.cursor_synced.as_ref() == Some(&key) {
             return;
         }
-        if self
-            .capture_cancel_dirty
-            .load(std::sync::atomic::Ordering::Acquire)
+        if inner.unconfirmed_stop_fence
+            || self
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
@@ -2226,9 +2245,10 @@ impl CuaAppEngine {
             if inner.cursor_synced.as_ref() == Some(&key) {
                 return true;
             }
-            if self
-                .capture_cancel_dirty
-                .load(std::sync::atomic::Ordering::Acquire)
+            if inner.unconfirmed_stop_fence
+                || self
+                    .capture_cancel_dirty
+                    .load(std::sync::atomic::Ordering::Acquire)
             {
                 return false;
             }
@@ -2277,12 +2297,21 @@ impl CuaAppEngine {
             kill.kill_now();
         }
         let mut inner = self.inner.lock().await;
-        Self::stop_driver_and_monitor(&self.active_kill, &self.capture_cancel_dirty, &mut inner)
-            .await;
+        let confirmed = Self::stop_driver_and_monitor(
+            &self.active_kill,
+            &self.capture_cancel_dirty,
+            &mut inner,
+        )
+        .await;
+        if !confirmed {
+            self.mark_unconfirmed_stop_locked(&mut inner);
+        }
         self.activity_handle().clear_all();
     }
 
-    /// Returns true if shutdown confirmed exit, false if shutdown timed out (unconfirmed stop).
+    /// Returns true if shutdown positively confirmed exit AND no prior unconfirmed stop remains
+    /// fenced or alive; returns false when shutdown timed out, cancellation failed, the child
+    /// remained alive, or an earlier unconfirmed stop is still fenced.
     async fn stop_driver_and_monitor(
         active_kill: &std::sync::Mutex<Option<DriverKillHandle>>,
         capture_cancel_dirty: &std::sync::atomic::AtomicBool,
@@ -2291,13 +2320,19 @@ impl CuaAppEngine {
         inner.monitor = None;
         inner.cursor_synced = None;
         let _ = active_kill.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let mut confirmed = true;
+        let mut confirmed =
+            !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops();
         if let Some(old) = inner.driver.take() {
+            let old_kill = old.kill_handle();
             old.send_overlay(json!({"op": "hide"}));
-            if tokio::time::timeout(Duration::from_secs(5), old.shutdown())
-                .await
-                .is_err()
-            {
+            let exited = matches!(
+                tokio::time::timeout(Duration::from_secs(5), old.shutdown()).await,
+                Ok(true)
+            );
+            if !exited {
+                if old_kill.is_alive() {
+                    inner.unconfirmed_stops.push(old_kill);
+                }
                 confirmed = false;
             }
         }
@@ -2427,10 +2462,21 @@ impl CuaAppEngine {
         }
     }
 
-    /// Clears the unconfirmed-stop follow-up fence after recovery verification succeeds.
+    /// Clears the unconfirmed-stop follow-up fence after recovery verification confirms no
+    /// previously unconfirmed driver process is still alive.
     pub async fn confirm_driver_recovery(&self) {
         let mut inner = self.inner.lock().await;
+        if inner.retain_alive_unconfirmed_stops() {
+            for handle in &mut inner.unconfirmed_stops {
+                handle.kill_now();
+            }
+            return;
+        }
         self.clear_stop_fence_locked(&mut inner);
+        if inner.driver.is_none() {
+            self.capture_cancel_dirty
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn clear_stop_fence_locked(&self, inner: &mut Inner) {
@@ -2535,6 +2581,9 @@ impl CuaAppEngine {
         admit_app: Option<&str>,
         deadline: tokio::time::Instant,
     ) -> Result<&'a CuaDriver, AppError> {
+        if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
+            return Err(Self::driver_stop_unconfirmed_error());
+        }
         let mut wanted = inner.admitted.clone();
         if let Some(app) = admit_app {
             wanted.insert(app.to_owned());
@@ -2586,17 +2635,22 @@ impl CuaAppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
+            let old_kill = old.kill_handle();
             old.send_overlay(json!({"op": "hide"}));
-            if tokio::time::timeout_at(deadline, old.shutdown())
-                .await
-                .is_err()
-            {
+            let exited = matches!(
+                tokio::time::timeout_at(deadline, old.shutdown()).await,
+                Ok(true)
+            );
+            if !exited {
+                if old_kill.is_alive() {
+                    inner.unconfirmed_stops.push(old_kill);
+                }
                 self.mark_unconfirmed_stop_locked(inner);
                 return Err(Self::driver_stop_unconfirmed_error());
             }
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
-        } else if !inner.unconfirmed_stop_fence {
+        } else if !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops() {
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -2727,7 +2781,17 @@ impl CuaAppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
-            driver.shutdown().await;
+            let kill = driver.kill_handle();
+            let exited = matches!(
+                tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await,
+                Ok(true)
+            );
+            if !exited {
+                if kill.is_alive() {
+                    inner.unconfirmed_stops.push(kill);
+                }
+                self.mark_unconfirmed_stop_locked(inner);
+            }
             return Err(not_sent(
                 "computer_use_unavailable",
                 "The computer use driver closed during session startup.",
@@ -2746,7 +2810,17 @@ impl CuaAppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
-            driver.shutdown().await;
+            let kill = driver.kill_handle();
+            let exited = matches!(
+                tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await,
+                Ok(true)
+            );
+            if !exited {
+                if kill.is_alive() {
+                    inner.unconfirmed_stops.push(kill);
+                }
+                self.mark_unconfirmed_stop_locked(inner);
+            }
             return Err(not_sent(
                 "computer_use_unavailable",
                 "The computer use driver closed during cursor setup.",
@@ -2761,7 +2835,6 @@ impl CuaAppEngine {
         }
         inner.admitted = wanted;
         self.live_frames_signal.bump();
-        self.clear_stop_fence_locked(inner);
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
             bound.connection_generation = inner.generation;
@@ -3096,9 +3169,6 @@ impl CuaAppEngine {
         }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&used_filter)) {
             return Err(app_error(&error));
-        }
-        if inner.unconfirmed_stop_fence {
-            self.clear_stop_fence_locked(inner);
         }
         let filtered_value = host_filter_pid.map(|pid| {
             filter_listed_windows_by_pid(driver_value(&reply.envelope), pid)
@@ -3632,6 +3702,9 @@ impl CuaAppEngine {
                     if !capture_err.restore_ok {
                         inner.cursor_synced = None;
                     }
+                    let _ = watch
+                        .take()
+                        .map(|w| w.finish(|| self.is_secure_input_active()));
                     if evict_bound
                         && let Some(removed) = inner.bound.remove(&key)
                         && let Ok(pid32) = u32::try_from(removed.pid)
@@ -3645,30 +3718,23 @@ impl CuaAppEngine {
                             .is_some_and(CuaDriver::is_connection_lost)
                     {
                         self.handle_driver_drop_locked(inner).await;
-                        if let Some(mut guard) = capture_overlay.take() {
-                            guard.disarm_without_restore();
+                        if inner.unconfirmed_stop_fence {
+                            self.capture_cancel_dirty
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
-                    } else if evict_bound
-                        && capture_overlay
-                            .as_ref()
-                            .and_then(|guard| guard.snapshot.as_ref())
-                            .is_some_and(|(_, owner, target, _)| {
-                                owner == &ctx.thread && *target == (overlay_pid, overlay_window_id)
-                            })
-                    {
                         if let Some(mut guard) = capture_overlay.take() {
-                            guard.disarm_without_restore();
+                            guard.suppress("capture_error");
                         }
                     } else {
-                        let saw_secure = watch
-                            .take()
-                            .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                        // Capture errored before evaluate_capture_privacy returned Allowed;
+                        // never resurrect the overlay, and mark the driver dirty when the
+                        // capture outcome may still be unsettled so the next call recycles it.
+                        if !evict_bound {
+                            self.capture_cancel_dirty
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                         if let Some(mut guard) = capture_overlay.take() {
-                            if saw_secure {
-                                guard.suppress("secure_input");
-                            } else {
-                                guard.restore_if_safe();
-                            }
+                            guard.suppress("capture_error");
                         }
                     }
                     return Err(capture_err.error);
@@ -4958,9 +5024,6 @@ impl CuaAppEngine {
         if let Some(err) = driver_error(&reply.envelope, Some("menu_bar_extras"), Some(&list_val)) {
             return Err(app_error(&err));
         }
-        if inner.unconfirmed_stop_fence {
-            self.clear_stop_fence_locked(inner);
-        }
         let mut value = driver_value(&reply.envelope)
             .cloned()
             .unwrap_or_else(|| json!({"pid": target_pid, "items": []}));
@@ -5510,8 +5573,12 @@ impl CuaAppEngine {
             ));
         }
         if !self.is_enabled() {
-            Self::stop_driver_and_monitor(&self.active_kill, &self.capture_cancel_dirty, inner)
-                .await;
+            let confirmed =
+                Self::stop_driver_and_monitor(&self.active_kill, &self.capture_cancel_dirty, inner)
+                    .await;
+            if !confirmed {
+                self.mark_unconfirmed_stop_locked(inner);
+            }
             return Err(Self::disabled_error());
         }
         if self.is_emergency_stopped() {
@@ -5537,19 +5604,26 @@ impl CuaAppEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
+            let old_kill = old.kill_handle();
             old.send_overlay(json!({"op": "hide"}));
             // Started before the grants: macOS caches them per process.
-            if tokio::time::timeout_at(ctx.deadline, old.shutdown())
-                .await
-                .is_err()
-            {
+            let exited = matches!(
+                tokio::time::timeout_at(ctx.deadline, old.shutdown()).await,
+                Ok(true)
+            );
+            if !exited {
+                if old_kill.is_alive() {
+                    inner.unconfirmed_stops.push(old_kill);
+                }
                 self.mark_unconfirmed_stop_locked(inner);
                 return Err(Self::driver_stop_unconfirmed_error());
             }
-            self.capture_cancel_dirty
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if !inner.unconfirmed_stop_fence && !inner.retain_alive_unconfirmed_stops() {
+                self.capture_cancel_dirty
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
-        if inner.unconfirmed_stop_fence && method.is_effecting() {
+        if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
         let _in_flight = InFlightGuard::enter(
@@ -10111,13 +10185,17 @@ for raw in sys.stdin:
             def watch_overlay():
                 try:
                     ov_fd = overlay_fd()
+                    seen_before = False
                     with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
                         for line in ov:
                             with open({overlay:?}, "a") as f:
                                 f.write(line); f.flush()
                             item = json.loads(line)
+                            op = item.get("command", {{}}).get("op")
+                            if op == "before_capture":
+                                seen_before = True
                             if item.get("seq"):
-                                if item.get("command", {{}}).get("op") == "hide":
+                                if seen_before and op == "hide":
                                     open({hide_entered:?}, "w").close()
                                     if {cancel_hide}: continue
                                     if {hide_fail}:
@@ -10209,6 +10287,20 @@ for raw in sys.stdin:
                 assert_eq!(state.owner.as_ref(), Some(&owner));
                 assert_eq!(state.generation, generation);
             }
+            // Acknowledged barrier separates setup/BindApp overlay commands from the capture under test.
+            {
+                let inner = engine.inner.lock().await;
+                let driver = inner.driver.as_ref().unwrap();
+                assert!(matches!(
+                    driver
+                        .send_overlay_and_wait(
+                            json!({"op": "before_capture"}),
+                            Duration::from_secs(5),
+                        )
+                        .await,
+                    OverlayHideOutcome::Confirmed
+                ));
+            }
             let task_engine = engine.clone();
             let task = tokio::spawn(async move {
                 task_engine
@@ -10287,17 +10379,23 @@ for raw in sys.stdin:
                 .lines()
                 .filter_map(|s| serde_json::from_str(s).ok())
                 .collect();
-            let hides: Vec<usize> = cmds
+            let before_idx = cmds
+                .iter()
+                .position(|v| v["command"]["op"] == "before_capture")
+                .expect("before_capture barrier recorded");
+            let capture_cmds = &cmds[before_idx + 1..];
+            let hides: Vec<usize> = capture_cmds
                 .iter()
                 .enumerate()
                 .filter_map(|(i, v)| (v["command"]["op"] == "hide").then_some(i))
                 .collect();
             assert!(!hides.is_empty(), "{cmds:?}");
-            let after_capture = &cmds[hides[0] + 1..];
+            let after_capture = &capture_cmds[hides[0] + 1..];
             if stop_owner
                 || matches!(
                     mode,
-                    "cancel_capture"
+                    "error"
+                        | "cancel_capture"
                         | "cancel_hide"
                         | "hide_fail"
                         | "secure_input_mid_capture"
@@ -10321,21 +10419,25 @@ for raw in sys.stdin:
                 assert_eq!(restored["command"]["windowId"], json!(7));
                 assert_eq!(restored["command"]["point"], json!({"x":0.25,"y":0.5}));
             }
-            if mode == "cancel_capture" {
-                // While an unsettled cancelled capture is pending, overlay show commands remain redacted
-                // and an explicit capture_cancelled hide was pushed to the overlay channel.
+            if matches!(mode, "cancel_capture" | "error") {
+                let expected_reason = if mode == "cancel_capture" {
+                    "capture_cancelled"
+                } else {
+                    "capture_error"
+                };
+                // While an unsettled cancelled/errored capture is pending, overlay show commands
+                // remain redacted and an explicit suppression hide was pushed to the overlay channel.
                 assert!(
                     after_capture.iter().any(|v| {
-                        v["command"]["op"] == "hide"
-                            && v["command"]["reason"] == "capture_cancelled"
+                        v["command"]["op"] == "hide" && v["command"]["reason"] == expected_reason
                     }),
-                    "expected explicit capture_cancelled hide after mid-capture cancellation: {cmds:?}"
+                    "expected explicit {expected_reason} hide in {mode}: {cmds:?}"
                 );
                 assert!(
                     engine
                         .build_overlay_show_command(7, 42, "app", "thinking", None, None)
                         .is_none(),
-                    "overlay must remain redacted after mid-capture cancellation until driver resets"
+                    "overlay must remain redacted after {mode} until driver resets"
                 );
                 // The next call must cleanly recycle the unsettled driver and restore normal operation.
                 let gen_before = engine.inner.lock().await.generation;
@@ -10347,11 +10449,11 @@ for raw in sys.stdin:
                         json!({"bundle_id":"com.apple.TextEdit", "window_id":7}),
                     )
                     .await
-                    .expect("next call after mid-capture cancellation recycles driver cleanly");
+                    .expect("next call after unsettled capture recycles driver cleanly");
                 let gen_after = engine.inner.lock().await.generation;
                 assert!(
                     gen_after > gen_before,
-                    "expected driver recycle after mid-capture cancellation ({gen_before} -> {gen_after})"
+                    "expected driver recycle after {mode} ({gen_before} -> {gen_after})"
                 );
                 assert!(
                     engine
@@ -10361,6 +10463,115 @@ for raw in sys.stdin:
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_stop_preserves_capture_cancel_dirty_and_fences_driver_until_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("driver.log");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script =
+            fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, Some(bundle_id), &log, "");
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-fence", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.path().join("cua"))),
+            None,
+            desk,
+        );
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id":"com.apple.TextEdit", "window_id":7}),
+            ),
+        )
+        .await
+        .unwrap();
+        let live_kill = engine
+            .inner
+            .lock()
+            .await
+            .driver
+            .as_ref()
+            .expect("driver running")
+            .kill_handle();
+        let gen_before = engine.inner.lock().await.generation;
+
+        // Simulate a cancelled capture followed by an unconfirmed stop while the old child is alive.
+        engine
+            .capture_cancel_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let leaked_driver = {
+            let mut inner = engine.inner.lock().await;
+            let old = inner.driver.take().expect("driver taken");
+            inner.unconfirmed_stops.push(live_kill);
+            engine.mark_unconfirmed_stop_locked(&mut inner);
+            old
+        };
+        assert!(engine.is_stop_fenced());
+        assert!(
+            engine
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            engine
+                .build_overlay_show_command(7, 42, "app", "thinking", None, None)
+                .is_none(),
+            "overlay must stay redacted while fenced"
+        );
+
+        // Subsequent no-driver cleanup must NOT clear capture_cancel_dirty or lift the fence.
+        engine.record_driver_drop().await;
+        assert!(engine.is_stop_fenced());
+        assert!(
+            engine
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire),
+            "no-driver cleanup must preserve capture_cancel_dirty while stop fence is active"
+        );
+
+        // Neither reads nor cursor sync nor restart may spawn a new driver while fenced.
+        let fenced_read = engine
+            .call(startup_ctx(), AppMethod::ListWindows, json!({}))
+            .await
+            .expect_err("fenced read must return driver_stop_unconfirmed");
+        assert_eq!(fenced_read.code(), "driver_stop_unconfirmed");
+        assert_eq!(engine.inner.lock().await.generation, gen_before);
+        assert!(engine.inner.lock().await.driver.is_none());
+        assert!(!engine.sync_cursor_if_running().await);
+
+        // confirm_driver_recovery refuses to lift the fence while the unconfirmed process is alive,
+        // and signals termination on the leaked process.
+        engine.confirm_driver_recovery().await;
+        assert!(
+            engine.is_stop_fenced(),
+            "recovery must not clear fence while old process is still alive"
+        );
+
+        // Once the leaked process exits positively, recovery lifts the fence and clears dirty.
+        assert!(leaked_driver.shutdown().await);
+        engine.confirm_driver_recovery().await;
+        assert!(!engine.is_stop_fenced());
+        assert!(
+            !engine
+                .capture_cancel_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            engine
+                .build_overlay_show_command(7, 42, "app", "thinking", None, None)
+                .is_some()
+        );
     }
 
     #[tokio::test]

@@ -1611,6 +1611,26 @@ impl DriverKillHandle {
         self.send_overlay_command(serde_json::json!({"op": "hide", "reason": reason}));
     }
 
+    /// True when the underlying driver process (or its process group) is still alive and unreaped.
+    pub fn is_alive(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(lifecycle) = self.lifecycle.as_ref() {
+            return lifecycle.is_alive(self.is_process_group);
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            if !is_child_leader_unreaped(pid) {
+                return false;
+            }
+            return if self.is_process_group {
+                process_group_alive(pid)
+            } else {
+                is_child_pid_running(pid)
+            };
+        }
+        false
+    }
+
     /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
     /// cancels the MCP client service, and terminates the child process/group (`SIGTERM` first
     /// so `cua-driver`'s `HeldJournal` can release held modifiers/buttons, escalating to `SIGKILL`
@@ -2269,7 +2289,10 @@ impl CuaDriver {
     /// Close the driver's stdin and wait for it to exit. If `kill_now()` already sent `SIGTERM`,
     /// wait up to the `SIGTERM` grace window for the child to exit cleanly (`HeldJournal::drop`)
     /// before cancelling the transport / dropping `ProcessGroup`.
-    pub async fn shutdown(self) {
+    ///
+    /// Returns `true` ONLY when transport cancellation succeeded AND the child process/group is
+    /// positively confirmed not alive.
+    pub async fn shutdown(self) -> bool {
         #[cfg(unix)]
         if *self.abort_rx.borrow() && self.is_child_running() {
             let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
@@ -2277,9 +2300,26 @@ impl CuaDriver {
                 tokio::time::sleep(SIGTERM_POLL).await;
             }
         }
-        if let Err(e) = self.client.cancel().await {
-            tracing::warn!("cua-driver shutdown: {e}");
+        let kill = self.kill_handle();
+        let cancel_ok = match self.client.cancel().await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!("cua-driver shutdown: {e}");
+                false
+            }
+        };
+        drop(self.overlay_tx);
+        drop(self._overlay_tasks);
+        drop(self._group);
+        drop(self._active_helper);
+        #[cfg(unix)]
+        {
+            let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+            while tokio::time::Instant::now() < deadline && kill.is_alive() {
+                tokio::time::sleep(SIGTERM_POLL).await;
+            }
         }
+        cancel_ok && !kill.is_alive()
     }
 }
 
