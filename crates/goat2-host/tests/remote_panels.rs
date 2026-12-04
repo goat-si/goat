@@ -2411,3 +2411,155 @@ async fn remote_pr_write_refuses_another_threads_workspace() {
     assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
     mesh.close().await;
 }
+
+#[derive(Clone, Copy)]
+enum BrokenPanelReply {
+    Lost,
+    Malformed,
+    MissingError,
+    MalformedInner,
+    Contradictory,
+}
+struct BrokenPanelDialer(BrokenPanelReply);
+#[async_trait]
+impl PeerDialer for BrokenPanelDialer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let mode = self.0;
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        "remote_dispatch/1".into(),
+                        "ui_remote_panels/1".into(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(request))) = ws.next().await else {
+                return;
+            };
+            let request: Value = serde_json::from_str(&request).unwrap();
+            match mode {
+                BrokenPanelReply::Lost => {}
+                BrokenPanelReply::Malformed => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"unexpected":true}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::MalformedInner => {
+                    let response = PeerRpcResponse::ok(
+                        request["reqId"].as_str().unwrap().into(),
+                        json!({"Ok":"invalid"}),
+                    );
+                    ws.send(Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                BrokenPanelReply::Contradictory => {
+                    let response = json!({"reqId":request["reqId"],"ok":true,"value":{"Ok":{}},"error":{"code":"internal","reason":"internal","message":"bad","retryable":false}});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                BrokenPanelReply::MissingError => {
+                    let response = json!({"reqId":request["reqId"],"ok":false});
+                    ws.send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_remote_pr_write_replies_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for mode in [
+        BrokenPanelReply::Lost,
+        BrokenPanelReply::Malformed,
+        BrokenPanelReply::MissingError,
+        BrokenPanelReply::MalformedInner,
+        BrokenPanelReply::Contradictory,
+    ] {
+        a.host.set_peer_dialer(Arc::new(BrokenPanelDialer(mode)));
+        let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"hello"}})).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("pull request"), "{err:?}");
+    }
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_read_remains_retryable() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame:ClientFrame=serde_json::from_value(json!({"type":"pull_request_capabilities","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "remote_unreachable");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_nonforge_mutation_keeps_existing_retry_policy() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"git_init","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine()})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "unknown_outcome");
+    assert!(err.retryable);
+    a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lost_remote_git_action_and_publish_are_nonretryable_unknown() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    a.host
+        .set_peer_dialer(Arc::new(BrokenPanelDialer(BrokenPanelReply::Lost)));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    for value in [
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"action":"commit"}),
+        json!({"type":"publish_repository","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","machine":remote_machine(),"provider":"github","repository":"owner/repo","expectedAccount":"owner","visibility":"private","remoteName":"origin","protocol":"ssh"}),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(value).unwrap();
+        let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+        assert_eq!(err.reason, "unknown_outcome", "{err:?}");
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("repository"), "{err:?}");
+    }
+    a.host.shutdown().await;
+}

@@ -380,6 +380,16 @@ async fn pr_write_crash_after_dispatch_replays_unknown_after_restart() {
     tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
         .await
         .expect("backend started");
+    let db =
+        rusqlite::Connection::open(data.path().join("mcp-keys").join("mcp-keys.sqlite")).unwrap();
+    let raw: String = db
+        .query_row("SELECT reply FROM command_receipts", [], |row| row.get(0))
+        .unwrap();
+    let reservation: goat2_host::api::CommandReply = serde_json::from_str(&raw).unwrap();
+    let error = reservation.unwrap_err();
+    assert_eq!(error.reason, "unknown_outcome");
+    assert!(!error.retryable);
+    drop(db);
     task.abort();
     let _ = task.await;
     host.shutdown().await;

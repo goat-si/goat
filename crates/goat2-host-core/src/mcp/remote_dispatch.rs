@@ -5240,6 +5240,13 @@ pub(crate) async fn ui_thread_panel(
     }
     let actual_machine = client.peer_machine.clone();
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
+    let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let unknown_forge = || {
+        crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "The change may have been applied. Check the pull request or repository before trying again.",
+        )
+    };
     if !crate::ws::remote_panel::clear_panel_machine(&mut frame)
         || crate::ws::remote_panel::panel_thread_id(&frame).is_none()
     {
@@ -5259,6 +5266,7 @@ pub(crate) async fn ui_thread_panel(
             if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
                 return surface_error(result);
             }
+            if forge_write { return unknown_forge(); }
             if mutating {
                 let mut error = crate::api::command_error(
                     crate::api::Reason::UnknownOutcome,
@@ -5276,13 +5284,27 @@ pub(crate) async fn ui_thread_panel(
                 }
             }
         })?;
+    if forge_write
+        && ((response.ok && response.error.is_some()) || (!response.ok && response.value.is_some()))
+    {
+        return Err(unknown_forge());
+    }
     if !response.ok {
         let error = response.error.ok_or_else(|| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned no result"),
-            )
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned no result"),
+                )
+            }
         })?;
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            return Err(unknown_forge());
+        }
         return Err(goat2_contracts::CommandError {
             code: error.code,
             reason: error.reason,
@@ -5293,12 +5315,30 @@ pub(crate) async fn ui_thread_panel(
     }
     let inner: Result<Value, goat2_contracts::CommandError> =
         serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned an invalid panel result"),
-            )
+            if forge_write {
+                unknown_forge()
+            } else {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    format!("{label} returned an invalid panel result"),
+                )
+            }
         })?;
-    inner.map(|value| (value, actual_machine))
+    if forge_write
+        && let Ok(value) = &inner
+        && serde_json::from_value::<crate::api::CommandValue>(value.clone()).is_err()
+    {
+        return Err(unknown_forge());
+    }
+    inner.map(|value| (value, actual_machine)).map_err(|error| {
+        if forge_write
+            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
+        {
+            unknown_forge()
+        } else {
+            error
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

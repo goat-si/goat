@@ -98,3 +98,22 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::UnlinkThreadPullRequest { .. }
     )
 }
+
+/// Forge mutations must never be automatically retried after an ambiguous peer reply.
+pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::GitRunAction { .. }
+            | ClientFrame::PublishRepository { .. }
+            | ClientFrame::PullRequestRunAction { .. }
+            | ClientFrame::PullRequestUpdate { .. }
+            | ClientFrame::PullRequestComment { .. }
+            | ClientFrame::PullRequestUpdateComment { .. }
+            | ClientFrame::PullRequestSubmitReview { .. }
+            | ClientFrame::PullRequestReplyThread { .. }
+            | ClientFrame::PullRequestSetThreadResolution { .. }
+            | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestRequestReviewers { .. }
+            | ClientFrame::PullRequestSetLabels { .. }
+    )
+}
