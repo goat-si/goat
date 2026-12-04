@@ -1,3 +1,4 @@
+import { roomDisplayName, roomErrorText } from "./roomText";
 import { useEffect, useState } from "react";
 import { AuthOrchestrationOperateScope } from "@goat/contracts";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
@@ -43,7 +44,18 @@ export function RoomSidebarLinks({
 }) {
   const gt = useGT();
   const read = useAtomCommand(readRoom, { reportFailure: false });
-  const change = useAtomCommand(changeRoom);
+  const runChange = useAtomCommand(changeRoom, { reportFailure: false });
+  const change: typeof runChange = async (request) => {
+    const result = await runChange(request);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt("Super room"),
+        description: roomErrorText(gt, String(squashAtomCommandFailure(result))),
+      });
+    }
+    return result;
+  };
   const [editing, setEditing] = useState<{ key: string; value: string } | null>(null);
   const projects = useProjects();
   const navigate = useNavigate();
@@ -67,18 +79,14 @@ export function RoomSidebarLinks({
   );
   const manageableEnvironments = useEnvironmentsWithScope(rooms, AuthOrchestrationOperateScope);
   for (const room of rooms) {
-    const { environmentId, projectId, roomId, ordinal, title, archived } = room;
+    const { environmentId, projectId, roomId, title, archived } = room;
     const rows = archived ? archivedRows : activeRows;
     const project = projects.find((p) => p.environmentId === environmentId && p.id === projectId);
     if (!project || (scope && !scope.has(environmentId + ":" + projectId))) continue;
     const key = roomKey(room);
     const pinned = order.has(key);
     const target = { projectId, ...(roomId ? { roomId } : {}) };
-    const name =
-      title ??
-      gt("Super room") +
-        (ordinal ? " #" + ordinal : "") +
-        (project.isScratch ? "" : " · " + project.title);
+    const name = roomDisplayName(gt, room, project);
     if (!name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) continue;
     if (editing?.key === key) {
       rows.push(
@@ -137,7 +145,7 @@ export function RoomSidebarLinks({
         toastManager.add({
           type: "error",
           title: action === "copy" ? gt("Copy conversation") : gt("Export file"),
-          description: String(error),
+          description: roomErrorText(gt, String(error)),
         });
       }
     };
@@ -234,7 +242,7 @@ export function RoomSidebarLinks({
             },
             {
               id: "export",
-              label: gt("Export file") + " (.md)",
+              label: gt("Export file (.md)"),
               icon: <DownloadIcon />,
               onSelect: () => void share("export"),
             },
@@ -264,7 +272,7 @@ export function RoomSidebarLinks({
       {archivedRows.length > 0 && (
         <details className="mx-1">
           <summary className="cursor-pointer rounded px-2 py-1 text-xs text-muted-foreground">
-            {gt("Archived group chats")} ({archivedRows.length})
+            {gt("Archived group chats ({count})", { count: archivedRows.length })}
           </summary>
           <div className="mt-1 flex min-w-0 flex-col gap-1">{archivedRows}</div>
         </details>

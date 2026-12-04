@@ -1,3 +1,4 @@
+import { roomDisplayName } from "../components/superRoom/roomText";
 import { useSuperRooms } from "../components/superRoom/roomDirectory";
 import { createFileRoute } from "@tanstack/react-router";
 import { EnvironmentId, ProjectId } from "@goat/contracts";
@@ -30,12 +31,7 @@ function SuperRoomPage() {
     <SidebarInset className="h-dvh min-w-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron}>
         <SidebarTrigger />
-        <h1 className="truncate text-sm font-medium">
-          {room?.title ??
-            gt("Super room") +
-              (room?.ordinal ? " #" + room.ordinal : "") +
-              (project && !project.isScratch ? " · " + project.title : "")}
-        </h1>
+        <h1 className="truncate text-sm font-medium">{roomDisplayName(gt, room, project)}</h1>
       </WorkspacePageHeader>
       <RoomContent
         key={environmentId + ":" + projectId}
