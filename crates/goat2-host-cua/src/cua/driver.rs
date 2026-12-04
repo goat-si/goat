@@ -605,6 +605,58 @@ type PendingOverlayAcks = std::sync::Arc<
     std::sync::Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<OverlayAck>>>,
 >;
 
+/// Handle returned by [CuaDriver::enqueue_overlay_wait] after synchronously pushing a command onto
+/// fd 3 so callers can await its acknowledgement outside any mutex.
+pub struct PendingOverlayWait {
+    acks: PendingOverlayAcks,
+    seq: u64,
+    rx: Option<tokio::sync::oneshot::Receiver<OverlayAck>>,
+    immediate: Option<OverlayHideOutcome>,
+}
+
+impl PendingOverlayWait {
+    pub async fn wait(mut self, timeout: Duration) -> OverlayHideOutcome {
+        if let Some(outcome) = self.immediate.take() {
+            self.seq = 0;
+            return outcome;
+        }
+        let Some(rx) = self.rx.take() else {
+            self.seq = 0;
+            return OverlayHideOutcome::NoChannel;
+        };
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(OverlayAck { ok: true, .. })) => {
+                self.seq = 0;
+                OverlayHideOutcome::Confirmed
+            }
+            Ok(Ok(OverlayAck { ok: false, reason })) => {
+                self.seq = 0;
+                OverlayHideOutcome::Unconfirmed(reason)
+            }
+            Ok(Err(_)) => {
+                self.seq = 0;
+                OverlayHideOutcome::ChannelClosed
+            }
+            Err(_) => {
+                // Drop removes `self.seq` from `self.acks` both on timeout and if `wait()` is
+                // cancelled mid-await.
+                OverlayHideOutcome::TimedOut
+            }
+        }
+    }
+}
+
+impl Drop for PendingOverlayWait {
+    fn drop(&mut self) {
+        if self.seq > 0 {
+            self.acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.seq);
+        }
+    }
+}
+
 /// Grace window between `SIGTERM` (letting `cua-driver`'s `HeldJournal::drop` release modifiers)
 /// and forceful `SIGKILL` escalation.
 #[cfg(unix)]
@@ -2103,15 +2155,16 @@ impl CuaDriver {
         tx.send(format!("{payload}\n")).is_ok()
     }
 
-    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
-    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
-    pub async fn send_overlay_and_wait(
-        &self,
-        command: Value,
-        timeout: Duration,
-    ) -> OverlayHideOutcome {
+    /// Synchronously enqueues an overlay command on fd 3 and registers its ack waiter so callers
+    /// can hold an ordering lock while pushing onto the FIFO channel and await the ack outside it.
+    pub fn enqueue_overlay_wait(&self, command: Value) -> PendingOverlayWait {
         let Some(tx) = self.overlay_tx.as_ref() else {
-            return OverlayHideOutcome::NoChannel;
+            return PendingOverlayWait {
+                acks: self.overlay_acks.clone(),
+                seq: 0,
+                rx: None,
+                immediate: Some(OverlayHideOutcome::NoChannel),
+            };
         };
         let seq = self
             .overlay_seq
@@ -2131,20 +2184,29 @@ impl CuaDriver {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&seq);
-            return OverlayHideOutcome::ChannelClosed;
+            return PendingOverlayWait {
+                acks: self.overlay_acks.clone(),
+                seq,
+                rx: None,
+                immediate: Some(OverlayHideOutcome::ChannelClosed),
+            };
         }
-        match tokio::time::timeout(timeout, ack_rx).await {
-            Ok(Ok(OverlayAck { ok: true, .. })) => OverlayHideOutcome::Confirmed,
-            Ok(Ok(OverlayAck { ok: false, reason })) => OverlayHideOutcome::Unconfirmed(reason),
-            Ok(Err(_)) => OverlayHideOutcome::ChannelClosed,
-            Err(_) => {
-                self.overlay_acks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&seq);
-                OverlayHideOutcome::TimedOut
-            }
+        PendingOverlayWait {
+            acks: self.overlay_acks.clone(),
+            seq,
+            rx: Some(ack_rx),
+            immediate: None,
         }
+    }
+
+    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
+    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
+    pub async fn send_overlay_and_wait(
+        &self,
+        command: Value,
+        timeout: Duration,
+    ) -> OverlayHideOutcome {
+        self.enqueue_overlay_wait(command).wait(timeout).await
     }
 
     /// True when the child process is still running (neither exited/zombie nor reaped).

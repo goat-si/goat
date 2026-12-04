@@ -22,9 +22,14 @@ struct HubState {
     subscribers: HashMap<ThreadId, Vec<mpsc::UnboundedSender<AgentCursorSnapshot>>>,
 }
 
+/// Listener attached by the desktop computer-use engine to drive the macOS helper's fd 3
+/// native overlay directly from host cursor phase events (including `overlay_only` toggles).
+pub type NativeOverlaySink = Arc<dyn Fn(&CursorPhaseEvent) + Send + Sync>;
+
 /// Coalescing, per-thread fan-out of agent cursor snapshots.
 pub struct CursorHub {
     state: Mutex<HubState>,
+    native_overlay: Mutex<Option<NativeOverlaySink>>,
     wake: Notify,
 }
 
@@ -35,8 +40,21 @@ impl CursorHub {
                 relay: CursorRelay::new(CURSOR_FRAME_GAP),
                 subscribers: HashMap::new(),
             }),
+            native_overlay: Mutex::new(None),
             wake: Notify::new(),
         })
+    }
+
+    /// Attaches a native overlay listener that receives every cursor phase event (including
+    /// `overlay_only` toggles from `screen.cursor.setEnabled`) in sequence order.
+    pub fn set_native_overlay_sink(
+        &self,
+        sink: impl Fn(&CursorPhaseEvent) + Send + Sync + 'static,
+    ) {
+        *self
+            .native_overlay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(sink));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
@@ -45,12 +63,21 @@ impl CursorHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The host's cursor phases with their events routed here.
+    /// The host's cursor phases with their events routed here (and to any attached native
+    /// overlay listener).
     pub fn phases(self: &Arc<Self>) -> ScreenCursorPhases {
         let hub = self.clone();
-        // Overlay-only toggles (screen.cursor.setEnabled) are for the native overlay (P3-U attaches
-        // it); the WebSocket surfaces keep showing every phase, as v1's live view did.
+        // Overlay-only toggles (screen.cursor.setEnabled) go only to the native overlay;
+        // WebSocket surfaces keep showing every phase, as v1's live view did.
         ScreenCursorPhases::new(move |event: CursorPhaseEvent| {
+            let native = hub
+                .native_overlay
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(sink) = native {
+                sink(&event);
+            }
             if !event.overlay_only {
                 hub.publish(event.thread_id, event.snapshot);
             }
@@ -259,5 +286,34 @@ mod tests {
             "a quiet thread keeps no closed sender"
         );
         assert_eq!(state.subscribers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn native_overlay_sink_receives_phase_points_and_overlay_only_toggles() {
+        let hub = CursorHub::new();
+        let seen: Arc<Mutex<Vec<CursorPhaseEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        hub.set_native_overlay_sink(move |event| {
+            seen_clone.lock().unwrap().push(event.clone());
+        });
+        let phases = hub.phases();
+        let r = target("t1");
+        let _call = phases.track(&r, 1.into());
+        phases.pointed(&r, AgentCursorPoint { fx: 0.4, fy: 0.6 }, true);
+        phases.set_enabled("run", false);
+        phases.set_enabled("run", true);
+
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 4);
+        assert_eq!(recorded[0].snapshot.phase, AgentCursorPhase::Thinking);
+        assert_eq!(recorded[1].snapshot.phase, AgentCursorPhase::Acting);
+        assert_eq!(
+            recorded[1].snapshot.point,
+            Some(AgentCursorPoint { fx: 0.4, fy: 0.6 })
+        );
+        assert!(recorded[2].overlay_only);
+        assert!(!recorded[2].overlay_enabled);
+        assert!(recorded[3].overlay_only);
+        assert!(recorded[3].overlay_enabled);
     }
 }

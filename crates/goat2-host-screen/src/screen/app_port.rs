@@ -427,8 +427,21 @@ pub trait AppEngine: Send + Sync {
     /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
     fn set_cursor_phases(&self, _phases: crate::cursor::ScreenCursorPhases) {}
 
+    /// Attaches both `CursorHub`'s native overlay sink and its `ScreenCursorPhases` tracker.
+    fn attach_cursor_hub(
+        self: std::sync::Arc<Self>,
+        _hub: &std::sync::Arc<crate::cursor::CursorHub>,
+        phases: crate::cursor::ScreenCursorPhases,
+    ) {
+        self.set_cursor_phases(phases);
+    }
+
     /// Hide and forget any app-engine-tracked cursor targets belonging to `thread_id`.
     fn clear_thread_cursors(&self, _thread_id: &str) {}
+
+    /// Hide and clear any app-engine native overlay still belonging to a finished `run_id`
+    /// (including bind-only, launch-only, or post-screenshot overlays with no live phase entry).
+    fn finish_cursor_run(&self, _run_id: &str) {}
 
     /// Notifies the engine of OS session lock/unlock (or wake / user-did-become-active) transitions.
     async fn on_session_lock(&self, _locked: bool, _reasons: &[String]) {}
