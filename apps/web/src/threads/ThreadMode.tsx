@@ -1127,7 +1127,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         intentionallyClosed: snap.intentionallyClosed,
         demo: snap.demo,
         fenced,
-        providerUsage: !card && newTarget.machine ? null : usage,
+        // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
+        providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
         locale,
@@ -1743,6 +1744,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         </div>}
         <V1ThreadComposer
           variant="thread"
+          providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip
