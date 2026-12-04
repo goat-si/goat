@@ -1078,13 +1078,25 @@ async fn lookup_linked_pr(
     }
     let data_dir = host.options().data_dir.clone();
     let tid = thread_id.clone();
+    let forge = host.forge().clone();
     tokio::task::spawn_blocking(move || {
         let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
         let links = load_pr_links(&data_dir)?;
-        Ok(links
+        let visible: Vec<PersistedPrLink> = links
             .get(tid.as_str())
-            .and_then(|list| primary_persisted_pr(list))
-            .map(|entry| (entry.cwd.clone(), entry.summary.clone())))
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                !forge.is_pr_dismissed(
+                    &tid,
+                    &entry.summary.host,
+                    &entry.summary.repository,
+                    entry.summary.number,
+                )
+            })
+            .cloned()
+            .collect();
+        Ok(primary_persisted_pr(&visible).map(|entry| (entry.cwd.clone(), entry.summary.clone())))
     })
     .await
     .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
@@ -1170,8 +1182,17 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    host.forge()
-        .link_thread_pr(card.id.clone(), cwd.clone(), summary.clone());
+    if let Err(err) = host
+        .forge()
+        .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+    {
+        return SurfaceResult::err(
+            ErrorCode::Internal,
+            "storage_failed",
+            format!("Failed to persist pull request link: {err}"),
+            true,
+        );
+    }
 
     let persisted = PersistedPrLink {
         thread_id: card.id.clone(),
@@ -1258,6 +1279,14 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         }
         if let Some(persisted) = persisted_links.get(tid.as_str()) {
             for entry in persisted {
+                if host.forge().is_pr_dismissed(
+                    &tid,
+                    &entry.summary.host,
+                    &entry.summary.repository,
+                    entry.summary.number,
+                ) {
+                    continue;
+                }
                 if seen_keys.insert(pr_identity_key(&entry.summary)) {
                     summaries.push(entry.summary.clone());
                 }
@@ -1437,29 +1466,36 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         .linked_thread_prs(&card.id)
         .iter()
         .any(|entry| pr_identity_key(&entry.summary) == identity);
-    let data_dir = host.options().data_dir.clone();
-    let tid = card.id.clone();
-    let known_persisted = match tokio::task::spawn_blocking(move || {
-        let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
-        Ok::<_, std::io::Error>(load_pr_links(&data_dir)?.get(tid.as_str()).is_some_and(
-            |entries| {
-                entries
-                    .iter()
-                    .any(|entry| pr_identity_key(&entry.summary) == identity)
-            },
-        ))
-    })
-    .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-    {
-        Ok(known) => known,
-        Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                err.to_string(),
-                true,
-            );
+    let dismissed =
+        host.forge()
+            .is_pr_dismissed(&card.id, &summary.host, &summary.repository, summary.number);
+    let known_persisted = if dismissed {
+        false
+    } else {
+        let data_dir = host.options().data_dir.clone();
+        let tid = card.id.clone();
+        match tokio::task::spawn_blocking(move || {
+            let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+            Ok::<_, std::io::Error>(load_pr_links(&data_dir)?.get(tid.as_str()).is_some_and(
+                |entries| {
+                    entries
+                        .iter()
+                        .any(|entry| pr_identity_key(&entry.summary) == identity)
+                },
+            ))
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        {
+            Ok(known) => known,
+            Err(err) => {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    err.to_string(),
+                    true,
+                );
+            }
         }
     };
     if !known_in_memory
@@ -1473,6 +1509,17 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         Err(e) => return *e,
     };
     if !known_in_memory && !known_persisted {
+        if let Err(err) =
+            host.forge()
+                .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
+        {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                err.to_string(),
+                true,
+            );
+        }
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),
             cwd: cwd.clone(),
@@ -1491,8 +1538,6 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
                 true,
             );
         }
-        host.forge()
-            .link_thread_pr(card.id.clone(), cwd.clone(), summary.clone());
     }
     drop(fenced);
     let was_watching = match crate::core::pr_watch::register(
@@ -5442,6 +5487,77 @@ mod tests {
             corrupt_list,
             SurfaceResult::Error { ref error } if error.reason == "storage_failed"
         ));
+    }
+
+    #[tokio::test]
+    async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread(&host, &codex, "pr-unlink-mcp", &cwd).await;
+
+        // 1. Agent links PR #7 via MCP (writes both ForgeHost thread-prs.json and pr-links.json).
+        let linked = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await
+        .unwrap();
+        assert!(linked.is_ok(), "{linked:?}");
+
+        // 2. UI unlinks PR #7 via ForgeHost tombstone.
+        let pr7_ref = goat2_contracts::PullRequestRef {
+            host: "github.com".into(),
+            repository: "acme/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        assert!(host.forge().unlink_thread_pr(&tid, &pr7_ref).unwrap());
+
+        // 3. MCP pull_request.list MUST hide the tombstoned PR even though pr-links.json still holds it.
+        let listed = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: list_v, .. } = listed else {
+            panic!("expected ok list: {listed:?}");
+        };
+        assert_eq!(
+            list_v["total"],
+            json!(0),
+            "unlinked PR must not remain visible in MCP pull_request.list: {list_v}"
+        );
+
+        // 4. MCP pull_request.watch without explicit url MUST return pull_request_not_found
+        //    rather than falling back to the unlinked entry in pr-links.json.
+        let watch_res = handle_host(&host, &caller, "pull_request.watch", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                watch_res,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::NotFound && error.reason == "pull_request_not_found"
+            ),
+            "unlinked PR must not be watchable via implicit lookup: {watch_res:?}"
+        );
+
+        // 5. Explicit pull_request.link clears the tombstone and makes PR #7 visible again.
+        let relinked = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await
+        .unwrap();
+        assert!(relinked.is_ok(), "{relinked:?}");
+        let listed_after = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: list_v2, .. } = listed_after else {
+            panic!("expected ok list after relink: {listed_after:?}");
+        };
+        assert_eq!(list_v2["total"], json!(1));
     }
 
     #[derive(Clone)]

@@ -1185,26 +1185,23 @@ impl ForgeHost {
                 && !found_list.is_empty()
             {
                 if let Some(tid) = thread_id {
-                    self.link_discovered_prs(tid, cwd, found_list, None);
-                    // Re-read current visible links under the lock so a concurrent unlink during
-                    // discovery can never leak a dismissed PR into the returned status.
-                    let current = self.linked_thread_prs(tid);
-                    let matching_current: Vec<&LinkedPullRequest> = current
-                        .iter()
-                        .filter(|l| {
-                            l.summary.head_branch == branch || l.summary.base_branch == branch
-                        })
-                        .collect();
-                    if let Some(open_matched) = matching_current
-                        .iter()
-                        .rev()
-                        .find(|l| l.summary.state == PullRequestState::Open)
-                    {
-                        status.pr = Some(open_matched.summary.clone());
-                        return Ok(status);
-                    }
-                    if let Some(any_matched) = matching_current.last() {
-                        status.pr = Some(any_matched.summary.clone());
+                    self.link_discovered_prs(tid, cwd, found_list.clone(), None);
+                    // Re-read current visible links under the lock so a concurrent unlink or
+                    // forget during discovery can never leak a dismissed PR while preserving
+                    // discovery order.
+                    let visible_keys: std::collections::HashSet<(String, String, NonZeroU32)> =
+                        self.linked_thread_prs(tid)
+                            .into_iter()
+                            .map(|l| l.identity_key())
+                            .collect();
+                    if let Some(first_visible) = found_list.into_iter().find(|found| {
+                        visible_keys.contains(&pr_identity_key(
+                            &found.host,
+                            &found.repository,
+                            found.number,
+                        ))
+                    }) {
+                        status.pr = Some(first_visible);
                         return Ok(status);
                     }
                 } else {
@@ -1213,13 +1210,13 @@ impl ForgeHost {
                 }
             }
             if let Some(fallback) = fallback_linked {
+                let fallback_key =
+                    pr_identity_key(&fallback.host, &fallback.repository, fallback.number);
                 let still_visible = match thread_id {
-                    Some(tid) => !self.is_pr_dismissed(
-                        tid,
-                        &fallback.host,
-                        &fallback.repository,
-                        fallback.number,
-                    ),
+                    Some(tid) => self
+                        .linked_thread_prs(tid)
+                        .iter()
+                        .any(|l| l.identity_key() == fallback_key),
                     None => true,
                 };
                 if still_visible {

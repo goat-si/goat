@@ -311,6 +311,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        remote_thread_commands: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
         keep_awake_while_agents_work: false,
