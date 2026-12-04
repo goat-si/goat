@@ -743,6 +743,284 @@ async fn a_remote_thread_s_run_gets_the_secret_answered_from_another_machine() {
     let _ = std::fs::remove_file(&delivered);
 }
 
+fn b_queue(mesh: &Mesh, id: &ThreadId) -> Vec<(String, String)> {
+    let fold = mesh.b.host.store().fold(id).unwrap();
+    fold.queued_inputs
+        .iter()
+        .map(|q| (q.input_id.to_string(), q.text.clone()))
+        .collect()
+}
+
+fn b_steers(mesh: &Mesh, id: &ThreadId) -> Vec<String> {
+    mesh.b
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Steer {
+                thread_id, texts, ..
+            } if &thread_id == id => Some(texts.join("\n")),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn until<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What a person does with a busy thread that lives on another machine, from their own host:
+/// steer the running turn, queue a follow-up, edit it, promote it to a steer, queue and delete
+/// another. Every step lands on the owner's running thread.
+#[tokio::test]
+async fn steer_and_queue_reach_a_running_thread_on_another_machine() {
+    let mesh = Mesh::new().await;
+    let (id, _caller) = running_thread_with_caller(&mesh.b).await;
+    let mut ws = mesh.connect().await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"steer","clientRequestId":"steer-key","threadId":id,"machine":remote(),"text":"steer from A","mode":"steer"})).await;
+    let steered = command_result(&mut ws, "steer").await;
+    assert_eq!(steered["ok"], true, "{steered}");
+    until("the steer reached B's running turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("steer from A"))
+            .then_some(())
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q1","clientRequestId":"q1-key","threadId":id,"machine":remote(),"text":"queued from A","mode":"followup"})).await;
+    let queued = command_result(&mut ws, "q1").await;
+    assert_eq!(queued["ok"], true, "{queued}");
+    let input = until("the follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "queued from A")
+            .map(|(i, _)| i)
+    })
+    .await;
+
+    send(&mut ws, json!({"type":"edit_queued","reqId":"edit","clientRequestId":"edit-key","threadId":id,"machine":remote(),"inputId":input,"text":"edited on A"})).await;
+    let edited = command_result(&mut ws, "edit").await;
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(
+        b_queue(&mesh, &id),
+        vec![(input.clone(), "edited on A".to_owned())]
+    );
+
+    send(&mut ws, json!({"type":"promote_to_steer","reqId":"promote","clientRequestId":"promote-key","threadId":id,"machine":remote(),"inputId":input})).await;
+    let promoted = command_result(&mut ws, "promote").await;
+    assert_eq!(promoted["ok"], true, "{promoted}");
+    until("the promoted input steered B's turn", || {
+        b_steers(&mesh, &id)
+            .iter()
+            .any(|t| t.contains("edited on A"))
+            .then_some(())
+    })
+    .await;
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    send(&mut ws, json!({"type":"send_input","reqId":"q2","clientRequestId":"q2-key","threadId":id,"machine":remote(),"text":"to delete","mode":"followup"})).await;
+    assert_eq!(command_result(&mut ws, "q2").await["ok"], true);
+    let doomed = until("the second follow-up queued on B", || {
+        b_queue(&mesh, &id)
+            .into_iter()
+            .find(|(_, t)| t == "to delete")
+            .map(|(i, _)| i)
+    })
+    .await;
+    send(&mut ws, json!({"type":"cancel_queued","reqId":"cancel","clientRequestId":"cancel-key","threadId":id,"machine":remote(),"inputId":doomed})).await;
+    let cancelled = command_result(&mut ws, "cancel").await;
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert!(b_queue(&mesh, &id).is_empty(), "{:?}", b_queue(&mesh, &id));
+
+    // Nothing of it ran on A.
+    assert!(mesh.a.host.store().card(&id).is_none());
+    assert!(mesh.a.fake.calls().is_empty());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// Serves `host`'s own asset URLs (`/api/assets/...`) on a local port; returns its address.
+async fn serve_assets(host: &Host) -> std::net::SocketAddr {
+    let assets = host.assets().expect("asset service");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(assets))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+/// H3 (ui_assets/1): an image a thread on B keeps opens from A. B mints the URL, A answers a URL of
+/// its own and serves B's bytes in chunks (whole and by range, across a chunk boundary); the URL A
+/// gives carries no token of B's, and a member B does not let read its threads gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_image_opens_through_the_person_s_host() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+    image.extend((0..1_500_000u32).map(|i| (i % 251) as u8));
+    mesh.b
+        .host
+        .assets()
+        .unwrap()
+        .put_thread_blob(&id, "shot_1", "image/png", &image)
+        .unwrap();
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"url","clientRequestId":"url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let minted = command_result(&mut ws, "url").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .expect("relative url")
+        .to_owned();
+    assert!(url.starts_with("/api/assets/"), "{url}");
+
+    let a_http = serve_assets(&mesh.a.host).await;
+    let b_http = serve_assets(&mesh.b.host).await;
+    let whole = reqwest::get(format!("http://{a_http}{url}")).await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "image/png");
+    assert_eq!(whole.bytes().await.unwrap().as_ref(), image.as_slice());
+    let start = 1_048_570u64;
+    let end = 1_048_600u64;
+    let part = reqwest::Client::new()
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(
+        part.headers()["content-range"],
+        format!("bytes {start}-{end}/{}", image.len()).as_str()
+    );
+    assert_eq!(
+        part.bytes().await.unwrap().as_ref(),
+        &image[start as usize..=end as usize]
+    );
+    // A's token means nothing to B: the URL carries none of B's.
+    assert_eq!(
+        reqwest::get(format!("http://{b_http}{url}"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // A member B lets only work cannot open B's thread files.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"create_asset_url","reqId":"w-url","clientRequestId":"w-url-key","threadId":id,"machine":remote(),"attachmentId":"shot_1"})).await;
+    let refused = command_result(&mut ws, "w-url").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
+/// A workspace file past the whole-file cap (a long video) of a thread on B still plays from A by
+/// range, as it does locally; a whole read of it is refused; the response is cached no longer than
+/// A's URL lives.
+#[tokio::test]
+async fn a_large_remote_workspace_file_is_read_by_range() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let dir = tempfile::Builder::new()
+        .prefix("goat2-h3-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let total: u64 = 65 * 1024 * 1024;
+    let tail = b"end-of-a-long-video";
+    {
+        let mut file = std::fs::File::create(dir.path().join("long.mp4")).unwrap();
+        file.set_len(total).unwrap();
+        file.seek(SeekFrom::Start(total - tail.len() as u64))
+            .unwrap();
+        file.write_all(tail).unwrap();
+    }
+    let relative = format!(
+        "{}/long.mp4",
+        dir.path().file_name().unwrap().to_str().unwrap()
+    );
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"workspace_asset_url","reqId":"big","clientRequestId":"big-key","cwd":"/tmp","relativePath":relative,"threadId":id,"machine":remote()})).await;
+    let minted = command_result(&mut ws, "big").await;
+    assert_eq!(minted["ok"], true, "{minted}");
+    let url = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let a_http = serve_assets(&mesh.a.host).await;
+    let client = reqwest::Client::new();
+    let start = total - tail.len() as u64;
+    let part = client
+        .get(format!("http://{a_http}{url}"))
+        .header("range", format!("bytes={start}-{}", total - 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    let cache = part.headers()["cache-control"].to_str().unwrap().to_owned();
+    assert!(cache.contains("must-revalidate"), "{cache}");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), tail);
+    let whole = client
+        .get(format!("http://{a_http}{url}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whole.status(), 413);
+    drop(ws);
+    mesh.close().await;
+}
+
+fn write_global_skill(data_dir: &std::path::Path, name: &str) {
+    let dir = data_dir.join("skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: test skill {name}\n---\n# {name}\n"),
+    )
+    .unwrap();
+}
+
+/// H4 (ui_remote_panels.skills/1): the composer's `$` menu of a thread on B lists B's skills, read
+/// on B for that thread, never A's; a member B lets only work gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_skills_come_from_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    write_global_skill(mesh.b._dir.path(), "only-on-b");
+    write_global_skill(mesh.a._dir.path(), "only-on-a");
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let answer = command_result(&mut ws, "skills").await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["value"].to_string();
+    assert!(text.contains("only-on-b"), "{answer}");
+    assert!(!text.contains("only-on-a"), "{answer}");
+
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"w-skills","clientRequestId":"w-skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "w-skills").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!refused.to_string().contains("only-on-b"), "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -814,6 +1092,12 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
     let refused = command_result(&mut ws, "rename").await;
     assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor skills of its threads.
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":"t-remote","machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "skills").await;
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");

@@ -8,6 +8,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
+import { measureScrollToEndBottom } from "./useScrollToEndClearance.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { projectEnvironment } from "../../state/projects.ts";
 import { MarkdownFileLink } from "../../components/chat/MarkdownFileLink.tsx";
@@ -42,14 +43,82 @@ function render(node: ReturnType<typeof createElement>) {
 }
 
 describe("Timeline UX closures", () => {
-  it("ScrollToEndButton renders pill and triggers onScrollToEnd", () => {
+  it("ScrollToEndButton renders pill without inset-x-0 override, respects reduced motion, and triggers onScrollToEnd", () => {
     const onScrollToEnd = vi.fn();
     const host = render(createElement(ScrollToEndButton, { bottom: 16, onScrollToEnd }));
+    const overlay = host.querySelector<HTMLElement>("[data-scroll-to-end-overlay]");
+    expect(overlay).not.toBeNull();
+    expect(overlay?.className).toContain("chat-scroll-to-bottom");
+    expect(overlay?.className).not.toContain("inset-x-0");
     const btn = host.querySelector<HTMLButtonElement>("[data-scroll-to-end]");
     expect(btn).not.toBeNull();
     expect(btn?.textContent).toContain("Scroll to end");
+    expect(btn?.className).toContain("motion-reduce:transition-none");
     act(() => btn!.click());
     expect(onScrollToEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("measureScrollToEndBottom clears main surface, full-width banners, and in-flow alerts while dropping beside side-only attached badges", () => {
+    const mockRect = (el: HTMLElement, rect: { top: number; bottom: number; left: number; right: number }) => {
+      Object.defineProperty(el, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          ...rect,
+          x: rect.left,
+          y: rect.top,
+          width: rect.right - rect.left,
+          height: rect.bottom - rect.top,
+          toJSON: () => rect,
+        }),
+      });
+    };
+
+    const overlayHost = document.createElement("div");
+    const composerArea = document.createElement("div");
+    const composerBoundary = document.createElement("div");
+    const form = document.createElement("div");
+    form.setAttribute("data-chat-composer-form", "true");
+    const dock = document.createElement("div");
+    const sideBadge = document.createElement("div");
+    sideBadge.setAttribute("data-composer-banner-surface", "attached");
+    const mainSurface = document.createElement("div");
+    mainSurface.setAttribute("data-chat-composer-main-surface", "true");
+    const button = document.createElement("button");
+
+    dock.append(sideBadge);
+    form.append(dock, mainSurface);
+    composerBoundary.append(form);
+    composerArea.append(composerBoundary);
+    overlayHost.append(composerArea, button);
+    document.body.append(overlayHost);
+
+    mockRect(overlayHost, { top: 0, bottom: 900, left: 0, right: 1000 });
+    mockRect(composerArea, { top: 700, bottom: 900, left: 0, right: 1000 });
+    mockRect(composerBoundary, { top: 700, bottom: 900, left: 0, right: 1000 });
+    mockRect(form, { top: 708, bottom: 880, left: 164, right: 836 });
+    mockRect(dock, { top: 708, bottom: 755, left: 186, right: 814 });
+    // Right-aligned side badge that does not horizontally overlap centered button [450, 550].
+    mockRect(sideBadge, { top: 708, bottom: 755, left: 730, right: 814 });
+    mockRect(mainSurface, { top: 738, bottom: 880, left: 164, right: 836 });
+    mockRect(button, { top: 696, bottom: 720, left: 450, right: 550 });
+
+    // Side-only badge: drops by (738 - 708) = 30px to sit right above mainSurface (200 - 30 + 4 = 174).
+    expect(measureScrollToEndBottom({ composerArea, overlayHost, button })).toBe(174);
+
+    // Full-width attached banner overlapping centered button lifts back to full overlay clearance (200 + 4 = 204).
+    const fullBanner = document.createElement("div");
+    fullBanner.setAttribute("data-composer-banner-surface", "attached");
+    mockRect(fullBanner, { top: 708, bottom: 755, left: 186, right: 720 });
+    dock.append(fullBanner);
+    expect(measureScrollToEndBottom({ composerArea, overlayHost, button })).toBe(204);
+    fullBanner.remove();
+
+    // Non-attached in-flow sibling above composer (e.g. StatusBanners) overlapping centered button also lifts clearance.
+    const statusBanner = document.createElement("div");
+    mockRect(statusBanner, { top: 660, bottom: 700, left: 164, right: 836 });
+    mockRect(composerArea, { top: 660, bottom: 900, left: 0, right: 1000 });
+    composerArea.prepend(statusBanner);
+    expect(measureScrollToEndBottom({ composerArea, overlayHost, button })).toBe(244);
   });
 
   it("ProposedPlanCard workspace save runs v1's writeFile through the timeline's client and refuses paths outside", async () => {

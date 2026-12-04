@@ -5,6 +5,7 @@
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow.tsx";
@@ -74,6 +75,9 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
+import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
+import { useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
+import { V1Boundary } from "../../V1Boundary.tsx";
 import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
 import { EditFromHereMenu, type EditFromHereMenuState } from "./EditFromHereMenu.tsx";
 import {
@@ -166,6 +170,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly locale?: CuaLocale | undefined;
   /** Optional explicit resume handler for the active Esc emergency-stop history line. */
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
+  /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
+  readonly composerArea?: HTMLElement | null | undefined;
 }
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -181,10 +187,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
+    composerArea = null,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollToEndButtonRef = useRef<HTMLButtonElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const mainComposer = useMainComposer(threadId);
@@ -538,6 +546,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     threadKey,
     listRef,
     pending,
+  });
+  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
+  const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
+  const scrollToEndPlacement = useScrollToEndClearance({
+    composerArea,
+    visible: scrollToEndVisible,
+    buttonRef: scrollToEndButtonRef,
+    fallbackBottom: variant === "bot" ? SCROLL_TO_END_GAP_PX : 12,
   });
 
   // Turn Fork (`onForkFromRun`): worktree fork is local git repo only.
@@ -904,9 +920,24 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             }
           />
           </ThreadFind>
-          {showScrollToEnd && contentOverflows ? (
-            <ScrollToEndButton bottom={12} onScrollToEnd={handleScrollToEnd} />
-          ) : null}
+          {scrollToEndVisible ? (() => {
+            const pill = (
+              <ScrollToEndButton
+                bottom={scrollToEndPlacement.bottom}
+                buttonRef={scrollToEndButtonRef}
+                onScrollToEnd={handleScrollToEnd}
+              />
+            );
+            if (!scrollToEndPlacement.overlayHost) return pill;
+            return createPortal(
+              scrollToEndPlacement.needsV1Boundary ? (
+                <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary>
+              ) : (
+                pill
+              ),
+              scrollToEndPlacement.overlayHost,
+            );
+          })() : null}
           {expandedImage ? (
             <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
           ) : null}

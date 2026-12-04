@@ -7,6 +7,7 @@ import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./runt
 export interface VcsStatusRevalidationTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly threadId?: string;
 }
 
 /**
@@ -26,14 +27,14 @@ export function createVcsStatusRevalidationAtomFamily<R>(input: {
   readonly onRefreshed?: (result: AtomCommandResult<R, unknown>) => void;
 }) {
   const family = Atom.family((target: VcsStatusRevalidationTarget) => {
-    const { environmentId, cwd } = target;
-    const key = `${environmentId}:${cwd}`;
+    const { environmentId, cwd, threadId } = target;
+    const key = JSON.stringify([environmentId, cwd, threadId ?? null]);
 
     const refresh = async (registry: AtomRegistry.AtomRegistry) => {
       const result = await runAtomCommand(
         registry,
         input.refreshStatus,
-        { environmentId, input: { cwd } },
+        { environmentId, input: { cwd, ...(threadId ? { threadId } : {}) } },
         { reportFailure: false },
       );
       input.onRefreshed?.(result);
@@ -68,5 +69,5 @@ export function createVcsStatusRevalidationAtomFamily<R>(input: {
   });
   const idle = Atom.make<void>(undefined).pipe(Atom.withLabel("vcs-status-revalidation:idle"));
   return (target: VcsStatusRevalidationTarget | null): Atom.Atom<void> =>
-    target === null ? idle : family({ environmentId: target.environmentId, cwd: target.cwd });
+    target === null ? idle : family({ environmentId: target.environmentId, cwd: target.cwd, ...(target.threadId ? { threadId: target.threadId } : {}) });
 }

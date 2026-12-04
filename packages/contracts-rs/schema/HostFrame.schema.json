@@ -1600,6 +1600,10 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitInit": {
+          "$ref": "#/$defs/GitInitResult",
+          "description": "Result of `git_init`. Absent-only; null is invalid."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -5058,6 +5062,18 @@
         "branch",
         "forced",
         "deletedSha"
+      ],
+      "type": "object"
+    },
+    "GitInitResult": {
+      "description": "Answer to `git_init`.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
       ],
       "type": "object"
     },
@@ -16630,6 +16646,13 @@
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
         },
+        "wokeAt": {
+          "description": "Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's\nsnooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`\npast the wake seq, when a person replies, or when the thread is snoozed, settled,\narchived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by\nthe host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or\n`goat.jsonl`. Omitted when None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workspace": {
           "anyOf": [
             {
@@ -21061,6 +21084,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteAssets": {
+          "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -21075,6 +21102,10 @@
         },
         "remoteSecretAnswers": {
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "type": "boolean"
+        },
+        "remoteSkills": {
+          "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteThreadCommands": {
