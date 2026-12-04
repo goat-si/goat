@@ -253,7 +253,7 @@ impl Drop for Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -261,6 +261,20 @@ mod tests {
         let wt = dir.path().join("wt");
         let inside = wt.join("sub");
         (dir, reg, wt, inside)
+    }
+
+    /// Waits (bounded) until a crashed server's lock reads as free. A sibling spawn forked while
+    /// the lock was open keeps a copy of it until exec, and flock belongs to the open file, so
+    /// for that window the dead server still looks alive (the safe direction: claims refuse).
+    fn wait_until_dead(reg: &Path, holder: &str) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while holder_alive(reg, holder) != Ok(false) {
+            assert!(
+                Instant::now() < until,
+                "the dead server's lock was not released within 10 s"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -319,12 +333,14 @@ mod tests {
         let (_dir, reg, wt, inside) = folders();
         let live = Registry::join(&reg).unwrap();
         let dead = Registry::join(&reg).unwrap();
+        let dead_holder = dead.holder.clone();
         std::mem::forget(dead.claim(Kind::Restore, &wt).unwrap());
         assert!(
             live.claim(Kind::Shared, &inside).is_err(),
             "alive, it holds"
         );
         dead.crash();
+        wait_until_dead(&reg, &dead_holder);
         assert!(live.claim(Kind::Shared, &inside).is_ok());
         let names: Vec<String> = std::fs::read_dir(&reg)
             .unwrap()
@@ -401,6 +417,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             ForkedHolder::kill(pid);
         });
+        wait_until_dead(&reg, &holder);
         let claimed = live.claim(Kind::Shared, &inside).is_ok();
         // Joined and reaped before any assertion, so no path leaves the child running.
         release.join().unwrap();

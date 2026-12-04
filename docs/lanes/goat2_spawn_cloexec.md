@@ -51,6 +51,11 @@ an earlier version also caught a spawn-to-spawn stdout pipe). With the lock: bot
 ## Residuals
 socket()/accept() for TCP and Unix listeners are also non-atomic on macOS (std/mio) and not counted.
 tokio's SIGCHLD and signal pipes, and third-party crates that spawn or make pipes inside, are outside it.
+A child shares every O_CLOEXEC descriptor from fork until exec, flock locks included (they belong to the open file):
+in production a worktree lease (lease_registry.rs) can look alive for at most the fork-to-exec window of a sibling
+spawn, the safe direction (a claim refuses, it never double-claims); the tests wait for the lock to read free (s30).
+A spawn() that itself hangs (stuck exec) holds the lock for every guarded spawn; the shell-environment probe, whose
+worker is abandoned at a deadline, therefore stays outside it (s23 review P1).
 
 ## Slices
 | # | Scope | Landed (goat2) |
