@@ -144,4 +144,56 @@ describe("late mutation results", () => {
     transport.close();
   });
 
+  it.each([
+    { type: "git_run_action" as const, cwd: "/repo", action: "commit" as const, threadId: "t1" },
+    { type: "git_run_action" as const, cwd: "/repo", action: "push" as const, threadId: "t1" },
+    { type: "remove_worktree" as const, path: "/repo/tree" },
+    { type: "delete_thread" as const, threadId: "t1" },
+  ])("keeps $type pending until a late result arrives", async (body) => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      transport.open();
+      let settled = false;
+      const result = client.command(body, "action-key").then((value) => { settled = true; return value; });
+      const request = transport.sent.find((frame) => frame.type === body.type);
+      if (!request || !("reqId" in request)) throw new Error("no action request");
+      expect(request).toMatchObject({ clientRequestId: "action-key" });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(settled).toBe(false);
+      transport.emit({ type: "command_result", reqId: request.reqId, ok: true });
+      expect(await result).toMatchObject({ ok: true });
+      transport.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["git", "worktree"] as const)("coalesces a pending %s action and retains its key after disconnect", async (kind) => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const send = () => kind === "git"
+      ? client.gitRunAction({ cwd: "/repo", action: "push", threadId: "t1" })
+      : client.removeWorktree({ path: "/repo/tree" });
+    const first = send();
+    const second = send();
+    const type = kind === "git" ? "git_run_action" : "remove_worktree";
+    const requests = () => transport.sent.filter((frame) => frame.type === type);
+    expect(requests()).toHaveLength(1);
+    const sent = requests()[0];
+    if (!sent || !("clientRequestId" in sent)) throw new Error("missing request");
+    transport.close();
+    expect(await first).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    expect(await second).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    expect(await send()).toMatchObject({ ok: false, error: { reason: "not_connected" } });
+    transport.open();
+    const retry = send();
+    const resent = requests()[1];
+    if (!resent || !("reqId" in resent)) throw new Error("missing retry");
+    expect(resent).toMatchObject({ clientRequestId: sent.clientRequestId });
+    transport.emit({ type: "command_result", reqId: resent.reqId, ok: true });
+    expect(await retry).toMatchObject({ ok: true });
+    transport.close();
+  });
+
 });

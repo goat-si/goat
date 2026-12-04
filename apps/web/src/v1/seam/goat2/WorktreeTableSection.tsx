@@ -1,6 +1,6 @@
 // GOAT 2 inventory: v1 settingsLayout.tsx:206,306; DiskUsageSettings.tsx:174-185 list classes;
 // ui/badge.tsx:46, ui/button.tsx:79, ui/alert-dialog.tsx:17-147 @ 916b5ccc1b2.
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
 import type { WorktreeInventoryRow } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../host/HostProvider";
@@ -28,9 +28,12 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   const { state, refresh, remove } = useWorktreeInventory(client);
   const [confirmation, setConfirmation] = useState<{ row: WorktreeInventoryRow; force: boolean } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
+  const pendingRef = useRef(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const fail = (path: string, error: unknown) => setErrors(previous => ({ ...previous, [path]: error instanceof Error ? error.message : String(error) }));
   const removeRow = async (row: WorktreeInventoryRow, force: boolean) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
     setConfirmation(null); setPending(row.path);
     setErrors(previous => ({ ...previous, [row.path]: "" }));
     try {
@@ -40,7 +43,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
       else if (result.reason === "unsaved_work" && !force) setConfirmation({ row, force: true });
       else setErrors(previous => ({ ...previous, [row.path]: result.reason === "other" ? result.error.message : m(refusalText[result.reason]) }));
     } catch (error) { fail(row.path, error); }
-    finally { setPending(null); }
+    finally { pendingRef.current = false; setPending(null); }
   };
   const restoreRow = async (row: WorktreeInventoryRow, threadId: string) => {
     setPending(row.path); setErrors(previous => ({ ...previous, [row.path]: "" }));

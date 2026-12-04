@@ -708,7 +708,7 @@ export class HostClient {
       this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
-        resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
+        resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection before the host answered. The action may have completed; check its state before trying again.", retryable: false } });
       }
       this.pending.clear();
       this.forwardReadReqIds.clear();
@@ -1317,7 +1317,8 @@ export class HostClient {
     return new Promise((resolve) => {
       // These mutations can legitimately take longer than the ordinary read deadline.
       // Keep their result waiter until the host answers or the connection closes.
-      const longMutation = body.type === "fork_thread" || body.type === "start_thread";
+      const longMutation = body.type === "fork_thread" || body.type === "start_thread" ||
+        body.type === "git_run_action" || body.type === "remove_worktree" || body.type === "delete_thread";
       const timer = longMutation ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply. Check before trying again.", retryable: false } });
@@ -1759,8 +1760,25 @@ export class HostClient {
     return current.pending;
   }
 
+  private mutationAttempts = new Map<string, { id: string; pending: Promise<CommandResult> | null; uncertain: boolean }>();
+
+  private trackedMutation(body: CommandBody, requestedId?: string): Promise<CommandResult> {
+    const fingerprint = JSON.stringify(body);
+    const attempt = this.mutationAttempts.get(fingerprint) ?? { id: requestedId ?? newId(), pending: null, uncertain: false };
+    if (attempt.pending) return attempt.pending;
+    this.mutationAttempts.set(fingerprint, attempt);
+    const pending = this.command(body, attempt.id).then(result => {
+      attempt.pending = null;
+      if (!result.ok && result.error?.code === "unknown_outcome") attempt.uncertain = true;
+      else if (result.ok || !(attempt.uncertain && result.error?.reason === "not_connected")) this.mutationAttempts.delete(fingerprint);
+      return result;
+    });
+    attempt.pending = pending;
+    return pending;
+  }
+
   removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
-    return this.command({ type: "remove_worktree", ...target, ...opts });
+    return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
 
   restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> {
@@ -2576,9 +2594,9 @@ export class HostClient {
   /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
-    clientRequestId = newId(),
+    clientRequestId?: string,
   ): Promise<CommandResult> {
-    return this.command({ type: "git_run_action", ...input }, clientRequestId);
+    return this.trackedMutation({ type: "git_run_action", ...input }, clientRequestId);
   }
 
   /** Read the pull request linked to a thread (P3-G / S12). */

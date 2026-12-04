@@ -473,6 +473,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
   // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
   const inFlightConfirmations = useRef(new Set<string>());
+  const deletingThreads = useRef(new Set<string>());
+  const deleteAttempts = useRef(new Map<string, string>());
   const unpinThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
     runWithThreadConfirmation({
@@ -518,6 +520,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     });
   };
   const deleteThread = (threadId: string) => {
+    if (deletingThreads.current.has(threadId)) return;
     const title = snap.cards[threadId]?.title ?? "this thread";
     runWithThreadConfirmation({
       action: "delete",
@@ -528,8 +531,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       isDialogActive: isConfirmDialogActive,
       inFlight: inFlightConfirmations.current,
       onConfirmed: () => {
+        if (deletingThreads.current.has(threadId)) return;
+        deletingThreads.current.add(threadId);
         setSidebarError(null);
-        void client.command({ type: "delete_thread", threadId }).then((r) => {
+        const requestId = deleteAttempts.current.get(threadId) ?? newId();
+        deleteAttempts.current.set(threadId, requestId);
+        void client.command({ type: "delete_thread", threadId }, requestId).then((r) => {
+          deletingThreads.current.delete(threadId);
+          if (r.ok || (r.error?.code !== "unknown_outcome" && r.error?.reason !== "not_connected")) deleteAttempts.current.delete(threadId);
           if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
