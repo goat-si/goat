@@ -61,6 +61,9 @@ it("keeps observation and window-addressed background input working across Space
   expect(
     needsSpaceCheck({ name: "run_steps", args: { app_scope: { apps: ["com.apple.TextEdit"] } } }),
   ).toBe(false);
+  expect(
+    needsSpaceCheck({ name: "run_actions", args: { app_scope: { apps: ["com.apple.TextEdit"] } } }),
+  ).toBe(false);
   expect(needsSpaceCheck({ name: "press_key", args: { dispatch: "FoReGrOuNd" } })).toBe(true);
   expect(
     spaceCheckTarget({ name: "type_text_chars", args: { ...window, dispatch: "foreground" } }),

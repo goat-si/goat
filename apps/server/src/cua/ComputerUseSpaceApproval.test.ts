@@ -49,6 +49,13 @@ it.effect(
           { ...call, connectionId: "another" },
         ])
           assert.deepEqual(yield* approveSpaceSwitch(threadId, changed, retry, admitted), blocked);
+        assert.deepEqual(
+          yield* approveSpaceSwitch(threadId, call, retry, {
+            ...admitted,
+            reservationId: "other ticket",
+          }),
+          blocked,
+        );
         const results = yield* Effect.all(
           [
             approveSpaceSwitch(threadId, call, retry, admitted),

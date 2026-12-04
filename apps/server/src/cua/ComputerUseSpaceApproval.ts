@@ -24,13 +24,19 @@ export const approveSpaceSwitch = Effect.fn("ComputerUse.approveSpaceSwitch")(fu
   waitForPerson = false,
 ) {
   const window = spaceCheckTarget(call);
-  if (call.name !== "bring_to_front" || !window || admitted.permissions?.checkCurrentSpace !== true)
+  if (
+    call.name !== "bring_to_front" ||
+    !window ||
+    !admitted.reservationId ||
+    admitted.permissions?.checkCurrentSpace !== true
+  )
     return blocked;
   const available = yield* Effect.serviceOption(ApprovalHandoffs);
   if (Option.isNone(available)) return blocked;
   const approvals = available.value;
   const targetPath = "computer_use.switch_space";
   const binding = {
+    reservationId: admitted.reservationId,
     controlId: call.controlId,
     connectionId: call.connectionId,
     interruptions: call.interruptions,

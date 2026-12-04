@@ -30,8 +30,7 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
 export const needsSpaceCheck = (call: Call) =>
   call.name === "invoke_menu" ||
   call.name === "browser_prepare" ||
-  call.name === "run_actions" ||
-  (call.name === "run_steps" && !backgroundBatch(call.name, call.args)) ||
+  (call.name === "run_actions" && !backgroundBatch("run_steps", call.args)) ||
   requiresForeground(call);
 
 export function spaceCheckTarget(call: Call) {
