@@ -1492,7 +1492,10 @@ export function projectGoat2Thread(
           activeAttemptId: null,
           status: "queued" as const,
           queuePosition: queueIdx + 1,
-          ...(activeRunId === null ? { queueHeld: true } : {}),
+          // An admitted start (input.accepted startsRun, still in startingInputIds) waits for its run.started, also
+          // after an interrupted run ends or when restored from a checkpoint, but the host admits a start only with no
+          // Stop hold (log.rs InputAccepted.starts_run), so it is never shown as a held queue.
+          ...(activeRunId === null && !queueTracker.startingInputIds.has(inputId) ? { queueHeld: true } : {}),
           requestedAt: inp.at,
           startedAt: null,
           completedAt: null,
