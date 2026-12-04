@@ -43,6 +43,8 @@ use super::{
 use crate::secrets::ReferenceReader;
 use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
+#[path = "pr_checkout.rs"]
+mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
 

@@ -1,0 +1,712 @@
+//! PR checkout behavior adapted from v1 GitManager.ts:2420-2744.
+use super::{ForgeHost, ForgeHostError};
+use crate::forge::checkout_info::CheckoutInfo;
+use crate::worktree::create::{CreateWorktreeInput, create_worktree, release_worktree};
+use crate::worktree::git::{Git, GitOptions, NON_INTERACTIVE_ENV};
+use crate::worktree::list::list_worktrees;
+use goat2_contracts::{
+    GitPreparePullRequestThreadMode, GitPreparePullRequestThreadResult, GitPullRequestReference,
+    GitResolvedPullRequest, PullRequestRef,
+};
+use std::num::NonZeroU32;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+
+impl ForgeHost {
+    pub async fn git_prepare_pull_request_thread(
+        &self,
+        cwd: PathBuf,
+        reference: GitPullRequestReference,
+        mode: GitPreparePullRequestThreadMode,
+    ) -> Result<GitPreparePullRequestThreadResult, ForgeHostError> {
+        if !self.serves_forge() {
+            return Err(ForgeHostError::Disabled(
+                "forge service is not configured on this host".into(),
+            ));
+        }
+        let reference = match reference {
+            GitPullRequestReference::Ref(r) => r,
+            GitPullRequestReference::Number(n) => self.checkout_reference(&cwd, n).await?,
+            GitPullRequestReference::Text(s) => {
+                let n = if let Ok(n) = s.parse::<NonZeroU32>() {
+                    n
+                } else {
+                    let parsed = url::Url::parse(&s).map_err(|_| {
+                        ForgeHostError::InvalidRequest("Invalid pull request reference.".into())
+                    })?;
+                    let number = parsed
+                        .path()
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .and_then(|n| n.parse::<NonZeroU32>().ok())
+                        .ok_or_else(|| {
+                            ForgeHostError::InvalidRequest("Invalid pull request reference.".into())
+                        })?;
+                    let expected = self.checkout_reference(&cwd, number).await?;
+                    if !url_matches_pr(&parsed, &expected)
+                        || parsed.scheme() != "https"
+                        || !parsed.username().is_empty()
+                        || parsed.password().is_some()
+                    {
+                        return Err(ForgeHostError::InvalidRequest(
+                            "The pull request URL does not match this repository.".into(),
+                        ));
+                    }
+                    number
+                };
+                self.checkout_reference(&cwd, n).await?
+            }
+        };
+        let primary = primary_remote(&self.git, &cwd).await?;
+        let origin = self
+            .git
+            .stdout("prCheckout.origin", &cwd, &["remote", "get-url", &primary])
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let parsed_origin = parse_checkout_origin(&origin);
+        if parsed_origin.is_none() && origin.contains("://") && !origin.starts_with("file://") {
+            return Err(ForgeHostError::InvalidRequest(
+                "The Git remote does not identify a supported repository.".into(),
+            ));
+        }
+        if let Some((host, repo)) = parsed_origin
+            && (!host.eq_ignore_ascii_case(&reference.host)
+                || !repo.eq_ignore_ascii_case(&reference.repository))
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "The pull request does not belong to this repository.".into(),
+            ));
+        }
+        let info = self
+            .pull_request_checkout_info(cwd.clone(), reference.clone())
+            .await?;
+        let url = url::Url::parse(&info.url).map_err(|_| {
+            ForgeHostError::Failed("Invalid pull request URL from provider.".into())
+        })?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !url_matches_pr(&url, &reference)
+        {
+            return Err(ForgeHostError::Failed(
+                "Pull request URL does not match the requested repository.".into(),
+            ));
+        }
+        let (summary, _) = self
+            .pull_request_get(cwd.clone(), reference, false, true)
+            .await?;
+        if info.number != summary.number
+            || info.head_branch != summary.head_branch
+            || info.base_branch != summary.base_branch
+            || info.url != summary.url
+        {
+            return Err(ForgeHostError::Precondition(
+                "The pull request changed while it was being read; try again.".into(),
+            ));
+        }
+        if !matches!(
+            &summary.state,
+            goat2_contracts::PullRequestState::Open
+                | goat2_contracts::PullRequestState::Closed
+                | goat2_contracts::PullRequestState::Merged
+        ) {
+            return Err(ForgeHostError::Failed(
+                "The pull request has an unsupported state.".into(),
+            ));
+        }
+        let common = super::resolve_common_dir(&self.git, &cwd)
+            .await?
+            .ok_or_else(|| ForgeHostError::Precondition("Not a Git repository.".into()))?;
+        let lock = self.repo_lock(common);
+        let _guard = lock.lock().await;
+        let (branch, path, on_head) = match mode {
+            GitPreparePullRequestThreadMode::Local => {
+                let (b, on) = checkout_local(&self.git, &cwd, &info).await?;
+                (b, None, on)
+            }
+            GitPreparePullRequestThreadMode::Worktree => {
+                let (b, p, on) =
+                    checkout_worktree(&self.git, &cwd, &info, &self.data_dir.join("worktrees"))
+                        .await?;
+                (b, Some(p.to_string_lossy().into_owned()), on)
+            }
+        };
+        self.invalidate_discovery_cache(&cwd, None);
+        Ok(GitPreparePullRequestThreadResult {
+            pull_request: GitResolvedPullRequest {
+                number: info.number,
+                title: info.title,
+                url: info.url,
+                base_branch: info.base_branch,
+                head_branch: info.head_branch,
+                state: summary.state,
+            },
+            branch,
+            worktree_path: path,
+            is_on_pull_request_head: on_head,
+        })
+    }
+
+    async fn checkout_reference(
+        &self,
+        cwd: &Path,
+        number: NonZeroU32,
+    ) -> Result<PullRequestRef, ForgeHostError> {
+        let primary = primary_remote(&self.git, cwd).await?;
+        let remote = self
+            .git
+            .stdout("prCheckout.origin", cwd, &["remote", "get-url", &primary])
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let (host, repository) = parse_checkout_origin(&remote).ok_or_else(|| {
+            ForgeHostError::InvalidRequest(
+                "The origin remote does not identify a supported repository.".into(),
+            )
+        })?;
+        Ok(PullRequestRef {
+            host,
+            repository,
+            number,
+        })
+    }
+}
+
+fn url_matches_host(url: &url::Url, expected: &str) -> bool {
+    url.host_str().is_some_and(|host| {
+        let authority = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        authority.eq_ignore_ascii_case(expected)
+    })
+}
+
+fn url_matches_pr(url: &url::Url, reference: &PullRequestRef) -> bool {
+    if !url_matches_host(url, &reference.host) {
+        return false;
+    }
+    let path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    let repo = reference.repository.to_ascii_lowercase();
+    [
+        format!("/{repo}/pull/{}", reference.number),
+        format!("/{repo}/pulls/{}", reference.number),
+        format!("/{repo}/-/merge_requests/{}", reference.number),
+    ]
+    .contains(&path)
+}
+
+fn parse_checkout_origin(remote: &str) -> Option<(String, String)> {
+    let (host, path) = if remote.contains("://") {
+        let url = url::Url::parse(remote).ok()?;
+        if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") || url.password().is_some() {
+            return None;
+        }
+        let host = match url.port() {
+            Some(port) => format!("{}:{port}", url.host_str()?),
+            None => url.host_str()?.to_owned(),
+        };
+        (host, url.path().trim_matches('/').to_owned())
+    } else {
+        let (authority, path) = remote.split_once(':')?;
+        let host = authority.rsplit('@').next()?;
+        if host.is_empty() || host.contains(['/', '\\', ' ']) {
+            return None;
+        }
+        (host.to_owned(), path.trim_matches('/').to_owned())
+    };
+    let repo = path.strip_suffix(".git").unwrap_or(&path);
+    if repo.split('/').count() < 2
+        || repo
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), repo.to_owned()))
+}
+
+async fn primary_remote(git: &Git, cwd: &Path) -> Result<String, ForgeHostError> {
+    let output = git
+        .stdout("prCheckout.remotes", cwd, &["remote"])
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let names: Vec<&str> = output.lines().collect();
+    names
+        .iter()
+        .find(|name| **name == "origin")
+        .or_else(|| names.iter().find(|name| **name == "upstream"))
+        .or_else(|| names.first())
+        .map(|name| (*name).to_owned())
+        .ok_or_else(|| {
+            ForgeHostError::Precondition("No git remote is configured for this repository.".into())
+        })
+}
+
+async fn fetch(git: &Git, cwd: &Path, remote: &str, reference: &str) -> Result<(), ForgeHostError> {
+    git.run(
+        "prCheckout.fetch",
+        cwd,
+        &["fetch", "--no-tags", "--", remote, reference],
+        GitOptions {
+            env: NON_INTERACTIVE_ENV
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            timeout: Some(Duration::from_secs(180)),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    Ok(())
+}
+
+async fn configure_upstream(
+    git: &Git,
+    cwd: &Path,
+    info: &CheckoutInfo,
+    branch: &str,
+) -> Result<(), ForgeHostError> {
+    let remote = if info.is_cross_repository {
+        let repo = info
+            .head_repository_name_with_owner
+            .as_deref()
+            .ok_or_else(|| {
+                ForgeHostError::Precondition("The fork repository is unavailable.".into())
+            })?;
+        let parts: Vec<_> = repo.split('/').collect();
+        if parts.len() < 2
+            || parts.iter().any(|p| {
+                p.is_empty()
+                    || *p == "."
+                    || *p == ".."
+                    || !p
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "Invalid fork repository name.".into(),
+            ));
+        }
+        let parsed = url::Url::parse(&info.url)
+            .map_err(|_| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.host_str().is_none()
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "Invalid pull request URL.".into(),
+            ));
+        }
+        let origin = parsed.origin().ascii_serialization();
+        let target_host = parsed
+            .host_str()
+            .ok_or_else(|| ForgeHostError::InvalidRequest("Invalid pull request URL.".into()))?;
+        let primary = primary_remote(git, cwd).await?;
+        let configured = git
+            .stdout("prCheckout.origin", cwd, &["remote", "get-url", &primary])
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let desired = if configured.starts_with("git@") && !configured.contains("://") {
+            format!("git@{target_host}:{repo}.git")
+        } else if configured.starts_with("ssh://") {
+            let origin_ssh = url::Url::parse(&configured)
+                .map_err(|_| ForgeHostError::InvalidRequest("Invalid SSH origin.".into()))?;
+            if origin_ssh.username() != "git"
+                || origin_ssh.password().is_some()
+                || origin_ssh
+                    .host_str()
+                    .is_none_or(|h| !h.eq_ignore_ascii_case(target_host))
+            {
+                return Err(ForgeHostError::InvalidRequest("Invalid SSH origin.".into()));
+            }
+            let mut target = origin_ssh;
+            target.set_path(&format!("/{repo}.git"));
+            target.set_query(None);
+            target.set_fragment(None);
+            target.to_string()
+        } else {
+            format!("{origin}/{repo}.git")
+        };
+        let mut index = 1usize;
+        loop {
+            let name = if index == 1 {
+                parts[0].to_owned()
+            } else {
+                format!("{}-{index}", parts[0])
+            };
+            let key = format!("remote.{name}.url");
+            let current = git
+                .lenient("prCheckout.remote", cwd, &["config", "--get", &key])
+                .await
+                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+            if current == desired {
+                break name;
+            }
+            if current.is_empty() {
+                git.stdout(
+                    "prCheckout.addRemote",
+                    cwd,
+                    &["remote", "add", "--", &name, &desired],
+                )
+                .await
+                .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+                break name;
+            }
+            index += 1;
+        }
+    } else {
+        primary_remote(git, cwd).await?
+    };
+    let refspec = format!(
+        "+refs/heads/{}:refs/remotes/{remote}/{}",
+        info.head_branch, info.head_branch
+    );
+    fetch(git, cwd, &remote, &refspec).await?;
+    let upstream = format!("{remote}/{}", info.head_branch);
+    git.stdout(
+        "prCheckout.upstream",
+        cwd,
+        &["branch", "--set-upstream-to", &upstream, "--", branch],
+    )
+    .await
+    .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    Ok(())
+}
+
+async fn checkout_local(
+    git: &Git,
+    cwd: &Path,
+    info: &CheckoutInfo,
+) -> Result<(String, bool), ForgeHostError> {
+    ensure_no_tracked_changes(git, cwd, info.number.get()).await?;
+    let branch_name = choose_branch(
+        git,
+        cwd,
+        info.number.get(),
+        &info.head_branch,
+        info.is_cross_repository,
+    )
+    .await?;
+    let branch = &branch_name;
+    validate_branch(git, cwd, branch).await?;
+    let expected_ref = format!("refs/pull/{}/head", info.number);
+    let gitlab_ref = format!("refs/merge-requests/{}/head", info.number);
+    if info.head_ref != expected_ref && info.head_ref != gitlab_ref {
+        return Err(ForgeHostError::InvalidRequest(
+            "Invalid pull request head ref".into(),
+        ));
+    }
+    let primary = primary_remote(git, cwd).await?;
+    fetch(git, cwd, &primary, &info.head_ref).await?;
+    let target = git
+        .stdout(
+            "prCheckout.head",
+            cwd,
+            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if let Some(head) = &info.head_sha
+        && (head.len() < 7
+            || !head.bytes().all(|b| b.is_ascii_hexdigit())
+            || !target
+                .to_ascii_lowercase()
+                .starts_with(&head.to_ascii_lowercase()))
+    {
+        return Err(ForgeHostError::Precondition(
+            "The pull request head changed while it was being fetched; try again.".into(),
+        ));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let existing = git
+        .lenient(
+            "prCheckout.branch",
+            cwd,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if existing.is_empty() {
+        git.stdout(
+            "prCheckout.switch",
+            cwd,
+            &["switch", "--no-overwrite-ignore", "-c", branch, &target],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    } else {
+        git.stdout(
+            "prCheckout.switch",
+            cwd,
+            &["switch", "--no-overwrite-ignore", "--", branch],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let _ = git
+            .run(
+                "prCheckout.refresh",
+                cwd,
+                &["merge", "--ff-only", "--no-overwrite-ignore", &target],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    }
+    configure_upstream(git, cwd, info, branch).await?;
+    let actual = git
+        .stdout(
+            "prCheckout.current",
+            cwd,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    Ok((branch.clone(), actual == target))
+}
+
+async fn ensure_no_tracked_changes(
+    git: &Git,
+    cwd: &Path,
+    number: u32,
+) -> Result<(), ForgeHostError> {
+    let status = git
+        .stdout(
+            "prCheckout.trackedChanges",
+            cwd,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if !status.is_empty() {
+        return Err(ForgeHostError::Precondition(format!(
+            "This repository has uncommitted changes. Commit or stash them before checking out pull request #{number} here, or check it out in its own folder."
+        )));
+    }
+    Ok(())
+}
+
+async fn validate_branch(git: &Git, cwd: &Path, branch: &str) -> Result<(), ForgeHostError> {
+    let validated = git
+        .stdout(
+            "prCheckout.validateBranch",
+            cwd,
+            &["check-ref-format", "--branch", branch],
+        )
+        .await
+        .map_err(|e| ForgeHostError::InvalidRequest(e.to_string()))?;
+    if validated != branch || branch.starts_with('-') {
+        return Err(ForgeHostError::InvalidRequest(
+            "Invalid pull request branch.".into(),
+        ));
+    }
+    Ok(())
+}
+
+// Adapted from v1 apps/server/src/git/pullRequestBranchName.ts:6-61.
+async fn choose_branch(
+    git: &Git,
+    cwd: &Path,
+    number: u32,
+    head: &str,
+    cross: bool,
+) -> Result<String, ForgeHostError> {
+    if !cross {
+        return Ok(head.to_owned());
+    }
+    let refs = git
+        .stdout(
+            "prCheckout.branches",
+            cwd,
+            &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let branches: Vec<&str> = refs.lines().collect();
+    let creatable = |name: &str| {
+        !branches.iter().any(|other| {
+            (name.starts_with(other) && name.as_bytes().get(other.len()) == Some(&b'/'))
+                || (other.starts_with(name) && other.as_bytes().get(name.len()) == Some(&b'/'))
+        })
+    };
+    let preferred = format!("t3code/pr-{number}/{head}");
+    if creatable(&preferred) {
+        return Ok(preferred);
+    }
+    let flat = format!("goat-pr-{number}-{}", head.replace('/', "-"));
+    for n in 1u64.. {
+        let candidate = if n == 1 {
+            flat.clone()
+        } else {
+            format!("{flat}-{n}")
+        };
+        if creatable(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(ForgeHostError::Failed(
+        "Cannot select a PR branch name.".into(),
+    ))
+}
+
+async fn checkout_worktree(
+    git: &Git,
+    cwd: &Path,
+    info: &CheckoutInfo,
+    default_dir: &Path,
+) -> Result<(String, PathBuf, bool), ForgeHostError> {
+    let head = &info.head_branch;
+    validate_branch(git, cwd, head).await?;
+    let branch = choose_branch(git, cwd, info.number.get(), head, info.is_cross_repository).await?;
+    let expected = format!("refs/pull/{}/head", info.number);
+    let gitlab = format!("refs/merge-requests/{}/head", info.number);
+    if info.head_ref != expected && info.head_ref != gitlab {
+        return Err(ForgeHostError::InvalidRequest(
+            "Invalid pull request head ref".into(),
+        ));
+    }
+    let records = list_worktrees(git, "prCheckout.worktrees", cwd)
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let record = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some(branch.as_str()));
+    if let Some(r) = record
+        && (r.prunable
+            || r.locked.is_some()
+            || std::fs::canonicalize(&r.path).ok() == std::fs::canonicalize(cwd).ok())
+    {
+        return Err(ForgeHostError::Precondition(
+            "The PR branch is already checked out in an unavailable worktree.".into(),
+        ));
+    }
+    let primary = primary_remote(git, cwd).await?;
+    fetch(git, cwd, &primary, &info.head_ref).await?;
+    let target = git
+        .stdout(
+            "prCheckout.head",
+            cwd,
+            &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if let Some(head_sha) = &info.head_sha
+        && (head_sha.len() < 7
+            || !head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || !target
+                .to_ascii_lowercase()
+                .starts_with(&head_sha.to_ascii_lowercase()))
+    {
+        return Err(ForgeHostError::Precondition(
+            "The pull request head changed while it was being fetched; try again.".into(),
+        ));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let existing = git
+        .lenient(
+            "prCheckout.branch",
+            cwd,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if existing.is_empty() {
+        git.stdout(
+            "prCheckout.createBranch",
+            cwd,
+            &["branch", "--", &branch, &target],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    }
+    configure_upstream(git, cwd, info, &branch).await?;
+    let path = if let Some(r) = record {
+        let check = crate::worktree::attach::check_worktree_path(
+            git,
+            cwd,
+            &r.path,
+            &[default_dir.to_path_buf()],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        if !check.same_repository || check.branch.as_deref() != Some(&branch) {
+            return Err(ForgeHostError::Precondition(
+                "The worktree changed while it was checked.".into(),
+            ));
+        }
+        r.path.clone()
+    } else {
+        let input = CreateWorktreeInput {
+            cwd: cwd.to_path_buf(),
+            ref_name: branch.clone(),
+            new_branch: None,
+            base_ref_name: None,
+            path: None,
+            worktrees_directory: String::new(),
+            default_dir: default_dir.to_path_buf(),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            submodules: None,
+            skip_setup_hook: true,
+            reuse_existing_branch: false,
+            adopt_existing_checkout: false,
+            carry_snapshot: None,
+            carry_snapshot_oid: None,
+        };
+        let created = create_worktree(git, &input, &|_| {})
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+        let path = created.path.clone();
+        release_worktree(git, cwd, &created).await;
+        path
+    };
+    let _lease = crate::worktree::lease::try_lease(&path)
+        .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
+    let status = git
+        .stdout(
+            "prCheckout.trackedChanges",
+            &path,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    if status.is_empty() {
+        let _ = git
+            .run(
+                "prCheckout.refresh",
+                &path,
+                &[
+                    "merge",
+                    "--ff-only",
+                    "--no-overwrite-ignore",
+                    "--quiet",
+                    &target,
+                ],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    }
+    let actual = git
+        .stdout(
+            "prCheckout.current",
+            &path,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+        )
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    Ok((branch, path, actual == target))
+}
+
+#[cfg(test)]
+#[path = "pr_checkout_tests.rs"]
+mod tests;

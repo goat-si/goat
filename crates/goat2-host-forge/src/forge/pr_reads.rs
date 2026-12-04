@@ -8,11 +8,12 @@ impl ForgeHost {
         cwd: PathBuf,
         reference: goat2_contracts::PullRequestRef,
     ) -> Result<crate::forge::checkout_info::CheckoutInfo, ForgeHostError> {
+        let number = reference.number;
         match self
             .pr_read(cwd, reference, PrReadParams::CheckoutInfo)
             .await?
         {
-            ForgeRead::CheckoutInfo(info) => Ok(info),
+            ForgeRead::CheckoutInfo(info) if info.valid_for(number) => Ok(info),
             _ => Err(ForgeHostError::Failed(
                 "unexpected checkout info response".into(),
             )),
