@@ -333,7 +333,7 @@ pub use goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// v1 textFromUnknown (toolOutputText.ts:17-63 @916b5ccc1b2): the text of a `rawOutput` of any
 /// shape (string, byte array, list, or the first text-bearing key of a record).
-fn text_from_unknown(value: &Value) -> Option<String> {
+pub(crate) fn text_from_unknown(value: &Value) -> Option<String> {
     fn bytes(value: &Value) -> Option<String> {
         let list = value.as_array().filter(|l| !l.is_empty())?;
         let bytes: Option<Vec<u8>> = list
