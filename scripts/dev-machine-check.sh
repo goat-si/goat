@@ -13,8 +13,14 @@ set -u
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
 host="$(hostname -s 2>/dev/null || hostname)"
-if [ -n "${CI:-}" ]; then
-  echo "dev-machine-check: CI ($host): kache is not required"
+# Only a real CI runner skips the check. CI alone does not: GOAT agent shells export it, so every lane run skipped
+# the check (coordinator 2026-12-04). GOAT2_DEV_MACHINE_CHECK=skip skips it explicitly and says so.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  echo "dev-machine-check: CI runner ($host): kache is not required"
+  exit 0
+fi
+if [ "${GOAT2_DEV_MACHINE_CHECK:-}" = skip ]; then
+  echo "dev-machine-check: skipped: GOAT2_DEV_MACHINE_CHECK=skip ($host)"
   exit 0
 fi
 

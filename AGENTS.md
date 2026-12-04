@@ -133,7 +133,9 @@ deleting files.
 Lane machines need kache 2.4.0+ with these settings; the product build and CI must still work without
 kache. kache is a tool of the lane machines, not a dependency of the product: the repo has no
 `.cargo/config.toml` with a rustc-wrapper and nothing in `Cargo.toml` names it, so a machine without
-kache (and CI, `CI` set) builds normally, only slower.
+kache (and CI) builds normally, only slower. `scripts/dev-machine-check.sh` skips its checks only on a GitHub Actions
+runner (`GITHUB_ACTIONS=true`) or with `GOAT2_DEV_MACHINE_CHECK=skip`; `CI` alone does not skip them, because GOAT
+agent shells export it.
 
 - **kache 2.4.0 or newer**, with `kache-engine` beside it and the daemon running
   (`kache daemon status`). kache 1.x is refused: it runs dsymutil and floods `target/` with `.dSYM`.

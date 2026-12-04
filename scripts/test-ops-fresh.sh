@@ -57,7 +57,7 @@ PATHDIRS=""
 run() {  # run <script> [args...]; env: extra VAR=value pairs in EXTRA
   set +e
   OUT=$(cd "$OPS" && env -i PATH="${PATHDIRS:+$PATHDIRS:}/usr/bin:/bin:/usr/sbin:/sbin" HOME="$WORK/home" GIT_CONFIG_GLOBAL=/dev/null \
-    GIT_CONFIG_NOSYSTEM=1 CI=1 GOAT2_MIN_FREE_GB=0 GOAT2_WARN_FREE_GB=0 TMPDIR="$WORK/tmp" ${EXTRA:-} bash "scripts/$1" "${@:2}" 2>&1)
+    GIT_CONFIG_NOSYSTEM=1 GITHUB_ACTIONS=true GOAT2_MIN_FREE_GB=0 GOAT2_WARN_FREE_GB=0 TMPDIR="$WORK/tmp" ${EXTRA:-} bash "scripts/$1" "${@:2}" 2>&1)
   RC=$?
   set -e
 }

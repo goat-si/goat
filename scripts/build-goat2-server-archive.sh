@@ -43,7 +43,11 @@ OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 RUNTIME="${HOME}/.cache/goat2/scratch/server-archive/runtime-linux-$ARCH"
 DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 
-[[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
+# disk-preflight before the release build, except on a GitHub Actions runner (the release workflow) or with
+# GOAT2_DISK_PREFLIGHT=skip. CI alone does not skip it: GOAT agent shells export CI (coordinator 2026-12-04).
+if [[ "${GITHUB_ACTIONS:-}" != true && "${GOAT2_DISK_PREFLIGHT:-}" != skip && -x scripts/disk-preflight.sh ]]; then
+  scripts/disk-preflight.sh
+fi
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (release, ${SHA:0:12})"
 GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell

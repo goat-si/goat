@@ -95,9 +95,14 @@ expect "daemon down, start fails: refused" 1 "the kache daemon is not running"
 wrapped nokache; run down ok "$NOKACHE"
 expect "kache not installed: refused without starting anything" 1 "kache is not installed"
 
-newhome ci; run down ok "$STUB" CI=1
-expect "CI: kache not required, nothing started" 0 "CI .*not required"
-[ "$(starts)" = 0 ] && ok "CI: never started" || fail "CI: started the daemon"
+# GOAT agent shells export CI, so CI alone must not skip the check (coordinator 2026-12-04: every lane run skipped it).
+newhome ci; run down fail "$STUB" CI=1
+expect "CI=1 alone (agent shells export it) still checks: refused here" 1 "rustc through kache"
+newhome gha; run down ok "$STUB" CI=true GITHUB_ACTIONS=true
+expect "a GitHub Actions runner: kache not required" 0 "CI runner .*not required"
+[ "$(starts)" = 0 ] && ok "a GitHub Actions runner: nothing started" || fail "GitHub Actions: started the daemon"
+newhome skip; run down ok "$STUB" GOAT2_DEV_MACHINE_CHECK=skip
+expect "GOAT2_DEV_MACHINE_CHECK=skip: skipped, and it says why" 0 "skipped: GOAT2_DEV_MACHINE_CHECK=skip"
 
 echo "==> cargo runs rustc through kache, never incrementally"
 newhome none
