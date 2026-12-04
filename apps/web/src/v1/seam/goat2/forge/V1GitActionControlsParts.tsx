@@ -1,4 +1,6 @@
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@goat/contracts";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
 import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
@@ -16,8 +18,13 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "../../../components/chat/threadDetailsPanelStyles";
 import { Spinner } from "../../../components/ui/spinner";
+import { StartTruncatedPath } from "../../../components/StartTruncatedPath";
+import { stackedThreadToast, toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
+import { useOpenInPreferredEditor } from "../../editorPreferences";
+import { useEnvironmentScope } from "../../state/session";
+import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import type { GitActionIconName, GitQuickAction } from "./gitActions.logic.ts";
 
 export function ActionIcon({
@@ -147,6 +154,51 @@ export function BehindUpstreamHint({ gitStatus }: { readonly gitStatus: GitStatu
   const cleanAndBehind = gitStatus !== null && gitStatus.refName !== null && !gitStatus.hasWorkingTreeChanges &&
     gitStatus.behindCount > 0 && gitStatus.aheadCount === 0;
   return cleanAndBehind ? <p className="px-2 py-1.5 text-xs text-warning">Behind upstream. Pull/rebase first.</p> : null;
+}
+
+/** v1 GitActionsControl.tsx:168-177,704-727,1196-1209 @ 916b5ccc1b2: a commit dialog file opens in the editor at the
+ * repository root git reports (the thread may work in a subfolder). GOAT 2: a thread on another machine has no local
+ * file to open (remoteOpen.ts treats it as remote-unavailable), so the row stays a label there. */
+export function CommitFileOpenButton({ path, rootPath, threadId, excluded }: {
+  readonly path: string;
+  readonly rootPath: string | null;
+  readonly threadId: string | null;
+  readonly excluded: boolean;
+}) {
+  const remote = useRemoteThreadMachine(threadId) !== null;
+  const canOperateThread = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
+  const openInPreferredEditor = useOpenInPreferredEditor(GOAT2_ENVIRONMENT_ID, []);
+  const threadRef = toScopedThreadRef(undefined, threadId ? { threadId } : null);
+  const threadToastData = threadRef ? { threadRef } : undefined;
+  const open = () => {
+    if (rootPath === null) {
+      toastManager.add({ type: "error", title: "Editor opening is unavailable.", ...(threadToastData ? { data: threadToastData } : {}) });
+      return;
+    }
+    const target = resolvePathLinkTarget(path, rootPath);
+    void (async () => {
+      const result = await openInPreferredEditor(target);
+      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(stackedThreadToast({
+        type: "error",
+        title: "Unable to open file",
+        description: error instanceof Error ? error.message : "An error occurred.",
+        ...(threadToastData !== undefined ? { data: threadToastData } : {}),
+      }));
+    })();
+  };
+  return (
+    <button
+      type="button"
+      className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left enabled:cursor-pointer"
+      disabled={!canOperateThread || rootPath === null || remote}
+      aria-label={`Open ${path} in editor`}
+      onClick={open}
+    >
+      <StartTruncatedPath path={path} className={cn("flex-1", excluded && "text-muted-foreground line-through")} />
+    </button>
+  );
 }
 
 export function toScopedThreadRef(

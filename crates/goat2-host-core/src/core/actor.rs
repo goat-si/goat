@@ -10287,6 +10287,7 @@ mod switch_blocker_tests {
         .unwrap();
 
         host.command(ClientFrame::ChangeThread {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "deferred-plan-change".into(),
             thread_id: tid.clone(),

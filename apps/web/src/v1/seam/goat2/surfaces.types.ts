@@ -974,6 +974,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
 export declare function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
+  parentMachine?: { readonly nodeId: string } | null,
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the

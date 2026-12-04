@@ -22,8 +22,14 @@ export type ThreadScopedFrameType = FrameTypeWithKey<"threadId">;
 /** Frame types that can carry the thread's machine (the host may forward them). */
 export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
 
-/** Forwarded to the thread's machine when the frame carries `machine`. */
-export interface RemoteOwnerOp { readonly remote: "owner" }
+/**
+ * Forwarded to the thread's machine when the frame carries `machine`. `since` names the host status flag a host sets
+ * once it forwards this frame (an older host ignores `machine` on it); without that flag the op is refused with
+ * `what` like an unsupported one.
+ */
+export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
+/** Host status flags that turn on more forwarded frames. */
+export type RemoteHostCapability = "remoteThreadCommands";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -34,6 +40,8 @@ type OpFor<T> = T extends MachineScopedFrameType ? RemoteThreadOp : RemoteLocalO
 
 const OWNER: RemoteOwnerOp = { remote: "owner" };
 const no = (what: string): RemoteUnsupportedOp => ({ remote: "unsupported", what });
+/** Forwarded by hosts with host status remoteThreadCommands (goat2-host-peer thread_commands.rs). */
+const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteThreadCommands", what });
 
 export const REMOTE_THREAD_OPS = {
   // control and thread view
@@ -54,24 +62,24 @@ export const REMOTE_THREAD_OPS = {
   // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:
   // it mints a remote thread's files as drafts of this host (no threadId), and send_input (owner) carries their bytes to
   // the thread's machine first (crates/goat2-host-core/src/mcp/remote_attachments.rs, ui_thread_control.attachments/1).
-  create_attachment_upload_url: no("Attaching files to"), change_thread: no("Changing the model or mode of"),
-  edit_queued: no("Editing queued messages of"), cancel_queued: no("Deleting queued messages of"),
-  reorder_queued: no("Reordering queued messages of"), promote_to_steer: no("Steering a queued message of"),
-  resume_queue: no("Resuming the queue of"), retry_thread: no("Retrying"), stop_agents: no("Stopping agents of"),
+  create_attachment_upload_url: no("Attaching files to"), change_thread: cmd("Changing the model or mode of"),
+  edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
+  reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
+  resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
   // timeline
-  create_asset_url: no("Opening images and files of"), get_turn_item: no("Loading item details of"),
+  create_asset_url: no("Opening images and files of"), get_turn_item: cmd("Loading item details of"),
   answer_secret_request: no("Answering a secret request of"), mcp_app_request: no("Using app views of"),
-  revert_checkpoint: no("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
+  revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
   subscribe_preview_frames: no("Watching the browser preview of"),
   // workspace and worktree
   get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
   change_thread_workspace: no("Changing the workspace of"), handoff_worktree: no("Handing off the worktree of"),
   remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
   // thread organization
-  fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: no("Renaming"),
-  regenerate_thread_title: no("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
-  settle_thread: no("Settling"), unsettle_thread: no("Unsettling"), set_auto_settle: no("Changing auto-settle of"),
-  snooze_thread: no("Snoozing"), unsnooze_thread: no("Unsnoozing"), pin_thread: no("Pinning"), unpin_thread: no("Unpinning"),
+  fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: cmd("Renaming"),
+  regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
+  settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
+  snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
   reorder_pinned_thread: no("Reordering pinned"),
   // computer use, skills, memory
   list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
@@ -82,9 +90,17 @@ export const REMOTE_THREAD_OPS = {
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
 export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = ["workspace_asset_url"];
 
-/** The declared remote behaviour of a frame type, or null when the type does not name a thread. */
-export function remoteThreadOp(type: string): RemoteThreadOp | null {
-  return Object.hasOwn(REMOTE_THREAD_OPS, type) ? REMOTE_THREAD_OPS[type as ThreadScopedFrameType] : null;
+/**
+ * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type
+ * does not name a thread. An owner op the host does not forward yet (its `since` flag missing) reads as unsupported.
+ */
+export function remoteThreadOp(type: string, host?: Partial<Record<RemoteHostCapability, boolean | null>>): RemoteThreadOp | null {
+  if (!Object.hasOwn(REMOTE_THREAD_OPS, type)) return null;
+  const op: RemoteThreadOp = REMOTE_THREAD_OPS[type as ThreadScopedFrameType];
+  if (op.remote === "owner" && op.since !== undefined && host?.[op.since] !== true) {
+    return { remote: "unsupported", what: op.what ?? "This action on" };
+  }
+  return op;
 }
 
 /** What the person reads when an unsupported action is refused for a thread on `machineName`. */

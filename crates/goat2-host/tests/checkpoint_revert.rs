@@ -108,6 +108,7 @@ fn revert_frame(
     undo: Option<bool>,
 ) -> ClientFrame {
     ClientFrame::RevertCheckpoint {
+        machine: None,
         req_id: format!("req-{key}"),
         client_request_id: key.to_owned(),
         thread_id: thread_id.clone(),

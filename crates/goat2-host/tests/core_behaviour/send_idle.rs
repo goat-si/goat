@@ -268,6 +268,7 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
     assert!(!accepted(&t, &id, &b).starts_run);
     t.host
         .command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "r-reorder".into(),
             client_request_id: "reorder-3".into(),
             thread_id: id.clone(),
@@ -384,6 +385,7 @@ async fn reordering_the_waiting_rows_keeps_the_starting_input_first() {
     assert!(accepted(&t, &id, &a).starts_run);
     t.host
         .command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "r-rows".into(),
             client_request_id: "rows-4".into(),
             thread_id: id.clone(),

@@ -15,6 +15,7 @@
 // everything else uses thread notifications.
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import { isFailedStartHold } from "../host/cardSelectors.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 
 export { cardSnoozed };
@@ -55,7 +56,8 @@ export function cardAttentionStatus(card: ThreadCard): CardAttentionStatus | nul
   const asks = cardNeedsYouCount(card);
   if (asks > 0) return kind === "approval" ? "approval" : "input";
   if (kind === "usage_limit") return "limited";
-  if (card.status === "failed") return "failed";
+  // A run whose engine could not start is a failed run (cardSelectors.ts isFailedStartHold), never an ask.
+  if (card.status === "failed" || isFailedStartHold(card)) return "failed";
   return null;
 }
 

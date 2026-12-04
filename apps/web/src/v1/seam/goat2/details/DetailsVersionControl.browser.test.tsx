@@ -29,20 +29,30 @@ const BRANCH: DiffList = {
   totals: { count: 2, additions: 12, deletions: 3 },
 } as DiffList;
 
-async function renderCard(options: { readonly behind?: number; readonly ahead?: number; readonly branch?: DiffList | Error }) {
+async function renderCard(options: { readonly behind?: number; readonly ahead?: number; readonly branch?: DiffList | Error; readonly dirty?: boolean; readonly legacyWorktree?: boolean; readonly rootPath?: string }) {
   await page.viewport(1440, 900);
   const base = createTestForgePort({ enabled: true });
   installForgePort({ ...base, getGitStatus: async (input) => {
     const status = await base.getGitStatus(input);
+    const clean = { hasWorkingTreeChanges: false, workingTree: { ...status.workingTree, files: [], insertions: 0, deletions: 0 } };
     return { ...status, refName: "feat/x", aheadCount: options.ahead ?? 2, behindCount: options.behind ?? 0, aheadOfDefaultCount: 2,
-      hasWorkingTreeChanges: false, workingTree: { ...status.workingTree, files: [], insertions: 0, deletions: 0 } };
+      ...(options.dirty ? {} : clean),
+      ...(options.rootPath ? { workingTree: { ...(options.dirty ? status.workingTree : clean.workingTree), rootPath: options.rootPath } } : {}) };
   } });
-  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  const world = demoWorld();
+  if (options.legacyWorktree) {
+    // A worktree card from an older host without effectiveCwd: Git writes fail closed (host/threadCwd.ts).
+    const thread = world.threads["t-billing"]!;
+    thread.card = { ...thread.card, effectiveCwd: undefined, workspace: { mode: "worktree", root: "/repo", worktreePath: "/wt/billing", branch: "feat/x", baseRef: "main", managed: true, preparation: null } } as typeof thread.card;
+  }
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "integration" });
   const reads: string[] = [];
+  let settled: Promise<unknown> = Promise.resolve();
   client.vcsDiff = async (input) => {
     reads.push(input.scope);
-    if (options.branch instanceof Error) throw options.branch;
-    return options.branch ?? BRANCH;
+    const answer = options.branch instanceof Error ? Promise.reject(options.branch) : Promise.resolve(options.branch ?? BRANCH);
+    settled = answer.catch(() => {});
+    return answer;
   };
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -51,9 +61,9 @@ async function renderCard(options: { readonly behind?: number; readonly ahead?: 
   await vi.waitFor(() => expect(host.querySelector('[data-header-slot]')?.textContent).toContain("Refactor billing webhooks"));
   const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
   if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Version Control"] [data-changes-action]')).not.toBeNull());
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Version Control"]' + (options.legacyWorktree ? "" : " [data-changes-action]"))).not.toBeNull());
   const section = document.querySelector<HTMLElement>('[aria-label="Version Control"]')!;
-  return { section, reads, cleanup: () => { root.unmount(); client.close(); host.remove(); installForgePort(null); } };
+  return { section, reads, settled: () => settled, cleanup: () => { root.unmount(); client.close(); host.remove(); installForgePort(null); } };
 }
 
 it("shows GOAT 1's Changes row against the branch base and the split git action control", async () => {
@@ -87,9 +97,20 @@ it("opening Changes from the card shows the branch comparison even after the Thr
 });
 
 it("falls back to the working tree when the branch comparison cannot be read", async () => {
-  const { section, cleanup } = await renderCard({ branch: new Error("git failed") });
+  const { section, reads, settled, cleanup } = await renderCard({ branch: new Error("git failed"), dirty: true });
   try {
+    await vi.waitFor(() => expect(reads).toContain("branch"));
+    await settled();
     await vi.waitFor(() => expect(section.querySelector('[data-changes-action]')?.textContent).toContain("Changes (Uncommitted)"));
+    expect(section.querySelector('[data-changes-action]')?.textContent).toContain("+100");
+  } finally { cleanup(); }
+});
+
+it("shows a linked PR even when the thread's folder cannot be used", async () => {
+  const { section, cleanup } = await renderCard({ legacyWorktree: true });
+  try {
+    await vi.waitFor(() => expect(section.querySelector("[data-thread-pr-chip]")).not.toBeNull());
+    expect(section.querySelector("[data-git-actions-control]")).toBeNull();
   } finally { cleanup(); }
 });
 
@@ -99,4 +120,27 @@ it("warns that a clean branch is behind in the git action menu, as GOAT 1 does",
     await userEvent.click(section.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!);
     await vi.waitFor(() => expect(document.body.textContent).toContain("Behind upstream. Pull/rebase first."));
   } finally { await userEvent.keyboard("{Escape}"); cleanup(); }
+});
+
+it("opens a changed file of the commit dialog in the editor at the repository root, as GOAT 1 does", async () => {
+  const openInEditor = vi.fn(async () => {});
+  (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", openInEditor,
+    getAvailableEditors: async () => ({ editors: ["cursor"], revealKind: "finder" }) };
+  // The thread works in a subfolder of a worktree; git reports paths against the worktree root.
+  const { section, cleanup } = await renderCard({ dirty: true, rootPath: "/wt/billing" });
+  try {
+    await userEvent.click(section.querySelector<HTMLButtonElement>('[aria-label="Git action options"]')!);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain("Commit"));
+    const commit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Commit"))!;
+    await userEvent.click(commit);
+    const open = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Open apps/web/src/App.tsx in editor"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    expect(open.disabled).toBe(false);
+    await userEvent.click(open);
+    await vi.waitFor(() => expect(openInEditor).toHaveBeenCalled());
+    expect(openInEditor.mock.calls[0]![0]).toMatchObject({ path: "/wt/billing/apps/web/src/App.tsx", editor: "cursor" });
+  } finally { await userEvent.keyboard("{Escape}"); cleanup(); delete (window as { goat2Desktop?: unknown }).goat2Desktop; }
 });

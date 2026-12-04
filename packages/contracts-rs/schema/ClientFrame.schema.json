@@ -3386,6 +3386,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4685,6 +4689,10 @@
         },
         "itemId": {
           "$ref": "#/$defs/ItemId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7447,6 +7455,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7484,6 +7496,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7579,6 +7595,10 @@
           "$ref": "#/$defs/RunId",
           "description": "Run ID of the observed setup refusal; required by the host when skipping."
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7616,6 +7636,10 @@
         "expectedLatestRunId": {
           "$ref": "#/$defs/RunId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7644,6 +7668,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7708,6 +7736,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7742,6 +7774,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7774,6 +7810,10 @@
         "enabled": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7803,6 +7843,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "orderKey": {
           "maxLength": 128,
@@ -7841,6 +7885,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -8447,6 +8495,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8474,6 +8526,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -8520,6 +8576,10 @@
         },
         "interactionMode": {
           "$ref": "#/$defs/ProviderInteractionModeKnown"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "modelSelection": {
           "anyOf": [
@@ -8676,6 +8736,10 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8713,6 +8777,10 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8749,6 +8817,10 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8781,6 +8853,10 @@
         },
         "inputId": {
           "$ref": "#/$defs/InputId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,

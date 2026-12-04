@@ -491,6 +491,7 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
     // The person lowers the broad thread's mode while its full-access turn still runs.
     t.host
         .command(ClientFrame::ChangeThread {
+            machine: None,
             interaction_mode: None,
             req_id: "r-xs-lower".into(),
             client_request_id: "xs-lower".into(),

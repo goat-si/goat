@@ -142,6 +142,7 @@ impl Fixture {
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         self.host
             .command(ClientFrame::GetTurnItem {
+                machine: None,
                 req_id: format!("get-{key}"),
                 client_request_id: key.into(),
                 thread_id: self.thread.clone(),

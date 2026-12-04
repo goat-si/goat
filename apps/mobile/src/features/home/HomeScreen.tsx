@@ -1,7 +1,7 @@
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
 import { useActiveNewTask } from "../../state/active-new-task";
-import { NonBlockingSyncStrip, ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
+import { ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef } from "@legendapp/list/react-native";
@@ -807,14 +807,12 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-  const showNonBlockingSyncStrip =
-    props.catalogState.hasSyncingConnectedEnvironment ||
-    (props.catalogState.hasReadyEnvironment && props.catalogState.hasPendingShellSnapshot);
 
+  // WorkspaceConnectionTitle in the home/tab header owns the single sync and connection status
+  // indicator, matching GOAT 1 mobile (v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785).
   const v2ListHeader = (
     <>
       {listHeader}
-      <NonBlockingSyncStrip visible={showNonBlockingSyncStrip} label="Syncing…" />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={primaryColumn ? 8 : 0}

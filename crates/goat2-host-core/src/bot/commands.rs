@@ -1081,6 +1081,7 @@ mod tests {
             (
                 "resume_queue",
                 goat2_contracts::ClientFrame::ResumeQueue {
+                    machine: None,
                     req_id: "r-resq-arch".into(),
                     client_request_id: "c-resq-arch".into(),
                     thread_id: thread_id.clone(),
