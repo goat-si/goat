@@ -922,27 +922,15 @@ pub async fn run_stacked_action(
         input.action,
         GitStackedAction::Commit | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
     );
-    // GitManager.ts:2793-2813 @ 064e2b2814d: a separate push remote may lack HEAD.
-    // Safety differs from v1: a publish destination can be missing even when its base is current.
-    let create_pr_push_remote = if input.action == GitStackedAction::CreatePr
-        && initial.has_upstream
-        && initial.ahead_count == 0
-    {
-        if let Some(branch) = initial.ref_name.as_deref() {
-            push::destination(git, &repo_root, branch, true)
-                .await
-                .is_some_and(|d| d.publishes || d.push_remote.is_some())
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    // GitManager.ts:2793-2813 @ 064e2b2814d: always check the destination for
+    // CreatePr, because a locally current upstream may have changed remotely.
     let wants_push = matches!(
         input.action,
-        GitStackedAction::Push | GitStackedAction::CommitPush | GitStackedAction::CommitPushPr
-    ) || (input.action == GitStackedAction::CreatePr
-        && (!initial.has_upstream || initial.ahead_count > 0 || create_pr_push_remote));
+        GitStackedAction::Push
+            | GitStackedAction::CommitPush
+            | GitStackedAction::CommitPushPr
+            | GitStackedAction::CreatePr
+    );
     let wants_pr = matches!(
         input.action,
         GitStackedAction::CreatePr | GitStackedAction::CommitPushPr

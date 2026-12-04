@@ -40,9 +40,9 @@ async fn push_remote(
 }
 
 fn alias(branch: &str, upstream: &Upstream) -> bool {
+    // Deliberately stricter than v1 gitPushDestinationChecks.ts:69-75 @ 064e2b2814d:
+    // suffix matches can confuse a slash-containing remote name with a local branch.
     branch == upstream.branch
-        || (branch.ends_with(&format!("/{}", upstream.branch))
-            && upstream.reference.ends_with(&format!("/{branch}")))
 }
 
 pub(super) async fn destination(

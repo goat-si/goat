@@ -477,3 +477,149 @@ async fn review_push_rejects_unresolvable_destination() {
         "raw git push published the feature branch"
     );
 }
+
+#[tokio::test]
+async fn round2_slashed_remote_never_pushes_feature_into_main() {
+    let (_dir, bare, work) = repo();
+    let main = git_output(&bare, &["rev-parse", "refs/heads/main"]);
+    run(&work, &["remote", "rename", "origin", "team/origin"]);
+    run(
+        &work,
+        &[
+            "checkout",
+            "-b",
+            "origin/main",
+            "--track",
+            "refs/remotes/team/origin/main",
+        ],
+    );
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    perform_push(&work).await.unwrap();
+    assert_eq!(git_output(&bare, &["rev-parse", "refs/heads/main"]), main);
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/origin/main"]),
+        git_output(&work, &["rev-parse", "HEAD"])
+    );
+}
+
+struct RecordingPr {
+    bare: PathBuf,
+    expected: String,
+    calls: std::sync::atomic::AtomicUsize,
+    published_at_create: std::sync::atomic::AtomicBool,
+}
+#[async_trait]
+impl ForgePrDriver for RecordingPr {
+    async fn check_ready(&self, _: &Path) -> Result<(), GitActionError> {
+        Ok(())
+    }
+    async fn find_open_pr(
+        &self,
+        _: &Path,
+        _: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        Ok(None)
+    }
+    async fn create_pr(
+        &self,
+        cwd: &Path,
+        input: CreatePrInput,
+    ) -> Result<PullRequestSummary, GitActionError> {
+        use std::sync::atomic::Ordering;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let out = goat2_host_testkit::git()
+            .current_dir(&self.bare)
+            .args(["rev-parse", "--verify", "refs/heads/feat/x"])
+            .output()
+            .unwrap();
+        self.published_at_create.store(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == self.expected,
+            Ordering::SeqCst,
+        );
+        FakePr.create_pr(cwd, input).await
+    }
+}
+
+async fn create_pr_with(
+    work: &Path,
+    driver: &RecordingPr,
+) -> Result<GitActionResult, GitActionFailure> {
+    run_stacked_action(
+        &Git::default(),
+        driver,
+        StackedActionInput {
+            cwd: work.to_owned(),
+            action: GitStackedAction::CreatePr,
+            commit_message: None,
+            feature_branch: false,
+            branch_name: None,
+            file_paths: None,
+            pr_title: None,
+            pr_body: None,
+            pr_base_branch: None,
+            pr_draft: false,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn round2_create_pr_republishes_deleted_branch_before_creation() {
+    use std::sync::atomic::Ordering;
+    let (_dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    let expected = git_output(&work, &["rev-parse", "HEAD"]);
+    run(&bare, &["update-ref", "-d", "refs/heads/feat/x"]);
+    let driver = RecordingPr {
+        bare,
+        expected,
+        calls: 0.into(),
+        published_at_create: false.into(),
+    };
+    let result = create_pr_with(&work, &driver).await.unwrap();
+    assert_eq!(result.push.status, GitPushStepStatus::Pushed);
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        driver.published_at_create.load(Ordering::SeqCst),
+        "branch must exist before PR creation"
+    );
+}
+
+#[tokio::test]
+async fn round2_create_pr_stops_if_rewound_remote_rejects_push() {
+    use std::sync::atomic::Ordering;
+    let (dir, bare, work) = repo();
+    run(&work, &["checkout", "-b", "feat/x"]);
+    run(&work, &["commit", "--allow-empty", "-m", "feature"]);
+    run(&work, &["push", "-u", "origin", "feat/x"]);
+    let expected = git_output(&work, &["rev-parse", "HEAD"]);
+    let base = git_output(&work, &["rev-parse", "HEAD^"]);
+    run(&bare, &["update-ref", "refs/heads/feat/x", &base]);
+    let other = dir.path().join("other");
+    run(
+        dir.path(),
+        &["clone", bare.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    run(&other, &["checkout", "feat/x"]);
+    run(&other, &["commit", "--allow-empty", "-m", "other"]);
+    run(&other, &["push", "origin", "feat/x"]);
+    let driver = RecordingPr {
+        bare,
+        expected,
+        calls: 0.into(),
+        published_at_create: false.into(),
+    };
+    let failure = create_pr_with(&work, &driver).await.unwrap_err();
+    assert!(
+        matches!(failure.error, GitActionError::Precondition(_)),
+        "{:?}",
+        failure.error
+    );
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        0,
+        "PR creation must not run after rejected push"
+    );
+}
