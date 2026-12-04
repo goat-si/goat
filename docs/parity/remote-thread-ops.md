@@ -45,7 +45,7 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 | composer | `@` files | panel route with machine | unchanged (works) | not traced | unchanged | done |
 | timeline | transcript (`subscribe_thread`, `read_page`) | owner | owner | owner | owner | done |
 | timeline | approvals, questions (`resolve_request`) | owner | owner | owner (dispatch) / encoded id (handoff respond) | owner (wire scopes it) | done |
-| timeline | secret answer (`answer_secret_request`) | this host | refused with reason | paired host with encoded id | refused before sending | host: secure owner route (H5) |
+| timeline | secret answer (`answer_secret_request`) | this host | sent to the owner with `machine` when host status `remoteSecretAnswers`; refused with reason otherwise | paired host with encoded id | same, through the paired host | H5: forwarded before any cache or log (`commands.rs` `remote_secret_answer`), owner cap `ui_thread_control.secret_answers/1`, ControlThreads |
 | timeline | images/files (`create_asset_url`) | this host | refused with reason | paired host | refused | host: byte proxy (H3) |
 | timeline | workspace media (`workspace_asset_url`) | router refuses | refused with reason | encoded id, no machine | refused | host (H3) |
 | timeline | tool detail (`get_turn_item`) | this host | refused with reason (inherited history may lose machine: P2) | paired host | refused | host (H1) |

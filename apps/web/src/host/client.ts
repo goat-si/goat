@@ -423,6 +423,8 @@ export class HostClient {
   private remoteDeleteArchiveSupported: boolean | null = null;
   /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
   private softDeleteReceiptsValue: boolean | null = null;
+  /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
+  private remoteSecretAnswersSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -530,7 +532,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -549,6 +551,7 @@ export class HostClient {
         event === "status" ? typed?.remoteThreadCommands === true : null;
       this.remoteDeleteArchiveSupported = event === "status" ? typed?.remoteDeleteArchive === true : null;
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
+      this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1576,7 +1579,7 @@ export class HostClient {
   private remoteThreadOpBlock(body: CommandBody): CommandError | null {
     const threadId = (body as { threadId?: unknown }).threadId;
     if (typeof threadId !== "string") return null;
-    const op = remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported });
+    const op = remoteThreadOp(body.type, this.remoteHostCapabilities());
     if (op?.remote !== "unsupported") return null;
     const { machine } = this.resolveThreadTarget(threadId, (body as { machine?: MachineRef }).machine);
     if (!machine) return null;
@@ -1591,7 +1594,7 @@ export class HostClient {
   private scopeRemoteThreadBody<T extends CommandBody>(body: T): T {
     const threadId = (body as { threadId?: unknown }).threadId;
     if (typeof threadId !== "string" || (body as { machine?: unknown }).machine) return body;
-    if (remoteThreadOp(body.type, { remoteThreadCommands: this.remoteThreadCommandsSupported })?.remote !== "owner") return body;
+    if (remoteThreadOp(body.type, this.remoteHostCapabilities())?.remote !== "owner") return body;
     const target = this.resolveThreadTarget(threadId);
     return target.machine ? { ...body, threadId: target.threadId, machine: target.machine } : body;
   }
@@ -1962,6 +1965,11 @@ export class HostClient {
       };
     }
     return { body: { ...body, threadId: target.threadId, machine: target.machine } };
+  }
+
+  /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
+  private remoteHostCapabilities() {
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).

@@ -154,5 +154,25 @@ describe("HostClient remote thread guard", () => {
     expect(client.softDeleteReceipts()).toBe(true);
     client.close();
   });
+
+  it("answers a secret request of a remote thread on its machine only when the host carries secret answers there", async () => {
+    const answer = { type: "answer_secret_request" as const, threadId: "t-remote", requestId: "q-1", answer: { type: "save" as const, secret: "CANARY" } };
+    const older = connected();
+    const refused = await older.client.command(answer);
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_unsupported", message: "Answering a secret request of a thread on jun's MacBook Pro isn't available from here yet." } });
+    expect(older.transport.sent.some((f) => f.type === "answer_secret_request")).toBe(false);
+    older.client.close();
+
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteSecretAnswers: true } as unknown as HostFrame);
+    void client.command(answer);
+    void client.command({ ...answer, threadId: "t-local" });
+    const sent = transport.sent.filter((f) => f.type === "answer_secret_request");
+    expect(sent[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" } });
+    expect(sent[1]).not.toHaveProperty("machine");
+    client.close();
+  });
 });
 

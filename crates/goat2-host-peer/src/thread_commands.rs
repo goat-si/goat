@@ -17,6 +17,9 @@ pub enum ThreadCommandKind {
     /// delete_thread, archive_thread: `ui_thread_control.delete_archive/1`; the owner also needs
     /// the sender to have ManageThreads (full peers only).
     DeleteArchive,
+    /// answer_secret_request: `ui_thread_control.secret_answers/1`. The sending host forwards it
+    /// before its dedupe cache and log, like the owner's own secret path.
+    SecretAnswer,
 }
 
 macro_rules! forwarded {
@@ -52,6 +55,9 @@ macro_rules! forwarded {
             ClientFrame::DeleteThread { machine: $bind, .. }
             | ClientFrame::ArchiveThread { machine: $bind, .. } => {
                 $body(ThreadCommandKind::DeleteArchive)
+            }
+            ClientFrame::AnswerSecretRequest { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SecretAnswer)
             }
             _ => $none,
         }
@@ -108,6 +114,10 @@ mod tests {
             (
                 serde_json::json!({"type": "archive_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "archived": true}),
                 ThreadCommandKind::DeleteArchive,
+            ),
+            (
+                serde_json::json!({"type": "answer_secret_request", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "requestId": "q", "answer": {"type": "decline"}}),
+                ThreadCommandKind::SecretAnswer,
             ),
         ] {
             let mut f = frame(json);

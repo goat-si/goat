@@ -1365,6 +1365,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host sends the answer to that
+        /// machine only, over the direct peer link, before any cache (host status
+        /// `remoteSecretAnswers`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         request_id: crate::ids::RequestId,
         answer: crate::secret::SecretRequestAnswer,
     },
@@ -6420,6 +6431,13 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         soft_delete_receipts: Option<bool>,
+        /// This host sends a person's answer to a secret request of a thread on another machine
+        /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+        /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+        /// when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_secret_answers: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

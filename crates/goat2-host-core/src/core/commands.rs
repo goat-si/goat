@@ -1364,6 +1364,29 @@ async fn remote_control_command(
         .map_err(Refused::passing_error)
 }
 
+/// A person's answer to a secret request of a thread on another machine: it goes to that machine
+/// only, over the direct peer link (`ui_thread_control.secret_answers/1`), and like a local answer
+/// never into this host's dedupe cache, in-flight table, command lock or log (docs/structure/71
+/// I-3). The owner runs it through its own secret path. A run never answers for another machine.
+#[inline(never)]
+async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> CommandReply {
+    if from_run {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot answer a secret request of another machine",
+        ));
+    }
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    Box::pin(remote_control_command(host, frame))
+        .await
+        .map_err(|refused| refused.error)
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1471,6 +1494,9 @@ async fn handle_merge_back_inner(
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
+        return remote_secret_answer(host, frame, caller_run.is_some()).await;
+    }
     if let Command::AnswerSecretRequest {
         client_request_id,
         thread_id,

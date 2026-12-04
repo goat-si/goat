@@ -37,6 +37,9 @@ pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
 /// (owner-trusted) peer ([PeerCapability::ManageThreads]).
 pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1";
+/// Peer accepts a person's `answer_secret_request` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
+pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -53,7 +56,7 @@ pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 21] = [
+pub const MESH_CAPABILITIES: [&str; 22] = [
     "cards",
     "host_status",
     "usage",
@@ -68,6 +71,7 @@ pub const MESH_CAPABILITIES: [&str; 21] = [
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

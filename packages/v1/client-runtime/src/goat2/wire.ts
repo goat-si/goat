@@ -108,6 +108,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteThreadCommandsSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
+  /** Host status remoteSecretAnswers: the paired host carries a remote thread's secret answer to its machine. */
+  let remoteSecretAnswersSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -141,6 +143,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteThreadCommandsSupported = null;
     remoteDeleteArchiveSupported = null;
     softDeleteReceipts = null;
+    remoteSecretAnswersSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -186,6 +189,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
+      remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -347,7 +351,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -365,8 +369,8 @@ export function scopeRemoteThreadCommand(body: CommandBody, wire?: object): Comm
   const threadId = (body as { readonly threadId?: unknown }).threadId;
   if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
   const target = wireThread(threadId, wire);
-  const supports = (wire as { readonly remoteThreadCommands?: () => boolean | null } | undefined)?.remoteThreadCommands?.() ?? null;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: supports });
+  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null } | undefined;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as CommandBody;
