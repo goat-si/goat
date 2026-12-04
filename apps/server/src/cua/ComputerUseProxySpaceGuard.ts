@@ -1,4 +1,5 @@
 // @effect-diagnostics preferSchemaOverJson:off -- Stable local keys for a window and its sorted Space IDs.
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { proxyCallAdmission } from "./ComputerUseLeaseCallPermissions.ts";
 import { reservationRefusal } from "./ComputerUseLeaseMessages.ts";
@@ -20,6 +21,7 @@ export const makeProxySpaceGuard = (
     current: Running;
     reservationId: string | undefined;
     stillCurrent: () => boolean;
+    cancel?: Deferred.Deferred<void> | undefined;
     confirm: (ticket: string) => Effect.Effect<ReturnType<typeof proxyCallAdmission>>;
   }) {
     const { name, current, reservationId, stillCurrent } = input;
@@ -41,12 +43,15 @@ export const makeProxySpaceGuard = (
     if (request.status !== "refused" || !request.spaceSwitchHandoffId || !stillCurrent())
       return blocked;
     // Keep the original tool call alive so a person can answer on the same driver generation.
-    const decision = yield* host.reservation({
+    const wait = host.reservation({
       ...ticket,
       spaceSwitch: { ...destination, handoffId: request.spaceSwitchHandoffId },
     });
+    const decision = yield* input.cancel
+      ? Effect.raceFirst(wait, Deferred.await(input.cancel).pipe(Effect.as(undefined)))
+      : wait;
     if (
-      decision.status !== "admitted" ||
+      decision?.status !== "admitted" ||
       decision.reservationId !== reservationId ||
       decision.spaceSwitchApproved !== true ||
       !decision.permissions ||
@@ -74,6 +79,7 @@ export const makeProxySpaceGuard = (
     requireConfirmation: boolean;
     checkCurrentSpace: boolean;
     stillCurrent: () => boolean;
+    cancel?: Deferred.Deferred<void> | undefined;
     listed: ReadonlyMap<number, ListedApp>;
   }) {
     const { id, message, current, reservationId, stillCurrent, listed } = input;
@@ -109,6 +115,7 @@ export const makeProxySpaceGuard = (
               reservationId,
               stillCurrent,
               confirm,
+              cancel: input.cancel,
             })
           : undefined;
       if (!result?.allowed)

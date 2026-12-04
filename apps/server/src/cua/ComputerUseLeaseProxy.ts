@@ -15,6 +15,7 @@ import { makeTokenFirst } from "./ComputerUseTokenFirst.ts";
 import { makeLeaseFlags } from "./ComputerUseLeaseProxyFlags.ts";
 import { typeAutomationRefusal } from "./ComputerUseAutomationRefusal.ts";
 import { typeManifestRefusal } from "./ComputerUseManifestRefusal.ts";
+import { forwardProviderInput } from "./ComputerUseProviderInput.ts";
 import { makeProxySpaceGuard } from "./ComputerUseProxySpaceGuard.ts";
 import * as Admission from "./ComputerUseLeaseProxyAdmission.ts";
 import { makeLeaseProxyLifecycle, type Running } from "./ComputerUseLeaseProxyLifecycle.ts";
@@ -642,9 +643,9 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
   const forward = Effect.fn("ComputerUseLeaseProxy.forward")(function* (
     incoming: string,
     rawSink: ReplySink,
-
     expectedConnection?: string,
     primitive?: Contracts.ComputerUsePrimitiveRequest,
+    cancel?: Deferred.Deferred<void>,
   ) {
     yield* beginHops(primitive);
     const keyCall = resolveKeyCall(incoming);
@@ -676,7 +677,8 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
           selectedForeground !== undefined && !fences.allowsForeground(selectedForeground),
       });
     const primitiveCurrent = () =>
-      primitive === undefined || options.primitiveCancelled?.(primitive.requestId) !== true;
+      (!cancel || !Deferred.isDoneUnsafe(cancel)) &&
+      (primitive === undefined || options.primitiveCancelled?.(primitive.requestId) !== true);
     const primitiveDeadline = primitive?.deadlineMillis ?? Infinity;
     const primitiveAllowed = Clock.currentTimeMillis.pipe(
       Effect.map(
@@ -928,6 +930,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         listed,
         stillCurrent,
         checkCurrentSpace,
+        cancel,
         requireConfirmation: kinds.length > 0 && options.onAgentInput !== undefined,
       });
       permissionDeadline = Math.min(permissionDeadline, confirmation.deadline);
@@ -989,7 +992,9 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         () => false,
       ),
   );
-  yield* options.input.pipe(Stream.runForEach((line) => forward(line, providerSink)));
+  yield* forwardProviderInput(options.input, (line, cancel) =>
+    forward(line, providerSink, undefined, undefined, cancel),
+  );
   if (finished === undefined) yield* end("lost");
   return finished;
 });

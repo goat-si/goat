@@ -115,3 +115,38 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "cancelling a pending MCP focus request releases the ticket before the person answers",
+  () =>
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const person = yield* Deferred.make<void>();
+      const h = yield* harness({
+        reservation: (request) =>
+          Effect.gen(function* () {
+            if (request.action === "validate" && request.spaceSwitch?.handoffId) {
+              yield* Deferred.succeed(waiting, undefined);
+              yield* Deferred.await(person);
+            }
+            return decide(request);
+          }),
+      });
+      yield* h.push({ ...active(), strictInputGuards: false });
+      yield* h.applied;
+      yield* h.send(focus(9));
+      yield* answerList(h, false);
+      yield* Deferred.await(waiting);
+      yield* h.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: 9 },
+        }),
+      );
+      assert.equal((yield* h.nextToDriver).method, "notifications/cancelled");
+      assert.isTrue(h.reservations.some((r) => r.action === "release" && r.notSent === true));
+      yield* Deferred.succeed(person, undefined);
+      assert.equal(yield* h.driverQueued, 0);
+    }),
+);
