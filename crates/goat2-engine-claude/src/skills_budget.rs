@@ -28,10 +28,10 @@ impl Budget {
         let mut names = Vec::new();
         for entry in iter.take(count) {
             self.entries -= 1;
-            if let Ok(entry) = entry {
-                if let Some(name) = entry.file_name().to_str() {
-                    names.push(name.to_owned());
-                }
+            if let Ok(entry) = entry
+                && let Some(name) = entry.file_name().to_str()
+            {
+                names.push(name.to_owned());
             }
         }
         names.sort();

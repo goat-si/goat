@@ -5212,10 +5212,12 @@ impl Actor {
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
         let snapshot = if let Some(session) = self.session.as_ref() {
-            match session.session.native_skill_snapshot().await {
-                Ok(snapshot) => snapshot,
-                Err(_) => None,
-            }
+            // Discovery failing leaves the input as written (no native dispatch).
+            session
+                .session
+                .native_skill_snapshot()
+                .await
+                .unwrap_or_default()
         } else {
             None
         };
@@ -9415,7 +9417,7 @@ mod authored_input_tests {
             },
             "Report $child",
         );
-        let mut inputs = vec![
+        let mut inputs = [
             crate::core::side_chat::queued_engine_input(
                 &user,
                 "<parent_thread>Question $chosen</parent_thread>\n",

@@ -559,9 +559,7 @@ pub fn map_message_range(
     rendered: std::ops::Range<usize>,
     source: std::ops::Range<usize>,
 ) -> Option<std::ops::Range<usize>> {
-    if message.get(source.clone()).is_none() {
-        return None;
-    }
+    message.get(source.clone())?;
     let trimmed = message.trim();
     let trim_start = message.len() - message.trim_start().len();
     let trim_end = trim_start + trimmed.len();

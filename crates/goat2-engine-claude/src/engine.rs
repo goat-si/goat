@@ -826,19 +826,17 @@ async fn start_session(
         .collect();
     // Native skill paths may be sent to Claude for earlier user-only skills. Treat the
     // instance home as sensitive in all diagnostic and tool-output redaction paths.
-    if home_from_instance {
-        if let Some((_, home)) = launch
+    if home_from_instance
+        && let Some((_, home)) = launch
             .env
             .iter()
             .rev()
             .find(|(name, _)| name == "CLAUDE_CONFIG_DIR")
-        {
-            if !home.is_empty() {
-                extra_secret_needles.push(home.clone());
-                if let Ok(real) = std::fs::canonicalize(home) {
-                    extra_secret_needles.push(real.to_string_lossy().into_owned());
-                }
-            }
+        && !home.is_empty()
+    {
+        extra_secret_needles.push(home.clone());
+        if let Ok(real) = std::fs::canonicalize(home) {
+            extra_secret_needles.push(real.to_string_lossy().into_owned());
         }
     }
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));

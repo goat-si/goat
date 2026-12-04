@@ -174,10 +174,10 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
     if let Some(cwd) = &o.cwd {
         paths.push((cwd.join(".claude/settings.json"), false, true));
         paths.push((cwd.join(".claude/settings.local.json"), false, false));
-        if let Some(root) = repo_root(cwd) {
-            if root != *cwd {
-                paths.push((root.join(".claude/settings.local.json"), false, false));
-            }
+        if let Some(root) = repo_root(cwd)
+            && root != *cwd
+        {
+            paths.push((root.join(".claude/settings.local.json"), false, false));
         }
     }
     for p in &o.managed_settings {
@@ -192,13 +192,12 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
             continue;
         };
         // This is a separately decoded schema in v1, independent of skillOverrides.
-        if path == o.config_dir.join("settings.json") || managed {
-            if let Some(v) = v
+        if (path == o.config_dir.join("settings.json") || managed)
+            && let Some(v) = v
                 .pointer("/env/CLAUDE_CODE_PLUGIN_DIRS")
                 .and_then(Value::as_str)
-            {
-                result.inline_dirs = Some(v.to_owned());
-            }
+        {
+            result.inline_dirs = Some(v.to_owned());
         }
         if v.get("enabledPlugins").is_some_and(|v| !v.is_object()) {
             continue;
@@ -226,10 +225,8 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
             for (name, value) in map {
                 if let Some(enabled) = value.as_bool() {
                     result.plugins.insert(name.clone(), enabled);
-                    if managed {
-                        if let Some((prefix, _)) = name.split_once('@') {
-                            result.managed_names.insert(key(prefix));
-                        }
+                    if managed && let Some((prefix, _)) = name.split_once('@') {
+                        result.managed_names.insert(key(prefix));
                     }
                 } else {
                     result.plugins.remove(name);
@@ -443,11 +440,11 @@ fn launch_directories(args: &[String], flag: &str, variadic: bool) -> Vec<String
         } else if s == flag {
             if variadic {
                 collecting = true;
-            } else if let Some(next) = args.get(i + 1) {
-                if !next.starts_with("--") {
-                    result.push(next.clone());
-                    i += 1;
-                }
+            } else if let Some(next) = args.get(i + 1)
+                && !next.starts_with("--")
+            {
+                result.push(next.clone());
+                i += 1;
             }
         } else if s.starts_with('-') {
             collecting = false;
@@ -485,10 +482,9 @@ fn synced_bucket(o: &DiscoveryOptions, budget: &mut Budget) -> Option<String> {
         .map(String::as_str)
         .or_else(|| account?.get("organizationUuid")?.as_str())?;
     let id = if account.is_some()
-        && !o
-            .environment
+        && o.environment
             .get("CLAUDE_CODE_OAUTH_TOKEN")
-            .is_some_and(|s| !s.is_empty())
+            .is_none_or(|s| s.is_empty())
     {
         account?.get("accountUuid")?.as_str()?
     } else {
@@ -706,22 +702,20 @@ fn plugin_discovery(o: &DiscoveryOptions, settings: &Settings, budget: &mut Budg
             }
             let mut entry_skills = None;
             if let Some((plugin, market)) = plugin_key.rsplit_once('@') {
-                if !marketplace_cache.contains_key(market) {
-                    if let Some(location) = markets
+                if !marketplace_cache.contains_key(market)
+                    && let Some(location) = markets
                         .as_ref()
                         .and_then(|v| v.get(market))
                         .and_then(|v| v.get("installLocation"))
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
-                    {
-                        if let Some(v) = budget.json(
-                            &Path::new(location).join(".claude-plugin/marketplace.json"),
-                            REGISTRY,
-                            false,
-                        ) {
-                            marketplace_cache.insert(market.to_owned(), v);
-                        }
-                    }
+                    && let Some(v) = budget.json(
+                        &Path::new(location).join(".claude-plugin/marketplace.json"),
+                        REGISTRY,
+                        false,
+                    )
+                {
+                    marketplace_cache.insert(market.to_owned(), v);
                 }
                 if let Some(entry) = marketplace_cache
                     .get(market)
@@ -731,15 +725,13 @@ fn plugin_discovery(o: &DiscoveryOptions, settings: &Settings, budget: &mut Budg
                         v.iter()
                             .find(|v| v.get("name").and_then(Value::as_str) == Some(plugin))
                     })
-                {
-                    if entry
+                    && entry
                         .get("source")
                         .and_then(Value::as_str)
                         .is_some_and(|s| s.split(['/', '\\']).all(|s| s.is_empty() || s == "."))
-                        && entry.get("skills").is_some()
-                    {
-                        entry_skills = Some(declared(entry.get("skills")));
-                    }
+                    && entry.get("skills").is_some()
+                {
+                    entry_skills = Some(declared(entry.get("skills")));
                 }
             }
             roots.extend(plugin_roots(

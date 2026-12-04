@@ -930,10 +930,11 @@ impl Providers {
                         || (marker && row_gen < generation);
                     if applied {
                         let epoch = state.workspace_epochs.get(&id).copied().unwrap_or(0);
-                        if i.enabled && state.probe_catalog_epochs.get(&id) == Some(&epoch) {
-                            if let Some(previous) = state.probes.get(&id) {
-                                retain_missing_inventory(&mut probe, previous);
-                            }
+                        if i.enabled
+                            && state.probe_catalog_epochs.get(&id) == Some(&epoch)
+                            && let Some(previous) = state.probes.get(&id)
+                        {
+                            retain_missing_inventory(&mut probe, previous);
                         }
                         if probe.slash_commands.is_some() || probe.skills.is_some() {
                             state.probe_catalog_epochs.insert(id.clone(), epoch);
@@ -1082,10 +1083,10 @@ impl Providers {
                 if late.contains(id) && row_gen < *generation {
                     let mut marker = status_only(ServerProviderState::Warning, CHECK_TIMED_OUT);
                     let epoch = state.workspace_epochs.get(id).copied().unwrap_or(0);
-                    if state.probe_catalog_epochs.get(id) == Some(&epoch) {
-                        if let Some(previous) = state.probes.get(id) {
-                            retain_missing_inventory(&mut marker, previous);
-                        }
+                    if state.probe_catalog_epochs.get(id) == Some(&epoch)
+                        && let Some(previous) = state.probes.get(id)
+                    {
+                        retain_missing_inventory(&mut marker, previous);
                     }
                     state.probes.insert(id.clone(), marker);
                 }
@@ -2136,6 +2137,10 @@ impl Providers {
             .unwrap_or(0)
     }
 
+    /// Records the catalog a live session reported for its host-resolved cwd (see
+    /// docs/part2/provider-wire.md): dropped when the settings epoch moved or an older process
+    /// or another session of the same thread wrote last.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_live_catalog(
         &self,
         host: &dyn ProvidersHost,

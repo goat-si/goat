@@ -1328,8 +1328,10 @@ async fn workspace_probe_fallback_flattens_and_redacts_private_home() {
 
 #[tokio::test]
 async fn workspace_probe_start_failure_is_reported() {
-    let mut options = CodexEngineOptions::default();
-    options.program = "/definitely-missing-codex".into();
+    let options = CodexEngineOptions {
+        program: "/definitely-missing-codex".into(),
+        ..Default::default()
+    };
     let result =
         goat2_engine_codex::probe::probe_workspace(&options, &default_target("codex"), "/").await;
     assert!(result.is_err());

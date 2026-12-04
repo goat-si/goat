@@ -252,27 +252,6 @@ fn apply_bot_message_mapping(
     input.text = formatted;
 }
 
-#[cfg(test)]
-mod authored_mapping_tests {
-    use super::*;
-
-    #[test]
-    fn invalid_mapping_preserves_prompt_and_disables_authored_dispatch() {
-        let mut input = EngineInput {
-            input_id: "test".into(),
-            text: "ordinary message".into(),
-            authored_text: Some("ordinary message".into()),
-            authored_range: Some(0..100),
-            source_range: None,
-            native_skills: None,
-            attachments: vec![],
-        };
-        apply_bot_message_mapping(&mut input, "brief\nordinary message".into(), 6..22);
-        assert_eq!(input.text, "brief\nordinary message");
-        assert_eq!(input.verified_authored_range(), Ok(None));
-    }
-}
-
 /// How a person's message steered into a running bot turn reaches the session (engine text
 /// only; the log keeps the person's words).
 pub const STEERED_MESSAGE: &str = "[A new message from the person arrived while you were working on the one before. Reply to it now with goat_send_to_user {kind: \"result\"}, then finish the earlier request and send its result too.]";
@@ -317,5 +296,26 @@ pub(crate) fn run_finished(
 ) {
     if card_kind == ThreadKind::Bot {
         guards::run_finished(host, thread, run, outcome, last_answer);
+    }
+}
+
+#[cfg(test)]
+mod authored_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_mapping_preserves_prompt_and_disables_authored_dispatch() {
+        let mut input = EngineInput {
+            input_id: "test".into(),
+            text: "ordinary message".into(),
+            authored_text: Some("ordinary message".into()),
+            authored_range: Some(0..100),
+            source_range: None,
+            native_skills: None,
+            attachments: vec![],
+        };
+        apply_bot_message_mapping(&mut input, "brief\nordinary message".into(), 6..22);
+        assert_eq!(input.text, "brief\nordinary message");
+        assert_eq!(input.verified_authored_range(), Ok(None));
     }
 }

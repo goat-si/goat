@@ -732,8 +732,8 @@ impl GlobalSkills {
         if names.is_empty() {
             return String::new();
         }
-        let skills = self.read_for_turn_with_roots(&names, ctx, listed);
-        skills
+
+        self.read_for_turn_with_roots(&names, ctx, listed)
     }
 }
 
