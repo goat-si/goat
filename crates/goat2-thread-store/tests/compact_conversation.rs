@@ -297,16 +297,16 @@ fn older_cached_card_is_backfilled_once_from_a_small_retained_log() {
     );
 }
 
-#[test]
-fn older_compacted_checkpoint_backfills_from_retained_segments() {
-    let dir = tempfile::tempdir().unwrap();
+/// A compacted thread (checkpoints plus retained segments) whose card, checkpoints and index row
+/// predate the delivered-conversation projection.
+fn older_compacted_thread(dir: &std::path::Path) -> (ThreadId, StoreOptions) {
     let id = tid("t");
     let options = StoreOptions {
         compact_bytes: 4096,
         ..Default::default()
     };
     {
-        let (store, _) = Store::open(dir.path(), options.clone()).unwrap();
+        let (store, _) = Store::open(dir, options.clone()).unwrap();
         store
             .create_thread(Some(id.clone()), created("t", "/w"))
             .unwrap();
@@ -319,7 +319,7 @@ fn older_compacted_checkpoint_backfills_from_retained_segments() {
                 .unwrap();
         }
     }
-    let log = log_path(dir.path(), "t");
+    let log = log_path(dir, "t");
     let raw = std::fs::read_to_string(&log).unwrap();
     let mut lines = Vec::new();
     let mut checkpoints = 0;
@@ -336,7 +336,7 @@ fn older_compacted_checkpoint_backfills_from_retained_segments() {
     }
     assert!(checkpoints > 0);
     std::fs::write(&log, format!("{}\n", lines.join("\n"))).unwrap();
-    let path = dir.path().join("threads/t/card.json");
+    let path = dir.join("threads/t/card.json");
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     doc["card"]
@@ -344,18 +344,49 @@ fn older_compacted_checkpoint_backfills_from_retained_segments() {
         .unwrap()
         .remove("hasDeliveredConversation");
     std::fs::write(&path, doc.to_string()).unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(dir.join("cards.sqlite")).unwrap();
     db.execute(
         "UPDATE cards SET doc = ?1 WHERE id = 't'",
         [doc.to_string()],
     )
     .unwrap();
-    drop(db);
+    (id, options)
+}
+
+#[test]
+fn older_compacted_checkpoint_backfills_from_retained_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (id, options) = older_compacted_thread(dir.path());
     let (store, _) = Store::open(dir.path(), options).unwrap();
     assert_eq!(
         store.card(&id).unwrap().unwrap().has_delivered_conversation,
         Some(true)
     );
+}
+
+#[test]
+fn unreadable_retained_segments_leave_the_projection_unknown_and_reads_working() {
+    // Review P1: the probe is optional; a corrupt segment must not fail a card read that the
+    // valid checkpoint served before the projection existed.
+    let dir = tempfile::tempdir().unwrap();
+    let (id, options) = older_compacted_thread(dir.path());
+    let thread_dir = dir.path().join("threads/t");
+    let mut corrupted = 0;
+    for entry in std::fs::read_dir(&thread_dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_file() && name.starts_with("goat.") && name.ends_with(".zst") {
+            std::fs::write(&path, b"not a zstd frame").unwrap();
+            corrupted += 1;
+        }
+    }
+    assert!(corrupted > 0, "no retained segment to corrupt");
+    let (store, _) = Store::open(dir.path(), options).unwrap();
+    for _ in 0..2 {
+        let card = store.card(&id).unwrap().unwrap();
+        assert_eq!(card.has_delivered_conversation, None);
+        assert!(store.fold(&id).unwrap().is_some());
+    }
 }
 
 #[test]

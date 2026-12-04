@@ -2133,19 +2133,22 @@ impl Store {
             && !slot.compacting
             && slot.card.has_delivered_conversation.is_none()
         {
-            if let Some(value) = self.bounded_conversation_backfill(slot)? {
+            // Once per process, whatever the outcome. The probe is optional: a retained history
+            // it cannot open, decompress or decode leaves the projection unknown and never fails
+            // a read the card and checkpoint served before.
+            slot.conversation_backfill_checked = true;
+            if let Ok(Some(value)) = self.bounded_conversation_backfill(slot) {
                 slot.card.has_delivered_conversation = Some(value);
                 {
                     let Slot { card, fold, .. } = slot;
                     lock(&self.shared).put(card, fold, true);
                 }
                 if let Err(error) = self.persist(slot) {
+                    // The next flush writes the cache again (Health::Ready + stale).
                     slot.stale = true;
                     slot.cache_error = Some(error.to_string());
-                    return Err(error);
                 }
             }
-            slot.conversation_backfill_checked = true;
         }
         Ok(())
     }

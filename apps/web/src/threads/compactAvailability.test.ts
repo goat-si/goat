@@ -32,3 +32,20 @@ describe("compactable conversation", () => {
     expect(trimComposerMessage("  hello  ")).toBe("hello");
   });
 });
+
+describe("review r1 P2s", () => {
+  it("classifies compact like the host for each driver", () => {
+    expect(isPlainCompactCommand(" /compact", [], [], "pi")).toBe(true);
+    expect(isPlainCompactCommand("  /compact keep notes", [], [], "omo")).toBe(true);
+    expect(isPlainCompactCommand("/COMPACT", [], [], "pi")).toBe(false);
+    expect(isPlainCompactCommand(" /compact", [], [], "codex")).toBe(false);
+    expect(isPlainCompactCommand("/COMPACT", [], [], "codex")).toBe(true);
+    expect(isPlainCompactCommand(" /compact", [{}], [], "pi")).toBe(false);
+  });
+  it("without a projection, an echoed user message still proves delivery", () => {
+    const item = (text: string) => ({ type: "item.completed", item: { id: "u", type: "user_message", text, attachments: [] } });
+    expect(hasCompactableConversation(view([item("hello")]), card)).toBe(true);
+    expect(hasCompactableConversation(view([item("/compact")]), card)).toBe(false);
+    expect(hasCompactableConversation(view([item("hello")]), { ...card, hasDeliveredConversation: false })).toBe(false);
+  });
+});
