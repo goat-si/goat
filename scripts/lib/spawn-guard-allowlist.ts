@@ -52,7 +52,6 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-screen/src/screen/browser_helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-screen slice)" },
   "crates/goat2-host-screen/src/screen/child.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-screen slice)" },
   "crates/goat2-host-screen/src/screen/test_support.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-screen slice)" },
-  "crates/goat2-host-secrets/src/one_password.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-secrets slice)" },
   "crates/goat2-host-service/src/host_process.rs": { maxMatches: 3, reason: "not migrated yet (goat2-host-service slice)" },
   "crates/goat2-host-service/src/service/auto_update.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-service slice; landed after the baseline, e35f2c94d99)" },
   "crates/goat2-host-service/src/service/fleet_updater.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-service slice)" },
