@@ -1105,14 +1105,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>
                     </Tooltip>
                   ) : topStatus && topStatus.icon !== "done" && topStatus.icon !== "woke" ? (
-                    <span
-                      // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
-                      title={topStatus.label}
-                      data-sidebar-row-status={topStatus.icon}
-                      className={cn(
-                        "inline-flex items-center gap-1 text-xs font-medium",
-                        topStatus.className,
-                      )}
+                    // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
+                    <Tooltip>
+                    <TooltipTrigger
+                      delay={200}
+                      render={
+                        <span
+                          data-sidebar-row-status={topStatus.icon}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-xs font-medium",
+                            topStatus.className,
+                          )}
+                        />
+                      }
                     >
                       {topStatus.icon === "working" ? (
                         <svg
@@ -1161,7 +1166,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       >
                         {topStatus.label}
                       </span>
-                    </span>
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">{topStatus.label}</TooltipPopup>
+                    </Tooltip>
                   ) : (
                     <span className="text-xs">
                       <RelativeTimeLabel
@@ -1350,13 +1357,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           <TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>
                         </Tooltip>
                       ) : (
-                        <span
-                          title={topStatus.label}
-                          data-sidebar-row-status={topStatus.icon}
-                          className={cn(
-                            "inline-flex items-center gap-1 font-medium",
-                            topStatus.className,
-                          )}
+                        <Tooltip>
+                        <TooltipTrigger
+                          delay={200}
+                          render={
+                            <span
+                              data-sidebar-row-status={topStatus.icon}
+                              className={cn(
+                                "inline-flex items-center gap-1 font-medium",
+                                topStatus.className,
+                              )}
+                            />
+                          }
                         >
                           {topStatus.icon === "working" ? (
                             <svg
@@ -1409,7 +1421,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           >
                             {topStatus.label}
                           </span>
-                        </span>
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">{topStatus.label}</TooltipPopup>
+                        </Tooltip>
                       )
                     ) : null}
                   </span>

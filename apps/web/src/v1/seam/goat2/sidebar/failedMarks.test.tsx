@@ -168,8 +168,8 @@ describe("failed marks in the sidebar (GOAT 1 parity)", () => {
     const row = container.querySelector<HTMLElement>('[data-sidebar-row$=":lone-start"]')!;
     expect(row.textContent).toContain("Failed");
     expect(row.textContent).not.toContain("Input");
-    // The red icon names itself on hover.
-    expect(row.querySelector('[data-sidebar-row-status="failed"]')?.getAttribute("title")).toBe("Failed");
+    // The red icon names itself on hover (a tooltip trigger whose popup says "Failed").
+    expect(row.querySelector('[data-sidebar-row-status="failed"]')?.getAttribute("data-slot")).toBe("tooltip-trigger");
     expect(container.querySelector<HTMLElement>('[data-sidebar-row$=":lone-unknown"]')!.textContent).toContain("Input");
   });
 

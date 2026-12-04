@@ -21,6 +21,7 @@ import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import { SectionHeaderStatus } from "../../../components/ui/collapsible-section-header";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -184,11 +185,8 @@ function StatusBadgedIcon({
   readonly icon: typeof RocketIcon;
   readonly status: string | null;
 }) {
-  return (
-    <span
-      className="relative inline-flex size-4 shrink-0 items-center justify-center"
-      title={status !== null ? lineageStatusLabel(status) : undefined}
-    >
+  const badge = (
+    <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
       <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
       {status !== null ? (
         <span
@@ -201,6 +199,14 @@ function StatusBadgedIcon({
         />
       ) : null}
     </span>
+  );
+  if (status === null) return badge;
+  // The status dot names itself on hover (owner 2026-12-04: every colored mark says what it is).
+  return (
+    <Tooltip>
+      <TooltipTrigger delay={200} render={badge} />
+      <TooltipPopup side="top">{lineageStatusLabel(status)}</TooltipPopup>
+    </Tooltip>
   );
 }
 

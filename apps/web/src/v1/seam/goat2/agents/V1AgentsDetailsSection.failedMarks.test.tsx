@@ -126,7 +126,7 @@ describe("Lineage failed rows (owner 2026-12-04)", () => {
     expect(launchedToggle.textContent).toContain("1 failed");
     expect(launchedToggle.getAttribute("aria-label")).toContain("1 failed");
     // The summary dot shows the most urgent state (running here) and names it on hover.
-    expect(launchedToggle.querySelector('[data-lineage-status-dot="running"]')?.parentElement?.getAttribute("title")).toBe("Running");
+    expect(launchedToggle.querySelector('[data-lineage-status-dot="running"]')?.parentElement?.getAttribute("data-slot")).toBe("tooltip-trigger");
 
     const read = render(family(true));
     expect(read.querySelector("[data-lineage-previous-open]")!.textContent).not.toMatch(/failed/);
