@@ -164,6 +164,27 @@ func parseLines(raw string) []string {
 	return out
 }
 
+// NewNodeWithHints describes a node with its relays (newline-separated, at least one, as NewNode) and
+// newline-separated direct candidates that are hints, such as addresses the phone found by LAN discovery: a hint
+// that is not a dialable LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a
+// bad hint never costs the relays. Every candidate still has to complete the Noise handshake with noisePub.
+func NewNodeWithHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
+	n, err := NewNode(nodeID, noisePub, relays)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, line := range parseLines(directHints) {
+		canon, err := parseDirectCandidate(line)
+		if err != nil || seen[canon] || len(n.direct) >= maxDirectCandidates {
+			continue
+		}
+		seen[canon] = true
+		n.direct = append(n.direct, canon)
+	}
+	return n, nil
+}
+
 func isDialableDirectIP(ip netip.Addr) bool {
 	if ip.IsLoopback() {
 		return allowLoopbackDirect.Load()
