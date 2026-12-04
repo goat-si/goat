@@ -369,7 +369,12 @@ describe("mobile task permissions", () => {
     composer.onChangeDraftMessage("Edited locally");
     composer.onUpdateInteractionMode("plan");
     expect(state.draft.text).toBe("Edited locally");
+    // The host owns an existing thread's mode: a read-only connection cannot change it, so no
+    // Plan choice is kept as a pending draft setting.
     expect(state.updateSettings).toHaveBeenCalledWith("secondary:thread", {
+      interactionMode: undefined,
+    });
+    expect(state.updateSettings).not.toHaveBeenCalledWith("secondary:thread", {
       interactionMode: "plan",
     });
   });
