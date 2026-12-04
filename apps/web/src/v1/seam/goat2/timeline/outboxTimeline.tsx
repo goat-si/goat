@@ -32,6 +32,8 @@ export interface PendingTimelineMessage {
   readonly createdAt: string;
   readonly attachments?: ReadonlyArray<ChatAttachment | ChatAttachmentInput> | undefined;
   readonly outbox?: PendingOutboxMeta | undefined;
+  /** A steer into the running turn: v1's optimistic steer carried inputIntent "steer" (useComposerSend.ts:1236-1238). */
+  readonly inputIntent?: "steer" | undefined;
 }
 
 export function resolvePendingMessageId(
@@ -110,6 +112,7 @@ export function buildOptimisticUserMessages(
       streaming: false,
       createdAt: entry.createdAt,
       updatedAt: entry.createdAt,
+      ...(entry.inputIntent ? { inputIntent: entry.inputIntent } : {}),
     };
   });
 }

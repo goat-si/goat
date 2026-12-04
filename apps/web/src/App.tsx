@@ -12,6 +12,7 @@ import { useHostProjects } from "./host/useHostProjects.ts";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "./host/pendingTimeline.ts";
+import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "./host/steerHandoff.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "./host/remoteThreadContextCapability.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
@@ -1129,7 +1130,15 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
   }, [triggers.open, composer.setStashMenuOpen]);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
   const running = !fenced && thread.activeRunId !== null;
-  const queued = bot.threadId && !fenced ? thread.queued : [];
+  // A steer on its way into the running turn shows in the timeline with its Steer marker, not in the queue banner
+  // (host/steerHandoff.ts).
+  const handoff = useSteerHandoff({
+    threadKey: bot.threadId,
+    queued: bot.threadId && !fenced ? thread.queued : NO_QUEUED,
+    steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
+    caughtUp: view?.caughtUp === true,
+  });
+  const queued = handoff.queued;
   const copyOutboxToComposerRef = useRef<(text: string) => void>(() => {});
   copyOutboxToComposerRef.current = (rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
@@ -1146,6 +1155,8 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     () =>
       buildPendingTimelineMessages({
         starting: thread.starting,
+        steering: handoff.steering,
+        running,
         outbox,
         fenced,
         connection: snap.connection,
@@ -1153,7 +1164,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
         onCopyToComposer: (o) => copyOutboxToComposerRef.current(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, fenced, snap.connection, client],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   const providerUsage = useProviderUsage(modelSelection);
