@@ -1600,6 +1600,10 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitPull": {
+          "$ref": "#/$defs/GitPullResult",
+          "description": "Result of `git_pull`."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -5092,6 +5096,38 @@
           "type": "string"
         }
       ]
+    },
+    "GitPullResult": {
+      "additionalProperties": false,
+      "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "properties": {
+        "refName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPullStatus"
+        },
+        "upstreamRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "refName",
+        "upstreamRef"
+      ],
+      "type": "object"
+    },
+    "GitPullStatus": {
+      "description": "GOAT v1 `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "enum": [
+        "pulled",
+        "skipped_up_to_date"
+      ],
+      "type": "string"
     },
     "GitPushStep": {
       "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
@@ -20831,6 +20867,10 @@
         },
         "forge": {
           "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
+          "type": "boolean"
+        },
+        "gitPull": {
+          "description": "This host supports fast-forward Git pulls.",
           "type": "boolean"
         },
         "keepAwakeWhileAgentsWork": {

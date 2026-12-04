@@ -2152,6 +2152,7 @@ async fn handle_merge_back_inner(
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
+            | Command::GitPull { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitDeleteBranch { .. }
@@ -2200,6 +2201,7 @@ async fn handle_merge_back_inner(
             || matches!(
                 frame,
                 Command::GitRunAction { .. }
+                    | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
                     | Command::GitDeleteBranch { .. }
@@ -3451,6 +3453,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
         | Command::GitRunAction { .. }
+        | Command::GitPull { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
         | Command::GitDeleteBranch { .. }
@@ -6456,6 +6459,36 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 global_skills: Some(inventory),
                 ..Default::default()
             })
+        }
+        Command::GitPull {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_pull(cwd_path, thread_id).await {
+                Ok(result) => Ok(CommandValue {
+                    git_pull: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => Err(crate::forge::ws::map_forge_error(err.into()).into()),
+            }
         }
         Command::GitRunAction {
             cwd,

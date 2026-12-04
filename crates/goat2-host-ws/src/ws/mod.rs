@@ -2430,6 +2430,7 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        git_pull: host.serves_forge(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
                         // CQ remote @thread context resolution capability.

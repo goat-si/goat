@@ -128,6 +128,10 @@ screenRelayReady?: boolean,
  */
 forge?: boolean,
 /**
+ * This host supports fast-forward Git pulls.
+ */
+gitPull?: boolean,
+/**
  * True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
  * `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
  */

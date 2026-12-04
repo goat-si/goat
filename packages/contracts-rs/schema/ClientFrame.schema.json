@@ -5889,6 +5889,47 @@
     },
     {
       "additionalProperties": false,
+      "description": "Fast-forward the current branch from its upstream.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_pull",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Run a local Git commit / push / create-PR stacked action (P3-G; v1 `git.runStackedAction`,\n`packages/contracts/src/git.ts:126-136,314-341` @ 916b5ccc1b2). Answer: `command_result`\nwith `gitAction`. Deduped by `clientRequestId`, serialized per repository outside the\nglobal command lock.",
       "properties": {
         "action": {

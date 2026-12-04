@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{
     ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
-    GitDeleteBranchResult, GitPushStepStatus, GitStatusResult, PullRequestDetail, PullRequestState,
-    PullRequestSummary, ThreadId, ThreadPullRequestStatus,
+    GitDeleteBranchResult, GitPullResult, GitPushStepStatus, GitStatusResult, PullRequestDetail,
+    PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1028,6 +1028,25 @@ impl ForgeHost {
                 })
             }
         }
+    }
+
+    /// Pull under the same repository lock used by other Git mutations.
+    pub async fn git_pull(
+        &self,
+        cwd: PathBuf,
+        thread_id: Option<ThreadId>,
+    ) -> Result<GitPullResult, GitActionError> {
+        let lock = resolve_common_dir(&self.git, &cwd)
+            .await?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let result = super::git_actions::pull_current_branch(&self.git, &cwd).await?;
+        self.invalidate_discovery_cache(&cwd, None);
+        self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
+        Ok(result)
     }
 
     /// Probe forge providers through `ForgeService` (scoped or fake).
