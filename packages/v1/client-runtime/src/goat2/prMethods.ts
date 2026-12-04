@@ -10,6 +10,7 @@ import {
   PullRequestPreview,
   PullRequestSummary,
   PullRequestUnavailableError,
+  ReviewDiffFileContentsResult,
   ReviewDiffPreviewResult,
   SourceControlDiscoveryResult,
   SourceControlProviderKind,
@@ -22,6 +23,7 @@ import {
   type PullRequestProviderSummary,
   type PullRequestRef,
   type PullRequestReferenceCandidate,
+  type ReviewDiffFileContentsInput,
   type ReviewDiffPreviewError,
   type ReviewDiffPreviewInput,
 } from "@goat/contracts";
@@ -50,6 +52,7 @@ import {
   listGoat2ProjectRoots,
   type Goat2Wire,
 } from "./threadRegistry.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   Goat2CommandError,
   Goat2ReadError,
@@ -573,7 +576,46 @@ export function discoverGoat2SourceControl(
 
 function toDiffScope(scope: ReviewDiffPreviewInput["scope"]): DiffScope {
   if (scope === "branch-range") return "branch";
+  if (scope === "staged") return "staged";
+  if (scope === "unstaged") return "unstaged";
   return "working_tree";
+}
+
+interface IssuedReviewDiffRange {
+  readonly from: string;
+  readonly to: string;
+}
+
+const issuedReviewDiffRanges = new WeakMap<Goat2Wire, Map<string, IssuedReviewDiffRange>>();
+const MAX_ISSUED_REVIEW_DIFF_RANGES = 64;
+
+function issuedRangeKey(threadId: string, scope: DiffScope, baseRef: string | null | undefined): string {
+  return JSON.stringify([threadId, scope, baseRef ?? null]);
+}
+
+function rememberIssuedReviewDiffRange(
+  wire: Goat2Wire,
+  key: string,
+  from: string | undefined,
+  to: string | undefined,
+): void {
+  if (!from || !to) return;
+  let map = issuedReviewDiffRanges.get(wire);
+  if (!map) {
+    map = new Map();
+    issuedReviewDiffRanges.set(wire, map);
+  }
+  map.delete(key);
+  map.set(key, { from, to });
+  while (map.size > MAX_ISSUED_REVIEW_DIFF_RANGES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function getIssuedReviewDiffRange(wire: Goat2Wire, key: string): IssuedReviewDiffRange | undefined {
+  return issuedReviewDiffRanges.get(wire)?.get(key);
 }
 
 function hashText(input: string): string {
@@ -627,12 +669,14 @@ export function getGoat2ReviewDiffPreview(
   }
   const sourceKind = input.scope ?? "working-tree";
   const scope = toDiffScope(sourceKind);
+  const target = wireThread(threadId, wire);
+  const effectiveBaseRef = input.baseRef !== undefined && scope === "branch" ? input.baseRef : undefined;
   return Effect.gen(function* () {
     const diffFrame = yield* wire.read({
       type: "vcs_diff",
-      threadId,
+      ...target,
       scope,
-      ...(input.baseRef !== undefined && scope === "branch" ? { baseRef: input.baseRef } : {}),
+      ...(effectiveBaseRef !== undefined ? { baseRef: effectiveBaseRef } : {}),
       ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
     });
     if (diffFrame.type !== "vcs_diff") {
@@ -643,6 +687,12 @@ export function getGoat2ReviewDiffPreview(
       });
     }
     const { diff } = diffFrame;
+    rememberIssuedReviewDiffRange(
+      wire,
+      issuedRangeKey(threadId, scope, effectiveBaseRef),
+      diff.from,
+      diff.to,
+    );
     const requestedPaths = input.file
       ? [input.file.path]
       : diff.files.map((file) => file.path);
@@ -655,7 +705,7 @@ export function getGoat2ReviewDiffPreview(
     if (shouldFetchPatch && diff.from && diff.to) {
       const patchFrame = yield* wire.read({
         type: "vcs_patch",
-        threadId,
+        ...target,
         from: diff.from,
         to: diff.to,
         paths: requestedPaths,
@@ -676,6 +726,97 @@ export function getGoat2ReviewDiffPreview(
           command: "vcs_diff",
           cwd: input.cwd,
           detail: wireDetail(error, "Failed to read diff preview"),
+          cause: error,
+        }),
+    ),
+  );
+}
+
+export function getGoat2ReviewDiffFileContents(
+  wire: Goat2Wire,
+  input: ReviewDiffFileContentsInput,
+): Effect.Effect<ReviewDiffFileContentsResult, ReviewDiffPreviewError> {
+  const threadId = findGoat2ThreadIdByCwd(wire, input.cwd);
+  if (threadId === undefined) {
+    return Effect.fail(
+      new GitCommandError({
+        operation: "review_diff_file_contents",
+        command: "vcs_diff_file_contents",
+        cwd: input.cwd,
+        detail: `No thread found for workspace "${input.cwd}".`,
+      }),
+    );
+  }
+  const scope = toDiffScope(input.sourceKind);
+  const target = wireThread(threadId, wire);
+  const effectiveBaseRef = scope === "branch" && input.baseRef ? input.baseRef : undefined;
+  const cacheKey = issuedRangeKey(threadId, scope, effectiveBaseRef);
+
+  const issueRange = (): Effect.Effect<IssuedReviewDiffRange, unknown> =>
+    Effect.gen(function* () {
+      const diffFrame = yield* wire.read({
+        type: "vcs_diff",
+        ...target,
+        scope,
+        ...(effectiveBaseRef !== undefined ? { baseRef: effectiveBaseRef } : {}),
+      });
+      if (diffFrame.type !== "vcs_diff" || !diffFrame.diff.from || !diffFrame.diff.to) {
+        return yield* Effect.fail(
+          new Error(
+            diffFrame.type === "vcs_diff" && diffFrame.diff.message
+              ? diffFrame.diff.message
+              : "Diff range is unavailable for this comparison.",
+          ),
+        );
+      }
+      rememberIssuedReviewDiffRange(wire, cacheKey, diffFrame.diff.from, diffFrame.diff.to);
+      return { from: diffFrame.diff.from, to: diffFrame.diff.to };
+    });
+
+  const readContents = (range: IssuedReviewDiffRange) =>
+    Effect.gen(function* () {
+      const frame = yield* wire.read({
+        type: "vcs_diff_file_contents",
+        ...target,
+        from: range.from,
+        to: range.to,
+        oldPath: input.oldPath,
+        newPath: input.newPath,
+        changeType: input.changeType,
+      });
+      if (frame.type !== "vcs_diff_file_contents") {
+        return yield* Effect.fail(new Error("The host answered with the wrong frame."));
+      }
+      return Schema.decodeUnknownSync(ReviewDiffFileContentsResult)({
+        oldContents: frame.contents.oldContents,
+        newContents: frame.contents.newContents,
+      });
+    });
+
+  return Effect.gen(function* () {
+    const cached = getIssuedReviewDiffRange(wire, cacheKey);
+    if (cached) {
+      const attempt = yield* readContents(cached).pipe(Effect.result);
+      if (attempt._tag === "Success") return attempt.success;
+      const err = attempt.failure;
+      const shouldReissue =
+        err instanceof Goat2ReadError &&
+        err.code === "bad_frame" &&
+        err.message.includes("ask vcs_diff first");
+      if (!shouldReissue) {
+        return yield* Effect.fail(err);
+      }
+    }
+    const fresh = yield* issueRange();
+    return yield* readContents(fresh);
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new GitCommandError({
+          operation: "review_diff_file_contents",
+          command: "vcs_diff_file_contents",
+          cwd: input.cwd,
+          detail: wireDetail(error, "Failed to read diff file contents"),
           cause: error,
         }),
     ),
@@ -1027,6 +1168,8 @@ export const registerGoat2PrMethods = () => ({
     discoverGoat2SourceControl(wire),
   [WS_METHODS.reviewGetDiffPreview]: (wire: Goat2Wire, input: unknown) =>
     getGoat2ReviewDiffPreview(wire, input as ReviewDiffPreviewInput),
+  [WS_METHODS.reviewGetDiffFileContents]: (wire: Goat2Wire, input: unknown) =>
+    getGoat2ReviewDiffFileContents(wire, input as ReviewDiffFileContentsInput),
   [GOAT2_THREAD_PULL_REQUEST_METHOD]: (wire: Goat2Wire, input: unknown) =>
     getGoat2ThreadPullRequest(wire, input as { readonly threadId: string; readonly refresh?: boolean }),
 });

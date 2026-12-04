@@ -386,10 +386,11 @@ async fn forward_unary(
 ) {
     let is_vcs_diff = matches!(*frame, ClientFrame::VcsDiff { .. });
     let is_vcs_patch = matches!(*frame, ClientFrame::VcsPatch { .. });
+    let is_vcs_file_contents = matches!(*frame, ClientFrame::VcsDiffFileContents { .. });
     let req_id = match &*frame {
-        ClientFrame::VcsDiff { req_id, .. } | ClientFrame::VcsPatch { req_id, .. } => {
-            req_id.clone()
-        }
+        ClientFrame::VcsDiff { req_id, .. }
+        | ClientFrame::VcsPatch { req_id, .. }
+        | ClientFrame::VcsDiffFileContents { req_id, .. } => req_id.clone(),
         _ => match serde_json::to_value(&*frame)
             .ok()
             .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
@@ -408,7 +409,7 @@ async fn forward_unary(
                 Reason::InvalidRequest,
                 "remote panel request requires threadId",
             );
-            if is_vcs_diff || is_vcs_patch {
+            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));
@@ -463,6 +464,28 @@ async fn forward_unary(
                         ),
                     ),
                 }
+            } else if is_vcs_file_contents {
+                match serde_json::from_value(value) {
+                    Ok(contents) => send(
+                        &tx,
+                        HostFrame::VcsDiffFileContents {
+                            machine: Some(actual_machine),
+                            req_id,
+                            thread_id,
+                            contents,
+                        },
+                    ),
+                    Err(_) => error(
+                        &tx,
+                        None,
+                        Some(req_id),
+                        "remote_error",
+                        format!(
+                            "{} returned an invalid diff file contents response",
+                            machine_label(&machine)
+                        ),
+                    ),
+                }
             } else {
                 match serde_json::from_value::<CommandValue>(value) {
                     Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
@@ -483,7 +506,7 @@ async fn forward_unary(
             }
         }
         Err(err) => {
-            if is_vcs_diff || is_vcs_patch {
+            if is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {
                 send(&tx, HostFrame::command_err(req_id, err));

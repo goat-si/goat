@@ -942,7 +942,7 @@ export function dispatchGoat2Command(
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
         // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
-        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands() });
+        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands(), remoteSecretAnswers: wire.remoteSecretAnswers() });
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"
