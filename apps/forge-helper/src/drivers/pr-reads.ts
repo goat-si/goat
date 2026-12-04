@@ -11,10 +11,9 @@ type Execute = <A>(effect: Effect.Effect<A, PullRequestProviderError>, key: Pull
 export function prReaders(api: PullRequestProviderApi, execute: Execute) {
   const timeline = async (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) => {
     const value = await execute(api.getChangeRequestActivity(key), key, credential, signal);
-    const threads = [];
-    for (const thread of value.reviewThreads) {
+    const complete = async <T extends (typeof value.reviewThreads)[number] | NonNullable<typeof value.overviewThreads>[number]>(thread: T): Promise<T> => {
       let cursor = thread.nextCommentsCursor;
-      if (!cursor || !api.getReviewThreadComments) { threads.push(thread); continue; }
+      if (!cursor || !api.getReviewThreadComments) return thread;
       const seen = new Set<string>(), comments = [...thread.comments];
       let hidden = 0;
       while (cursor) {
@@ -27,9 +26,13 @@ export function prReaders(api: PullRequestProviderApi, execute: Execute) {
       }
       if (comments.length + hidden < (thread.commentCount ?? 0)) throw new ForgeError("transport");
       const { nextCommentsCursor: _cursor, ...rest } = thread;
-      threads.push({ ...rest, comments });
-    }
-    return { ...value, reviewThreads: threads };
+      return { ...rest, comments } as unknown as T;
+    };
+    const reviewThreads = [];
+    for (const thread of value.reviewThreads) reviewThreads.push(await complete(thread));
+    const overviewThreads = [];
+    for (const thread of value.overviewThreads ?? []) overviewThreads.push(await complete(thread));
+    return { ...value, reviewThreads, ...(value.overviewThreads === undefined ? {} : { overviewThreads }) };
   };
   const scopedCommit = async <T extends DiffKey | ContentsKey>(key: T, credential: CredentialSnapshot, signal: AbortSignal): Promise<T> => {
     if (key.commit === undefined) return key;
