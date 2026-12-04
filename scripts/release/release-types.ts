@@ -9,6 +9,7 @@ export const GOAT2_RELEASES_REPO = "goat-si/goat2-releases";
 export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
+export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, MACOS_SERVER_NODE_MAX_MINOS_VERSION, MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
 
 export const GOAT2_CLI_BINARIES = [
   "goat2-host",
@@ -17,15 +18,7 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-screen-cell",
 ] as const;
 
-// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): what a headless host needs beside goat2-host, the
-// same host-side pieces the desktop app ships under resources/. install-goat2-server.{sh,ps1} copy the archive root into
-// one version folder and goat2-host finds each piece beside its own executable:
-//   <helper>/dist/main.js  engine-helper (Cursor, OpenCode, Muse engines; goat2-engine-sdk HelperLaunch::from_env),
-//                          forge-helper (PR list, detail and watch; goat2-host-forge default_helper_config) and
-//                          browser-helper (screen browser tabs; goat2-host-screen BrowserHelperConfig::discover)
-//   node/bin/node          the Node those helpers run on (Windows node/node.exe); a server may have no Node
-//   hc                     herdr-core, which keeps terminals (goat2-host-terminal paths::hc_program, Linux only here)
-//   release-public-key.pem the Ed25519 key the host's updater checks SHA256SUMS.sig with (the desktop bundle's key)
+// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
 export const GOAT2_SERVER_HELPERS = ["engine-helper", "forge-helper", "browser-helper"] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 
@@ -36,66 +29,52 @@ export interface PinnedDownload {
 
 /** Node for the server helpers: the repo's engines.node, from https://nodejs.org/dist/v26.12.1/SHASUMS256.txt. */
 export const GOAT2_SERVER_NODE_VERSION = "26.12.1";
-export const GOAT2_SERVER_NODE_PINS: Readonly<Record<Exclude<TargetKey, "mac-arm64">, PinnedDownload>> = {
-  "linux-x64": {
-    url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-x64.tar.gz",
-    sha256: "0fd1eb7770598f52a21995edf6ed35fc690400fa437c2386af329519e9143132",
-  },
-  "linux-arm64": {
-    url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-arm64.tar.gz",
-    sha256: "a6c01af459dd8972ab3fb08ee5da81244d26ba8c4944a62d5bbba8c597ae154f",
-  },
-  "win-x64": {
-    url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-x64.zip",
-    sha256: "b3efd5c70cba3308ed46e7e699a9b8aac075bbc6b027fcb39c84c31acc25e2b4",
-  },
-  "win-arm64": {
-    url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-arm64.zip",
-    sha256: "34567581ee63967b37afb6b7a0cc63a2d550a43d5d838adb75982d7e356f2e2c",
-  },
+export const GOAT2_SERVER_NODE_PINS: Readonly<Record<TargetKey, PinnedDownload>> = {
+  "mac-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-arm64.tar.gz", sha256: "1901d539912c02afa10d1cc126943a8855a7eedebe830119463470db5e6c59e8" },
+  "linux-x64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-x64.tar.gz", sha256: "0fd1eb7770598f52a21995edf6ed35fc690400fa437c2386af329519e9143132" },
+  "linux-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-arm64.tar.gz", sha256: "a6c01af459dd8972ab3fb08ee5da81244d26ba8c4944a62d5bbba8c597ae154f" },
+  "win-x64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-x64.zip", sha256: "b3efd5c70cba3308ed46e7e699a9b8aac075bbc6b027fcb39c84c31acc25e2b4" },
+  "win-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-arm64.zip", sha256: "34567581ee63967b37afb6b7a0cc63a2d550a43d5d838adb75982d7e356f2e2c" },
 };
 
-/**
- * herdr-core `hc`, from https://releases.herdr.dev/core/0.1.22/manifest.json; must equal goat2-host-terminal
- * HC_PINNED_VERSION (scripts/build-dev-app.sh pins the macOS build the same way). Windows is not shipped yet: its build
- * needs conpty/ beside it and goat2-host looks for `hc`, not `hc.exe`.
- */
+/** herdr-core `hc` (https://releases.herdr.dev/core/0.1.22/manifest.json); must equal goat2-host-terminal HC_PINNED_VERSION. Windows ships x64 hc.exe + conpty/ (runs natively on x64 and under Windows 11 ARM64 emulation). */
 export const GOAT2_HC_VERSION = "0.1.22";
-export const GOAT2_HC_PINS: Readonly<Partial<Record<Exclude<TargetKey, "mac-arm64">, PinnedDownload>>> = {
-  "linux-x64": {
-    url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz",
-    sha256: "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
-  },
-  "linux-arm64": {
-    url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-aarch64.tar.gz",
-    sha256: "98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf",
-  },
+const GOAT2_HC_WIN_X64_PIN: PinnedDownload = { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-windows-x86_64.zip", sha256: "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9" };
+export const GOAT2_HC_PINS: Readonly<Record<TargetKey, PinnedDownload>> = {
+  "mac-arm64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-macos-aarch64.tar.gz", sha256: "90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e" },
+  "linux-x64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz", sha256: "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df" },
+  "linux-arm64": { url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-aarch64.tar.gz", sha256: "98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf" },
+  "win-x64": GOAT2_HC_WIN_X64_PIN,
+  "win-arm64": GOAT2_HC_WIN_X64_PIN,
 };
 
-export function serverNodeRelPath(platform: "linux" | "windows"): string {
-  return platform === "windows" ? "node/node.exe" : "node/bin/node";
-}
+/** Official Microsoft.ML.OnnxRuntime NuGet package (manylinux_2_28 Linux GLIBC 2.28 / GLIBCXX 3.4.22, Microsoft-signed CPU Windows DLL without DirectML). */
+export const GOAT2_ORT_VERSION = "1.31.1";
+export const GOAT2_ORT_NUGET_PIN: PinnedDownload = {
+  url: "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.31.1/microsoft.ml.onnxruntime.1.31.1.nupkg",
+  sha256: "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a",
+};
 
-/**
- * Every path (relative to the archive root folder) a server archive must hold. The packager, the verifier and both
- * installers check this list, so a piece cannot go missing in one place only. Directories end with "/".
- */
-export function requiredServerArchiveEntries(platform: "linux" | "windows", arch: "x64" | "arm64"): readonly string[] {
+export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
+export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
+export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
+
+/** Every path (relative to the archive root folder) a server archive must hold. Packager, verifier, Rust updater and installers share this exact list. */
+export function requiredServerArchiveEntries(platform: ReleasePlatform, _arch: "x64" | "arm64"): readonly string[] {
   const exe = platform === "windows" ? ".exe" : "";
-  const key = platform === "linux" ? `linux-${arch}` : `win-${arch}`;
+  const ortRel = serverOrtRelPath(platform);
   const entries: string[] = [
     ...GOAT2_CLI_BINARIES.map((name) => `${name}${exe}`),
-    "LICENSE",
-    "NOTICE",
-    "runtime-manifest.json",
-    "release-public-key.pem",
-    serverNodeRelPath(platform),
-    "node/LICENSE",
+    ...(ortRel !== null ? [ortRel] : []),
+    "LICENSE", "NOTICE", "runtime-manifest.json", "release-public-key.pem",
+    serverNodeRelPath(platform), "node/LICENSE",
   ];
   for (const helper of GOAT2_SERVER_HELPERS) {
     entries.push(`${helper}/package.json`, `${helper}/dist/main.js`, `${helper}/node_modules/`);
   }
-  if (GOAT2_HC_PINS[key as Exclude<TargetKey, "mac-arm64">] !== undefined) {
+  if (platform === "windows") {
+    entries.push("hc.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES/");
+  } else {
     entries.push("hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES");
   }
   return entries;

@@ -37,6 +37,12 @@ pub enum OverlaySuppression {
     EmergencyStopped,
     ScreenLocked,
     HumanInputPaused,
+    /// A driver shutdown did not confirm exit; the overlay stays hidden until recovery.
+    StopUnconfirmed,
+    /// A screenshot capture was cancelled or failed unsettled; hidden until the driver recycles.
+    CaptureCancelled,
+    /// Secure input (a password field) is on somewhere on the desktop.
+    SecureInput,
 }
 
 impl OverlaySuppression {
@@ -45,6 +51,9 @@ impl OverlaySuppression {
             Self::EmergencyStopped => "ended",
             Self::ScreenLocked => "screen_locked",
             Self::HumanInputPaused => "human_input",
+            Self::StopUnconfirmed => "ended",
+            Self::CaptureCancelled => "capture_cancelled",
+            Self::SecureInput => "secure_input",
         }
     }
 }

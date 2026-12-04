@@ -847,6 +847,31 @@ struct OverlayOrderTests {
       check("hide sync stops after bounded polls if panel stays visible", !timedOut && sleeps == 4)
     }
     do {
+      let unknown: Bool? = nil
+      let confirmed = OverlayHideSync.waitUntilHidden(
+        isStillVisible: { unknown ?? true }, maxPolls: 4, sleep: { _ in })
+      check("persistent unknown visibility never confirms hiding", !confirmed)
+    }
+    do {
+      var generation: UInt64 = 1
+      let hideGen = generation
+      var polls = 0
+      let confirmed = OverlayHideSync.waitUntilHidden(
+        isStillVisible: {
+          polls += 1
+          if polls == 1 {
+            // A newer show command superseded this hide before the next poll confirmed it hidden.
+            generation += 1
+            return true
+          }
+          return false
+        },
+        maxPolls: 4,
+        shouldCancel: { generation != hideGen },
+        sleep: { _ in })
+      check("superseded hide never confirms hidden even if window server briefly reports offscreen", !confirmed)
+    }
+    do {
       var sleeps = 0
       let cancelled = OverlayHideSync.waitUntilHidden(
         isStillVisible: { true },

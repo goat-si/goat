@@ -122,9 +122,9 @@ const ran = (id: string, second: number, thread = SESSION, extra: object = {}) =
     commandActions: [],
     exitCode: 0,
   });
-const read = (id: string, second: number) =>
+const read = (id: string, second: number, thread = SESSION) =>
   projected({
-    ...base(SESSION, id, second),
+    ...base(thread, id, second),
     type: "command_execution",
     input: "cat " + id,
     commandActions: [{ type: "read", path: id + ".ts" }],
@@ -184,146 +184,170 @@ const cell = (container: HTMLElement, rowId: string) =>
 
 const answered = [said("u1", 0), chip("c1", 1, here(SESSION)), replied("r1", 20, "c1")];
 const work = [read("a", 3), ran("c1", 5), ran("c2", 6)];
+const scout = {
+  botId: "scout",
+  name: "Scout",
+  role: "member",
+  environmentId: "env",
+  sessionThreadId: "scout-thread",
+  state: "active",
+  avatar: null,
+  purpose: "",
+  defaultModelSelection: null,
+} as unknown as BotProfile;
 
-it("shows a counted line directly above the reply its work led to, which opens to the steps", async () => {
+// A task's own view: the work it started, its worker's steps, and the reply they led to.
+const TASK = ChannelTaskId.make("t1");
+const worker = { environmentId: "env", threadId: WORKER };
+const taskItems = [
+  said("u1", 0),
+  replied("r-start", 2, "t1", 2),
+  chip("t1", 6, worker, { kind: "work", status: "running", createdAt: 1, generation: 2 }),
+  replied("r2", 20, "t1", 2),
+];
+const workerWork = [read("a", 3, WORKER), ran("c1", 5, WORKER), ran("c2", 6, WORKER)];
+function taskView() {
+  screenSession.supportsTaskThreads = true;
+  conversation(taskItems, "t1");
+}
+
+it("keeps the main chat free of steps lines and reads no session, for the main bot and a member (D3)", async () => {
   setup();
-  conversation(answered);
+  conversation([
+    ...answered,
+    said("u2", 30),
+    chip("c2", 31, { environmentId: "other", threadId: "goat-bot-session:x", host: "laptop" }),
+    replied("r2", 40, "c2"),
+  ]);
+  screenSession.activity = { state: "working", text: "Working" };
   await steps(SESSION, work);
-  // The reply is new since the last read, so the "New" line sits between it and its work.
-  const readSnapshot = { key: "env:bot:1", readUpTo: at(10), newestAtOpen: at(20) };
-  const view = await mount(<GoatBotScreen visible readSnapshot={readSnapshot} />);
+  for (const member of [undefined, scout]) {
+    const view = await mount(<GoatBotScreen visible member={member} />);
+    try {
+      expect(line(view.container)).toBeNull();
+      expect(view.container.textContent).not.toContain("Read 1 file");
+      expect(view.container.textContent).not.toContain("Steps ran on");
+      expect(threadReads.held).toEqual([]);
+      // The live progress line stays: it says the bot is at work, not what each step did.
+      expect(
+        view.container.querySelector('[data-testid="goat-bot-progress-line"]')?.textContent,
+      ).toContain("Working");
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+it("in a task's view, shows a counted line directly above the reply its work led to, which opens to the steps", async () => {
+  setup();
+  taskView();
+  await steps(WORKER, workerWork);
+  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
   try {
     const button = line(view.container);
     expect(button?.textContent).toBe("Read 1 file and ran 2 commands");
-    expect(cell(view.container, "r1")?.contains(button)).toBe(true);
+    expect(cell(view.container, "r2")?.contains(button)).toBe(true);
     expect(view.container.querySelectorAll("button[data-hint]")).toHaveLength(1);
     expect(button?.getAttribute("aria-expanded")).toBe("false");
     await press(button);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
     expect(line(view.container)?.getAttribute("data-hint")).toBe("Hides the steps");
-    expect(cell(view.container, "r1")?.textContent).toContain("vp test c2");
+    expect(cell(view.container, "r2")?.textContent).toContain("vp test c2");
+    // The open steps sit indented under their line, with no rail down one side (FE-SIDE-ACCENT-01).
+    expect(cell(view.container, "r2")?.querySelector('[data-class*="border-l"]')).toBeNull();
     await press(line(view.container));
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("false");
-    expect(cell(view.container, "r1")?.textContent).not.toContain("vp test c2");
+    expect(cell(view.container, "r2")?.textContent).not.toContain("vp test c2");
   } finally {
     await view.unmount();
   }
 });
 
-it("trails a running turn's steps above the progress line, then moves them above the reply", async () => {
+it("in a task's view, reads the steps only while it shows, and lets go while an image covers it, keeping open lines open", async () => {
   setup();
-  conversation([said("u1", 0), chip("c1", 1, here(SESSION), { status: "running" })]);
-  screenSession.activity = { state: "working", text: "Working" };
-  await steps(SESSION, [ran("c1", 5)]);
-  const view = await mount(<GoatBotScreen visible />);
+  taskView();
+  await steps(WORKER, workerWork);
+  const view = await mount(<GoatBotScreen visible={false} taskId={TASK} />);
   try {
-    const trailing = line(view.container);
-    expect(trailing?.textContent).toBe("Ran 1 command so far");
-    expect(trailing?.closest("[data-row]")).toBeNull();
-    // Only the progress line is measured for its motion; the trailing line sits above it.
-    const progress = view.container.querySelector('[data-testid="goat-bot-progress-line"]');
-    expect(progress?.contains(trailing)).toBe(false);
-    expect(
-      trailing!.compareDocumentPosition(progress!) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    conversation([
-      said("u1", 0),
-      chip("c1", 21, here(SESSION), { createdAt: 1 }),
-      replied("r1", 20, "c1"),
-    ]);
-    screenSession.activity = null;
-    await view.rerender(<GoatBotScreen visible />);
-    expect(line(view.container)?.textContent).toBe("Ran 1 command");
-    expect(cell(view.container, "r1")?.contains(line(view.container))).toBe(true);
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("reads the steps only while the chat shows, and lets go while an image covers it, keeping open lines open", async () => {
-  setup();
-  conversation(answered);
-  await steps(SESSION, work);
-  const view = await mount(<GoatBotScreen visible={false} />);
-  try {
-    expect(threadReads.held).not.toContain(key(SESSION));
+    expect(threadReads.held).not.toContain(key(WORKER));
     expect(line(view.container)).toBeNull();
-    await view.rerender(<GoatBotScreen visible />);
-    expect(threadReads.held).toEqual([key(SESSION)]);
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
+    expect(threadReads.held).toEqual([key(WORKER)]);
     await press(line(view.container));
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
 
     await act(async () => chatFiles.opener?.open({ relativePath: "chart.png" }));
     expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(threadReads.released).toEqual([key(SESSION)]);
+    expect(threadReads.released).toEqual([key(WORKER)]);
     expect(line(view.container)).toBeNull();
     const close = [...view.container.querySelectorAll("button")].find(
       (button) => button.textContent === "Close",
     );
     await press(close ?? null);
-    expect(threadReads.held).toEqual([key(SESSION), key(SESSION)]);
+    expect(threadReads.held).toEqual([key(WORKER), key(WORKER)]);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
 
-    // A task screen pushed over the chat, then popped.
-    await view.rerender(<GoatBotScreen visible={false} />);
+    // Another screen pushed over the task, then popped.
+    await view.rerender(<GoatBotScreen visible={false} taskId={TASK} />);
     expect(threadReads.released).toHaveLength(2);
-    await view.rerender(<GoatBotScreen visible />);
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
   } finally {
     await view.unmount();
   }
 });
 
-it("keeps a line open when its cell scrolls away and back, keeps each conversation's open lines, and updates it when only the steps change", async () => {
+it("in a task's view, keeps a line open when its cell scrolls away and back, keeps each conversation's open lines, and updates it when only the steps change", async () => {
   setup();
-  conversation(answered);
-  await steps(SESSION, work);
-  const view = await mount(<GoatBotScreen visible />);
+  taskView();
+  await steps(WORKER, workerWork);
+  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
   try {
     await press(line(view.container));
-    list.unmounted.add("r1");
-    await view.rerender(<GoatBotScreen visible />);
+    list.unmounted.add("r2");
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
     expect(line(view.container)).toBeNull();
-    list.unmounted.delete("r1");
-    await view.rerender(<GoatBotScreen visible />);
+    list.unmounted.delete("r2");
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
 
     // A new step arrives while the rows stay the same objects: the list still redraws the line.
-    await steps(SESSION, [...work, ran("c3", 7)]);
+    await steps(WORKER, [...workerWork, ran("c3", 7, WORKER)]);
     expect(line(view.container)?.textContent).toBe("Read 1 file and ran 3 commands");
 
     // Another conversation starts closed, and opening a line there keeps this one's open.
     screenSession.threadId = "bot-2";
-    await view.rerender(<GoatBotScreen visible />);
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("false");
     await press(line(view.container));
     screenSession.threadId = "bot";
-    await view.rerender(<GoatBotScreen visible />);
+    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
     expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
   } finally {
     await view.unmount();
   }
 });
 
-it("never mounts a reply's row again when its line arrives, or when the app goes to the background and back", async () => {
+it("in a task's view, never mounts a reply's row again when its line arrives, or when the app goes to the background and back", async () => {
   setup();
-  conversation(answered);
-  const view = await mount(<GoatBotScreen visible foreground />);
+  taskView();
+  const view = await mount(<GoatBotScreen visible foreground taskId={TASK} />);
   try {
-    expect(chatFiles.cardMounts).toBe(1);
+    const mounts = chatFiles.cardMounts;
+    expect(mounts).toBeGreaterThan(0);
     expect(line(view.container)).toBeNull();
-    await steps(SESSION, work);
+    await steps(WORKER, workerWork);
     expect(line(view.container)?.textContent).toBe("Read 1 file and ran 2 commands");
-    // In the background the session is let go of, and taken again on return.
+    // In the background the worker is let go of, and taken again on return.
     const held = threadReads.held.length;
     const released = threadReads.released.length;
-    await view.rerender(<GoatBotScreen visible foreground={false} />);
+    await view.rerender(<GoatBotScreen visible foreground={false} taskId={TASK} />);
     expect(threadReads.released).toHaveLength(released + 1);
     expect(line(view.container)).toBeNull();
-    await view.rerender(<GoatBotScreen visible foreground />);
+    await view.rerender(<GoatBotScreen visible foreground taskId={TASK} />);
     expect(threadReads.held).toHaveLength(held + 1);
     expect(line(view.container)).not.toBeNull();
-    expect(chatFiles.cardMounts).toBe(1);
+    expect(chatFiles.cardMounts).toBe(mounts);
   } finally {
     await view.unmount();
   }
@@ -332,7 +356,6 @@ it("never mounts a reply's row again when its line arrives, or when the app goes
 it("in a task's view, puts the worker's steps above the next row it draws: not the hidden card, not an earlier attempt's late outcome", async () => {
   setup();
   screenSession.supportsTaskThreads = true;
-  const worker = { environmentId: "env", threadId: WORKER };
   const items = [
     said("u1", 0),
     replied("r-start", 2, "t1", 2),
@@ -357,7 +380,7 @@ it("in a task's view, puts the worker's steps above the next row it draws: not t
   });
   const card = screenSession.rows.find((row) => row.kind === "task");
   expect(card && unfiltered.beforeRow.has(card.id)).toBe(true);
-  const view = await mount(<GoatBotScreen visible taskId={ChannelTaskId.make("t1")} />);
+  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
   try {
     expect(threadReads.held).toEqual([key(WORKER)]);
     expect(cell(view.container, "r2")?.contains(line(view.container))).toBe(true);
@@ -367,65 +390,22 @@ it("in a task's view, puts the worker's steps above the next row it draws: not t
   }
 });
 
-it("reads no session on a server that sends whole threads, though work elsewhere is still named", async () => {
+it("in a task's view, names collapsed earlier work in plain text that does not open", async () => {
   setup();
-  screenSession.boundedSnapshots = false;
-  conversation([
-    ...answered,
-    said("u2", 30),
-    chip("c2", 31, { environmentId: "other", threadId: "goat-bot-session:x", host: "laptop" }),
-    replied("r2", 40, "c2"),
-  ]);
-  await steps(SESSION, work);
-  const view = await mount(<GoatBotScreen visible />);
-  try {
-    expect(threadReads.held).toEqual([]);
-    expect(line(view.container)).toBeNull();
-    expect(view.container.textContent).toContain("Steps ran on laptop");
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("names collapsed earlier work in plain text that does not open", async () => {
-  setup();
-  conversation(answered);
-  await steps(SESSION, [
+  taskView();
+  await steps(WORKER, [
     projected({
-      ...base(SESSION, "anchor", 2),
+      ...base(WORKER, "anchor", 3),
       type: "reasoning",
       text: "Hmm",
       streaming: false,
       deferredWork: { cursor: "c", itemCount: 151, lastOrdinal: 150 },
     }),
   ]);
-  const view = await mount(<GoatBotScreen visible />);
+  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
   try {
-    expect(cell(view.container, "r1")?.textContent).toContain("Earlier work");
+    expect(cell(view.container, "r2")?.textContent).toContain("Earlier work");
     expect(line(view.container)).toBeNull();
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("shows a member bot's lines from its own session", async () => {
-  setup();
-  conversation(answered);
-  await steps(SESSION, work);
-  const member = {
-    botId: "scout",
-    name: "Scout",
-    role: "member",
-    environmentId: "env",
-    sessionThreadId: "scout-thread",
-    state: "active",
-    avatar: null,
-    purpose: "",
-    defaultModelSelection: null,
-  } as unknown as BotProfile;
-  const view = await mount(<GoatBotScreen visible member={member} />);
-  try {
-    expect(line(view.container)?.textContent).toBe("Read 1 file and ran 2 commands");
   } finally {
     await view.unmount();
   }

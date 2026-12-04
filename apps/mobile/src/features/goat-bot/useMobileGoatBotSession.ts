@@ -84,6 +84,10 @@ import {
 import { useKeptWhileOffline } from "./useKeptWhileOffline";
 
 const NO_TASK_IDS: ReadonlyArray<string> = [];
+// A chat with no conversation to read has no history on its way.
+const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
+  Atom.withLabel("goat-bot-history-status:none"),
+);
 
 interface Session {
   readonly machine: GoatBotEnsureMachine;
@@ -654,6 +658,20 @@ export function useMobileGoatBotSession(
     environmentId: visible ? (target?.environmentId ?? null) : null,
     threadId: visible ? (target?.threadId ?? null) : null,
   });
+  // Where the conversation's history stands: "empty" before anything arrived, "synchronizing"
+  // while a snapshot loads. Read for the same thread and lifetime as the items above.
+  const historyEnvironmentId = visible ? (target?.environmentId ?? null) : null;
+  const historyThreadId = visible ? (target?.threadId ?? null) : null;
+  const historyRef = useMemo(
+    () =>
+      historyEnvironmentId === null || historyThreadId === null
+        ? null
+        : scopeThreadRef(historyEnvironmentId, historyThreadId),
+    [historyEnvironmentId, historyThreadId],
+  );
+  const historyStatus = useAtomValue(
+    historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
+  );
   const queue = session?.queue;
   useEffect(() => {
     if (!visible || !queue) return;
@@ -837,6 +855,16 @@ export function useMobileGoatBotSession(
     sendThreadId: sendBot?.threadId ?? null,
     /** Bot replies still arriving, by row id. */
     streamingReplyIds,
+    /**
+     * The conversation shows nothing yet because its history is still arriving from a connected
+     * computer; the chat says it is loading instead of calling itself empty. Offline nothing more
+     * arrives, and rows already shown are never hidden behind it.
+     */
+    historyLoading:
+      connected &&
+      historyRef !== null &&
+      rows.length === 0 &&
+      (historyStatus === "empty" || historyStatus === "synchronizing"),
     replyingSince,
     activity,
     /** The bot's own turns asking a question in this chat, which the task list never shows. */

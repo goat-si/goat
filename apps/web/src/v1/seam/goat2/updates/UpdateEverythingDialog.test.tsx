@@ -343,13 +343,11 @@ describe("UpdateEverythingDialog", () => {
       "runtime:cc-04:opencodex",
       "runtime:cc-04:codex",
     ]);
-    expect(rows[0]?.textContent).toContain("MacBook Pro");
-    expect(rows[0]?.textContent).toContain("Home");
-    expect(rows[0]?.textContent).toContain("OpenCodex · 0.11.0 \u2192 0.12.0");
-    expect(rows[1]?.textContent).toContain("cc-04 (Cursor Cloud)");
-    expect(rows[1]?.textContent).toContain("Child");
-    expect(rows[2]?.textContent).toContain("cc-04 (Cursor Cloud)");
-    expect(rows[2]?.textContent).toContain("Codex · 0.42.0 \u2192 0.43.1");
+    const header = (host: string) => dialog.querySelector('[data-fleet-machine="' + host + '"] [data-fleet-machine-header]')?.textContent;
+    expect(header("local")).toMatch(/MacBook Pro.*Home/su);
+    expect(rows[0]?.textContent).toMatch(/OpenCodex.*0\.11\.0 \u2192 0\.12\.0/su);
+    expect(header("cc-04")).toMatch(/cc-04 \(Cursor Cloud\).*Child/su);
+    expect(rows[2]?.textContent).toMatch(/Codex.*0\.42\.0 \u2192 0\.43\.1/su);
 
     expect(dialog.textContent).toContain(
       "Provider CLIs update in place. OpenCodex updates the Home before its Children.",

@@ -678,7 +678,7 @@ impl HostClient {
 /// Executes one parsed CLI command against the verified host at `data_dir`.
 pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
     match command {
-        CliCommand::Help => CliOutcome::Applied(json!({})),
+        CliCommand::Help | CliCommand::Version => CliOutcome::Applied(json!({})),
         CliCommand::SettingsGet { key } => execute_settings_get(data_dir, key.as_deref()).await,
         CliCommand::SettingsSet { key, value } => execute_settings_set(data_dir, key, value).await,
         CliCommand::ProviderList => execute_provider_list(data_dir).await,

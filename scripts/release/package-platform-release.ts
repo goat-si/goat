@@ -252,6 +252,7 @@ export function buildWindowsNsisScript(params: {
     "SetCompressor /SOLID lzma",
     "",
     'Section "Install"',
+    '  SetRegView 64',
     '  SetOutPath "$INSTDIR"',
     `  File /r "${stageDir}\\*.*"`,
     '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
@@ -259,10 +260,16 @@ export function buildWindowsNsisScript(params: {
     `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayName" "${appName}"`,
     `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayVersion" "${version}"`,
     `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "Publisher" "GOAT"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "InstallLocation" "$INSTDIR"`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "DisplayIcon" "$INSTDIR\\${exeName}"`,
     `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "UninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\""`,
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
+    `  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "NoModify" 1`,
+    `  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}" "NoRepair" 1`,
     "SectionEnd",
     "",
     'Section "Uninstall"',
+    '  SetRegView 64',
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
     '  Delete "$INSTDIR\\Uninstall.exe"',
     ...deleteFileLines,
@@ -281,7 +288,13 @@ export function linuxDesktopWrapperName(channel: ReleaseChannel): string {
 export function buildLinuxDesktopWrapper(exeName: string): string {
   return [
     "#!/usr/bin/env sh",
-    `exec "$(CDPATH= cd "$(dirname "$0")" && pwd)/${exeName}" "$@"`,
+    'script="$0"',
+    'while [ -L "$script" ]; do',
+    '  dir=$(CDPATH= cd "$(dirname "$script")" && pwd)',
+    '  target=$(readlink "$script")',
+    '  case "$target" in /*) script="$target" ;; *) script="$dir/$target" ;; esac',
+    "done",
+    `exec "$(CDPATH= cd "$(dirname "$script")" && pwd)/${exeName}" "$@"`,
     "",
   ].join("\n");
 }
@@ -332,19 +345,32 @@ async function stageServerPieces(
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
   await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
-  const key = rt.targetKeyFor(options.platform, options.arch);
-  const executables = [rt.serverNodeRelPath(options.platform)];
-  if (rt.GOAT2_HC_PINS[key] !== undefined && (await pathExists(join(runtimeDir, "hc")))) {
-    await assertRegularFile(join(runtimeDir, "hc"), "herdr-core hc");
-    await copyFile(join(runtimeDir, "hc"), join(stageDir, "hc"));
-    await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(stageDir, "herdr-core"), runtimeDir, "server runtime herdr-core");
-    executables.push("hc");
+  const nodeRel = rt.serverNodeRelPath(options.platform);
+  await assertPlatformBinaryArch(join(stageDir, nodeRel), options.platform, options.arch, `server runtime ${nodeRel}`);
+  if (options.platform === "linux") await chmod(join(stageDir, nodeRel), 0o755);
+
+  const ortRel = rt.serverOrtRelPath(options.platform);
+  if (ortRel !== null) {
+    const ortSrc = join(runtimeDir, ortRel);
+    await assertRegularFile(ortSrc, `ONNX Runtime ${ortRel}`);
+    const ortDest = join(stageDir, ortRel);
+    await copyFile(ortSrc, ortDest);
+    await assertPlatformBinaryArch(ortDest, options.platform, options.arch, `server runtime ${ortRel}`);
+    if (options.platform === "linux") await chmod(ortDest, 0o755);
   }
-  for (const rel of executables) {
-    const path = join(stageDir, rel);
-    if (!(await pathExists(path))) continue;
-    await assertPlatformBinaryArch(path, options.platform, options.arch, `server runtime ${rel}`);
-    if (options.platform === "linux") await chmod(path, 0o755);
+
+  const hcRel = rt.serverHcRelPath(options.platform);
+  const hcSrc = join(runtimeDir, hcRel);
+  await assertRegularFile(hcSrc, `herdr-core ${hcRel}`);
+  const hcDest = join(stageDir, hcRel);
+  await copyFile(hcSrc, hcDest);
+  // Windows herdr-core 0.1.22 ships x64 only (runs natively on win-x64 and via Windows 11 ARM64 emulation).
+  const hcExpectedArch: CrossArch = options.platform === "windows" ? "x64" : options.arch;
+  await assertPlatformBinaryArch(hcDest, options.platform, hcExpectedArch, `server runtime ${hcRel}`);
+  if (options.platform === "linux") await chmod(hcDest, 0o755);
+  await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(stageDir, "herdr-core"), runtimeDir, "server runtime herdr-core");
+  if (options.platform === "windows") {
+    await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(stageDir, "conpty"), runtimeDir, "server runtime conpty");
   }
   for (const rel of rt.requiredServerArchiveEntries(options.platform, options.arch)) {
     let info;
@@ -550,19 +576,36 @@ export async function packagePlatformRelease(
       if (platform === "linux") await chmod(destBin, 0o755);
     }
 
-    const materializeHelperSymlinks = platform === "windows";
-    await copyHelperDeploy(
-      join(repoRoot, "build", "engine-helper-deploy"),
-      join(resourcesDir, "engine-helper"),
-      "engine-helper",
-      materializeHelperSymlinks,
-    );
-    await copyHelperDeploy(
-      join(repoRoot, "build", "forge-helper-deploy"),
-      join(resourcesDir, "forge-helper"),
-      "forge-helper",
-      materializeHelperSymlinks,
-    );
+    const runtimeDir = resolve(options.serverRuntimeDir);
+    const ortRel = rt.serverOrtRelPath(platform);
+    if (ortRel !== null) {
+      const ortSrc = join(runtimeDir, ortRel);
+      await assertRegularFile(ortSrc, `desktop resource ${ortRel}`);
+      const ortDest = join(resBinDir, ortRel);
+      await copyFile(ortSrc, ortDest);
+      await assertPlatformBinaryArch(ortDest, platform, arch, `desktop resource ${ortRel}`);
+      if (platform === "linux") await chmod(ortDest, 0o755);
+    }
+    const hcRel = rt.serverHcRelPath(platform);
+    const hcSrc = join(runtimeDir, hcRel);
+    await assertRegularFile(hcSrc, `desktop resource ${hcRel}`);
+    const hcDest = join(resBinDir, hcRel);
+    await copyFile(hcSrc, hcDest);
+    await assertPlatformBinaryArch(hcDest, platform, platform === "windows" ? "x64" : arch, `desktop resource ${hcRel}`);
+    if (platform === "linux") await chmod(hcDest, 0o755);
+    await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
+    if (platform === "windows") {
+      await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");
+    }
+
+    for (const helper of rt.GOAT2_SERVER_HELPERS) {
+      await copyHelperDeploy(
+        join(repoRoot, "build", `${helper}-deploy`),
+        join(resourcesDir, helper),
+        helper,
+        true,
+      );
+    }
 
     if (releasePublicKeyPem !== undefined) {
       await writeFile(join(resourcesDir, "release-public-key.pem"), `${releasePublicKeyPem}\n`, "utf8");
