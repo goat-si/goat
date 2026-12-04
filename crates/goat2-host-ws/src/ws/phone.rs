@@ -848,7 +848,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RenameThread { .. }
         | ClientFrame::RegenerateThreadTitle { .. }
         | ClientFrame::ChangeThread { .. }
-        | ClientFrame::ChangeThreadWorkspace { .. }
         | ClientFrame::HandoffWorktree { .. }
         | ClientFrame::HandoffTakeOver { .. }
         | ClientFrame::SettleThread { .. }
@@ -948,7 +947,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } | ClientFrame::GitInit { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitInit { .. } | ClientFrame::ChangeThreadWorkspace { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1183,6 +1182,15 @@ mod tests {
         .unwrap();
         let pong: ClientFrame =
             serde_json::from_value(json!({"type": "pong", "at": "2026-12-03T00:00:00Z"})).unwrap();
+        let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"r3", "clientRequestId":"c3", "threadId":"t", "workspaceStrategy":{"type":"existing_worktree", "worktreePath":"/sibling", "branch":"feature"}})).unwrap();
+        assert!(!phone_frame_allowed_for_scopes(
+            &rebind,
+            &["orchestration:operate"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &rebind,
+            &["source-control:write"]
+        ));
 
         let read_only = ["orchestration:read"];
         assert!(phone_frame_allowed_for_scopes(&cards, &read_only));

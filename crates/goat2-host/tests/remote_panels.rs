@@ -901,6 +901,43 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
 }
 
 #[tokio::test]
+async fn remote_workspace_rebind_runs_on_thread_owner() {
+    let mesh = Mesh::new(false).await;
+    let repo = tempfile::tempdir().unwrap();
+    let sibling_parent = tempfile::tempdir().unwrap();
+    let sibling = sibling_parent.path().join("checkout");
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("README"), "base\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "initial"]);
+    git(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let tid = start_thread_in(&mesh.b.host, repo.path()).await;
+    let mut ws = mesh.connect().await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"remote-move", "clientRequestId":"remote-move", "threadId":tid.as_str(), "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let reply = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-move"
+    })
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let workspace = mesh.b.host.store().card(&tid).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("feature"));
+    mesh.close().await;
+}
+
+#[tokio::test]
 async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     let mesh = Mesh::new(false).await;
     let remote_repo = tempfile::tempdir().unwrap();

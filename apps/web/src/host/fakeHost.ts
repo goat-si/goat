@@ -2564,7 +2564,24 @@ export class FakeHost implements Transport {
       }
       case "retry_thread":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      case "change_thread_workspace":
+      case "change_thread_workspace": {
+        const thread = this.world.threads[frame.threadId];
+        if (!thread) return this.fail("thread_not_found", "No such thread.");
+        if (thread.card.archivedAt || this.activeRun(thread)) return this.fail("not_allowed", "Stop the thread before changing its worktree.");
+        const previous = thread.card.workspace;
+        if ((frame.expectedWorktreePath !== undefined && frame.expectedWorktreePath !== (previous?.worktreePath ?? null)) ||
+            (frame.expectedBranch !== undefined && frame.expectedBranch !== (previous?.branch ?? null))) return this.fail("invalid_request", "thread workspace changed; retry");
+        if (frame.workspaceStrategy.type !== "existing_worktree" && frame.workspaceStrategy.type !== "root") return this.fail("invalid_request", "select an existing worktree");
+        if (frame.workspaceStrategy.type === "existing_worktree") {
+          const { worktreePath, branch } = frame.workspaceStrategy;
+          const refs = this.world.refs?.[previous?.worktreePath ?? previous?.root ?? thread.card.engine.cwd]?.refs ?? [];
+          if (!refs.some((ref) => ref.worktreePath === worktreePath && (!branch || ref.name === branch))) return this.fail("invalid_request", "target is not a registered worktree of this repository");
+        }
+        const workspace = demoWorkspace(previous?.root ?? thread.card.engine.cwd, frame.workspaceStrategy, thread.card.id);
+        this.append(thread, { type: "thread.changed", workspace });
+        this.touch(thread, { workspace, effectiveCwd: workspace.worktreePath ?? workspace.root });
+        return this.ok({});
+      }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.

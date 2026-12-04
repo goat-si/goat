@@ -675,6 +675,183 @@ fn record_git_branch(
     Ok(())
 }
 
+async fn change_thread_workspace(
+    host: &Host,
+    thread_id: &ThreadId,
+    strategy: goat2_contracts::WorkspaceStrategy,
+    expected_path: Option<Option<goat2_contracts::AbsoluteWorktreePath>>,
+    expected_branch: Option<Option<goat2_contracts::GitRefName>>,
+) -> Executed {
+    use goat2_contracts::{ThreadEnvMode, ThreadWorkspace, WorkspaceStrategy, WorktreePreparation};
+    let card = host
+        .inner
+        .store
+        .card(thread_id)
+        .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "no such thread"))?;
+    if card.archived_at.is_some() {
+        return Err(Refused::passing(Reason::NotAllowed, "thread is archived"));
+    }
+    let previous = card.workspace.clone();
+    let initial_root = previous
+        .as_ref()
+        .map_or_else(|| card.resolved_cwd().to_owned(), |w| w.root.clone());
+    let (path, branch, local) = match strategy {
+        WorkspaceStrategy::ExistingWorktree {
+            worktree_path,
+            branch,
+        } => (std::path::PathBuf::from(worktree_path), branch, false),
+        WorkspaceStrategy::Root { branch } => {
+            (std::path::PathBuf::from(&initial_root), branch, true)
+        }
+        _ => {
+            return Err(Refused::passing(
+                Reason::InvalidRequest,
+                "select an existing worktree",
+            ));
+        }
+    };
+    let source = std::path::PathBuf::from(card.resolved_cwd());
+    let path = if local {
+        host.inner
+            .forge
+            .git_worktree_root(&path)
+            .await
+            .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?
+    } else {
+        path
+    };
+    let target = path
+        .canonicalize()
+        .map_err(|_| Refused::passing(Reason::InvalidRequest, "worktree path does not exist"))?;
+    let lock = host
+        .inner
+        .forge
+        .git_repository_lock(&source)
+        .await
+        .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?
+        .ok_or_else(|| Refused::passing(Reason::InvalidRequest, "thread is not in a repository"))?;
+    let _repo_guard = lock.lock_owned().await;
+    let git = crate::worktree::git::Git::default();
+    let source_common = crate::forge::git_actions::resolve_common_dir(&git, &source)
+        .await
+        .map_err(|_| {
+            Refused::passing(Reason::InvalidRequest, "cannot resolve source repository")
+        })?;
+    let target_common = crate::forge::git_actions::resolve_common_dir(&git, &target)
+        .await
+        .map_err(|_| {
+            Refused::passing(Reason::InvalidRequest, "cannot resolve target repository")
+        })?;
+    if source_common.is_none() || source_common != target_common {
+        return Err(Refused::passing(
+            Reason::InvalidRequest,
+            "target is not in the thread's repository",
+        ));
+    }
+    let records = crate::worktree::list::list_worktrees(&git, "thread.workspace.rebind", &source)
+        .await
+        .map_err(|_| {
+            Refused::passing(Reason::InvalidRequest, "cannot list repository worktrees")
+        })?;
+    let record = records
+        .iter()
+        .find(|r| !r.bare && !r.prunable && r.path.canonicalize().is_ok_and(|p| p == target))
+        .ok_or_else(|| {
+            Refused::passing(
+                Reason::InvalidRequest,
+                "target is not a registered worktree of this repository",
+            )
+        })?;
+    if branch
+        .as_ref()
+        .is_some_and(|b| record.branch.as_deref() != Some(b.as_str()))
+    {
+        return Err(Refused::passing(
+            Reason::InvalidRequest,
+            "target worktree branch changed",
+        ));
+    }
+    host.stop_idle_session_for_workspace(thread_id)
+        .await
+        .map_err(|_| {
+            Refused::passing(
+                Reason::ThreadRunning,
+                "Stop the thread before changing its worktree.",
+            )
+        })?;
+    let _fence = host.fence_lock(thread_id).lock_owned().await;
+    if host
+        .inner
+        .runtime
+        .lock()
+        .expect("runtime")
+        .get(thread_id)
+        .is_some_and(|rt| rt.fenced.is_some())
+    {
+        return Err(Refused::passing(
+            Reason::RestartRequired,
+            "The thread log failed to write; restart the host.",
+        ));
+    }
+    let mut refusal = None;
+    host.append_decided(thread_id, |current| {
+        let mut workspace = current
+            .workspace
+            .clone()
+            .unwrap_or_else(|| ThreadWorkspace {
+                mode: ThreadEnvMode::Local,
+                root: initial_root.clone(),
+                worktree_path: None,
+                branch: None,
+                base_ref: None,
+                managed: false,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            });
+        if current.archived_at.is_some() {
+            refusal = Some((Reason::NotAllowed, "thread is archived"));
+            return vec![];
+        }
+        if crate::worktree::restore::card_is_busy(host, current) {
+            refusal = Some((
+                Reason::ThreadRunning,
+                "Stop the thread before changing its worktree.",
+            ));
+            return vec![];
+        }
+        if current.workspace != previous
+            || current.resolved_cwd() != card.resolved_cwd()
+            || expected_path.as_ref().is_some_and(|v| {
+                v.as_ref().map(|p| p.0.as_str()) != workspace.worktree_path.as_deref()
+            })
+            || expected_branch
+                .as_ref()
+                .is_some_and(|v| v.as_ref().map(|b| b.as_str()) != workspace.branch.as_deref())
+        {
+            refusal = Some((Reason::InvalidRequest, "thread workspace changed; retry"));
+            return vec![];
+        }
+        workspace.mode = if local {
+            ThreadEnvMode::Local
+        } else {
+            ThreadEnvMode::Worktree
+        };
+        workspace.worktree_path = (!local).then(|| target.to_string_lossy().into_owned());
+        workspace.branch.clone_from(&record.branch);
+        workspace.managed = false;
+        workspace.preparation = Some(WorktreePreparation::Ready);
+        workspace.same_repository = Some(true);
+        vec![crate::worktree::wiring::workspace_changed(workspace)]
+    })
+    .map_err(store_error)?;
+    if let Some((reason, message)) = refusal {
+        return Err(Refused::passing(reason, message));
+    }
+    Ok(CommandValue::default())
+}
+
 /// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
 /// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
 /// test overflowed its 2 MiB stack).
@@ -2209,6 +2386,7 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
+            | Command::ChangeThreadWorkspace { .. }
             | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
@@ -6304,12 +6482,26 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 ..Default::default()
             })
         }
-        Command::ChangeThreadWorkspace { .. } | Command::HandoffWorktree { .. } => {
-            Err(Refused::passing(
-                Reason::NotAvailable,
-                "this command is not available in this host build yet",
-            ))
+        Command::ChangeThreadWorkspace {
+            thread_id,
+            workspace_strategy,
+            expected_worktree_path,
+            expected_branch,
+            ..
+        } => {
+            change_thread_workspace(
+                host,
+                &thread_id,
+                workspace_strategy,
+                expected_worktree_path,
+                expected_branch,
+            )
+            .await
         }
+        Command::HandoffWorktree { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "this command is not available in this host build yet",
+        )),
         // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
         Command::CreateProject { .. }
         | Command::UpdateProject { .. }

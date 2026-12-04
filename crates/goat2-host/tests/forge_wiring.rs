@@ -429,6 +429,171 @@ async fn start_thread(host: &Host, cwd: &Path) -> String {
 }
 
 #[tokio::test]
+async fn change_thread_workspace_reuses_sibling_worktree() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
+        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
+        "baseRef": null, "managed": false, "preparation": null
+    }))
+    .unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"move", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "move").await;
+    assert_eq!(response["ok"], true, "{response}");
+    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+    let seq = host.store().last_seq(&id).unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replay", "clientRequestId":"move", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let (_other_repo, _other_bare, other) = init_repo_with_origin();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"foreign", "clientRequestId":"foreign", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":other, "branch":"main"}})).await;
+    let foreign = recv_until(&mut ws, |v| v["reqId"] == "foreign").await;
+    assert_eq!(foreign["ok"], false, "{foreign}");
+    assert_eq!(host.store().last_seq(&id).unwrap(), seq);
+    let started: goat2_contracts::RunStarted = serde_json::from_value(
+        json!({"runId":"run-active", "inputIds":[], "generation":1, "engineRef":null}),
+    )
+    .unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunStarted(started)])
+        .unwrap();
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"busy-move", "clientRequestId":"busy-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    let busy = recv_until(&mut ws, |v| v["reqId"] == "busy-move").await;
+    assert_eq!(busy["ok"], false, "{busy}");
+    assert_eq!(busy["error"]["reason"], "thread_running", "{busy}");
+    let finished: goat2_contracts::RunFinished =
+        serde_json::from_value(json!({"runId":"run-active", "outcome":"completed"})).unwrap();
+    host.append(&id, vec![goat2_contracts::LogEvent::RunFinished(finished)])
+        .unwrap();
+    send_json(&mut ws, json!({"type":"archive_thread", "reqId":"archive", "clientRequestId":"archive", "threadId":thread, "archived":true})).await;
+    let archived = recv_until(&mut ws, |v| v["reqId"] == "archive").await;
+    assert_eq!(archived["ok"], true, "{archived}");
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"archived-move", "clientRequestId":"archived-move", "threadId":thread, "workspaceStrategy":{"type":"root", "branch":"main"}})).await;
+    let refused = recv_until(&mut ws, |v| v["reqId"] == "archived-move").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    server.abort();
+    drop(ws);
+    host.shutdown().await;
+    drop(host);
+    let _ = server.await;
+    std::fs::remove_file(data.path().join("cards.sqlite")).unwrap();
+    std::fs::remove_file(
+        data.path()
+            .join("threads")
+            .join(id.as_str())
+            .join("card.json"),
+    )
+    .unwrap();
+    let (rebuilt, _) = LaneAStore::open(data.path()).unwrap();
+    let workspace = rebuilt.card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.worktree_path.as_deref(),
+        Some(sibling.canonicalize().unwrap().to_str().unwrap())
+    );
+    assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+}
+
+#[tokio::test]
+async fn concurrent_checkout_and_workspace_move_never_record_the_old_checkout_on_the_new_workspace()
+{
+    let (repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "other"]);
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, _ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "threadId":thread, "cwd":work, "branch":"other"})).unwrap();
+    let rebind: ClientFrame = serde_json::from_value(json!({"type":"change_thread_workspace", "reqId":"rebind", "clientRequestId":"rebind", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"sibling-branch"}})).unwrap();
+    let (checkout, rebind) = tokio::join!(host.command(checkout), host.command(rebind));
+    assert!(checkout.is_ok(), "{checkout:?}");
+    let workspace = host.store().card(&id).unwrap().workspace.unwrap();
+    if rebind.is_ok() {
+        assert_eq!(
+            workspace.worktree_path.as_deref(),
+            Some(sibling.canonicalize().unwrap().to_str().unwrap())
+        );
+        assert_eq!(workspace.branch.as_deref(), Some("sibling-branch"));
+    } else {
+        assert_eq!(workspace.worktree_path, None);
+        assert_eq!(workspace.branch.as_deref(), Some("other"));
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn workspace_move_rejects_registered_path_replaced_by_another_repository() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "sibling-branch",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(sibling.join(".git")).unwrap();
+    run_git(&sibling, &["init", "--initial-branch=foreign"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"replaced", "clientRequestId":"replaced", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling}})).await;
+    let response = recv_until(&mut ws, |v| v["reqId"] == "replaced").await;
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"]["reason"], "invalid_request", "{response}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn checkout_updates_only_the_requested_thread_workspace_once() {
     let (_repo, _bare, work) = init_repo_with_origin();
     run_git(&work, &["branch", "feature"]);
