@@ -1938,7 +1938,24 @@ fn parse_answering_host_status(raw: &str) -> Result<Option<String>, ()> {
         .and_then(extract_version_token))
 }
 
+/// A version read from a command's output, redacted and bounded: probe snapshots keep it.
 fn extract_version_token(raw: &str) -> Option<String> {
+    extract_version_text(raw)
+        .map(|v| crate::ssh::host_prepare::command_output_text(&v, None, MAX_VERSION_TEXT_BYTES))
+}
+
+/// Most bytes of a version a probe keeps.
+const MAX_VERSION_TEXT_BYTES: usize = 128;
+
+/// A runtime name a remote probe reported: the names GOAT runs are short and plain.
+fn is_runtime_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn extract_version_text(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
         && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
@@ -2025,7 +2042,7 @@ pub fn parse_combined_remote_runtimes_output(
             && let Some((name, raw_ver)) = rest.split_once('\t')
         {
             let name = name.trim();
-            if !name.is_empty()
+            if is_runtime_name(name)
                 && let Some(ver) = extract_version_token(raw_ver)
             {
                 versions.push((name.to_owned(), ver));
@@ -3204,6 +3221,37 @@ mod tests {
         assert!(detail.ends_with("npm ERR! end"), "keeps the end");
         assert_eq!(failure_detail("  \n "), "");
         assert_eq!(failure_detail(" plain error \n"), "plain error");
+    }
+
+    /// Review R1 P1: names and versions a successful probe keeps are validated, redacted and
+    /// bounded.
+    #[test]
+    fn probed_runtime_names_and_versions_are_checked() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        let long = "z".repeat(10_000);
+        let stdout = format!(
+            "RUNTIME\tcodex\tAuthorization: Bearer {token} {long}\n\
+             RUNTIME\tBearer {token}\t1.2.3\n\
+             RUNTIME\t{long}\t1.2.3\n\
+             RUNTIME\tclaude\t2.1.3 (Claude Code)\n"
+        );
+        let (versions, _) = parse_combined_remote_runtimes_output(&stdout);
+        let names: Vec<&str> = versions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["codex", "claude"]);
+        for (_, version) in &versions {
+            assert!(!version.contains(token), "version kept a token");
+            assert!(
+                version.len() <= MAX_VERSION_TEXT_BYTES,
+                "{} bytes",
+                version.len()
+            );
+        }
+        assert_eq!(versions[1].1, "2.1.3");
+        assert!(
+            !extract_version_token(&format!("{{\"version\":\"Bearer {token}\"}}"))
+                .expect("version")
+                .contains(token)
+        );
     }
 
     #[tokio::test]
