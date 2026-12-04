@@ -39,6 +39,7 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 struct BoundHost {
     host: Host,
     binding: Mutex<Option<String>>,
+    cards: Arc<goat2_mesh::remote::RemoteCards>,
 }
 
 #[async_trait]
@@ -72,6 +73,9 @@ impl WsHost for BoundHost {
     }
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
+    }
+    fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        Some(self.cards.clone())
     }
     fn peer_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
         self.host.peer_dialer()
@@ -235,6 +239,7 @@ struct Mesh {
     b: TestHost,
     bound: Arc<BoundHost>,
     access: Arc<PeerAccess>,
+    cards: Arc<goat2_mesh::remote::RemoteCards>,
     dialer: Arc<LoopbackDialer>,
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
@@ -249,7 +254,9 @@ impl Mesh {
     async fn new_with_fleet(locate: bool) -> Self {
         let a = host("device-a").await;
         let b = host("device-b").await;
+        let cards = goat2_mesh::remote::RemoteCards::with_default_cap();
         let bound = Arc::new(BoundHost {
+            cards: cards.clone(),
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
         });
@@ -278,6 +285,7 @@ impl Mesh {
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let ui_host: Arc<dyn WsHost> = if locate {
             Arc::new(BoundHost {
+                cards: cards.clone(),
                 host: a.host.clone(),
                 binding: Mutex::new(None),
             })
@@ -291,6 +299,7 @@ impl Mesh {
             b,
             bound,
             access,
+            cards,
             dialer,
             peer_server,
             ui_server,
@@ -1474,6 +1483,11 @@ async fn locate_remote_thread_without_a_card() {
         result["value"]["threadLocation"]
     );
     assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), dials);
+    let conflict = locate(&mut ws, "conflict", "locate-key", &lane).await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
     send(
         &mut ws,
         json!({"type":"subscribe_thread","subId":"child","threadId":child,"machine":machine}),
@@ -1525,6 +1539,53 @@ async fn locate_remote_thread_without_a_card() {
         result["value"]["threadLocation"]["unreachable"][0]["nodeId"],
         "device-b"
     );
+    drop(ws);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn relayed_cards_take_precedence_over_cache_and_fail_closed_on_duplicates() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new_with_fleet(true).await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let result = locate(&mut ws, "first", "first-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["outcome"], "remote",
+        "{result}"
+    );
+    let count = mesh.dialer.dials.load(Ordering::SeqCst);
+    let card = mesh.b.host.store().card(&id).unwrap();
+    let mut b = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-b".into(),
+            name: "B".into(),
+        })
+        .unwrap();
+    let mut c = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-c".into(),
+            name: "C".into(),
+        })
+        .unwrap();
+    b.apply(|cards| (cards.changed(card.clone()), ()));
+    c.apply(|cards| (cards.changed(card), ()));
+    let result = locate(&mut ws, "second", "second-key", &id).await;
+    let location = &result["value"]["threadLocation"];
+    assert_eq!(location["outcome"], "ambiguous", "{result}");
+    assert!(location.get("machine").is_none());
+    assert_eq!(location["owners"].as_array().unwrap().len(), 2);
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), count);
+    drop(c);
+    let result = locate(&mut ws, "third", "third-key", &id).await;
+    assert_eq!(
+        result["value"]["threadLocation"]["machine"]["nodeId"],
+        "device-b"
+    );
+    assert_eq!(mesh.dialer.dials.load(Ordering::SeqCst), count);
+    drop(b);
     drop(ws);
     mesh.close().await;
 }

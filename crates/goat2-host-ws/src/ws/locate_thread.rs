@@ -236,6 +236,9 @@ async fn probe(
                 | "thread_event"
                 | "thread_event_batch"
                 | "thread_caught_up"
+                | "thread_usage"
+                | "agent_cursor"
+                | "item_started"
                 | "text_append"
         ) {
             break Some(true);
