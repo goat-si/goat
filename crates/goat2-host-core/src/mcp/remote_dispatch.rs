@@ -4093,7 +4093,7 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
-            let reply = WsHost::command(host, frame).await;
+            let reply = Box::pin(WsHost::command(host, frame)).await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
                 Err(_) => PeerRpcResponse::err(

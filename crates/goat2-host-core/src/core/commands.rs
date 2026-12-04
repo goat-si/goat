@@ -8161,14 +8161,14 @@ impl WsHost for Host {
         machine: &goat2_contracts::MachineRef,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
-        crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
+        Box::pin(crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame)).await
     }
     async fn remote_settings_rpc(
         &self,
         machine: &goat2_contracts::MachineRef,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
-        crate::mcp::remote_dispatch::ui_remote_settings(self, machine, frame).await
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(self, machine, frame)).await
     }
     async fn remote_asset_url(
         &self,

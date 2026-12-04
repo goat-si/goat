@@ -484,7 +484,7 @@ async fn upgrade_panel_stream(
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| panel_stream_connection(socket, app, peer, device_id))
+        .on_upgrade(move |socket| Box::pin(panel_stream_connection(socket, app, peer, device_id)))
 }
 
 struct PanelPeer<'a> {
@@ -721,6 +721,157 @@ async fn write_panel_frame(
             }
             result = &mut write => return result.is_ok(),
         }
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn handle_peer_settings_stream_frame(
+    frame: ClientFrame,
+    app: &PeerApp,
+    peer: &Arc<Peer>,
+    device_id: &str,
+    tx: &Tx,
+    subs: &mut HashMap<String, (super::Sub, PeerCapability)>,
+    providers_subs: &super::ProvidersFlush,
+    refresh_permits: &Arc<tokio::sync::Semaphore>,
+) {
+    match frame {
+        ClientFrame::SubscribeSettings { sub_id, machine: None } => {
+            if !settings_peer_allowed(app, peer, device_id) {
+                error(tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
+                return;
+            }
+            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                error(tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                return;
+            }
+            subs.remove(&sub_id);
+            providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&sub_id);
+            match app.host.watch_settings() {
+                Some(rx) => {
+                    let sub_tx = tx.tagged();
+                    let live = sub_tx.live.clone();
+                    let id = sub_id.clone();
+                    let handle = tokio::spawn(async move {
+                        super::settings_feed(rx, sub_tx, id).await;
+                    });
+                    subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
+                }
+                None => error(tx, Some(sub_id), None, "not_available", "this feed is not available yet"),
+            }
+        }
+        ClientFrame::SubscribeProviders { sub_id, machine: None } => {
+            if !settings_peer_allowed(app, peer, device_id) {
+                error(tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
+                return;
+            }
+            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                error(tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                return;
+            }
+            subs.remove(&sub_id);
+            providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&sub_id);
+            let rx = app.host.watch_providers();
+            let handoff = app.host.provider_handoff();
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let id = sub_id.clone();
+            let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+            providers_subs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(sub_id.clone(), flush_tx);
+            let handle = tokio::spawn(async move {
+                super::providers(rx, sub_tx, id, flush_rx, handoff).await;
+            });
+            subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
+        }
+        frame @ ClientFrame::RefreshProviders { machine: None, .. } => {
+            let req_id = match &frame {
+                ClientFrame::RefreshProviders { req_id, .. } => req_id.clone(),
+                _ => unreachable!(),
+            };
+            if !settings_peer_allowed(app, peer, device_id) {
+                send(
+                    tx,
+                    HostFrame::command_err(
+                        req_id,
+                        crate::api::command_error(
+                            crate::api::Reason::NotAllowed,
+                            "Peer is not permitted to manage settings on this machine",
+                        ),
+                    ),
+                );
+                return;
+            }
+            let Ok(permit) = refresh_permits.clone().try_acquire_owned() else {
+                send(
+                    tx,
+                    HostFrame::command_err(
+                        req_id,
+                        goat2_contracts::CommandError {
+                            code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                            reason: "busy".to_owned(),
+                            message: "too many concurrent provider refreshes on this peer stream".to_owned(),
+                            retryable: true,
+                            details: None,
+                        },
+                    ),
+                );
+                return;
+            };
+            let (app, peer, device_id, tx, providers_subs) = (
+                app.clone(),
+                peer.clone(),
+                device_id.to_owned(),
+                tx.clone(),
+                providers_subs.clone(),
+            );
+            tokio::spawn(async move {
+                let _permit = permit;
+                if !settings_peer_allowed(&app, &peer, &device_id) {
+                    send(
+                        &tx,
+                        HostFrame::command_err(
+                            req_id,
+                            crate::api::command_error(
+                                crate::api::Reason::NotAllowed,
+                                "Peer is not permitted to manage settings on this machine",
+                            ),
+                        ),
+                    );
+                    return;
+                }
+                match Box::pin(app.host.command(frame)).await {
+                    Ok(value) => {
+                        if !settings_peer_allowed(&app, &peer, &device_id) {
+                            send(
+                                &tx,
+                                HostFrame::command_err(
+                                    req_id,
+                                    crate::api::command_error(
+                                        crate::api::Reason::NotAllowed,
+                                        "Peer is not permitted to manage settings on this machine",
+                                    ),
+                                ),
+                            );
+                            return;
+                        }
+                        super::flush_providers(&providers_subs).await;
+                        send(&tx, HostFrame::command_ok(req_id, value));
+                    }
+                    Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
+                }
+            });
+        }
+        _ => {}
     }
 }
 
@@ -996,139 +1147,21 @@ async fn panel_stream_connection(
                                 None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
                             }
                         }
-                        Ok(ClientFrame::SubscribeSettings { sub_id, machine: None }) => {
-                            if !settings_peer_allowed(&app, &peer, &device_id) {
-                                error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
-                                continue;
-                            }
-                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
-                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
-                                continue;
-                            }
-                            subs.remove(&sub_id);
-                            providers_subs
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .remove(&sub_id);
-                            match app.host.watch_settings() {
-                                Some(rx) => {
-                                    let sub_tx = tx.tagged();
-                                    let live = sub_tx.live.clone();
-                                    let id = sub_id.clone();
-                                    let handle = tokio::spawn(async move {
-                                        super::settings_feed(rx, sub_tx, id).await;
-                                    });
-                                    subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
-                                }
-                                None => error(&tx, Some(sub_id), None, "not_available", "this feed is not available yet"),
-                            }
-                        }
-                        Ok(ClientFrame::SubscribeProviders { sub_id, machine: None }) => {
-                            if !settings_peer_allowed(&app, &peer, &device_id) {
-                                error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access settings on this machine");
-                                continue;
-                            }
-                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
-                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
-                                continue;
-                            }
-                            subs.remove(&sub_id);
-                            providers_subs
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .remove(&sub_id);
-                            let rx = app.host.watch_providers();
-                            let handoff = app.host.provider_handoff();
-                            let sub_tx = tx.for_subscription();
-                            let live = sub_tx.live.clone();
-                            let id = sub_id.clone();
-                            let (flush_tx, flush_rx) = mpsc::unbounded_channel();
-                            providers_subs
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .insert(sub_id.clone(), flush_tx);
-                            let handle = tokio::spawn(async move {
-                                super::providers(rx, sub_tx, id, flush_rx, handoff).await;
-                            });
-                            subs.insert(sub_id, (super::Sub::new(handle, None, live), PeerCapability::ManageSettings));
-                        }
-                        Ok(frame @ ClientFrame::RefreshProviders { machine: None, .. }) => {
-                            let req_id = match &frame {
-                                ClientFrame::RefreshProviders { req_id, .. } => req_id.clone(),
-                                _ => unreachable!(),
-                            };
-                            if !settings_peer_allowed(&app, &peer, &device_id) {
-                                send(
-                                    &tx,
-                                    HostFrame::command_err(
-                                        req_id,
-                                        crate::api::command_error(
-                                            crate::api::Reason::NotAllowed,
-                                            "Peer is not permitted to manage settings on this machine",
-                                        ),
-                                    ),
-                                );
-                                continue;
-                            }
-                            let Ok(permit) = refresh_permits.clone().try_acquire_owned() else {
-                                send(
-                                    &tx,
-                                    HostFrame::command_err(
-                                        req_id,
-                                        goat2_contracts::CommandError {
-                                            code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
-                                            reason: "busy".to_owned(),
-                                            message: "too many concurrent provider refreshes on this peer stream".to_owned(),
-                                            retryable: true,
-                                            details: None,
-                                        },
-                                    ),
-                                );
-                                continue;
-                            };
-                            let (app, peer, device_id, tx, providers_subs) = (
-                                app.clone(),
-                                peer.clone(),
-                                device_id.clone(),
-                                tx.clone(),
-                                providers_subs.clone(),
+                        Ok(
+                            frame @ (ClientFrame::SubscribeSettings { machine: None, .. }
+                            | ClientFrame::SubscribeProviders { machine: None, .. }
+                            | ClientFrame::RefreshProviders { machine: None, .. }),
+                        ) => {
+                            handle_peer_settings_stream_frame(
+                                frame,
+                                &app,
+                                &peer,
+                                &device_id,
+                                &tx,
+                                &mut subs,
+                                &providers_subs,
+                                &refresh_permits,
                             );
-                            tokio::spawn(async move {
-                                let _permit = permit;
-                                if !settings_peer_allowed(&app, &peer, &device_id) {
-                                    send(
-                                        &tx,
-                                        HostFrame::command_err(
-                                            req_id,
-                                            crate::api::command_error(
-                                                crate::api::Reason::NotAllowed,
-                                                "Peer is not permitted to manage settings on this machine",
-                                            ),
-                                        ),
-                                    );
-                                    return;
-                                }
-                                match app.host.command(frame).await {
-                                    Ok(value) => {
-                                        if !settings_peer_allowed(&app, &peer, &device_id) {
-                                            send(
-                                                &tx,
-                                                HostFrame::command_err(
-                                                    req_id,
-                                                    crate::api::command_error(
-                                                        crate::api::Reason::NotAllowed,
-                                                        "Peer is not permitted to manage settings on this machine",
-                                                    ),
-                                                ),
-                                            );
-                                            return;
-                                        }
-                                        super::flush_providers(&providers_subs).await;
-                                        send(&tx, HostFrame::command_ok(req_id, value));
-                                    }
-                                    Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
-                                }
-                            });
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
                             let mut spawn_sub = |_: String, _: tokio::task::JoinHandle<()>, _: Option<Arc<std::sync::atomic::AtomicBool>>| {};
@@ -1508,7 +1541,7 @@ async fn upgrade_rpc(
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| rpc_connection(socket, app, peer))
+        .on_upgrade(move |socket| Box::pin(rpc_connection(socket, app, peer)))
 }
 
 /// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.

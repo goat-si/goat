@@ -173,8 +173,23 @@ fn clear_reused_local_sub(conn: &mut RemoteSettingsConn, frame: &ClientFrame) {
     }
 }
 
+/// Fast inline check so non-settings frames in `ws::connection` skip `handle_ui_frame` stack setup.
+pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::Unsubscribe { .. }
+            | ClientFrame::SubscribeSettings { .. }
+            | ClientFrame::SubscribeProviders { .. }
+            | ClientFrame::UpdateSettings { .. }
+            | ClientFrame::SetProviderInstance { .. }
+            | ClientFrame::DeleteProviderInstance { .. }
+            | ClientFrame::RefreshProviders { .. }
+    )
+}
+
 /// Intercepts remote-addressed settings and provider frames on the UI socket.
 /// Returns `None` if handled, or `Some(frame)` for local processing.
+#[inline(never)]
 pub(in crate::ws) fn handle_ui_frame(
     frame: ClientFrame,
     host: &Arc<dyn WsHost>,

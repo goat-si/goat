@@ -308,7 +308,7 @@ async fn upgrade(
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| connection(socket, app, None))
+        .on_upgrade(move |socket| Box::pin(connection(socket, app, None)))
 }
 /// A connection's outgoing queue, counted in bytes. The connection's own sender (command
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
@@ -1110,7 +1110,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         let Some(frame) = remote_panel::handle_ui_frame(frame, &app.host, &tx, &mut remote_panel_conn, &mut subs) else { continue };
                         // Machine-scoped settings and provider frames route to the named peer over Pen 2.
-                        let Some(frame) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                        let frame = if remote_settings::is_settings_frame(&frame) {
+                            let Some(frame) = remote_settings::handle_ui_frame(frame, &app.host, &tx, &mut remote_settings_conn, &mut subs) else { continue };
+                            frame
+                        } else {
+                            frame
+                        };
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
                         if matches!(
@@ -1236,8 +1241,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
                             let conn_alive = conn_alive.clone();
                             tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
-                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
+                                crate::send_trace::ACTIVE.scope(trace, Box::pin(host.command_from_connection(conn_id, conn_alive, frame))).await
+                            } else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await };
                             match reply {
                                 Ok(value) => {
                                     if let Some(subs) = refresh { flush_providers(&subs).await; }
