@@ -3333,7 +3333,7 @@ files had been adapted from another project's transport document; no source code
 
 | GOAT 2 | GOAT 1 | Treatment |
 |---|---|---|
-| `crates/goat2-host/src/connect.rs` | `apps/server/src/cli/connect.ts:576-697` @ `916b5ccc1b2` | New local attachment report; v1 Connect is a cloud link and is deferred to Part 10. The local WebSocket path follows `apps/desktop/src/hostSupervisor.ts`. |
+| `crates/goat2-host-cli/src/connect.rs` | `apps/server/src/cli/connect.ts:576-697` @ `916b5ccc1b2` | New local attachment report; v1 Connect is a cloud link and is deferred to Part 10. The local WebSocket path follows `apps/desktop/src/hostSupervisor.ts`. |
 
 ## R-L2 S9b: host update
 
@@ -3892,7 +3892,7 @@ Desk ruling: provider commands must start at position zero, following `packages/
 |---|---|---|
 | `crates/goat2-host/src/auth/client_tokens.rs` | `apps/server/src/auth/SessionStore.ts:538-898`, `PayloadSigner.ts:4-27`, `ServerSecretStore.ts:185-318`, `mcpClientScopes.ts:11-30`, `packages/contracts/src/auth.ts:182-201,466-473` | Ported to Rust: persistent `0600` `<data_dir>/client-tokens.json` store with per-token salted HMAC-SHA256 hashes (constant-time full-scan verify via `hmac::Mac::verify_slice`), 90-day default TTL, 60 s throttled `lastUsedAt` (`mark_used`), default `approval-required` mode with `orchestration:read`/`orchestration:operate` and `AuthStandardClientScopes` owner ceiling (`D-2026-12-03-B`), plus bare-token redaction. |
 | `crates/goat2-host/src/mcp/{mod,describe,remote_dispatch}.rs`, `crates/goat2-host/src/core/mcp_ops.rs` | `apps/server/src/mcp/McpAuthMiddleware.ts:111-220`, `McpInvocationContext.ts:60-188`, `McpToolAccess.ts:97-642`, `toolAvailability.ts:69-117`, `threadAccess.ts:89-171`, `EnvironmentAuth.ts:945-978` | Ported to Rust: `/mcp` accepts external client bearer tokens via `McpGrant.client` + `ACTIVE_OUTSIDE_CLIENT` task-local, enforces v1 `thread_credential_required` / `capability_denied` / `runtime_mode_escalation_denied` policies and `goat_describe` availability, and supports outside-client `thread.{list,read,send,launch,status,search,interrupt,organize}` and project/machine reads. |
-| `crates/goat2-host/src/cli/domains/auth_cmd.rs`, `crates/goat2-host/src/cli/args.rs` | `apps/server/src/cli/auth.ts:279-412`, `cliCredential.ts:14-58,150-164`, `cliAuthFormat.ts:107-197` | Ported to Rust: `goat2 auth client create\|list\|revoke` with v1 defaults (`approval-required`, 90d TTL, `--label`/`--name`, `--mode`/`--runtime-mode-ceiling`, `--scope`, `--ttl`, `--token-only`, `--json`), in-thread refusal for `create` across all GOAT thread credential env vars, and redacted `list`/`revoke`/error output. |
+| `crates/goat2-host-cli/src/cli/domains/auth_cmd.rs`, `crates/goat2-host-cli/src/cli/args.rs` | `apps/server/src/cli/auth.ts:279-412`, `cliCredential.ts:14-58,150-164`, `cliAuthFormat.ts:107-197` | Ported to Rust: `goat2 auth client create\|list\|revoke` with v1 defaults (`approval-required`, 90d TTL, `--label`/`--name`, `--mode`/`--runtime-mode-ceiling`, `--scope`, `--ttl`, `--token-only`, `--json`), in-thread refusal for `create` across all GOAT thread credential env vars, and redacted `list`/`revoke`/error output. |
 
 ## Device Stage 1 — Local Mac iOS Simulator 3D renderer & right-panel tab (2026-12-03)
 

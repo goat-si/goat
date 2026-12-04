@@ -310,7 +310,7 @@ async fn execute_check(
         None => None,
     };
 
-    let current_version = crate::server::version();
+    let current_version = goat2_host_kit::build_info::version();
     let staged_versions = list_staged_versions(&prefix);
     let requested_staged = requested_version.map(|v| staged_versions.iter().any(|s| s == v));
     let remote = match validated_base.as_deref() {
