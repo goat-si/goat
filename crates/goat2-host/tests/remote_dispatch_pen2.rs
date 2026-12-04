@@ -5143,6 +5143,10 @@ async fn remote_plan_change_to_an_owner_without_plan_enforcement_is_refused_befo
         serde_json::json!({"type":"change_thread", "reqId":"r", "clientRequestId":"old-plan", "threadId":"t", "interactionMode":"plan", "machine": machine}),
         serde_json::json!({"type":"change_thread", "reqId":"r", "clientRequestId":"old-plan-option", "threadId":"t", "machine": machine,
             "modelSelection": {"instanceId":"codex", "model":"m", "options":[{"id":"interactionMode", "value":"plan"}]}}),
+        // A legacy Plan option value the host also reads as Plan (is_plan_mode_selection); an unknown
+        // runtime mode such as "plan" never decodes as a ClientFrame, so it cannot arrive here.
+        serde_json::json!({"type":"change_thread", "reqId":"r", "clientRequestId":"old-legacy-option", "threadId":"t", "machine": machine,
+            "modelSelection": {"instanceId":"codex", "model":"m", "options":[{"id":"mode", "value":"plan-mode"}]}}),
     ] {
         let error = a
             .host

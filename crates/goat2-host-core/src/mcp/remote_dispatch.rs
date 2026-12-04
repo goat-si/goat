@@ -1448,7 +1448,14 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
-    if request.interaction_mode.is_some() && !client.supports_ui_start_interaction {
+    if (request.interaction_mode.is_some()
+        || selects_plan(
+            None,
+            request.runtime_mode.as_ref(),
+            Some(&request.model_selection),
+        ))
+        && !client.supports_ui_start_interaction
+    {
         return Err(Refused::passing(
             Reason::NotAllowed,
             format!(
@@ -4607,6 +4614,27 @@ fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
 
 /// Route a person's command to the device bound to its machine id. The peer's reply is the
 /// original local command reply, including its idempotency and refusal details.
+/// Whether a forwarded change or start turns Plan on by any route the host reads as Plan: an
+/// explicit interactionMode, a Plan option, or a legacy Plan runtime mode or option value
+/// (`is_plan_mode_selection`). Peers without Plan enforcement must not receive any of them.
+fn selects_plan(
+    interaction_mode: Option<&goat2_contracts::ProviderInteractionMode>,
+    runtime_mode: Option<&RuntimeMode>,
+    model_selection: Option<&ModelSelection>,
+) -> bool {
+    interaction_mode
+        .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
+        || runtime_mode.is_some_and(|mode| {
+            matches!(mode, RuntimeMode::Unknown(raw) if goat2_host_ports::core::mcp_ops::is_plan_mode_key(raw))
+        })
+        || model_selection.is_some_and(|selection| {
+            goat2_host_ports::core::is_plan_mode_selection(
+                runtime_mode.unwrap_or(&RuntimeMode::FullAccess),
+                selection,
+            )
+        })
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
@@ -4691,20 +4719,15 @@ pub(crate) async fn ui_thread_control(
     // Default with writes: refuse it here, before anything is sent.
     if let goat2_contracts::ClientFrame::ChangeThread {
         interaction_mode,
+        runtime_mode,
         model_selection,
         ..
     } = &frame
-        && (interaction_mode
-            .as_ref()
-            .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
-            || model_selection
-                .as_ref()
-                .and_then(|selection| selection.options.as_ref())
-                .is_some_and(|options| {
-                    options
-                        .iter()
-                        .any(goat2_host_ports::core::option_selects_plan_mode)
-                }))
+        && selects_plan(
+            interaction_mode.as_ref(),
+            runtime_mode.as_ref(),
+            model_selection.as_ref(),
+        )
         && !client.supports_ui_thread_interaction
     {
         return Err(outdated(&format!(

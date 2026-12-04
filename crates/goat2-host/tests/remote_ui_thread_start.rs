@@ -363,6 +363,32 @@ async fn remote_ui_plan_refuses_peer_without_ui_interaction_capability() {
     assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
 }
 
+/// A legacy Plan option with no interactionMode still needs a peer that keeps the mode on a start.
+#[tokio::test]
+async fn remote_ui_legacy_plan_option_refuses_peer_without_ui_interaction_capability() {
+    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: true,
+    }));
+    let mut request = start("peer-b", "legacy-plan-option", "hello");
+    if let ClientFrame::StartThread {
+        model_selection: Some(selection),
+        ..
+    } = &mut request
+    {
+        selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "mode".into(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text("plan-mode".into()),
+        }]);
+    }
+    let err = a.host.command(request).await.unwrap_err();
+    assert_eq!(err.reason, "not_allowed");
+    assert!(err.message.contains("interaction mode"), "{}", err.message);
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
         interaction_mode: None,
