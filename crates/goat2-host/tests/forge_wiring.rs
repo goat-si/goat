@@ -619,6 +619,56 @@ async fn checkout_resolves_descendant_and_rejects_nested_repository_for_card() {
     server.abort();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_repo, _bare, work) = init_repo_with_origin();
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(work.join("change.txt"), "changed\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    let before = host.store().last_seq(&id).unwrap();
+    let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
+    send_json(&mut ws, frame.clone()).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "partial").await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        result["error"]["details"]["completed"]["branch"]["status"], "created",
+        "{result}"
+    );
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("failed-feature")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    frame["reqId"] = json!("replay-partial");
+    send_json(&mut ws, frame).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay-partial").await;
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(replay["error"], result["error"]);
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    server.abort();
+}
+
 #[tokio::test]
 async fn git_init_initializes_thread_workspace_and_requires_intent() {
     let frame = json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":"/work", "threadId":"thread"});

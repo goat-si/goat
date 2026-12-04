@@ -6536,6 +6536,26 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     })
                 }
                 Err(err) => {
+                    if let Some(branch) = err
+                        .completed
+                        .as_ref()
+                        .and_then(|details| details.get("completed"))
+                        .and_then(|completed| completed.get("branch"))
+                        .and_then(|branch| {
+                            serde_json::from_value::<goat2_contracts::GitBranchStep>(branch.clone())
+                                .ok()
+                        })
+                        && branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(name) = branch.name.as_deref()
+                        && let Err(store_err) = record_git_branch(
+                            host,
+                            thread_id.as_ref(),
+                            record_root.as_deref().unwrap_or(&cwd_path),
+                            name,
+                        )
+                    {
+                        tracing::error!(error = %store_err, "failed to record branch after partial git action");
+                    }
                     let mutated = err.mutated;
                     let wire = crate::forge::ws::map_git_action_error(err);
                     if mutated {
