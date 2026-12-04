@@ -76,6 +76,9 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "host_unavailable" => c(Unavailable),
         // Failed before sending any RPC frame to the remote peer (unknown, offline, or refused handshake).
         "peer_unreachable" => before(Unavailable),
+        "remote_hosts_unavailable" => before(Unavailable),
+        "machine_not_found" => before(NotFound),
+        "ambiguous_host" => before(InvalidRequest),
         "host_pressure" => before(ResourceExhausted),
         // A channel workstream's descendant budget is full; admission refused before any launch.
         "capacity_exceeded" => before(ResourceExhausted),

@@ -152,6 +152,51 @@ run "$MANAGED/goat2_local-6666666666666666" --yes
 expect "commit on no origin branch: refused" 1 "REFUSED .*commits on no origin branch"
 [ -d "$MANAGED/goat2_local-6666666666666666" ] && ok "unpushed worktree is kept" || fail "unpushed worktree removed"
 
+# Many origin branches (coordinator 2026-12-04: a dry run over 549 origin branches did not finish in 20 minutes on a
+# loaded lane VM, as the check ran git twice per branch). The check reads origin once and walks history once,
+# whatever the number of branches: count git calls through a shim and time the run on 500 diverged branches.
+many=500
+tip=$(git -C "$MAIN" rev-parse goat2)
+tree=$(git -C "$MAIN" rev-parse "goat2^{tree}")
+refspecs=()
+for i in $(seq -w 1 "$many"); do
+  tip=$(git -C "$MAIN" commit-tree -p "$tip" -m "many $i" "$tree")
+  refspecs+=("$tip:refs/heads/goat2_many_$i")
+done
+git -C "$MAIN" push -q origin "${refspecs[@]}" 2>/dev/null
+git -C "$MAIN" worktree add -q -b goat2_unpushed_many "$MANAGED/goat2_many-7777777777777777" goat2
+(cd "$MANAGED/goat2_many-7777777777777777" && echo m > m.txt && git add m.txt && git commit -q -m m)
+git -C "$MAIN" worktree add -q -b goat2_under_last "$MANAGED/goat2_last-8888888888888888" goat2
+(cd "$MANAGED/goat2_last-8888888888888888" && echo z > z.txt && git add z.txt && git commit -q -m z &&
+  git push -q origin "$(git commit-tree -p HEAD -m child "$(git rev-parse 'HEAD^{tree}')"):refs/heads/goat2_zz_contains" 2>/dev/null)
+real_git="$(command -v git)"
+mkdir -p "$WORK/shim"
+cat >"$WORK/shim/git" <<EOF
+#!/usr/bin/env bash
+a=("\$@"); i=0
+while [ \$i -lt \${#a[@]} ]; do case "\${a[\$i]}" in -C | -c) i=\$((i + 2)) ;; -*) i=\$((i + 1)) ;; *) break ;; esac; done
+echo "\${a[\$i]:-}" >>"$WORK/git-calls.log"
+exec "$real_git" "\$@"
+EOF
+chmod +x "$WORK/shim/git"
+run_counted() {  # run_counted <args...>: run with the git shim; sets OUT, RC, SECS, CALLS, REMOTE
+  : >"$WORK/git-calls.log"
+  local start=$SECONDS
+  PATH_SAFE="$WORK/shim:$PATH_SAFE" run "$@"
+  SECS=$((SECONDS - start))
+  CALLS=$(wc -l <"$WORK/git-calls.log" | tr -d ' ')
+  REMOTE=$(grep -cE '^(ls-remote|fetch)$' "$WORK/git-calls.log" || true)
+}
+run_counted "$MANAGED/goat2_many-7777777777777777"
+expect "$many origin branches, commit on none of them: refused" 1 "REFUSED .*commits on no origin branch"
+[ "$REMOTE" -eq 1 ] && ok "$many origin branches: one remote call ($REMOTE)" || fail "$many origin branches: $REMOTE remote calls, want 1"
+[ "$CALLS" -le 20 ] && ok "$many origin branches: $CALLS git calls in all" || fail "$many origin branches: $CALLS git calls, want <= 20"
+[ "$SECS" -lt 30 ] && ok "$many origin branches: refused in ${SECS}s" || fail "$many origin branches: ${SECS}s, want < 30s"
+run_counted "$MANAGED/goat2_last-8888888888888888"
+expect "$many origin branches, commit under the last head only: accepted" 0 "is clean and pushed"
+[ "$REMOTE" -eq 1 ] && [ "$CALLS" -le 20 ] && [ "$SECS" -lt 30 ] &&
+  ok "accepted with one remote call, $CALLS git calls, ${SECS}s" || fail "accepted with $REMOTE remote calls, $CALLS git calls, ${SECS}s"
+
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-sweep-lane: $FAILS failure(s)"; exit 1; fi
 echo "test-sweep-lane: all passed"

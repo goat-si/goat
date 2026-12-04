@@ -55,6 +55,8 @@ pub mod ssh;
 pub mod stall;
 pub mod store;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_store;
 pub mod thread_actions;
 pub mod update;
 pub mod util;

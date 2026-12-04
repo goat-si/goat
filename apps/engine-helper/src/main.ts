@@ -6,6 +6,7 @@ import { engineLoaders } from "./engines.ts";
 import { guardInspector } from "./inspectorGuard.ts";
 import { createServer } from "./server.ts";
 import { classifyRejection } from "./rejections.ts";
+import { createSlackIpc } from "./slack/ipc.ts";
 
 // Electron-as-Node needs this only to start the helper. Engines and the agent commands they run
 // inherit process.env, and the variable breaks every Electron app they launch.
@@ -33,6 +34,17 @@ const server = createServer({
   exit: (code) => process.exit(code),
 });
 
+// slack/* requests: the host's Slack helper process (one per host, no engine session) runs the
+// Socket Mode sidecars here; every other line goes to the engine server.
+const slack = createSlackIpc({
+  write: (frame) => {
+    protocolWrite(`${JSON.stringify(frame)}\n`);
+  },
+});
+const handleLine = (line: string): void => {
+  if (!slack.handleLine(line)) server.handleLine(line);
+};
+
 process.on("uncaughtException", (error) => {
   server.fail(`engine-helper crashed: ${error instanceof Error ? error.message : String(error)}`);
 });
@@ -54,12 +66,13 @@ process.stdin.on("data", (chunk: string) => {
   while (newline >= 0) {
     const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
-    server.handleLine(line);
+    handleLine(line);
     newline = buffer.indexOf("\n");
   }
 });
 process.stdin.on("end", () => {
-  if (buffer.length > 0) server.handleLine(buffer);
+  if (buffer.length > 0) handleLine(buffer);
   buffer = "";
+  void slack.close();
   void server.close();
 });

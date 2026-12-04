@@ -163,6 +163,9 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         LogEvent::ProviderSwitched(_) => {
             return Err(MappingError::Unmapped("provider.switched".into()));
         }
+        LogEvent::GoalUpdated(_) => {
+            return Err(MappingError::Unmapped("goal.updated".into()));
+        }
     }
     Ok(out)
 }

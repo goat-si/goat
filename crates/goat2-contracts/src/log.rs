@@ -43,8 +43,8 @@ impl LogHeader {
 pub struct LogLine {
     /// Line format version: [LOG_FORMAT_VERSION], or
     /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a
-    /// `checkpoint` whose fold holds a pending handoff ([LogEvent::line_version]; [LogLine::new]
-    /// sets it).
+    /// `checkpoint` whose fold holds a pending handoff; [crate::limits::GOAL_LINE_VERSION] on a
+    /// `goal.updated` or a checkpoint holding a goal ([LogEvent::line_version] sets it).
     pub v: u32,
     /// Per-thread sequence, starting at 1, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].
     #[serde(with = "crate::serde_util::safe_u64")]
@@ -69,10 +69,12 @@ impl LogLine {
     }
 }
 
-/// The 17 log events.
+/// The log events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type")]
 pub enum LogEvent {
+    #[serde(rename = "goal.updated")]
+    GoalUpdated(GoalUpdated),
     #[serde(rename = "thread.created")]
     ThreadCreated(Box<ThreadCreated>),
     #[serde(rename = "thread.changed")]
@@ -111,7 +113,8 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 17] = [
+    pub const TYPE_TAGS: [&'static str; 18] = [
+        "goal.updated",
         "thread.created",
         "thread.changed",
         "input.accepted",
@@ -134,6 +137,7 @@ impl LogEvent {
     /// The wire `type` tag.
     pub fn type_tag(&self) -> &'static str {
         match self {
+            Self::GoalUpdated(_) => "goal.updated",
             Self::ThreadCreated(_) => "thread.created",
             Self::ThreadChanged(_) => "thread.changed",
             Self::InputAccepted(_) => "input.accepted",
@@ -155,11 +159,12 @@ impl LogEvent {
     }
 
     /// The `v` a line carrying this event is written with: [LOG_FORMAT_VERSION], or
-    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for `provider.switched` and for a
-    /// `checkpoint` whose fold holds a pending handoff (so the fence survives compaction moving
-    /// the switch into a sealed segment).
+    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for a handoff and its pending checkpoint;
+    /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal.
     pub fn line_version(&self) -> u32 {
         match self {
+            Self::GoalUpdated(_) => crate::limits::GOAL_LINE_VERSION,
+            Self::Checkpoint(c) if c.card.goal.is_some() => crate::limits::GOAL_LINE_VERSION,
             Self::ProviderSwitched(_) => crate::limits::PROVIDER_SWITCHED_LINE_VERSION,
             Self::Checkpoint(c) if c.fold.pending_handoff.is_some() => {
                 crate::limits::PROVIDER_SWITCHED_LINE_VERSION
@@ -182,6 +187,14 @@ impl LogEvent {
             _ => None,
         }
     }
+}
+
+/// A session-level provider goal change. Null clears the goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalUpdated {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub goal: Option<crate::ProviderGoal>,
 }
 
 /// `thread.created`: kind, title, parent, engine settings.

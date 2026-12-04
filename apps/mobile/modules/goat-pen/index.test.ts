@@ -172,6 +172,17 @@ describe("Pen native wrapper", () => {
     const id = await openSocket(options);
     await closeSocket(id, 1000, "");
   });
+  it("lets direct addresses stand in for relays (pairing QR v2 without a relay) and checks them like relays", async () => {
+    const direct = ["100.101.1.2:47021", "[fd7a:115c:a1e0::9]:47021"];
+    const id = await openSocket({ ...options, relays: [], direct });
+    await closeSocket(id, 1000, "");
+    expect(mock.openSocket).toHaveBeenLastCalledWith(expect.objectContaining({ relays: [], direct }));
+    expect(() => openSocket({ ...options, relays: [], direct: [] })).toThrow("at least one relay or direct address is required");
+    expect(() => openSocket({ ...options, direct: ["a\nb"] })).toThrow();
+    expect(() => openSocket({ ...options, direct: [""] })).toThrow();
+    expect(() => openSocket({ ...options, direct: new Array<string>(17).fill("10.0.0.1:1") })).toThrow();
+    expect(() => pair({ ...options, relays: [], direct, inviteSecret: "A".repeat(43) })).not.toThrow();
+  });
   it("rejects duplicate in-flight request ids across opens and permits reuse after settlement", async () => {
     let resolve!: (value: string) => void;
     mock.openSocket.mockReturnValueOnce(new Promise<string>((done) => { resolve = done; }));

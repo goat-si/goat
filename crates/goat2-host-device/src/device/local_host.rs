@@ -331,12 +331,13 @@ impl LocalDeviceHost {
             .stdin(Stdio::null())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().map_err(|err| {
-            DeviceError::host_unavailable(
-                LOCAL_DEVICE_HOST_ID,
-                format!("Failed starting the device hub: {err}"),
-            )
-        })?;
+        let mut child =
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|err| {
+                DeviceError::host_unavailable(
+                    LOCAL_DEVICE_HOST_ID,
+                    format!("Failed starting the device hub: {err}"),
+                )
+            })?;
         let pid = child.id().unwrap_or(0);
         if let Some(stdout) = child.stdout.take() {
             spawn_output_drain(stdout, pid, "stdout");
@@ -414,7 +415,11 @@ impl LocalDeviceHost {
             .stdin(Stdio::null())
             .kill_on_drop(true);
 
-        let run_result = tokio::time::timeout(DAEMON_READY_TIMEOUT, cmd.output()).await;
+        let run_result = tokio::time::timeout(
+            DAEMON_READY_TIMEOUT,
+            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        )
+        .await;
         if let Some(started) = read_daemon_file(&daemon_path).await {
             let base_url = format!("http://127.0.0.1:{}", started.http_port);
             let ok = matches!(&run_result, Ok(Ok(out)) if out.status.success());
@@ -564,8 +569,9 @@ async fn run_daemon_stop(
         .stderr(Stdio::null())
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    let status = goat2_engine_api::spawn_guard::tokio_status(&mut cmd);
     matches!(
-        tokio::time::timeout(DAEMON_STOP_TIMEOUT, cmd.status()).await,
+        tokio::time::timeout(DAEMON_STOP_TIMEOUT, status).await,
         Ok(Ok(status)) if status.success()
     )
 }
