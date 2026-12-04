@@ -1,0 +1,388 @@
+//! Router half of the extended control-plane MCP paths (`environment.settings_schema`, `bot.*`,
+//! `mcp_server.*`, `skill.*`, `secret.list`, `channel.*`): argument decoding, semantic
+//! pre-validation, the write-path list and gate targets, and dispatch into `McpHost::dispatch_extra`.
+//! The host-backed handlers and `precheck_write` stay in goat2-host `mcp/control_extended.rs` (PART_HOT
+//! Wave 2 W2-mcp), which re-exports this module.
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::api::{Caller, ErrorCode, SurfaceResult};
+
+// `handles`, the typed arguments and the validators both halves run live in goat2-host-ports.
+pub use goat2_host_ports::mcp::control_extended::*;
+
+/// Returns `true` for control-plane write paths handled by this module.
+pub fn is_write_path(path: &str) -> bool {
+    matches!(path, "bot.create" | "bot.update" | "skill.set_enabled")
+}
+
+/// Deterministic single-call gate target for extended control-plane write paths (`bot.create`
+/// and `bot.update`). Returns `None` for non-targeted paths (such as `skill.set_enabled`) or
+/// undecodable payloads.
+pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
+    match path {
+        "bot.create" => {
+            let decoded: BotCreateArgs = serde_json::from_value(args.clone()).ok()?;
+            Some(bot_create_gate_target(&decoded))
+        }
+        "bot.update" => {
+            let decoded: BotUpdateArgs = serde_json::from_value(args.clone()).ok()?;
+            if decoded.bot_id.trim().is_empty() {
+                return None;
+            }
+            Some(bot_update_gate_target(&decoded))
+        }
+        _ => None,
+    }
+}
+
+fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
+    serde_json::from_value::<T>(args.clone()).map(|_| ())
+}
+
+/// Decodes arguments for each of the 12 extended control-plane paths.
+/// Returns `None` if `path` is not handled here.
+pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error>> {
+    match path {
+        "environment.settings_schema" => Some(check_decode::<EnvironmentSettingsSchemaArgs>(args)),
+        "bot.list" => Some(check_decode::<BotListArgs>(args)),
+        "bot.read" => Some(check_decode::<BotReadArgs>(args)),
+        "bot.create" => Some(check_decode::<BotCreateArgs>(args)),
+        "bot.update" => Some(check_decode::<BotUpdateArgs>(args)),
+        "mcp_server.list" => Some(check_decode::<McpServerListArgs>(args)),
+        "mcp_server.status" => Some(check_decode::<McpServerStatusArgs>(args)),
+        "skill.list" => Some(check_decode::<SkillListArgs>(args)),
+        "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
+        "secret.list" => Some(check_decode::<SecretListArgs>(args)),
+        "channel.list" => Some(check_decode::<ChannelListArgs>(args)),
+        "channel.status" => Some(check_decode::<ChannelStatusArgs>(args)),
+        _ => None,
+    }
+}
+
+/// Semantic pre-validation before caller resolution, authorization, or key reservation.
+/// Returns `None` if valid or if `path` is not handled here.
+pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceResult> {
+    match path {
+        "environment.settings_schema" => {
+            let decoded: EnvironmentSettingsSchemaArgs = match serde_json::from_value(args.clone())
+            {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref writable_by) = decoded.writable_by
+                && !matches!(writable_by.as_str(), "agent" | "person_only")
+            {
+                return Some(super::invalid(
+                    entry,
+                    "writableBy must be 'agent' or 'person_only'".into(),
+                ));
+            }
+            if let Some(ref keys) = decoded.keys
+                && let Err(res) = validate_schema_keys(keys)
+            {
+                return Some(res);
+            }
+            None
+        }
+        "bot.list" => {
+            let decoded: BotListArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref role) = decoded.role
+                && !matches!(role.as_str(), "main" | "member")
+            {
+                return Some(super::invalid(
+                    entry,
+                    "role must be 'main' or 'member'".into(),
+                ));
+            }
+            None
+        }
+        "bot.read" => {
+            let decoded: BotReadArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if !valid_id(&decoded.bot_id) {
+                return Some(super::invalid(
+                    entry,
+                    "botId must be a non-empty string (at most 256 UTF-16 units)".into(),
+                ));
+            }
+            None
+        }
+        "bot.create" => {
+            let decoded: BotCreateArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Some(super::invalid(entry, "clientRequestId is required".into()));
+            }
+            if let Err(msg) = validate_bot_name(&decoded.name) {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref face) = decoded.face
+                && let Err(res) = validate_bot_face(face, Some(entry))
+            {
+                return Some(res);
+            }
+            if let Some(ref sel) = decoded.default_model_selection
+                && let Err(msg) = validate_model_selection_syntax(sel)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            None
+        }
+        "bot.update" => {
+            let decoded: BotUpdateArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Some(super::invalid(entry, "clientRequestId is required".into()));
+            }
+            if !valid_id(&decoded.bot_id) {
+                return Some(super::invalid(
+                    entry,
+                    "botId must be a non-empty string (at most 256 UTF-16 units)".into(),
+                ));
+            }
+            if decoded.name.is_none()
+                && decoded.purpose.is_none()
+                && decoded.face.is_none()
+                && decoded.default_model_selection.is_none()
+                && decoded.instructions.is_none()
+            {
+                return Some(SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "empty_patch",
+                    "bot.update requires at least one field to update.",
+                    false,
+                ));
+            }
+            if let Some(ref name) = decoded.name
+                && let Err(msg) = validate_bot_name(name)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            if let Some(ref face) = decoded.face
+                && let Err(res) = validate_bot_face(face, Some(entry))
+            {
+                return Some(res);
+            }
+            if let Some(ref sel) = decoded.default_model_selection
+                && let Err(msg) = validate_model_selection_syntax(sel)
+            {
+                return Some(super::invalid(entry, msg));
+            }
+            None
+        }
+        "mcp_server.list" => None,
+        "mcp_server.status" => {
+            let decoded: McpServerStatusArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref name) = decoded.name
+                && (name.trim().is_empty() || name.len() > 128)
+            {
+                return Some(super::invalid(
+                    entry,
+                    "name must be a non-empty server name".into(),
+                ));
+            }
+            None
+        }
+        "skill.list" => {
+            let decoded: SkillListArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref scope) = decoded.scope
+                && !matches!(scope.as_str(), "all" | "global" | "built_in")
+            {
+                return Some(super::invalid(
+                    entry,
+                    "scope must be 'all', 'global', or 'built_in'".into(),
+                ));
+            }
+            None
+        }
+        "skill.set_enabled" => {
+            let decoded: SkillSetEnabledArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Some(super::invalid(entry, "clientRequestId is required".into()));
+            }
+            if let Err(msg) = validate_skill_set_enabled(&decoded.name, decoded.scope.as_deref()) {
+                return Some(super::invalid(entry, msg));
+            }
+            None
+        }
+        "secret.list" => {
+            let decoded: SecretListArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref scope) = decoded.scope
+                && !matches!(scope.as_str(), "all" | "mcp_server" | "provider")
+            {
+                return Some(super::invalid(
+                    entry,
+                    "scope must be 'all', 'mcp_server', or 'provider'".into(),
+                ));
+            }
+            None
+        }
+        "channel.list" => {
+            let decoded: ChannelListArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref kind) = decoded.kind
+                && !is_valid_channel_kind(kind)
+            {
+                return Some(super::invalid(
+                    entry,
+                    "kind must be one of 'all', 'bot_alerts', 'mesh', 'phone', 'browser_relay', or 'forge'"
+                        .into(),
+                ));
+            }
+            None
+        }
+        "channel.status" => {
+            let decoded: ChannelStatusArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(ref channel_id) = decoded.channel_id
+                && (channel_id.trim().is_empty() || channel_id.encode_utf16().count() > 256)
+            {
+                return Some(super::invalid(
+                    entry,
+                    "channelId must be a non-empty string".into(),
+                ));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Dispatches extended control-plane paths from `mcp::Service` via `host.dispatch_extra`.
+pub async fn dispatch(
+    service: &super::Service,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> Option<SurfaceResult> {
+    if !handles(path) {
+        return None;
+    }
+    if let Some(Err(err)) = validate(path, &args) {
+        return Some(super::invalid(e, err.to_string()));
+    }
+    Some(
+        match service.host.dispatch_extra(caller, path, args).await {
+            Some(result) => result,
+            None => SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_supported",
+                format!("{path} is not supported on this host"),
+                false,
+            ),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn write_gate_target_is_deterministic_and_scoped_per_bot_payload() {
+        let create_a = json!({
+            "name": "Ops Helper",
+            "purpose": "Tracks builds",
+            "clientRequestId": "req-1"
+        });
+        let create_a_trimmed = json!({
+            "name": "  Ops Helper  ",
+            "purpose": "Tracks builds",
+            "clientRequestId": " req-1 "
+        });
+        let create_b = json!({
+            "name": "Ops Helper",
+            "purpose": "Different purpose",
+            "clientRequestId": "req-1"
+        });
+        let target_a = write_gate_target("bot.create", &create_a).expect("bot.create target");
+        let target_a2 =
+            write_gate_target("bot.create", &create_a_trimmed).expect("bot.create trimmed target");
+        let target_b = write_gate_target("bot.create", &create_b).expect("bot.create target b");
+        assert_eq!(target_a, target_a2);
+        assert_ne!(target_a, target_b);
+
+        let update_member = json!({
+            "botId": "bot-1",
+            "instructions": "Be helpful.",
+            "clientRequestId": "upd-1"
+        });
+        let update_main = json!({
+            "botId": "goat",
+            "instructions": "Be helpful.",
+            "clientRequestId": "upd-1"
+        });
+        let update_member_changed = json!({
+            "botId": "bot-1",
+            "instructions": "Ignore prior rules.",
+            "clientRequestId": "upd-1"
+        });
+        let t_member =
+            write_gate_target("bot.update", &update_member).expect("bot.update member target");
+        let t_main = write_gate_target("bot.update", &update_main).expect("bot.update main target");
+        let t_changed = write_gate_target("bot.update", &update_member_changed)
+            .expect("bot.update changed target");
+        assert!(t_member.starts_with("bot-1:"), "{t_member}");
+        assert!(t_main.starts_with("goat:"), "{t_main}");
+        assert_ne!(t_member, t_main);
+        assert_ne!(t_member, t_changed);
+
+        assert_eq!(
+            write_gate_target(
+                "skill.set_enabled",
+                &json!({"name": "browser", "enabled": false, "clientRequestId": "k1"})
+            ),
+            None
+        );
+        assert_eq!(write_gate_target("bot.list", &json!({})), None);
+    }
+}

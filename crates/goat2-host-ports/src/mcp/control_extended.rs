@@ -1,5 +1,14 @@
 //! The extended control-plane MCP paths (moved from goat2-host `mcp/control_extended.rs`, PART_HOT
-//! Wave 2 W2-ports): the router and core both route by them.
+//! Wave 2 W2-ports): the router and core both route by them. W2-mcp added what the router half
+//! (goat2-host-mcp) and the host half (goat2-host `mcp/control_extended.rs`) both run: the typed
+//! arguments, the shared validators, the gate-target digests and the settings schema.
+
+use goat2_contracts::{BotFace, ModelSelection, limits::BOT_INSTRUCTIONS_MAX_BYTES};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::{ErrorCode, SurfaceResult};
+use crate::skills::builtin::parse_built_in_skill;
 
 /// Returns `true` when `path` is handled by this module.
 pub fn handles(path: &str) -> bool {
@@ -18,4 +27,609 @@ pub fn handles(path: &str) -> bool {
             | "channel.list"
             | "channel.status"
     )
+}
+
+pub const MAX_SCHEMA_KEYS: usize = 64;
+pub const MAX_CLIENT_REQUEST_ID_UTF16: usize = 256;
+pub const MAX_BOT_NAME_CHARS: usize = 120;
+pub const MAX_BOT_PURPOSE_CHARS: usize = 2000;
+pub const MAX_BOT_INSTRUCTIONS_CHARS: usize = 16_384;
+pub const MAX_SKILL_NAME_LEN: usize = 128;
+
+pub const VALID_BOT_SHAPES: [&str; 12] = [
+    "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop", "diamond",
+    "shield", "tall",
+];
+pub const VALID_BOT_COLORS: [&str; 11] = [
+    "zinc", "slate", "stone", "clay", "ember", "wheat", "moss", "glacier", "goat", "dusk",
+    "heather",
+];
+
+// ------------------------------------------------------------------ Typed Input Structs
+
+/// `environment.settings_schema` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentSettingsSchemaArgs {
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub writable_by: Option<String>,
+}
+
+/// `bot.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotListArgs {
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+/// `bot.read` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotReadArgs {
+    pub bot_id: String,
+}
+
+/// `bot.create` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotCreateArgs {
+    pub name: String,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub face: Option<BotFace>,
+    #[serde(default)]
+    pub default_model_selection: Option<ModelSelection>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `bot.update` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotUpdateArgs {
+    pub bot_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub face: Option<BotFace>,
+    #[serde(default)]
+    pub default_model_selection: Option<ModelSelection>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `mcp_server.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpServerListArgs {
+    #[serde(default)]
+    pub enabled_only: Option<bool>,
+}
+
+/// `mcp_server.status` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpServerStatusArgs {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `skill.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkillListArgs {
+    #[serde(default)]
+    pub include_built_in: Option<bool>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub enabled_only: Option<bool>,
+}
+
+/// `skill.set_enabled` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkillSetEnabledArgs {
+    pub name: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    pub enabled: bool,
+    pub client_request_id: String,
+}
+
+/// `secret.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretListArgs {
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+/// `channel.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChannelListArgs {
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// `channel.status` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChannelStatusArgs {
+    #[serde(default)]
+    pub channel_id: Option<String>,
+}
+
+pub fn bot_create_gate_target(args: &BotCreateArgs) -> String {
+    let face_json = args
+        .face
+        .as_ref()
+        .and_then(|face| serde_json::to_string(face).ok())
+        .unwrap_or_default();
+    let model_json = args
+        .default_model_selection
+        .as_ref()
+        .and_then(|sel| serde_json::to_string(sel).ok())
+        .unwrap_or_default();
+    let purpose_present = if args.purpose.is_some() { "1" } else { "0" };
+    let instructions_present = if args.instructions.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    crate::util::stable_id(&[
+        "bot.create",
+        args.client_request_id.trim(),
+        args.name.trim(),
+        purpose_present,
+        args.purpose.as_deref().unwrap_or(""),
+        &face_json,
+        &model_json,
+        instructions_present,
+        args.instructions.as_deref().unwrap_or(""),
+    ])
+}
+
+pub fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
+    let bot_id = args.bot_id.trim();
+    let name_trimmed = args.name.as_deref().map(str::trim);
+    let name_present = if name_trimmed.is_some() { "1" } else { "0" };
+    let purpose_present = if args.purpose.is_some() { "1" } else { "0" };
+    let face_json = args
+        .face
+        .as_ref()
+        .and_then(|face| serde_json::to_string(face).ok())
+        .unwrap_or_default();
+    let model_json = args
+        .default_model_selection
+        .as_ref()
+        .and_then(|sel| serde_json::to_string(sel).ok())
+        .unwrap_or_default();
+    let instructions_present = if args.instructions.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    let digest = crate::util::stable_id(&[
+        "bot.update",
+        bot_id,
+        args.client_request_id.trim(),
+        name_present,
+        name_trimmed.unwrap_or(""),
+        purpose_present,
+        args.purpose.as_deref().unwrap_or(""),
+        &face_json,
+        &model_json,
+        instructions_present,
+        args.instructions.as_deref().unwrap_or(""),
+    ]);
+    format!("{bot_id}:{digest}")
+}
+
+// ------------------------------------------------------------------ Shared Validation Helpers
+
+pub fn invalid_params(message: impl Into<String>) -> SurfaceResult {
+    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
+}
+
+pub fn valid_client_request_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.encode_utf16().count() <= MAX_CLIENT_REQUEST_ID_UTF16
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.encode_utf16().count() <= MAX_CLIENT_REQUEST_ID_UTF16
+}
+
+pub fn validate_bot_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("name must not be blank".into());
+    }
+    if trimmed.chars().count() > MAX_BOT_NAME_CHARS {
+        return Err(format!(
+            "name must be at most {MAX_BOT_NAME_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_bot_purpose(purpose: &str) -> Result<(), String> {
+    if purpose.chars().count() > MAX_BOT_PURPOSE_CHARS {
+        return Err(format!(
+            "purpose must be at most {MAX_BOT_PURPOSE_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_bot_instructions(instructions: &str) -> Result<(), String> {
+    if !crate::bot::registry::instructions_fit(Some(instructions))
+        || instructions.chars().count() > MAX_BOT_INSTRUCTIONS_CHARS
+    {
+        return Err(format!(
+            "instructions must fit in {BOT_INSTRUCTIONS_MAX_BYTES} UTF-8 bytes"
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+pub fn validate_bot_face(face: &BotFace, entry: Option<&Value>) -> Result<(), SurfaceResult> {
+    if face.goat {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "The main bot emblem flag cannot be set on bot faces.",
+            false,
+        ));
+    }
+    if !VALID_BOT_SHAPES.contains(&face.shape.as_str()) {
+        let msg = format!(
+            "Invalid face.shape. Expected one of: {}.",
+            VALID_BOT_SHAPES.join(", ")
+        );
+        return Err(match entry {
+            Some(e) => super::invalid(e, msg),
+            None => invalid_params(msg),
+        });
+    }
+    if !VALID_BOT_COLORS.contains(&face.color.as_str()) {
+        let msg = format!(
+            "Invalid face.color. Expected one of: {}.",
+            VALID_BOT_COLORS.join(", ")
+        );
+        return Err(match entry {
+            Some(e) => super::invalid(e, msg),
+            None => invalid_params(msg),
+        });
+    }
+    Ok(())
+}
+
+pub fn validate_model_selection_syntax(selection: &ModelSelection) -> Result<(), String> {
+    if !crate::control::provider::validate_instance_id(selection.instance_id.as_str()) {
+        return Err(
+            "defaultModelSelection.instanceId must start with a letter and use only letters, digits, '_' or '-' (1 to 64 characters)"
+                .into(),
+        );
+    }
+    if selection.model.trim().is_empty() {
+        return Err("defaultModelSelection.model must not be blank".into());
+    }
+    Ok(())
+}
+
+pub fn validate_skill_set_enabled(name: &str, scope: Option<&str>) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("name must not be blank".into());
+    }
+    if trimmed.len() > MAX_SKILL_NAME_LEN || trimmed.chars().any(char::is_control) {
+        return Err(format!(
+            "name must be at most {MAX_SKILL_NAME_LEN} bytes and contain no control characters"
+        ));
+    }
+    match scope {
+        None => Ok(()),
+        Some("global") => Ok(()),
+        Some("built_in") => {
+            if parse_built_in_skill(trimmed).is_none() {
+                return Err(format!(
+                    "Unknown built-in skill '{}'. Expected one of: computer-use, browser, screen-code, goat-discipline, goat-docs.",
+                    crate::secrets::redact::redact_text(trimmed)
+                ));
+            }
+            Ok(())
+        }
+        Some(_) => Err("scope must be 'global' or 'built_in'".into()),
+    }
+}
+
+pub fn is_valid_channel_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "all" | "bot_alerts" | "mesh" | "phone" | "browser_relay" | "forge"
+    )
+}
+
+pub struct SettingSchemaSpec {
+    pub key: &'static str,
+    pub value_type: &'static str,
+    pub description: &'static str,
+    pub writable_by: &'static str,
+    pub readable_by_agent: bool,
+    pub allowed_values: Option<&'static [&'static str]>,
+    pub reason: Option<&'static str>,
+}
+
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
+    // 12 agent-writable keys (matches crates/goat2-host/src/control/settings.rs)
+    SettingSchemaSpec {
+        key: "computerUseEnabled",
+        value_type: "boolean",
+        description: "Whether desktop computer-use automation is enabled on this host.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "newWorktreesStartFromOrigin",
+        value_type: "boolean",
+        description: "Whether newly created git worktrees default to starting from the remote-tracking base ref.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "textGenerationModelSelection",
+        value_type: "object",
+        description: "Default provider instance and model used for background text generation such as thread titles.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "threadTitleInstructions",
+        value_type: "string",
+        description: "Optional extra guidance appended to automatic thread title generation (at most 4096 UTF-16 units).",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "disabledGlobalSkills",
+        value_type: "array<string>",
+        description: "List of global skill identifiers disabled on this host.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "disabledBuiltInSkills",
+        value_type: "array<string>",
+        description: "List of built-in skill identifiers disabled on this host.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "agentToolListing",
+        value_type: "enum",
+        description: "Which tool listing mode the host exposes to agent sessions.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: Some(&["core", "full", "core_eval"]),
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "storageCleanup",
+        value_type: "object",
+        description: "Automatic storage and worktree retention cleanup policy.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "worktreeCleanup",
+        value_type: "object|null",
+        description: "Optional override for worktree cleanup thresholds; null falls back to storageCleanup.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "snoozePresets",
+        value_type: "array<object>",
+        description: "Ordered list of thread snooze menu presets (up to 8 entries).",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "snoozeLimitedThreads",
+        value_type: "boolean",
+        description: "Automatically snooze threads that hit a provider usage limit until the limit resets.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "autoResumeLimitedThreads",
+        value_type: "boolean",
+        description: "Automatically resume threads that hit a provider usage limit once the limit resets.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    // 4 explicit person-only keys
+    SettingSchemaSpec {
+        key: "mcpServers",
+        value_type: "object",
+        description: "Configured external MCP servers with redacted secret slot metadata.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "External MCP server configuration is person-only via CLI or settings UI; use mcp_server.list and mcp_server.status for redacted read-only inspection.",
+        ),
+    },
+    SettingSchemaSpec {
+        key: "goatBotAlerts",
+        value_type: "enum",
+        description: "Which bot attention events trigger notifications for the person.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["needs_you", "needs_you_and_results", "off"]),
+        reason: Some("Bot notification routing is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "keepAwakeWhileAgentsWork",
+        value_type: "boolean",
+        description: "Whether the host prevents the machine from sleeping while agents are working.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "enableAgentThemeWrites",
+        value_type: "boolean",
+        description: "Whether agents with settings access are allowed to publish environment themes.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Agent theme write permission is person-only via CLI or settings UI."),
+    },
+    // 5 remaining host-only keys
+    SettingSchemaSpec {
+        key: "showAgentCursor",
+        value_type: "boolean",
+        description: "Whether the agent cursor overlay is displayed during screen automation.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Agent cursor overlay display is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "cursorNameLabel",
+        value_type: "enum",
+        description: "When the bot name badge is displayed beside the agent cursor.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["minimal", "always"]),
+        reason: Some("Agent cursor badge visibility is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "cursorWindowBorder",
+        value_type: "boolean",
+        description: "Whether the native window border highlight is shown around controlled windows.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Controlled window border highlight is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryEnabled",
+        value_type: "boolean",
+        description: "Whether the local persistent memory layer is enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Host memory layer toggle is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memorySyncEnabled",
+        value_type: "boolean",
+        description: "Whether multi-device memory synchronization over Pen is enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Multi-device memory sync policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryEpisodicRetention",
+        value_type: "enum",
+        description: "Retention policy for daily episodic memory shards.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["never", "30d", "90d"]),
+        reason: Some("Episodic memory retention policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamEnabled",
+        value_type: "boolean",
+        description: "Whether scheduled background memory dreaming consolidation is enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Background memory dreaming toggle is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamRequireL1Approval",
+        value_type: "boolean",
+        description: "Whether memory dreaming proposals affecting L1 memory require user approval.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Memory dreaming L1 approval policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memorySemanticEnabled",
+        value_type: "boolean",
+        description: "Whether local semantic memory embeddings are enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Local semantic memory embeddings toggle is person-only via the settings UI."),
+    },
+];
+
+pub fn find_schema_spec(key: &str) -> Option<&'static SettingSchemaSpec> {
+    SETTINGS_SCHEMA.iter().find(|spec| spec.key == key)
+}
+
+#[allow(clippy::result_large_err)]
+pub fn validate_schema_keys(keys: &[String]) -> Result<(), SurfaceResult> {
+    if keys.len() > MAX_SCHEMA_KEYS {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            format!("At most {MAX_SCHEMA_KEYS} setting keys may be requested at once."),
+            false,
+        ));
+    }
+    let unknown: Vec<String> = keys
+        .iter()
+        .filter(|key| find_schema_spec(key.as_str()).is_none())
+        .map(|key| crate::secrets::redact::redact_text(key))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "unknown_setting",
+            format!("Unknown setting key(s): {}", unknown.join(", ")),
+            false,
+        ));
+    }
+    Ok(())
 }

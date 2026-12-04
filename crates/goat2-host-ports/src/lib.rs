@@ -23,6 +23,7 @@ pub mod ws;
 // `crate::server::make_staging_private` and the rest name what goat2-host re-exports at those paths.
 pub(crate) use goat2_host_assets::{assets, files, html_render};
 pub(crate) use goat2_host_cua as cua;
+pub(crate) use goat2_host_device as device;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 pub(crate) use goat2_host_engines::providers;
 pub(crate) use goat2_host_gateway::mcp_servers;
@@ -33,6 +34,7 @@ pub(crate) use goat2_host_projects as projects;
 pub(crate) use goat2_host_screen::screen;
 pub(crate) use goat2_host_search as search;
 pub(crate) use goat2_host_secrets as secrets;
+pub(crate) use goat2_host_skills as skills;
 pub(crate) use goat2_host_store as store;
 
 pub(crate) mod worktree {

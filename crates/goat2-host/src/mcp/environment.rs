@@ -27,13 +27,8 @@ const MAX_VERSION_CHARS: usize = 120;
 /// Maximum characters preserved in a sanitized hostname.
 const MAX_HOSTNAME_CHARS: usize = 128;
 
-/// `environment.read` arguments.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EnvironmentReadArgs {
-    #[serde(default)]
-    pub include_toolchains: Option<bool>,
-}
+// The `environment.read` arguments live in goat2-host-ports (the router validates with them).
+pub use goat2_host_ports::mcp::environment::*;
 
 /// Result of probing one allowlisted developer toolchain binary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

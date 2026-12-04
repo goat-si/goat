@@ -202,24 +202,6 @@ impl DeviceBackend for MockBackend {
     }
 }
 
-#[test]
-fn plan_mode_allows_read_device_tools_and_blocks_mutations() {
-    for read_path in ["device.list", "device.screenshot"] {
-        let entry = crate::mcp::entry(read_path).expect("registered");
-        assert!(
-            crate::mcp::plan_mode_allows_path(read_path, entry),
-            "{read_path} must be allowed in Plan mode"
-        );
-    }
-    for write_path in ["device.open", "device.close"] {
-        let entry = crate::mcp::entry(write_path).expect("registered");
-        assert!(
-            !crate::mcp::plan_mode_allows_path(write_path, entry),
-            "{write_path} must be blocked in Plan mode"
-        );
-    }
-}
-
 #[tokio::test]
 async fn permission_gate_blocks_list_open_screenshot_but_allows_close() {
     let caller = test_caller("thr-1");

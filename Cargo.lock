@@ -1632,6 +1632,35 @@ dependencies = [
 [[package]]
 name = "goat2-host-mcp"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-claude",
+ "goat2-engine-sdk",
+ "goat2-host-assets",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-mcp-catalog",
+ "goat2-host-ports",
+ "goat2-host-screen",
+ "hmac",
+ "jsonschema",
+ "libc",
+ "rand 0.9.5",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "goat2-host-mcp-catalog"
@@ -1745,6 +1774,7 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-checkpoint",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",
@@ -1758,6 +1788,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-skills",
  "goat2-host-store",
  "goat2-host-terminal",
  "goat2-host-testkit",
@@ -1773,6 +1804,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

@@ -25,6 +25,7 @@ goat2-host-api.workspace = true
 goat2-host-assets.workspace = true
 goat2-host-checkpoint.workspace = true
 goat2-host-cua.workspace = true
+goat2-host-device.workspace = true
 goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-gateway.workspace = true
@@ -37,6 +38,7 @@ goat2-host-projects.workspace = true
 goat2-host-screen.workspace = true
 goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
+goat2-host-skills.workspace = true
 goat2-host-store.workspace = true
 goat2-host-terminal.workspace = true
 goat2-host-worktree.workspace = true
@@ -55,6 +57,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

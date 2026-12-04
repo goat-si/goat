@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -17,8 +16,6 @@ use crate::device::{
 };
 use crate::screen::app_port::AppImage;
 
-use super::{Service, invalid};
-
 /// Refusal copy matching GOAT 1 `toolAvailability.ts` (`AGENT_DEVICE_ACCESS_OFF`).
 pub const AGENT_DEVICE_ACCESS_OFF: &str = "Agent device access is off for this thread. Only a person can turn it on, in Settings → Integrations → Devices → Agent device access (a project can override it). Ask the user to turn it on, and stop device work until they do.";
 
@@ -26,99 +23,8 @@ const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable 
 
 // `DEVICE_PATHS` and `handles` live in goat2-host-ports (the router and core both route by them).
 pub use goat2_host_ports::mcp::device_dispatch::*;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeviceListArgs {
-    #[serde(default)]
-    pub host_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeviceOpenArgs {
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub platform: Option<DevicePlatform>,
-    #[serde(default)]
-    pub host_id: Option<String>,
-    #[serde(default)]
-    pub client_request_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeviceScreenshotArgs {
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub host_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeviceCloseArgs {
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub host_id: Option<String>,
-    #[serde(default)]
-    pub shutdown: Option<bool>,
-}
-
-pub(super) fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceResult> {
-    if !handles(path) {
-        return None;
-    }
-    if let Some(id) = args.get("hostId").and_then(Value::as_str)
-        && (id.trim().is_empty() || id.len() > 128)
-    {
-        return Some(invalid(entry, "hostId must be 1 to 128 characters".into()));
-    }
-    if let Some(id) = args.get("deviceId").and_then(Value::as_str)
-        && (id.trim().is_empty() || id.len() > 256)
-    {
-        return Some(invalid(
-            entry,
-            "deviceId must be 1 to 256 characters".into(),
-        ));
-    }
-    if path == "device.open"
-        && let Some(key) = args.get("clientRequestId").and_then(Value::as_str)
-        && (key.trim().is_empty() || key.encode_utf16().count() > 256)
-    {
-        return Some(invalid(
-            entry,
-            "clientRequestId must be 1 to 256 characters".into(),
-        ));
-    }
-    None
-}
-
-pub(super) async fn dispatch(
-    service: &Service,
-    caller: &Caller,
-    path: &str,
-    args: Value,
-    entry: &Value,
-) -> SurfaceResult {
-    if let Some(err) = prevalidate(path, &args, entry) {
-        return err;
-    }
-    service
-        .host
-        .dispatch_extra(caller, path, args)
-        .await
-        .unwrap_or_else(|| {
-            SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "not_supported",
-                format!("{path} is not supported on this host"),
-                false,
-            )
-        })
-}
+// The router half (`prevalidate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
+pub use goat2_host_mcp::device_dispatch::*;
 
 pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> Option<String> {
     let card = host.store().card(&caller.thread_id)?;

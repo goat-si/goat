@@ -3,3 +3,4 @@
 pub mod alerts;
 pub mod asks;
 pub mod decisions;
+pub mod registry;

@@ -58,7 +58,7 @@
       "description": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist"
     },
     "goat2-host-src-lines": {
-      "max": 234384,
+      "max": 158427,
       "description": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)"
     },
     "crates-without-layer": {
