@@ -3,7 +3,7 @@
 // (T3 Code / goat-si, MIT) using GOAT 2 design tokens, `@goat2/contracts-rs` `pull_request_list` /
 // `pull_request_get` / `subscribe_pull_request`, and `V1PullRequestDetailSurface`.
 import { useEffect, useRef, useState } from "react";
-import type { Project, PullRequestDetailTab } from "@goat2/contracts-rs";
+import type { Project, PullRequestCheck, PullRequestDetailTab } from "@goat2/contracts-rs";
 import {
   LayersIcon,
   MaximizeIcon,
@@ -41,19 +41,31 @@ import {
   classifyListError,
   dedupeWorkspaceProjects,
   DEFAULT_PULL_REQUEST_FILTERS,
+  extractPullRequestAuthors,
   extractPullRequestHosts,
   filterPullRequests,
   groupPullRequests,
   hasAnyNonDefaultFilter,
   isNoRepositoryError,
   mergeListedPullRequests,
+  partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
+  readPullRequestScreenFilters,
   sortPullRequests,
+  writePullRequestScreenFilters,
   type ListedPullRequest,
   type ProjectPullRequestError,
   type ProjectPullRequestPageState,
+  type PullRequestInvolvementGroupKey,
+  type PullRequestInvolvementKeys,
   type PullRequestScreenFilters,
 } from "./pullRequestsScreen.logic.ts";
+
+const INVOLVEMENT_GROUP_LABEL_KEYS = {
+  authored: "pulls.group.authored",
+  reviewRequested: "pulls.group.reviewRequested",
+  others: "pulls.group.others",
+} as const satisfies Record<PullRequestInvolvementGroupKey, string>;
 
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<
@@ -72,9 +84,10 @@ export function V1PullRequestsScreen({
   const workspaceProjects = dedupeWorkspaceProjects(projects);
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
-  const [filters, setFilters] = useState<PullRequestScreenFilters>(DEFAULT_PULL_REQUEST_FILTERS);
-  const [submittedQuery, setSubmittedQuery] = useState("");
+  const [filters, setFilters] = useState<PullRequestScreenFilters>(readPullRequestScreenFilters);
+  const [submittedQuery, setSubmittedQuery] = useState(() => filters.query.trim());
   const [entries, setEntries] = useState<ReadonlyArray<ListedPullRequest>>([]);
+  const [involvementKeys, setInvolvementKeys] = useState<PullRequestInvolvementKeys | null>(null);
   const [pages, setPages] = useState<ReadonlyArray<ProjectPullRequestPageState>>([]);
   const [errors, setErrors] = useState<ReadonlyArray<ProjectPullRequestError>>([]);
   const [loading, setLoading] = useState(false);
@@ -134,6 +147,7 @@ export function V1PullRequestsScreen({
   useEffect(() => {
     const seq = ++requestSeqRef.current;
     setLoadingMore(false);
+    setInvolvementKeys(null);
     if (!enabled || projectsUnavailable !== null || workspaceProjects.length === 0) {
       setEntries([]);
       setPages([]);
@@ -175,16 +189,25 @@ export function V1PullRequestsScreen({
 
     let cancelled = false;
     setLoading(true);
+    // v1 PullRequestsPage.tsx:344-368: the All view without a typed query also asks for the viewer's
+    // authored and review-requested PRs so it can group them first.
+    const wantInvolvementGroups = filters.involvement === "all" && submittedQuery.length === 0;
     void Promise.allSettled(
       targets.map(async (project) => {
-        const result = await listPullRequests({
+        const base = {
           cwd: project.workspaceRoot,
           state: filters.state,
-          involvement: filters.involvement,
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
-        });
-        return { project, result };
+        };
+        const partitions = wantInvolvementGroups
+          ? Promise.allSettled([
+              listPullRequests({ ...base, involvement: "authored" }),
+              listPullRequests({ ...base, involvement: "reviewing" }),
+            ])
+          : null;
+        const result = await listPullRequests({ ...base, involvement: filters.involvement });
+        return { project, result, partitions: partitions ? await partitions : null };
       }),
     ).then((settled) => {
       if (cancelled || requestSeqRef.current !== seq) return;
@@ -192,6 +215,11 @@ export function V1PullRequestsScreen({
       const nextPages: ProjectPullRequestPageState[] = [];
       const nextErrors: ProjectPullRequestError[] = [];
       let repoProjectCount = 0;
+      // Involvement groups show only when every listed project answered both partition lists;
+      // otherwise the list keeps its repository grouping (it never claims "nothing authored").
+      let involvementComplete = wantInvolvementGroups;
+      const authoredKeys = new Set<string>();
+      const reviewingKeys = new Set<string>();
 
       for (let i = 0; i < settled.length; i += 1) {
         const outcome = settled[i];
@@ -199,8 +227,18 @@ export function V1PullRequestsScreen({
         if (!outcome || !project) continue;
         if (outcome.status === "fulfilled") {
           repoProjectCount += 1;
-          const { result } = outcome.value;
+          const { result, partitions } = outcome.value;
           batches.push(buildListedPullRequests(project, result.items));
+          const [authored, reviewing] = partitions ?? [];
+          if (authored?.status === "fulfilled" && reviewing?.status === "fulfilled") {
+            const authoredEntries = buildListedPullRequests(project, authored.value.items);
+            const reviewingEntries = buildListedPullRequests(project, reviewing.value.items);
+            batches.push(authoredEntries, reviewingEntries);
+            for (const entry of authoredEntries) authoredKeys.add(entry.key);
+            for (const entry of reviewingEntries) reviewingKeys.add(entry.key);
+          } else {
+            involvementComplete = false;
+          }
           nextPages.push({
             projectId: project.id,
             projectTitle: project.title,
@@ -228,6 +266,11 @@ export function V1PullRequestsScreen({
           : nextErrors;
 
       setEntries(mergeListedPullRequests(batches));
+      setInvolvementKeys(
+        involvementComplete && repoProjectCount > 0
+          ? { authored: authoredKeys, reviewing: reviewingKeys }
+          : null,
+      );
       setPages(nextPages);
       setErrors(surfacedErrors);
       setLoading(false);
@@ -320,19 +363,36 @@ export function V1PullRequestsScreen({
   };
 
   const visibleEntries = sortPullRequests(filterPullRequests(entries, filters), filters.sort);
-  const displayGroups = groupPullRequests(visibleEntries);
+  const displayGroups =
+    involvementKeys !== null && filters.involvement === "all"
+      ? partitionPullRequestsByInvolvement(visibleEntries, involvementKeys)
+      : groupPullRequests(visibleEntries);
   const availableHosts = extractPullRequestHosts(entries);
+  const availableAuthors = extractPullRequestAuthors(entries);
   const anyNonDefaultFilter = hasAnyNonDefaultFilter(filters);
   const allNoRepoErrors =
     errors.length > 0 && errors.every((error) => isNoRepositoryError(error)) && entries.length === 0;
 
   const updateFilters = (patch: Partial<PullRequestScreenFilters>) => {
-    setFilters((prev) => ({ ...prev, ...patch }));
+    const next = { ...filters, ...patch };
+    setFilters(next);
+    writePullRequestScreenFilters(next);
   };
 
   const resetFilters = () => {
     setFilters(DEFAULT_PULL_REQUEST_FILTERS);
+    writePullRequestScreenFilters(DEFAULT_PULL_REQUEST_FILTERS);
     setSubmittedQuery("");
+  };
+
+  const loadChecks = async (entry: ListedPullRequest): Promise<ReadonlyArray<PullRequestCheck>> => {
+    const loaded = await port.getPullRequest({
+      cwd: entry.cwd,
+      pullRequest: summaryToRef(entry.summary),
+      includeDetail: true,
+    });
+    if (!loaded.detail) throw new Error(webT("threadPr.checksLoadError"));
+    return loaded.detail.checks ?? [];
   };
 
   const handleCloseDetail = () => {
@@ -358,6 +418,7 @@ export function V1PullRequestsScreen({
               filters={filters}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
+              availableAuthors={availableAuthors}
               loading={loading}
               enabled={enabled}
               searchInputRef={searchInputRef}
@@ -472,11 +533,15 @@ export function V1PullRequestsScreen({
             ) : (
               <div className="space-y-4">
                 {displayGroups.map((group) => (
-                  <section key={group.key} className="space-y-0.5">
-                    {group.label ? (
+                  <section key={group.key} data-pulls-group={group.key} className="space-y-0.5">
+                    {group.label || group.involvement ? (
                       <div className="flex items-center gap-2 px-3 pb-1 text-xs font-medium text-muted-foreground/80">
                         <LayersIcon aria-hidden className="size-3.5 shrink-0" />
-                        <h2 className="shrink-0">{group.label}</h2>
+                        <h2 className="shrink-0">
+                          {group.involvement
+                            ? webT(INVOLVEMENT_GROUP_LABEL_KEYS[group.involvement])
+                            : group.label}
+                        </h2>
                         <Badge variant="secondary" size="sm">
                           {group.entries.length}
                         </Badge>
@@ -489,6 +554,7 @@ export function V1PullRequestsScreen({
                         entry={entry}
                         selected={selectedEntry?.key === entry.key}
                         onSelect={setSelectedEntry}
+                        loadChecks={loadChecks}
                       />
                     ))}
                   </section>

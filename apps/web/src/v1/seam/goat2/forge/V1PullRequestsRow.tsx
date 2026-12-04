@@ -1,19 +1,93 @@
 // PR row and loading skeleton for GOAT 2's full-screen Pull Requests route (`V1PullRequestsScreen`).
-// Adapted from GOAT 1 `PullRequestRow.tsx` and `PullRequestListRow.tsx` (T3 Code / goat-si, MIT).
+// Adapted from GOAT 1 `PullRequestRow.tsx`, `PullRequestListRow.tsx` and `PullRequestChecksPopover.tsx` (T3 Code / goat-si, MIT).
+import { useState } from "react";
+import type { PullRequestCheck, PullRequestChecksState } from "@goat2/contracts-rs";
 import { ArrowUpRightIcon } from "../../../components/solar";
 import { MiddleTruncate } from "../../../components/ui/middle-truncate";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useWebT } from "../../../../i18n/index.ts";
 import {
   formatShortRelativeTime,
   pullRequestChecksStatePresentation,
+  PullRequestChecksList,
   PullRequestConflictGlyph,
   PullRequestDiffStat,
   PullRequestReviewDecisionGlyph,
   PullRequestStateGlyph,
+  summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import type { ListedPullRequest } from "./pullRequestsScreen.logic.ts";
+
+type RowChecksLoad =
+  | { readonly status: "idle" | "loading" }
+  | { readonly status: "loaded"; readonly checks: ReadonlyArray<PullRequestCheck> }
+  | { readonly status: "error"; readonly message: string };
+
+/** CI icon that opens the PR's checks, fetched only when opened (v1 PullRequestChecksPopover.tsx:28-52, :131-196). */
+function PullRequestRowChecks({
+  entry,
+  checksState,
+  loadChecks,
+}: {
+  readonly entry: ListedPullRequest;
+  readonly checksState: PullRequestChecksState;
+  readonly loadChecks: (entry: ListedPullRequest) => Promise<ReadonlyArray<PullRequestCheck>>;
+}) {
+  const webT = useWebT();
+  const presentation = pullRequestChecksStatePresentation(checksState);
+  const [load, setLoad] = useState<RowChecksLoad>({ status: "idle" });
+  const handleOpenChange = (open: boolean) => {
+    if (!open || load.status === "loading") return;
+    setLoad({ status: "loading" });
+    loadChecks(entry).then(
+      (checks) => setLoad({ status: "loaded", checks }),
+      (error: unknown) =>
+        setLoad({
+          status: "error",
+          message: error instanceof Error && error.message ? error.message : webT("threadPr.checksLoadError"),
+        }),
+    );
+  };
+  return (
+    <Popover onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        nativeButton={false}
+        aria-label={presentation.label}
+        render={
+          <span
+            role="button"
+            tabIndex={0}
+            data-pulls-row-checks=""
+            className="inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+          />
+        }
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+      </PopoverTrigger>
+      <PopoverPopup align="start" width="md" side="bottom" data-pulls-row-checks-popover="">
+        <p className="mb-2 font-medium text-sm">{presentation.label}</p>
+        {load.status === "loaded" ? (
+          <>
+            {load.checks.length > 0 ? (
+              <p className="mb-2 text-muted-foreground text-xs">{summarizePullRequestChecks(load.checks)}</p>
+            ) : null}
+            <PullRequestChecksList checks={load.checks} />
+          </>
+        ) : load.status === "error" ? (
+          <p className="text-destructive text-xs">{load.message}</p>
+        ) : (
+          <p role="status" aria-label={webT("threadPr.loadingChecksAria")} className="text-muted-foreground text-xs">
+            {webT("threadPr.loadingChecks")}
+          </p>
+        )}
+      </PopoverPopup>
+    </Popover>
+  );
+}
 
 export function PullRequestListSkeleton() {
   const webT = useWebT();
@@ -47,16 +121,15 @@ export function V1PullRequestsRow({
   entry,
   selected,
   onSelect,
+  loadChecks,
 }: {
   readonly entry: ListedPullRequest;
   readonly selected: boolean;
   readonly onSelect: (entry: ListedPullRequest) => void;
+  readonly loadChecks: (entry: ListedPullRequest) => Promise<ReadonlyArray<PullRequestCheck>>;
 }) {
   const webT = useWebT();
   const { summary } = entry;
-  const checksPresentation = summary.checksState
-    ? pullRequestChecksStatePresentation(summary.checksState)
-    : null;
   const updated = formatShortRelativeTime(summary.updatedAt ?? summary.syncedAt);
 
   return (
@@ -94,17 +167,8 @@ export function V1PullRequestsRow({
             </span>
             <span className="min-w-0 truncate text-sm text-foreground">{summary.title}</span>
             <span className="flex shrink-0 items-center gap-1 text-2xs">
-              {checksPresentation ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-                    <checksPresentation.Icon
-                      role="img"
-                      aria-label={checksPresentation.label}
-                      className={cn("size-3.5", checksPresentation.toneClassName)}
-                    />
-                  </TooltipTrigger>
-                  <TooltipPopup>{checksPresentation.label}</TooltipPopup>
-                </Tooltip>
+              {summary.checksState ? (
+                <PullRequestRowChecks entry={entry} checksState={summary.checksState} loadChecks={loadChecks} />
               ) : null}
               {summary.reviewDecision ? (
                 <PullRequestReviewDecisionGlyph decision={summary.reviewDecision} />
