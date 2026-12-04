@@ -930,6 +930,20 @@ pub(crate) async fn ask<T>(
         .unwrap_or_else(|_| Err(Refusal::new(Reason::Internal, "the thread's actor stopped")))
 }
 
+/// The per-thread fence that serializes a thread's model changes (ChangeThread) and bot
+/// reconciliation without making other threads wait.
+pub(crate) fn change_fence(host: &Host, thread_id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+    let mut fences = host.inner.change_fences.lock().expect("change fences");
+    fences.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
+        lock
+    } else {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        fences.insert(thread_id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
 /// Settings for a new thread.
 pub(crate) struct NewThread {
     pub kind: ThreadKind,
@@ -1612,17 +1626,7 @@ async fn handle_merge_back_inner(
     }
     // Serialize ChangeThread operations per thread without making other threads wait.
     let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
-        let lock = {
-            let mut fences = host.inner.change_fences.lock().expect("change fences");
-            fences.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
-                lock
-            } else {
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
-                fences.insert(thread_id.clone(), Arc::downgrade(&lock));
-                lock
-            }
-        };
+        let lock = change_fence(host, thread_id);
         Some(lock.lock_owned().await)
     } else {
         None
@@ -2561,7 +2565,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
 }
 
 #[cfg(test)]
-static MEMORY_TEST_PAUSE: std::sync::LazyLock<
+pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
@@ -2611,9 +2615,9 @@ static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 #[cfg(test)]
-struct MergeTestPause {
-    entered: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
+pub(crate) struct MergeTestPause {
+    pub(crate) entered: tokio::sync::oneshot::Sender<()>,
+    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -5623,6 +5627,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                 }
                 if let Some(selection) = applied {
+                    #[cfg(test)]
+                    pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
                         b.default_model_selection = selection
                     })
