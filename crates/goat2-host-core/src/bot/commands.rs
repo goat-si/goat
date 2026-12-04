@@ -1081,6 +1081,7 @@ mod tests {
             (
                 "resume_queue",
                 goat2_contracts::ClientFrame::ResumeQueue {
+                    machine: None,
                     req_id: "r-resq-arch".into(),
                     client_request_id: "c-resq-arch".into(),
                     thread_id: thread_id.clone(),
@@ -1093,6 +1094,7 @@ mod tests {
                     client_request_id: "c-unarch-thr".into(),
                     thread_id: thread_id.clone(),
                     archived: false,
+                    machine: None,
                 },
             ),
         ] {

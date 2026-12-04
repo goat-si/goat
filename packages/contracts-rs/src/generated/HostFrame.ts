@@ -83,6 +83,24 @@ remotePanels?: boolean,
  */
 remoteMarkRead?: boolean,
 /**
+ * This host forwards the thread commands that name another machine (change_thread, queue edits,
+ * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
+ * to that machine. A host before this field ignores `machine` on the open frames and would act
+ * on a same-id local thread, so clients send `machine` only when this is true. Omitted when false.
+ */
+remoteThreadCommands?: boolean,
+/**
+ * This host forwards `delete_thread` and `archive_thread` naming another machine to that
+ * machine (a host before this field refuses the `machine` field). Omitted when false.
+ */
+remoteDeleteArchive?: boolean,
+/**
+ * True when this host's `delete_thread` keeps a 7-day recovery receipt (Recently deleted),
+ * false when it deletes permanently (`GOAT2_SOFT_DELETE_RECEIPTS=0`), so delete dialogs say
+ * which before they ask. Absent from a host before this field (it soft-deletes by default).
+ */
+softDeleteReceipts?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

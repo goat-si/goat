@@ -47,6 +47,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
     let host_validator = jsonschema::validator_for(&host_schema).expect("compile HostFrame schema");
 
     let status_frame = HostFrame::HostStatus {
+        remote_thread_commands: false,
         sub_id: "hs-1".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
@@ -71,6 +72,8 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        remote_delete_archive: false,
+        soft_delete_receipts: None,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,

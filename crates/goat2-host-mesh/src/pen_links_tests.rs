@@ -535,6 +535,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
 }
 
 fn capture_warnings(buf: &SharedLogBuffer) -> impl tracing::Subscriber + Send + Sync {
+    goat2_host_testkit::keep_tracing_callsites_live();
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_ansi(false)

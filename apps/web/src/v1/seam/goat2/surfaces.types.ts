@@ -963,6 +963,10 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly onStopBackgroundWork: () => Promise<void>;
   readonly onSendGoalCommand: (text: string, failureMessage: string) => Promise<void>;
   readonly onRestoreBranch: (branch: string) => void;
+  /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
+  readonly onRetryProviderWait?: (runId: string) => void;
+  /** Opens the composer's model picker. */
+  readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
 }>;
 
@@ -970,6 +974,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
 export declare function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
+  parentMachine?: { readonly nodeId: string } | null,
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the

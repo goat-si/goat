@@ -168,6 +168,7 @@ async fn a_queue_edit_too_large_for_the_log_is_refused_and_the_thread_keeps_work
         .input_id
         .unwrap();
     let edit = |key: &str, text: String| ClientFrame::EditQueued {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),

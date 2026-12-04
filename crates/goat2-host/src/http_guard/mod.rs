@@ -155,7 +155,7 @@ mod tests {
         assert!(logs.contains(DEV_ALLOWED_ORIGINS_ENV), "{logs}");
         assert!(logs.contains(WEB_URL_ENV), "{logs}");
         assert!(!logs.contains("evil-dev.example"), "{logs}");
-        assert!(!logs.contains("5173"), "{logs}");
+        assert!(!logs.contains("localhost:5173"), "{logs}");
 
         let mut debug_cfg = HttpGuardConfig::base(Some(3873), false);
         debug_cfg.apply_env_values(

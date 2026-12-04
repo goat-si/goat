@@ -81,7 +81,8 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     act(() => root.render(startedDetails(card)));
     cleanup = () => { act(() => root.unmount()); container.remove(); };
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
-    expect(document.body.textContent).toContain("Version control on mac-studio isn't available yet");
+    // Version control of a remote thread is read on its machine (S2); no local-only notice.
+    expect(document.body.textContent).not.toContain("isn't available yet");
     expect(document.body.textContent).not.toContain("Open in Finder");
     expect(document.body.textContent).not.toContain("Open in editor");
     expect(document.body.textContent).toContain("Version control");

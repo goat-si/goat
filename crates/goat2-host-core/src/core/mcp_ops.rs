@@ -274,6 +274,9 @@ fn thread_summary_json(card: &ThreadCard, busy: bool) -> serde_json::Value {
     if let Some(fenced) = &card.fenced {
         value["fenced"] = json!(fenced);
     }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = json!(wait);
+    }
     value
 }
 
@@ -361,6 +364,9 @@ fn card_json(card: &ThreadCard) -> serde_json::Value {
     });
     if let Some(fenced) = &card.fenced {
         value["fenced"] = json!(fenced);
+    }
+    if let Some(wait) = &card.provider_wait {
+        value["providerWait"] = json!(wait);
     }
     value
 }
@@ -6723,12 +6729,14 @@ impl McpHost for Host {
                 let key = format!("mcp:{}:organize:{}", caller.thread_id, new_id("call"));
                 let frame = match other {
                     In::Pin { .. } => crate::api::Command::PinThread {
+                        machine: None,
                         req_id: key.clone(),
                         client_request_id: key,
                         thread_id: id.clone(),
                         order_key: None,
                     },
                     In::Unpin { .. } => crate::api::Command::UnpinThread {
+                        machine: None,
                         req_id: key.clone(),
                         client_request_id: key,
                         thread_id: id.clone(),
@@ -6739,6 +6747,7 @@ impl McpHost for Host {
                             client_request_id: key,
                             thread_id: id.clone(),
                             archived: matches!(other, In::Archive { .. }),
+                            machine: None,
                         }
                     }
                     _ => unreachable!("handled above"),
@@ -11582,6 +11591,7 @@ mod paging_tests {
             last_title_regeneration: None,
             machine: None,
             fenced: None,
+            provider_wait: None,
             handoff_pending: None,
         }
     }

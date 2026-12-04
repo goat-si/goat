@@ -967,6 +967,12 @@ impl Inner {
                 ..
             } => redact(reason),
             EngineEvent::AuthRequired { message, .. } => redact(message),
+            EngineEvent::ProviderRetry { failure, .. } => {
+                redact(&mut failure.message);
+                if let Some(code) = failure.code.as_mut() {
+                    redact(code);
+                }
+            }
             _ => {}
         }
         let _ = self.events.send(event);
@@ -2108,6 +2114,20 @@ impl Inner {
                     },
                 );
                 self.complete(state, &turn_id, item, Some(&id));
+            }
+            // Claude retries the API for the running turn (v1 ClaudeAdapterV2.ts:7119): the host
+            // shows the wait and gives up when its budget runs out.
+            "api_retry" => {
+                let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
+                    return;
+                };
+                self.report_turn_started(state);
+                let (failure, retry) = api_retry(message);
+                self.emit(EngineEvent::ProviderRetry {
+                    turn_id,
+                    failure,
+                    retry,
+                });
             }
             _ => {}
         }
@@ -6020,5 +6040,110 @@ mod tool_redaction_tests {
             frames[0]["response"]["response"]["message"],
             "Computer use is not attached to this thread."
         );
+    }
+}
+
+/// A Claude `system/api_retry` message as GOAT's failure and attempt (v1
+/// ClaudeResultFailure.ts:219 providerFailureFromApiRetry @ 916b5ccc1b2): HTTP 429 is a usage
+/// limit, no status a connection failure, any other status the provider's error.
+fn api_retry(
+    message: &Value,
+) -> (
+    goat2_contracts::ProviderFailure,
+    goat2_contracts::ProviderRetry,
+) {
+    // The Anthropic API's error types (and the SDK's connection error): the error is provider
+    // text, shown on the card and kept in the log, so an unknown one is not passed on.
+    const KNOWN_ERRORS: &[&str] = &[
+        "invalid_request_error",
+        "authentication_error",
+        "billing_error",
+        "permission_error",
+        "not_found_error",
+        "request_too_large",
+        "rate_limit_error",
+        "api_error",
+        "overloaded_error",
+        "timeout_error",
+        "connection_error",
+        "unknown",
+    ];
+    let error = message
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| KNOWN_ERRORS.contains(e))
+        .unwrap_or("unknown_error");
+    let status = message.get("error_status").and_then(Value::as_u64);
+    let count = |key: &str| {
+        message
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| n.trunc().clamp(0.0, f64::from(u32::MAX)) as u64)
+    };
+    let failure = goat2_contracts::ProviderFailure {
+        class: match status {
+            Some(429) => goat2_contracts::ProviderFailureClass::UsageLimit,
+            None => goat2_contracts::ProviderFailureClass::TransportError,
+            Some(_) => goat2_contracts::ProviderFailureClass::ProviderError,
+        },
+        message: format!("Claude API {}.", error.replace('_', " ")),
+        code: Some(match status {
+            Some(status) => format!("api_error_{status}"),
+            None => error.to_owned(),
+        }),
+        retryable: Some(true),
+        reset_at: None,
+        log: None,
+    };
+    let retry = goat2_contracts::ProviderRetry {
+        attempt: count("attempt").unwrap_or(1).max(1) as u32,
+        max_attempts: count("max_retries").map(|n| n.max(1) as u32),
+        retry_delay_ms: count("retry_delay_ms"),
+    };
+    (failure, retry)
+}
+
+#[cfg(test)]
+mod api_retry_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_api_retry_is_classed_and_counted_as_v1_does() {
+        let (failure, retry) = api_retry(&json!({"type": "system", "subtype": "api_retry",
+            "attempt": 2, "max_retries": 10, "retry_delay_ms": 1500.7,
+            "error_status": 529, "error": "overloaded_error"}));
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::ProviderError
+        );
+        assert_eq!(failure.message, "Claude API overloaded error.");
+        assert_eq!(failure.code.as_deref(), Some("api_error_529"));
+        assert_eq!(
+            (retry.attempt, retry.max_attempts, retry.retry_delay_ms),
+            (2, Some(10), Some(1500))
+        );
+        let (failure, _) = api_retry(
+            &json!({"attempt": 1, "max_retries": 10, "retry_delay_ms": 0,
+            "error_status": null, "error": "connection_error"}),
+        );
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::TransportError
+        );
+        assert_eq!(failure.code.as_deref(), Some("connection_error"));
+        let (failure, _) =
+            api_retry(&json!({"attempt": 1, "error_status": 429, "error": "rate_limit_error"}));
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::UsageLimit
+        );
+        // An error this build does not know is never passed on (it is provider text).
+        let secret = "sk-ant-api03-SECRETSECRETSECRET";
+        let (failure, _) = api_retry(&json!({"attempt": 1, "error_status": null, "error": secret}));
+        assert_eq!(failure.code.as_deref(), Some("unknown_error"));
+        assert_eq!(failure.message, "Claude API unknown error.");
+        assert!(!format!("{failure:?}").contains("SECRET"));
     }
 }

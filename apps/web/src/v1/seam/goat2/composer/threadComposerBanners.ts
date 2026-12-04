@@ -224,15 +224,20 @@ export function pendingBackgroundWorkHoldsTurn(input: Parameters<typeof derivePe
   return backgroundWorkHoldsCompletion(derivePendingBackgroundWorkTasks(input));
 }
 
-/** Builds StopAgentTarget[] for stopping active direct child threads from the background-work banner. */
+/**
+ * Builds StopAgentTarget[] for stopping active direct child threads from the background-work banner. Ids are per
+ * machine: a child counts only on its parent's machine (parentMachine for a thread on another machine, none for a
+ * local one), and stop_agents then goes to that machine with the children's own ids.
+ */
 export function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
+  parentMachine?: { readonly nodeId: string } | null,
 ): ReadonlyArray<StopAgentTarget> {
   const targets: StopAgentTarget[] = [];
   for (const child of Object.values(cards)) {
     if (child.parent?.threadId !== parentThreadId) continue;
-    if (child.machine) continue;
+    if ((child.machine?.nodeId ?? null) !== (parentMachine?.nodeId ?? null)) continue;
     if (!isActiveBackgroundChildCard(child)) continue;
     if (!child.activeRunId) continue;
     targets.push({

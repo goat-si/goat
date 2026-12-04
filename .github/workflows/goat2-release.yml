@@ -272,7 +272,7 @@ jobs:
               '.workflow_runs[] | select((.head_sha | ascii_downcase) == env.TARGET_SHA and .status == "completed" and .conclusion == "success") | .id'
           )
           if [ "${#green_run_ids[@]}" -eq 0 ]; then
-            echo "::error::Release blocked: no completed successful CI workflow run found for commit $sha"
+            echo "::error::Release blocked: no completed successful CI workflow run found for commit $sha (push runs are fast-only: run scripts/ci-full.sh $sha for the ci.yml lane=full run)"
             exit 1
           fi
 
@@ -294,7 +294,7 @@ jobs:
             last_missing_jobs="$missing_jobs"
           done
           if [ -z "$verified_ci_run_id" ]; then
-            echo "::error::Release blocked: no green CI run for commit $sha passed all required jobs (missing: $last_missing_jobs)"
+            echo "::error::Release blocked: no green CI run for commit $sha passed all required jobs (missing: $last_missing_jobs; push runs are fast-only: run scripts/ci-full.sh $sha for the ci.yml lane=full run)"
             exit 1
           fi
 

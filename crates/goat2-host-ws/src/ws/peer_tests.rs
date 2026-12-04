@@ -612,6 +612,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         PeerCapability::RemoteUpdate,
         PeerCapability::ReadThreads,
         PeerCapability::ControlThreads,
+        PeerCapability::ManageThreads,
     ];
 
     // Self, non-member, and Phone are denied every capability.
@@ -636,6 +637,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("voter-node", PeerCapability::RemoteUpdate));
     assert!(!access.peer_may("voter-node", PeerCapability::ReadThreads));
     assert!(!access.peer_may("voter-node", PeerCapability::ControlThreads));
+    assert!(!access.peer_may("voter-node", PeerCapability::ManageThreads));
 
     assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
     assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
@@ -647,6 +649,8 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
     assert!(!access.peer_may("worker-node", PeerCapability::ReadThreads));
     assert!(!access.peer_may("worker-node", PeerCapability::ControlThreads));
+    // Delete and archive of this machine's threads: owner-trusted full peers only (D-2026-12-03-B).
+    assert!(!access.peer_may("worker-node", PeerCapability::ManageThreads));
 
     // Cordon / Draining / Drained update drain_state() without revoking stream-level RemoteDispatch
     // so open /mesh/rpc streams continue serving active runs and idempotent receipt replays.

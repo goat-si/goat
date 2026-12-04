@@ -8,9 +8,11 @@
 // then) needs per-item routing from the host (docs/structure/71 gap I-9); today the host routes every child ask to the
 // person at once, so every open ask counts.
 import type { ThreadCard } from "../host/wire.ts";
+import { isFailedStartHold } from "../host/cardSelectors.ts";
 
-/** Items one card has waiting on the person. */
-export function cardNeedsYouCount(c: Pick<ThreadCard, "openAsks" | "openResends" | "needsYou" | "status">): number {
+/** Items one card has waiting on the person. A run that could not start is a failed run, not an item (failed-marks.md). */
+export function cardNeedsYouCount(c: Pick<ThreadCard, "openAsks" | "openResends" | "needsYou" | "status"> & Partial<Pick<ThreadCard, "latestRunOutcome" | "activeRunId">>): number {
+  if (isFailedStartHold(c)) return 0;
   const n = (c.openAsks ?? 0) + (c.openResends ?? 0);
   if (n > 0) return n;
   return (c.needsYou || c.status === "needs_you") && c.needsYou?.kind !== "usage_limit" ? 1 : 0;

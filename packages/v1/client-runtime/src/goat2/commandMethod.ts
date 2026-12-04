@@ -834,6 +834,15 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
   return dispatchError(input, error instanceof Goat2WireError ? error.message : String(error), undefined, error);
 }
 
+const REMOTE_CONTROL_COMMANDS: ReadonlyArray<string> = ["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"];
+const REMOTE_FORWARDED_COMMANDS: ReadonlyArray<string> = [
+  "thread.settle", "thread.unsettle", "thread.auto-settle.set", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin",
+  "thread.runtime-mode.set", "thread.interaction-mode.set", "thread.model-selection.set", "prepared-run.retry", "queue.resume",
+  "subagent.stop", "queued-run.edit", "queued-run.cancel", "queued-run.reorder", "queued-message.promote-to-steer", "checkpoint.rollback",
+  // Rename and title regeneration only: a worktree or branch change of a remote thread is refused below.
+  "thread.metadata.update",
+];
+
 export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
@@ -884,7 +893,21 @@ export function dispatchGoat2Command(
           Effect.mapError((error) => mapDispatchError(input, error)),
         );
     }
-    if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
+    // Archive and delete run on the thread's machine through a host that forwards them (host_status.remoteDeleteArchive;
+    // GOAT 1 addresses both to the thread's own environment, useThreadActionMenu.ts:346 @ 916b5ccc1b2).
+    const deleteOrArchive = input.type === "thread.archive" || input.type === "thread.unarchive" || input.type === "thread.delete";
+    if (deleteOrArchive && wire.remoteDeleteArchive() !== true) {
+      return Effect.fail(
+        dispatchError(input, "Update the GOAT 2 this phone is paired with to archive or delete threads on other machines.", "unsupported"),
+      );
+    }
+    // With host status remoteThreadCommands the paired host also forwards these (REMOTE_THREAD_OPS since
+    // "remoteThreadCommands"); the body check below still refuses anything the table does not route.
+    const forwarded = wire.remoteThreadCommands() === true ? REMOTE_FORWARDED_COMMANDS : [];
+    if (input.type === "thread.metadata.update" && (input.worktreePath !== undefined || input.branch !== undefined)) {
+      return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
+    if (!deleteOrArchive && ![...REMOTE_CONTROL_COMMANDS, ...forwarded].includes(input.type)) {
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     // Attachments are draft uploads on the paired host; it carries their bytes to the thread's machine before the send
@@ -892,7 +915,7 @@ export function dispatchGoat2Command(
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
         // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
-        const op = remoteThreadOp(body.type);
+        const op = remoteThreadOp(body.type, { remoteThreadCommands: wire.remoteThreadCommands() });
         if (op?.remote !== "owner") {
           const target = wireThread(threadId, wire);
           const message = op?.remote === "unsupported"

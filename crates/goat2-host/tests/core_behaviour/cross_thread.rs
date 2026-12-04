@@ -424,6 +424,7 @@ async fn a_thread_cannot_message_an_archived_thread_or_one_with_broader_runtime_
             client_request_id: "xs-archive".into(),
             thread_id: archived.clone(),
             archived: true,
+            machine: None,
         })
         .await
         .unwrap();
@@ -490,6 +491,7 @@ async fn a_lowered_card_does_not_open_a_turn_that_started_with_broader_mode() {
     // The person lowers the broad thread's mode while its full-access turn still runs.
     t.host
         .command(ClientFrame::ChangeThread {
+            machine: None,
             interaction_mode: None,
             req_id: "r-xs-lower".into(),
             client_request_id: "xs-lower".into(),

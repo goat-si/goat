@@ -703,6 +703,7 @@ fn strip_wire_only(card: &mut ThreadCard) {
     card.interaction_mode = None;
     card.machine = None;
     card.fenced = None;
+    card.provider_wait = None;
     // Derived from the local children in memory (Shared::counts_for), never persisted.
     card.children = ChildCounts::default();
 }
