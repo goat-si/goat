@@ -1732,6 +1732,20 @@ export const client_frame__provider_install_start = {
   "type": "provider_install_start"
 } satisfies ClientFrame;
 
+export const client_frame__publish_repository = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "expectedAccount": "owner",
+  "protocol": "ssh",
+  "provider": "github",
+  "remoteName": "origin",
+  "repository": "owner/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "publish_repository",
+  "visibility": "private"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_get = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

@@ -1946,6 +1946,10 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "publishRepository": {
+          "$ref": "#/$defs/PublishRepositoryResult",
+          "description": "Result of `publish_repository`. Absent-only; null is invalid."
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestSummary",
           "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
@@ -4969,6 +4973,9 @@
         "label": {
           "type": "string"
         },
+        "publishAuth": {
+          "$ref": "#/$defs/ProviderAuth"
+        },
         "status": {
           "$ref": "#/$defs/ForgeDiscoveryStatus"
         },
@@ -5356,6 +5363,9 @@
               "type": "null"
             }
           ]
+        },
+        "publishPending": {
+          "$ref": "#/$defs/PendingRepositoryPublish"
         },
         "refName": {
           "type": [
@@ -9539,6 +9549,47 @@
       ],
       "type": "object"
     },
+    "PendingPublishStage": {
+      "enum": [
+        "prepared",
+        "creating",
+        "created",
+        "remote_added"
+      ],
+      "type": "string"
+    },
+    "PendingRepositoryPublish": {
+      "description": "A publish that may be resumed without creating another remote repository.",
+      "properties": {
+        "expectedAccount": {
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PublishProtocol"
+        },
+        "remoteName": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/PendingPublishStage"
+        },
+        "visibility": {
+          "$ref": "#/$defs/PublishVisibility"
+        }
+      },
+      "required": [
+        "repository",
+        "expectedAccount",
+        "visibility",
+        "remoteName",
+        "protocol",
+        "stage"
+      ],
+      "type": "object"
+    },
     "PermissionGuideBundlePath": {
       "description": "Absolute path to the computer-use helper application bundle.",
       "maxLength": 4096,
@@ -11833,6 +11884,83 @@
         "providerInstanceId",
         "checkedAt",
         "windows"
+      ],
+      "type": "object"
+    },
+    "PublishProtocol": {
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
+    "PublishRepositoryResult": {
+      "description": "Answer to `publish_repository`.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "remoteName": {
+          "type": "string"
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/PublishedRepository"
+        },
+        "status": {
+          "$ref": "#/$defs/PublishStatus"
+        },
+        "upstreamBranch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "remoteName",
+        "remoteUrl",
+        "branch",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PublishStatus": {
+      "enum": [
+        "pushed",
+        "remote_added"
+      ],
+      "type": "string"
+    },
+    "PublishVisibility": {
+      "description": "Repository created by a publish operation.",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "type": "string"
+    },
+    "PublishedRepository": {
+      "properties": {
+        "nameWithOwner": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "sshUrl": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "nameWithOwner",
+        "url",
+        "sshUrl"
       ],
       "type": "object"
     },

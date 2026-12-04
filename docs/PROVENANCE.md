@@ -4090,3 +4090,9 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 | GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | Treatment |
 |---|---|---|
 | `apps/web/src/host/threadIdentity.ts` (`resolveThreadOpenKey`), `apps/web/src/v1/seam/components/chat/MarkdownThreadLink.tsx`, `apps/web/src/threads/ThreadMode.tsx` (`openFromThread`), `apps/web/src/v1/seam/state/turnThreadCardPlace.ts` | `packages/shared/src/threadLinks.ts:171-192` (`resolveThreadLinkRef`), `apps/web/src/components/chat/MarkdownThreadLink.tsx:20-41` | adapted: a thread id resolves on its source's environment first, then on the one other environment holding it (none when two do), and opens the matched thread's environment. New in GOAT 2 (GOAT 1 clients held every environment's shells): an id no held card names inherits the source thread's machine, and from this machine's own surfaces the host is asked (`locate_thread`, written new in `crates/goat2-host-ws/src/ws/locate_thread.rs`). |
+## Right panel repository publishing
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | How |
+|---|---|---|
+| `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
+| `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |

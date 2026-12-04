@@ -407,6 +407,7 @@ export class HostClient {
     "git_checkout_branch",
     "git_delete_branch",
     "git_init",
+    "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
@@ -3535,6 +3536,11 @@ export class HostClient {
   gitInit(input: Omit<CommandBody<"git_init">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_init", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  publishRepository(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "publish_repository", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Delete a local Git branch (safe delete by default, force when requested). */

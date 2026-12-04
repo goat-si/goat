@@ -1,0 +1,1 @@
+{"type":"publish_repository", "expectedAccount":"owner","reqId":"r","clientRequestId":"c","cwd":"/work/repo","provider":"github","repository":"owner/repo","visibility":"private","remoteName":"origin","protocol":"ssh","threadId":"t1"}

@@ -12,6 +12,34 @@ fn machine() -> Value {
 }
 
 #[test]
+fn publish_repository_frame_is_closed_and_bounded() {
+    let frame = json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "provider":"github", "repository":"owner/repo", "visibility":"private", "remoteName":"origin", "protocol":"ssh", "threadId":"thr-1", "machine":machine()});
+    let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    assert!(schema::<ClientFrame>(&frame));
+    for (key, value) in [
+        ("provider", json!("")),
+        ("repository", json!("x".repeat(257))),
+        ("expectedAccount", json!("")),
+        ("expectedAccount", json!("x".repeat(101))),
+        ("remoteName", json!("")),
+        ("visibility", json!("internal")),
+        ("protocol", json!("ftp")),
+        ("confirmReconciliation", json!(null)),
+        ("confirmReconciliation", json!(true)),
+        ("unexpected", json!(true)),
+    ] {
+        let mut invalid = frame.clone();
+        invalid[key] = value;
+        assert!(
+            serde_json::from_value::<ClientFrame>(invalid.clone()).is_err(),
+            "accepted {key}"
+        );
+        assert!(!schema::<ClientFrame>(&invalid), "schema accepted {key}");
+    }
+}
+
+#[test]
 fn panel_client_frames_roundtrip_optional_thread_id_and_machine() {
     let cases: Vec<Value> = vec![
         json!({

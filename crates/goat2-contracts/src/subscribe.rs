@@ -2536,6 +2536,44 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Publish a local Git repository to a source control provider.
+    #[serde(deserialize_with = "closed_publish_repository")]
+    #[schemars(extend("additionalProperties" = false))]
+    PublishRepository {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 32))]
+        provider: String,
+        #[schemars(length(min = 1, max = 256))]
+        repository: String,
+        #[schemars(length(min = 1, max = 100))]
+        expected_account: String,
+        visibility: crate::PublishVisibility,
+        #[schemars(length(min = 1, max = 256))]
+        remote_name: String,
+        protocol: crate::PublishProtocol,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Initialize Git in a workspace folder.
     #[serde(deserialize_with = "closed_git_init")]
     #[schemars(extend("additionalProperties" = false))]
@@ -5527,6 +5565,9 @@ impl ClientFrame {
             | Self::GitInit {
                 client_request_id, ..
             }
+            | Self::PublishRepository {
+                client_request_id, ..
+            }
             | Self::GitDeleteBranch {
                 client_request_id, ..
             }
@@ -5973,6 +6014,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitInitResult")]
     pub git_init: Option<crate::GitInitResult>,
+    /// Result of `publish_repository`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PublishRepositoryResult")]
+    pub publish_repository: Option<Box<crate::PublishRepositoryResult>>,
     /// Result of `git_delete_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -8787,6 +8837,67 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.cwd,
         branch,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type PublishRepositoryFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    String,
+    String,
+    crate::PublishVisibility,
+    String,
+    crate::PublishProtocol,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
+);
+fn closed_publish_repository<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<PublishRepositoryFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        provider: String,
+        repository: String,
+        expected_account: String,
+        visibility: crate::PublishVisibility,
+        remote_name: String,
+        protocol: crate::PublishProtocol,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let provider = trimmed_bounded(r.provider, 1, 32, false).ok_or_else(invalid)?;
+    let repository = trimmed_bounded(r.repository, 1, 256, false).ok_or_else(invalid)?;
+    let expected_account =
+        trimmed_bounded(r.expected_account, 1, 100, false).ok_or_else(invalid)?;
+    let remote_name = trimmed_bounded(r.remote_name, 1, 256, false).ok_or_else(invalid)?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        provider,
+        repository,
+        expected_account,
+        r.visibility,
+        remote_name,
+        r.protocol,
         r.thread_id,
         r.cwd_only_intent,
         r.machine,

@@ -1592,6 +1592,22 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "PublishProtocol": {
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
+    "PublishVisibility": {
+      "description": "Repository created by a publish operation.",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "type": "string"
+    },
     "PullRequestInvolvement": {
       "enum": [
         "all",
@@ -6193,6 +6209,79 @@
         "clientRequestId",
         "cwd",
         "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Publish a local Git repository to a source control provider.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "expectedAccount": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PublishProtocol"
+        },
+        "provider": {
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "remoteName": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repository": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "publish_repository",
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/PublishVisibility"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "provider",
+        "repository",
+        "expectedAccount",
+        "visibility",
+        "remoteName",
+        "protocol"
       ],
       "type": "object"
     },

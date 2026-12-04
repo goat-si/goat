@@ -143,6 +143,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::GitCreateBranch { .. } => "GitCreateBranch",
         crate::api::Command::GitCheckoutBranch { .. } => "GitCheckoutBranch",
         crate::api::Command::GitInit { .. } => "GitInit",
+        crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",

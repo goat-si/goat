@@ -32,8 +32,9 @@ use tokio::sync::{broadcast, watch};
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
-    GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
-    ensure_repo_root, init_repository, read_git_status, resolve_common_dir, run_stacked_action,
+    GitActionError, PublishRepositoryLookup, StackedActionInput, checkout_branch, create_branch,
+    delete_branch, ensure_repo_root, init_repository, read_git_status, resolve_common_dir,
+    run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -45,6 +46,8 @@ use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "publish_fence.rs"]
+mod publish_fence;
 
 /// Default polling intervals for open `subscribe_pull_request` surfaces (v1
 /// `PullRequestService.ts:159-173`).
@@ -68,6 +71,183 @@ pub struct PullRequestListInput {
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,
     pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+}
+
+pub struct PublishRepositoryInput {
+    pub cwd: PathBuf,
+    pub provider: String,
+    pub repository: String,
+    pub expected_account: String,
+    pub visibility: goat2_contracts::PublishVisibility,
+    pub remote_name: String,
+    pub protocol: goat2_contracts::PublishProtocol,
+}
+
+struct GhProcessOutput {
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Parse only a complete, included HTTP response; never infer status from free-form stderr.
+fn parse_github_included_response(raw: &[u8]) -> Result<(u16, Value), GitActionError> {
+    let text = std::str::from_utf8(raw).map_err(|_| {
+        GitActionError::ForgeFailed("Repository state could not be verified.".into())
+    })?;
+    let (headers, body) = text
+        .split_once("\r\n\r\n")
+        .or_else(|| text.split_once("\n\n"))
+        .or_else(|| text.split_once("\n\r\n"))
+        .ok_or_else(|| {
+            GitActionError::ForgeFailed("Repository state could not be verified.".into())
+        })?;
+    let mut status = headers
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace();
+    let version = status.next().unwrap_or_default();
+    let code_text = status.next().unwrap_or_default();
+    let code = if code_text.len() == 3 {
+        code_text.parse::<u16>().ok()
+    } else {
+        None
+    };
+    let reason = status.collect::<Vec<_>>().join(" ");
+    let mut json_content = false;
+    let mut content_types = 0;
+    for line in headers.lines().skip(1) {
+        let (key, value) = line.split_once(':').ok_or_else(|| {
+            GitActionError::ForgeFailed("Repository state could not be verified.".into())
+        })?;
+        if key.eq_ignore_ascii_case("content-type") {
+            content_types += 1;
+            let media = value
+                .trim()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            json_content = media == "application/json"
+                || (media.starts_with("application/") && media.ends_with("+json"));
+        }
+    }
+    if !matches!(version, "HTTP/1.1" | "HTTP/2.0" | "HTTP/3.0")
+        || !json_content
+        || content_types != 1
+    {
+        return Err(GitActionError::ForgeFailed(
+            "Repository state could not be verified.".into(),
+        ));
+    }
+    let code = code.ok_or_else(|| {
+        GitActionError::ForgeFailed("Repository state could not be verified.".into())
+    })?;
+    if (code == 404 && reason != "Not Found") || (code == 200 && reason != "OK") {
+        return Err(GitActionError::ForgeFailed(
+            "Repository state could not be verified.".into(),
+        ));
+    }
+    let value: Value = serde_json::from_str(body).map_err(|_| {
+        GitActionError::ForgeFailed("Repository state could not be verified.".into())
+    })?;
+    if !value.is_object() {
+        return Err(GitActionError::ForgeFailed(
+            "Repository state could not be verified.".into(),
+        ));
+    }
+    Ok((code, value))
+}
+
+fn parse_github_lookup_response(
+    output: GhProcessOutput,
+) -> Result<PublishRepositoryLookup, GitActionError> {
+    let (status, value) = parse_github_included_response(&output.stdout)?;
+    let status_field_valid = value
+        .get("status")
+        .is_none_or(|field| field == "404" || field.as_u64() == Some(404));
+    let errors_absent = value.get("errors").is_none_or(Value::is_null);
+    if status == 404
+        && output.exit_code == Some(1)
+        && value.get("message").and_then(Value::as_str) == Some("Not Found")
+        && status_field_valid
+        && errors_absent
+    {
+        let stderr = std::str::from_utf8(&output.stderr).map_err(|_| {
+            GitActionError::ForgeFailed("Repository state could not be verified.".into())
+        })?;
+        if stderr.trim() == "gh: Not Found (HTTP 404)" {
+            return Ok(PublishRepositoryLookup::ConfirmedAbsent);
+        }
+    }
+    if status != 200 || !output.success {
+        return Err(GitActionError::ForgeFailed(
+            "Repository state could not be verified.".into(),
+        ));
+    }
+    if value
+        .get("full_name")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(GitActionError::ForgeFailed(
+            "Repository state could not be verified.".into(),
+        ));
+    }
+    Ok(PublishRepositoryLookup::Existing {
+        full_name: value
+            .get("full_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        owner: value
+            .get("owner")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        visibility: value
+            .get("visibility")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        archived: value.get("archived").and_then(Value::as_bool),
+    })
+}
+
+fn safe_github_identity(value: Option<String>, allow_slash: bool) -> String {
+    let value = value
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 256
+                && v.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || b"-_.".contains(&b) || (allow_slash && b == b'/')
+                })
+        })
+        .unwrap_or_else(|| "unknown".into());
+    crate::worktree::redact::redact_log_text(&value)
+}
+
+fn existing_publish_error(
+    repository: &str,
+    full_name: Option<String>,
+    owner: Option<String>,
+    visibility: Option<String>,
+    archived: Option<bool>,
+) -> ForgeHostError {
+    let full_name = safe_github_identity(full_name, true);
+    let owner = safe_github_identity(owner, false);
+    let visibility = match visibility.as_deref() {
+        Some("public") => "public",
+        Some("private") => "private",
+        Some("internal") => "internal",
+        _ => "unknown",
+    };
+    let archived = match archived {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    ForgeHostError::Precondition(format!(
+        "Repository https://github.com/{repository} already exists (reported name: {full_name}, owner: {owner}, visibility: {visibility}, archived: {archived}). GOAT will not attach or push to it. Delete or rename it on GitHub before publishing again."
+    ))
 }
 
 // Adapted from v1 packages/shared/src/git.ts:157-198 @ 916b5ccc1b2.
@@ -634,6 +814,43 @@ impl ForgeHost {
         }
     }
 
+    /// The publish journal's pending stage, for git_status (lane right panel row 19).
+    async fn pending_publish(
+        &self,
+        cwd: &Path,
+    ) -> Result<Option<goat2_contracts::PendingRepositoryPublish>, ForgeHostError> {
+        if let Some(common) = resolve_common_dir(&self.git, cwd).await?
+            && let Some(intent) = publish_fence::read(&common).map_err(ForgeHostError::Failed)?
+            && intent.stage != publish_fence::Stage::Pushed
+        {
+            return Ok(Some(goat2_contracts::PendingRepositoryPublish {
+                repository: intent.repository,
+                expected_account: intent.expected_account,
+                visibility: intent.visibility,
+                remote_name: intent.remote_name,
+                protocol: intent.protocol,
+                stage: match intent.stage {
+                    publish_fence::Stage::Prepared => {
+                        goat2_contracts::PendingPublishStage::Prepared
+                    }
+                    publish_fence::Stage::Creating => {
+                        goat2_contracts::PendingPublishStage::Creating
+                    }
+                    publish_fence::Stage::Created => goat2_contracts::PendingPublishStage::Created,
+                    publish_fence::Stage::RemoteAdded => {
+                        goat2_contracts::PendingPublishStage::RemoteAdded
+                    }
+                    publish_fence::Stage::Pushed => {
+                        return Err(ForgeHostError::Failed(
+                            "Invalid publish recovery state.".into(),
+                        ));
+                    }
+                },
+            }));
+        }
+        Ok(None)
+    }
+
     fn repo_lock(&self, common_dir: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.repo_locks.lock().expect("forge repo locks");
         locks
@@ -883,6 +1100,10 @@ impl ForgeHost {
         include_pr: bool,
     ) -> Result<GitStatusResult, ForgeHostError> {
         let mut status = read_git_status(&self.git, cwd).await?;
+        // Boxed helper: an inline publish-fence read grows every git_status future on the remote panel path.
+        if status.is_repo {
+            status.publish_pending = Box::pin(self.pending_publish(cwd)).await?.map(Box::new);
+        }
         if include_pr && status.is_repo {
             let mut fallback_linked: Option<PullRequestSummary> = None;
             if let Some(tid) = thread_id
@@ -999,6 +1220,432 @@ impl ForgeHost {
         let result = checkout_branch(&self.git, input).await?;
         self.invalidate_discovery_cache(&cwd, None);
         Ok(result)
+    }
+
+    /// Publish a local repository without a primary remote to GitHub (lane right panel row 19): create it,
+    /// add the remote and push with upstream, fenced by the publish journal so a retry never creates twice.
+    pub async fn publish_repository(
+        self: &Arc<Self>,
+        input: PublishRepositoryInput,
+    ) -> Result<goat2_contracts::PublishRepositoryResult, ForgeHostError> {
+        let host = Arc::clone(self);
+        tokio::spawn(async move { host.publish_repository_inner(input).await })
+            .await
+            .map_err(|_| {
+                ForgeHostError::Failed(
+                    "Publishing was interrupted; check GitHub and the remote before retrying."
+                        .into(),
+                )
+            })?
+    }
+
+    async fn publish_repository_inner(
+        &self,
+        input: PublishRepositoryInput,
+    ) -> Result<goat2_contracts::PublishRepositoryResult, ForgeHostError> {
+        use crate::worktree::git::{GitOptions, NON_INTERACTIVE_ENV};
+        use goat2_contracts::PublishProtocol;
+        if input.provider != "github" {
+            return Err(ForgeHostError::Unavailable(
+                "Publishing is currently supported only for GitHub.".into(),
+            ));
+        }
+        let components: Vec<_> = input.repository.split('/').collect();
+        if components.len() != 2
+            || components.iter().any(|p| {
+                p.is_empty()
+                    || p.starts_with('-')
+                    || !p
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    || *p == "."
+                    || *p == ".."
+            })
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "Use a GitHub owner/repository name.".into(),
+            ));
+        }
+        if input.remote_name.is_empty()
+            || input.remote_name.starts_with('-')
+            || !input
+                .remote_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "Invalid remote name.".into(),
+            ));
+        }
+        let common = resolve_common_dir(&self.git, &input.cwd)
+            .await?
+            .ok_or_else(|| ForgeHostError::Precondition("Not a Git repository.".into()))?;
+        let lock = self.repo_lock(common.clone());
+        let _guard = lock.lock().await;
+        let existing = publish_fence::read(&common).map_err(ForgeHostError::Failed)?;
+        if let Some(saved) = &existing
+            && (!saved.repository.eq_ignore_ascii_case(&input.repository)
+                || !saved
+                    .expected_account
+                    .eq_ignore_ascii_case(&input.expected_account)
+                || saved.visibility != input.visibility
+                || saved.remote_name != input.remote_name
+                || saved.protocol != input.protocol)
+        {
+            return Err(ForgeHostError::Precondition(format!(
+                "A previous publish for https://github.com/{} may already have created a repository. Resume that publish or reconcile it before choosing a different target.",
+                saved.repository
+            )));
+        }
+        let status = read_git_status(&self.git, &input.cwd).await?;
+        if !status.is_repo || (existing.is_none() && status.has_primary_remote) {
+            return Err(ForgeHostError::Precondition(
+                "Repository already has a remote or is not a Git repository.".into(),
+            ));
+        }
+        let branch = status.ref_name.ok_or_else(|| {
+            ForgeHostError::Precondition("Check out a branch before publishing.".into())
+        })?;
+        if existing
+            .as_ref()
+            .is_some_and(|saved| saved.branch != branch)
+        {
+            return Err(ForgeHostError::Precondition("The branch changed since publishing started. Check out the original branch to resume.".into()));
+        }
+        let remote_ref = format!("refs/remotes/{}/probe", input.remote_name);
+        self.git
+            .run(
+                "publish.validate_remote",
+                &input.cwd,
+                &["check-ref-format", &remote_ref],
+                GitOptions {
+                    timeout: Some(Duration::from_secs(10)),
+                    max_stdout: Some(4096),
+                    max_stderr: Some(4096),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| {
+                if error.reason == GitFailureReason::NonZeroExit {
+                    ForgeHostError::InvalidRequest("Invalid remote name.".into())
+                } else {
+                    ForgeHostError::Unavailable("Could not validate the remote name.".into())
+                }
+            })?;
+        self.pr_driver.check_publish_ready(&input.cwd).await.map_err(|_| ForgeHostError::Unavailable("GitHub CLI authentication could not be verified. Check gh auth status and network access.".into()))?;
+        let account = self
+            .pr_driver
+            .publish_account(&input.cwd)
+            .await
+            .map_err(|_| {
+                ForgeHostError::Unavailable("GitHub CLI account could not be verified.".into())
+            })?;
+        if !account.eq_ignore_ascii_case(&input.expected_account) {
+            return Err(ForgeHostError::Precondition("The active GitHub CLI account changed. Reopen the dialog and review the account before publishing.".into()));
+        }
+        let remotes = super::git_actions::list_remotes(&self.git, &input.cwd).await?;
+        if existing.is_none() && !remotes.is_empty() {
+            return Err(ForgeHostError::Precondition(
+                "Repository already has a remote.".into(),
+            ));
+        }
+        let https = format!("https://github.com/{}", input.repository);
+        let ssh = format!("git@github.com:{}.git", input.repository);
+        let is_new = existing.is_none();
+        let mut intent = match existing {
+            Some(saved) => saved,
+            None => {
+                let record = publish_fence::Intent {
+                    version: 1,
+                    repository: input.repository.clone(),
+                    expected_account: input.expected_account.clone(),
+                    visibility: input.visibility,
+                    remote_name: input.remote_name.clone(),
+                    protocol: input.protocol,
+                    remote_url: if matches!(input.protocol, PublishProtocol::Https) {
+                        https.clone()
+                    } else {
+                        ssh.clone()
+                    },
+                    branch: branch.clone(),
+                    stage: publish_fence::Stage::Prepared,
+                };
+                publish_fence::write(&common, &record, true).map_err(ForgeHostError::Failed)?;
+                record
+            }
+        };
+        let mut remote_url = intent.remote_url.clone();
+        if intent.stage == publish_fence::Stage::Creating {
+            let lookup_account = self.pr_driver.publish_account(&input.cwd).await.map_err(|_| ForgeHostError::Unavailable(format!("Could not verify the GitHub CLI account. Check GitHub as {} before publishing again.", input.expected_account)))?;
+            if !lookup_account.eq_ignore_ascii_case(&input.expected_account) {
+                return Err(ForgeHostError::Precondition(format!(
+                    "The GitHub CLI account changed. Switch gh back to {} before publishing again.",
+                    input.expected_account
+                )));
+            }
+            match self
+                .pr_driver
+                .lookup_published_repository(&input.cwd, &input.repository)
+                .await
+            {
+                Ok(PublishRepositoryLookup::Existing {
+                    full_name,
+                    owner,
+                    visibility,
+                    archived,
+                }) => {
+                    return Err(existing_publish_error(
+                        &input.repository,
+                        full_name,
+                        owner,
+                        visibility,
+                        archived,
+                    ));
+                }
+                Ok(PublishRepositoryLookup::ConfirmedAbsent) => {
+                    intent.stage = publish_fence::Stage::Prepared;
+                    publish_fence::write(&common, &intent, false)
+                        .map_err(ForgeHostError::Failed)?;
+                }
+                Err(_) => {
+                    return Err(ForgeHostError::Failed(format!(
+                        "Could not confirm whether https://github.com/{} exists. No remote was added or pushed; the recovery record remains. Check GitHub as {} or switch gh back to that account before trying again.",
+                        input.repository, input.expected_account
+                    )));
+                }
+            }
+        }
+        let freshly_started = is_new || intent.stage == publish_fence::Stage::Prepared;
+        // Prepared records precede the external effect. A Creating record was checked above;
+        // an existing or unconfirmed repository is never attached or pushed.
+        let repo = if freshly_started {
+            if !remotes.is_empty() {
+                return Err(ForgeHostError::Precondition(
+                    "Repository already has a remote.".into(),
+                ));
+            }
+            let current_account =
+                self.pr_driver
+                    .publish_account(&input.cwd)
+                    .await
+                    .map_err(|_| {
+                        ForgeHostError::Unavailable(
+                            "GitHub CLI account could not be verified.".into(),
+                        )
+                    })?;
+            if !current_account.eq_ignore_ascii_case(&input.expected_account) {
+                return Err(ForgeHostError::Precondition("The active GitHub CLI account changed. Reopen the dialog and review the account before publishing.".into()));
+            }
+            if !super::git_actions::list_remotes(&self.git, &input.cwd)
+                .await?
+                .is_empty()
+            {
+                return Err(ForgeHostError::Precondition(
+                    "Repository already has a remote.".into(),
+                ));
+            }
+            intent.stage = publish_fence::Stage::Creating;
+            publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;
+            let last_remotes = super::git_actions::list_remotes(&self.git, &input.cwd).await;
+            if !matches!(&last_remotes, Ok(remotes) if remotes.is_empty()) {
+                // No provider call has started; retain a retryable pre-effect record.
+                intent.stage = publish_fence::Stage::Prepared;
+                publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;
+                return match last_remotes {
+                    Ok(_) => Err(ForgeHostError::Precondition(
+                        "Repository already has a remote.".into(),
+                    )),
+                    Err(error) => Err(error.into()),
+                };
+            }
+            self.pr_driver.create_repository(&input.cwd, &input.repository, input.visibility).await.map_err(|_| ForgeHostError::Failed(format!("Repository creation outcome is unknown. Check https://github.com/{} and resume to reconcile before retrying.", input.repository)))?
+        } else {
+            goat2_contracts::PublishedRepository {
+                provider: "github".into(),
+                name_with_owner: input.repository.clone(),
+                url: https.clone(),
+                ssh_url: ssh.clone(),
+            }
+        };
+        if repo.provider != "github"
+            || !repo.name_with_owner.eq_ignore_ascii_case(&input.repository)
+            || !repo.url.eq_ignore_ascii_case(&https)
+            || !repo.ssh_url.eq_ignore_ascii_case(&ssh)
+        {
+            return Err(ForgeHostError::Failed(format!(
+                "Repository {} may have been created, but its URLs could not be verified. Check GitHub before retrying.",
+                input.repository
+            )));
+        }
+        if intent.stage == publish_fence::Stage::Creating {
+            intent.stage = publish_fence::Stage::Created;
+            publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;
+        }
+        let options = || GitOptions {
+            env: NON_INTERACTIVE_ENV
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            timeout: Some(Duration::from_secs(120)),
+            max_stdout: Some(64 * 1024),
+            max_stderr: Some(64 * 1024),
+            ..Default::default()
+        };
+        // A non-GOAT Git process may have added a remote while the provider call ran.
+        let remotes = super::git_actions::list_remotes(&self.git, &input.cwd).await?;
+        if !remotes.is_empty() && (remotes.len() != 1 || remotes[0] != input.remote_name) {
+            return Err(ForgeHostError::Precondition(format!(
+                "Repository {} may already exist; an unrelated Git remote prevents resuming.",
+                repo.url
+            )));
+        }
+        if remotes.is_empty() {
+            self.git.run("publish.add_remote", &input.cwd, &["remote", "add", "--", &input.remote_name, &remote_url], options()).await.map_err(|_| ForgeHostError::Failed(format!("Repository {} was created, but the remote could not be added. Resume publishing to retry.", repo.url)))?;
+        } else {
+            let key = format!("remote.{}.url", input.remote_name);
+            let configured = self
+                .git
+                .run(
+                    "publish.remote_url",
+                    &input.cwd,
+                    &["config", "--local", "--get-all", &key],
+                    options(),
+                )
+                .await
+                .map_err(|_| {
+                    ForgeHostError::Precondition(
+                        "Could not verify the existing remote; publishing stopped.".into(),
+                    )
+                })?;
+            let values: Vec<_> = configured.stdout.lines().collect();
+            if configured.stdout_truncated
+                || configured.stdout_unfinished
+                || values.len() != 1
+                || (values[0] != remote_url
+                    && !(matches!(input.protocol, PublishProtocol::Auto) && values[0] == https))
+            {
+                return Err(ForgeHostError::Precondition(format!(
+                    "Repository {} may already exist; the configured remote differs from the publish target.",
+                    repo.url
+                )));
+            }
+            remote_url = values[0].to_owned();
+            let push_key = format!("remote.{}.pushurl", input.remote_name);
+            let mut opts = options();
+            opts.allow_non_zero_exit = true;
+            let push_url = self
+                .git
+                .run(
+                    "publish.push_url",
+                    &input.cwd,
+                    &["config", "--local", "--get-all", &push_key],
+                    opts,
+                )
+                .await
+                .map_err(|_| {
+                    ForgeHostError::Precondition(
+                        "Could not verify the push URL; publishing stopped.".into(),
+                    )
+                })?;
+            if push_url.success()
+                || push_url.exit_code != Some(1)
+                || push_url.stdout_truncated
+                || push_url.stdout_unfinished
+            {
+                return Err(ForgeHostError::Precondition(
+                    "A configured push URL prevents safely resuming this publish.".into(),
+                ));
+            }
+        }
+        intent.remote_url = remote_url.clone();
+        if intent.stage != publish_fence::Stage::Pushed {
+            intent.stage = publish_fence::Stage::RemoteAdded;
+            publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;
+        }
+        let mut head_opts = options();
+        head_opts.allow_non_zero_exit = true;
+        let has_head = self
+            .git
+            .run(
+                "publish.head",
+                &input.cwd,
+                &["rev-parse", "--verify", "HEAD"],
+                head_opts,
+            )
+            .await
+            .map_err(|_| {
+                ForgeHostError::Failed(format!(
+                    "Repository {} and remote were created, but HEAD could not be checked.",
+                    input.repository
+                ))
+            })?
+            .success();
+        if !has_head {
+            return Ok(goat2_contracts::PublishRepositoryResult {
+                repository: repo,
+                remote_name: input.remote_name,
+                remote_url,
+                branch,
+                upstream_branch: None,
+                status: goat2_contracts::PublishStatus::RemoteAdded,
+            });
+        }
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let mut push = self
+            .git
+            .run(
+                "publish.push",
+                &input.cwd,
+                &["push", "--set-upstream", "--", &input.remote_name, &refspec],
+                options(),
+            )
+            .await;
+        if matches!(input.protocol, PublishProtocol::Auto)
+            && push.as_ref().err().is_some_and(|e| {
+                let detail = e.detail.to_ascii_lowercase();
+                e.reason == GitFailureReason::NonZeroExit
+                    && (detail.contains("permission denied (publickey)")
+                        || detail.contains("host key verification failed"))
+            })
+        {
+            self.git
+                .run(
+                    "publish.switch_https",
+                    &input.cwd,
+                    &["remote", "set-url", "--", &input.remote_name, &https],
+                    options(),
+                )
+                .await
+                .map_err(|_| {
+                    ForgeHostError::Failed(format!(
+                        "Repository {} and remote were created, but switching to HTTPS failed.",
+                        input.repository
+                    ))
+                })?;
+            remote_url = https;
+            push = self
+                .git
+                .run(
+                    "publish.push_https",
+                    &input.cwd,
+                    &["push", "--set-upstream", "--", &input.remote_name, &refspec],
+                    options(),
+                )
+                .await;
+        }
+        push.map_err(|_| ForgeHostError::Failed(format!("Repository {} and remote were created, but the push failed. Check the remote before retrying.", input.repository)))?;
+        intent.remote_url = remote_url.clone();
+        intent.stage = publish_fence::Stage::Pushed;
+        publish_fence::write(&common, &intent, false).map_err(ForgeHostError::Failed)?;
+        Ok(goat2_contracts::PublishRepositoryResult {
+            repository: repo,
+            remote_name: input.remote_name.clone(),
+            remote_url,
+            branch: branch.clone(),
+            upstream_branch: Some(format!("{}/{branch}", input.remote_name)),
+            status: goat2_contracts::PublishStatus::Pushed,
+        })
     }
 
     /// Initialize Git, serialized with other writes to the same repository. cwd is the folder the
@@ -1136,7 +1783,36 @@ impl ForgeHost {
         };
         let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
         let read = if service.is_scoped() {
-            let (source, authority) = self.resolve_credential_source(None)?;
+            let (source, authority) = match self.resolve_credential_source(None) {
+                Ok(source) => source,
+                Err(ForgeHostError::Unavailable(message))
+                    if message == "No forge credential is configured." =>
+                {
+                    let account = Box::pin(self.pr_driver.publish_account(&target_cwd))
+                        .await
+                        .ok();
+                    let auth = goat2_contracts::ProviderAuth {
+                        status: if account.is_some() {
+                            goat2_contracts::ForgeAuthStatus::Authenticated
+                        } else {
+                            goat2_contracts::ForgeAuthStatus::KnownUnknown
+                        },
+                        account,
+                        host: Some("github.com".into()),
+                        detail: None,
+                        accounts: None,
+                    };
+                    return Ok(vec![ForgeProviderStatus {
+                        kind: "github".into(), label: "GitHub".into(), executable: Some("gh".into()),
+                        status: if auth.account.is_some() { goat2_contracts::ForgeDiscoveryStatus::Available } else { goat2_contracts::ForgeDiscoveryStatus::Unknown("unknown".into()) },
+                        version: None, install_hint: "Install and authenticate GitHub CLI.".into(),
+                        detail: Some("Other forge provider status is unavailable because no forge credential is configured.".into()),
+                        auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: None },
+                        publish_auth: Some(auth),
+                    }]);
+                }
+                Err(error) => return Err(error),
+            };
             let host = match authority {
                 Some(h) => h,
                 None => {
@@ -1159,7 +1835,7 @@ impl ForgeHost {
                 }
             };
             let request = PullRequestRef {
-                cwd: target_cwd,
+                cwd: target_cwd.clone(),
                 host,
                 repository: "status/status".to_owned(),
                 number: NonZeroU32::MIN,
@@ -1176,7 +1852,7 @@ impl ForgeHost {
                 .await
         } else {
             let request = PullRequestRef {
-                cwd: target_cwd,
+                cwd: target_cwd.clone(),
                 host: "status.local".to_owned(),
                 repository: "status/status".to_owned(),
                 number: NonZeroU32::MIN,
@@ -1186,7 +1862,30 @@ impl ForgeHost {
                 .await
         };
         match read {
-            Ok(ForgeRead::Providers(list)) => Ok(list.into_iter().map(Into::into).collect()),
+            Ok(ForgeRead::Providers(list)) => {
+                let mut providers: Vec<ForgeProviderStatus> =
+                    list.into_iter().map(Into::into).collect();
+                if let Some(github) = providers
+                    .iter_mut()
+                    .find(|provider| provider.kind == "github")
+                {
+                    let account = Box::pin(self.pr_driver.publish_account(&target_cwd))
+                        .await
+                        .ok();
+                    github.publish_auth = Some(goat2_contracts::ProviderAuth {
+                        status: if account.is_some() {
+                            goat2_contracts::ForgeAuthStatus::Authenticated
+                        } else {
+                            goat2_contracts::ForgeAuthStatus::KnownUnknown
+                        },
+                        account,
+                        host: Some("github.com".into()),
+                        detail: None,
+                        accounts: None,
+                    });
+                }
+                Ok(providers)
+            }
             Ok(_) => Err(ForgeHostError::Failed(
                 "unexpected forge provider response".to_owned(),
             )),
@@ -1749,6 +2448,20 @@ impl GhCliPrDriver {
         args: &[&str],
         stdin_body: Option<&str>,
     ) -> Result<String, GitActionError> {
+        let output = self.capture_gh(cwd, args, stdin_body).await?;
+        if !output.success {
+            return Err(classify_gh_stderr(&String::from_utf8_lossy(&output.stderr)));
+        }
+        String::from_utf8(output.stdout)
+            .map_err(|_| GitActionError::ForgeFailed("Forge CLI output was invalid.".into()))
+    }
+
+    async fn capture_gh(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        stdin_body: Option<&str>,
+    ) -> Result<GhProcessOutput, GitActionError> {
         let mut cmd = Command::new(&self.program);
         // Clear ambient host environment completely; forward only the non-secret allowlist.
         cmd.env_clear();
@@ -1756,6 +2469,9 @@ impl GhCliPrDriver {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
             }
+        }
+        if args.starts_with(&["repo", "create"]) {
+            cmd.env("GH_HOST", "github.com");
         }
         cmd.args(args)
             .current_dir(cwd)
@@ -1787,18 +2503,18 @@ impl GhCliPrDriver {
         }
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
-        let read_out = tokio::spawn(async move {
+        let mut read_out = tokio::spawn(async move {
             let mut buf = Vec::new();
-            let _ = (&mut stdout)
+            (&mut stdout)
                 .take(GH_OUTPUT_CAP as u64)
                 .read_to_end(&mut buf)
-                .await;
-            buf
+                .await?;
+            Ok::<_, std::io::Error>(buf)
         });
-        let read_err = tokio::spawn(async move {
+        let mut read_err = tokio::spawn(async move {
             let mut buf = Vec::new();
-            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
-            buf
+            (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await?;
+            Ok::<_, std::io::Error>(buf)
         });
         let status = match tokio::time::timeout(GH_CLI_TIMEOUT, child.wait()).await {
             Ok(Ok(status)) => {
@@ -1819,12 +2535,31 @@ impl GhCliPrDriver {
                 ));
             }
         };
-        let out_bytes = read_out.await.unwrap_or_default();
-        let err_bytes = read_err.await.unwrap_or_default();
-        if !status.success() {
-            return Err(classify_gh_stderr(&String::from_utf8_lossy(&err_bytes)));
+        let readings = tokio::time::timeout(GH_CLI_TIMEOUT, async {
+            ((&mut read_out).await, (&mut read_err).await)
+        })
+        .await;
+        let (out_bytes, err_bytes) = match readings {
+            Ok((Ok(Ok(out)), Ok(Ok(err)))) => (out, err),
+            _ => {
+                read_out.abort();
+                read_err.abort();
+                return Err(GitActionError::ForgeFailed(
+                    "Forge CLI output could not be read completely.".into(),
+                ));
+            }
+        };
+        if out_bytes.len() >= GH_OUTPUT_CAP || err_bytes.len() >= 64 * 1024 {
+            return Err(GitActionError::ForgeFailed(
+                "Forge CLI output exceeded its limit.".into(),
+            ));
         }
-        Ok(String::from_utf8_lossy(&out_bytes).into_owned())
+        Ok(GhProcessOutput {
+            success: status.success(),
+            exit_code: status.code(),
+            stdout: out_bytes,
+            stderr: err_bytes,
+        })
     }
     async fn list_open_prs(
         &self,
@@ -1938,6 +2673,87 @@ fn now_rfc3339() -> String {
 
 #[async_trait]
 impl ForgePrDriver for GhCliPrDriver {
+    async fn lookup_published_repository(
+        &self,
+        cwd: &Path,
+        repository: &str,
+    ) -> Result<PublishRepositoryLookup, GitActionError> {
+        let path = format!("repos/{repository}");
+        let output = self
+            .capture_gh(
+                cwd,
+                &[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "--include",
+                    &path,
+                    "--jq",
+                    "{full_name: .full_name, owner: .owner.login, visibility: .visibility, archived: .archived}",
+                ],
+                None,
+            )
+            .await?;
+        parse_github_lookup_response(output)
+    }
+    async fn publish_account(&self, cwd: &Path) -> Result<String, GitActionError> {
+        let output = self
+            .run_gh(
+                cwd,
+                &["api", "--hostname", "github.com", "user", "--jq", ".login"],
+                None,
+            )
+            .await?;
+        let account = output.trim();
+        if account.is_empty()
+            || account.len() > 100
+            || !account
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(GitActionError::ForgeFailed(
+                "GitHub CLI returned an invalid account.".into(),
+            ));
+        }
+        Ok(account.to_owned())
+    }
+    async fn check_publish_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
+        self.run_gh(
+            cwd,
+            &["auth", "status", "--hostname", "github.com", "--active"],
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+    async fn create_repository(
+        &self,
+        cwd: &Path,
+        repository: &str,
+        visibility: goat2_contracts::PublishVisibility,
+    ) -> Result<goat2_contracts::PublishedRepository, GitActionError> {
+        let flag = match visibility {
+            goat2_contracts::PublishVisibility::Private => "--private",
+            goat2_contracts::PublishVisibility::Public => "--public",
+        };
+        let output = self
+            .run_gh(cwd, &["repo", "create", repository, flag], None)
+            .await?;
+        let expected = format!("https://github.com/{repository}");
+        if !output.lines().any(|line| {
+            line.trim()
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(&expected)
+        }) {
+            return Err(GitActionError::ForgeFailed("Repository may have been created, but its URL could not be verified. Check GitHub before retrying.".into()));
+        }
+        Ok(goat2_contracts::PublishedRepository {
+            provider: "github".into(),
+            name_with_owner: repository.into(),
+            url: expected,
+            ssh_url: format!("git@github.com:{repository}.git"),
+        })
+    }
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
         self.run_gh(cwd, &["auth", "status"], None)
             .await
@@ -2032,6 +2848,106 @@ impl ForgePrDriver for GhCliPrDriver {
 mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn github_lookup_accepts_only_a_complete_unambiguous_404() {
+        let output = |success, stdout: &str, stderr: &str| GhProcessOutput {
+            success,
+            exit_code: Some(if success { 0 } else { 1 }),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let not_found = "HTTP/2.0 404 Not Found\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\"}";
+        let mut killed = output(false, not_found, "gh: Not Found (HTTP 404)");
+        killed.exit_code = None;
+        assert!(parse_github_lookup_response(killed).is_err());
+        assert!(matches!(
+            parse_github_lookup_response(output(false, not_found, "gh: Not Found (HTTP 404)\n")),
+            Ok(PublishRepositoryLookup::ConfirmedAbsent)
+        ));
+        for (success, body, error) in [
+            (true, not_found, "gh: Not Found (HTTP 404)"),
+            (false, not_found, "gh: rate limit (HTTP 429)"),
+            (
+                false,
+                "HTTP/2.0 403 Forbidden\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\nContent-Type: application/json\r\n\r\n{broken",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\",\"errors\":[{\"message\":\"rate limit\"}]}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\",\"status\":\"403\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\n\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (false, "not an HTTP response", "gh: Not Found (HTTP 404)"),
+            (
+                false,
+                "HTTP/2.0 404\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 0404 Not Found\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\nContent-Type: text/plain\r\nContent-Type: application/json\r\n\r\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                false,
+                "HTTP/2.0 404 Not Found\nContent-Type: invalid+json\r\n\r\n{\"message\":\"Not Found\"}",
+                "gh: Not Found (HTTP 404)",
+            ),
+            (
+                true,
+                "HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n{}",
+                "",
+            ),
+        ] {
+            assert!(parse_github_lookup_response(output(success, body, error)).is_err());
+        }
+        let existing = "HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n{\"full_name\":\"owner/repo\",\"owner\":\"owner\",\"visibility\":\"public\",\"archived\":false}";
+        assert!(
+            matches!(parse_github_lookup_response(output(true, existing, "")), Ok(PublishRepositoryLookup::Existing { visibility: Some(value), archived: Some(false), .. }) if value == "public")
+        );
+        let partial = "HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n{\"full_name\":\"owner/repo\",\"owner\":null,\"visibility\":\"public\",\"archived\":null}";
+        assert!(
+            matches!(parse_github_lookup_response(output(true, partial, "")), Ok(PublishRepositoryLookup::Existing { owner: None, visibility: Some(value), archived: None, .. }) if value == "public")
+        );
+    }
+
+    #[test]
+    fn existing_repository_error_shows_safe_state_even_when_it_differs() {
+        let error = existing_publish_error(
+            "owner/repo",
+            Some("other/repo".into()),
+            Some("other".into()),
+            None,
+            Some(true),
+        )
+        .to_string();
+        assert!(error.contains("https://github.com/owner/repo"));
+        assert!(error.contains("reported name: other/repo"));
+        assert!(error.contains("owner: other"));
+        assert!(error.contains("visibility: unknown"));
+        assert!(error.contains("archived: yes"));
+    }
 
     // goat2_server_full_archive: a headless install has no GOAT2_FORGE_HELPER_* variables; the forge helper and
     // Node the server archive ships beside goat2-host serve PR list, detail and watch.

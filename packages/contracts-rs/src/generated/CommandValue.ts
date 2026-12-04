@@ -57,6 +57,7 @@ import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
@@ -162,6 +163,10 @@ gitCheckoutBranch?: GitCheckoutBranchResult,
  * Result of `git_init`. Absent-only; null is invalid.
  */
 gitInit?: GitInitResult,
+/**
+ * Result of `publish_repository`. Absent-only; null is invalid.
+ */
+publishRepository?: PublishRepositoryResult,
 /**
  * Result of `git_delete_branch`. Absent-only; null is invalid.
  */

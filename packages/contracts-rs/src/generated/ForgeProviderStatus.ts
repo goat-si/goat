@@ -2,4 +2,4 @@
 import type { ForgeDiscoveryStatus } from "./ForgeDiscoveryStatus.ts";
 import type { ProviderAuth } from "./ProviderAuth.ts";
 
-export type ForgeProviderStatus = { kind: string, label: string, executable?: string, status: ForgeDiscoveryStatus, version: string | null, installHint: string, detail: string | null, auth: ProviderAuth, };
+export type ForgeProviderStatus = { kind: string, label: string, executable?: string, status: ForgeDiscoveryStatus, version: string | null, installHint: string, detail: string | null, auth: ProviderAuth, publishAuth?: ProviderAuth, };

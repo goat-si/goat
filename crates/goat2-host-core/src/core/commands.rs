@@ -2215,6 +2215,7 @@ async fn handle_merge_back_inner(
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitInit { .. }
+            | Command::PublishRepository { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
@@ -2264,6 +2265,7 @@ async fn handle_merge_back_inner(
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
                     | Command::GitInit { .. }
+                    | Command::PublishRepository { .. }
                     | Command::GitDeleteBranch { .. }
                     | Command::StartThread {
                         machine: Some(_),
@@ -3586,6 +3588,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
         | Command::GitInit { .. }
+        | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
@@ -6889,6 +6892,81 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     }
                 }
             }
+        }
+        Command::PublishRepository {
+            cwd,
+            provider,
+            repository,
+            expected_account,
+            visibility,
+            remote_name,
+            protocol,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            // Boxed: publish holds a large state across several awaits; inline it would grow every
+            // command future past the debug-build stack (remote_panels overflow on 044f36fd1f).
+            Box::pin(async move {
+                if thread_id.is_none() && cwd_only_intent.is_none() {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::NotAllowed,
+                        "Git writes require a thread or explicit cwd-only intent.",
+                    )));
+                }
+                let requested = std::path::PathBuf::from(cwd.as_str());
+                if !requested.is_absolute() {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        "cwd must be an absolute path.",
+                    )));
+                }
+                let cwd_path = tokio::fs::canonicalize(requested).await.map_err(|_| {
+                    Refused::passing_error(command_error(
+                        Reason::NotAvailable,
+                        "Workspace folder is unavailable.",
+                    ))
+                })?;
+                if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                    host,
+                    cwd_path.clone(),
+                    thread_id.as_ref(),
+                )
+                .await
+                {
+                    return Err(Refused::passing_error(err));
+                }
+                let input = crate::forge::host::PublishRepositoryInput {
+                    cwd: cwd_path,
+                    provider,
+                    repository,
+                    expected_account,
+                    visibility,
+                    remote_name,
+                    protocol,
+                };
+                match host.inner.forge.publish_repository(input).await {
+                    Ok(result) => Ok(CommandValue {
+                        publish_repository: Some(Box::new(result)),
+                        ..Default::default()
+                    }),
+                    Err(err) => {
+                        let passing = matches!(
+                            err,
+                            crate::forge::host::ForgeHostError::InvalidRequest(_)
+                                | crate::forge::host::ForgeHostError::Precondition(_)
+                                | crate::forge::host::ForgeHostError::Unavailable(_)
+                        );
+                        let wire = crate::forge::ws::map_forge_error(err);
+                        if passing {
+                            Err(Refused::passing_error(wire))
+                        } else {
+                            Err(wire.into())
+                        }
+                    }
+                }
+            })
+            .await
         }
         Command::GitInit {
             cwd,

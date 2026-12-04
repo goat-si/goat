@@ -58,7 +58,7 @@ export const REMOTE_THREAD_OPS = {
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
   vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
-  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
+  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
   // composer and run
   // A frame naming a remote thread stays unsupported (this host does not have the thread). The composer never sends one:

@@ -82,3 +82,82 @@ it("keeps git text out of the thread header", async () => {
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-billing")).surfaces.some((surface) => surface.kind === "pull-request")).toBe(true);
   } finally { root.unmount(); client.close(); host.remove(); installForgePort(null); }
 });
+
+it("publishes a repository from the details card", async () => {
+  await page.viewport(1440, 900);
+  const transport = new FakeHost(demoWorld());
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "integration" });
+  const base = createTestForgePort({ enabled: true });
+  let attemptsMade = 0;
+  installForgePort({ ...base,
+    getGitStatus: async (input) => ({ ...await base.getGitStatus(input), hasPrimaryRemote: false }),
+    listProviders: async () => [{ kind: "github", label: "GitHub", executable: "gh", status: "available", version: null, installHint: "Install gh", detail: null, auth: { status: "authenticated", account: "owner", host: "github.com", detail: null }, publishAuth: { status: "authenticated", account: "owner", host: "github.com", detail: null } }],
+    publishRepository: async (input, requestId) => { await client.publishRepository(input, requestId); if (++attemptsMade === 1) throw new Error("Repository created, but the push failed."); return { repository: { provider: "github", nameWithOwner: "owner/example", url: "https://github.com/owner/example", sshUrl: "git@github.com:owner/example.git" }, remoteName: "origin", remoteUrl: "https://github.com/owner/example", branch: "main", status: "pushed" as const }; },
+  });
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull());
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+    if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Version Control"] [aria-label="Git action options"]')).not.toBeNull());
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[aria-label="Version Control"] [aria-label="Git action options"]')!);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain("Publish repository"));
+    const menuItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Publish repository"))!;
+    await userEvent.click(menuItem);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Publishing uses GitHub CLI"));
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Next")?.disabled).toBe(false));
+    await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Next")!);
+    await userEvent.type(document.querySelector<HTMLInputElement>('#publish-repository-path')!, "example");
+    await userEvent.click(document.querySelector<HTMLInputElement>('input[name="publish-visibility"][value="public"]')!);
+    await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Advanced")!);
+    await userEvent.selectOptions(document.querySelector<HTMLSelectElement>('#publish-protocol')!, "https");
+    await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Publish")!);
+    await vi.waitFor(() => expect(transport.received.find((frame) => frame.type === "publish_repository")).toMatchObject({ provider: "github", repository: "owner/example", expectedAccount: "owner", visibility: "public", remoteName: "origin", protocol: "https", threadId: "t-billing" }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Resume publishing"));
+    expect(document.body.textContent).toContain("push failed");
+    await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Resume publishing")!);
+    await vi.waitFor(() => expect(transport.received.filter((frame) => frame.type === "publish_repository")).toHaveLength(2));
+    const attempts = transport.received.filter((frame) => frame.type === "publish_repository");
+    expect(attempts[0]?.clientRequestId).not.toBe(attempts[1]?.clientRequestId);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Repository published"));
+  } finally { root.unmount(); client.close(); host.remove(); installForgePort(null); }
+});
+
+it("offers a saved publish for resumption even after the remote was added", async () => {
+  await page.viewport(1440, 900);
+  const base = createTestForgePort({ enabled: true });
+  let confirmationAttempts = 0;
+  const publish = vi.fn(async (_input: unknown, _requestId?: string) => { if (++confirmationAttempts === 1) throw new Error("GitHub temporarily unavailable"); throw new Error("Repository https://github.com/owner/example already exists (visibility: public, archived: no). GOAT will not attach or push to it."); });
+  installForgePort({ ...base,
+    getGitStatus: async (input) => ({ ...await base.getGitStatus(input), hasPrimaryRemote: true, publishPending: { repository: "owner/example", expectedAccount: "owner", visibility: "private", remoteName: "origin", protocol: "https", stage: "creating" } }),
+    listProviders: async () => [{ kind: "github", label: "GitHub", executable: "gh", status: "available", version: null, installHint: "Install gh", detail: null, auth: { status: "unknown", account: null, host: null, detail: null }, publishAuth: { status: "authenticated", account: "owner", host: "github.com", detail: null } }],
+    publishRepository: publish,
+  });
+  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull());
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!;
+    if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Version Control"] [aria-label="Git action options"]')).not.toBeNull());
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[aria-label="Version Control"] [aria-label="Git action options"]')!);
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain("Resume publishing"));
+    await userEvent.click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Resume publishing"))!);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Resume publishing as owner"));
+    expect(document.querySelector<HTMLInputElement>('#publish-repository-path')?.value).toBe("owner/example");
+    const resumeButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Resume publishing")!;
+    await vi.waitFor(() => expect(resumeButton.disabled).toBe(false));
+    await userEvent.click(resumeButton);
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledWith(expect.objectContaining({ repository: "owner/example", expectedAccount: "owner" }), expect.any(String)));
+    expect(publish.mock.calls[0]?.[0]).not.toHaveProperty("confirmReconciliation");
+    await vi.waitFor(() => expect(resumeButton.disabled).toBe(false));
+    await userEvent.click(resumeButton);
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+    expect(publish.mock.calls[0]?.[1]).not.toBe(publish.mock.calls[1]?.[1]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("visibility: public"));
+  } finally { root.unmount(); client.close(); host.remove(); installForgePort(null); }
+});

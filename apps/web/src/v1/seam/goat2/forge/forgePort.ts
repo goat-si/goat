@@ -17,6 +17,7 @@ import type {
   ForgeProviderStatus,
   GitActionResult,
   GitInitResult,
+  PublishRepositoryResult,
   GitStackedAction,
   GitStatusResult,
   MachineRef,
@@ -320,6 +321,7 @@ export interface ForgePort {
   getVersion(): number;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
   initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
+  publishRepository?(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId?: string): Promise<PublishRepositoryResult>;
   runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
@@ -578,6 +580,13 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
       if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
       return result.value.gitInit;
+    },
+    async publishRepository(input, clientRequestId) {
+      if (!enabled) throw unavailableError();
+      const result = await client.publishRepository(input, clientRequestId);
+      if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
+      if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
+      return result.value.publishRepository;
     },
     async runGitAction(input) {
       if (!enabled) throw unavailableError();

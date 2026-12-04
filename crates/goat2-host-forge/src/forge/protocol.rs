@@ -450,6 +450,7 @@ impl From<ForgeProviderStatus> for goat2_contracts::ForgeProviderStatus {
             install_hint: value.install_hint,
             detail: value.detail,
             auth: value.auth.into(),
+            publish_auth: None,
         }
     }
 }
