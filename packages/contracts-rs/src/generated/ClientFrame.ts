@@ -108,7 +108,11 @@ export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: str
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_inbox", subId: string,
 /**
  * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
@@ -120,7 +124,11 @@ machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | 
  * wants the list anyway unsubscribes and subscribes again with a new `subId` and
  * `acceptParts: true`.
  */
-acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_usage", subId: string, } | { "type": "subscribe_preview_frames", subId: string, threadId: ThreadId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */
@@ -245,7 +253,11 @@ enableAgentThemeWrites?: boolean,
 /**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
-disabledBuiltInSkills?: Array<string>, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
+disabledBuiltInSkills?: Array<string>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
 /**
  * Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
  * skill roots. Absent-only.
@@ -313,7 +325,11 @@ machine?: MachineRef, attachmentId: string, } | { "type": "create_attachment_upl
  * `attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the
  * attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
  */
-threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
+threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
 /**
  * v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one.
  */
@@ -322,7 +338,15 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
+environment?: Array<ProviderEnvironmentPatch>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
 /**
  * `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and

@@ -212,6 +212,7 @@ impl TestEnv {
             client_request_id: "init-refresh".to_owned(),
             instance_id: None,
             refresh_models: Some(true),
+            machine: None,
         })
         .await
         .unwrap();
@@ -952,6 +953,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
                 value: Some(PROVIDER_CANARY.to_owned()),
                 sensitive: Some(true),
             }],
+            machine: None,
         })
         .await
         .unwrap();
@@ -1048,6 +1050,7 @@ async fn bot_crud_and_main_bot_invariants() {
             display_name: None,
             config: ProviderConfigPatch::default(),
             environment: vec![],
+            machine: None,
         })
         .await
         .unwrap();

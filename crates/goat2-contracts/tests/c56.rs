@@ -51,6 +51,7 @@ fn provider_usage_is_present_without_account_id() {
     parsed.usage = Some(safe);
     let frame = goat2_contracts::HostFrame::Providers {
         sub_id: "sub".into(),
+        machine: None,
         providers: vec![parsed],
         provider_handoff: false,
     };

@@ -78,6 +78,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_mark_read: false,
         remote_delete_archive: false,
         soft_delete_receipts: None,
+        remote_settings: false,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
         desktop_apps: false,

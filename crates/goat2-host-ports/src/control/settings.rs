@@ -759,6 +759,7 @@ pub fn build_update_frame(
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
         memory_semantic_enabled: None,
+        machine: None,
     })
 }
 
@@ -1055,6 +1056,7 @@ pub fn build_human_update_frame(
         agent_tool_listing,
         enable_agent_theme_writes,
         disabled_built_in_skills,
+        machine: None,
     })
 }
 

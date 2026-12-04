@@ -274,6 +274,17 @@ pub trait WsHost: Send + Sync + 'static {
             "remote panels are not available on this host",
         ))
     }
+    /// Forward one machine-scoped remote settings or provider frame to `machine`.
+    async fn remote_settings_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "remote settings are not available on this host",
+        ))
+    }
     /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
     /// `create_asset_url` with `machine`): that machine mints it, this host serves its bytes (H3).
     async fn remote_asset_url(
@@ -609,7 +620,11 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        _args: ProviderAddableListArgs,
+    ) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_supported",

@@ -12,6 +12,7 @@ pub(crate) use crate::api::WsHost;
 
 pub mod peer;
 pub mod remote_panel;
+pub mod remote_settings;
 
 /// A frame on a connection's terminal or workspace channel, with the subscription that sent it
 /// ([Sub]; None for an answer to a request): the writer skips it once that subscription ended.

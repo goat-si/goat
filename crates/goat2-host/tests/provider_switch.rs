@@ -53,6 +53,7 @@ async fn add_instance(host: &Host, id: &str, enabled: bool) {
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        machine: None,
     })
     .await
     .unwrap();

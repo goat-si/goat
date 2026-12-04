@@ -2480,6 +2480,11 @@ impl McpHost for Host {
             Some(value) => value.trim().to_lowercase(),
             None => String::new(),
         };
+        let remote_target =
+            match crate::control::remote_settings::resolve_target(self, args.host.as_deref()) {
+                Ok(target) => target,
+                Err(res) => return res,
+            };
         let Some(card) = self.inner.store.card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
@@ -2487,16 +2492,24 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self
-            .providers_ready(crate::providers::FIRST_LIST_WAIT)
-            .await
-        else {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "providers_unavailable",
-                "Provider checks are still running; call again in a minute",
-                true,
-            );
+        let (providers, remote_machine) = if let Some(remote) = remote_target {
+            match crate::control::remote_settings::fetch_remote_providers(self, &remote).await {
+                Ok((list, machine)) => (list, Some(machine)),
+                Err(res) => return res,
+            }
+        } else {
+            let Some(providers) = self
+                .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                .await
+            else {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "providers_unavailable",
+                    "Provider checks are still running; call again in a minute",
+                    true,
+                );
+            };
+            (providers, None)
         };
         // Stored provider secrets. Values of at least MIN_SECRET_CHARS are redacted as
         // substrings everywhere in the answer. Shorter ones (saved before saves refused them)
@@ -2607,10 +2620,18 @@ impl McpHost for Host {
                 row
             }).collect();
             let mut constraints = Vec::new();
-            if self.inner.providers.check_listed(provider.instance_id.as_str()).is_err() { constraints.push("Provider instance is not available."); }
+            if remote_machine.is_none()
+                && self.inner.providers.check_listed(provider.instance_id.as_str()).is_err()
+            {
+                constraints.push("Provider instance is not available.");
+            }
             if !provider.enabled { constraints.push("Provider instance is disabled."); }
             else {
-                if self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err() { constraints.push("Provider driver is unavailable."); }
+                if remote_machine.is_none()
+                    && self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err()
+                {
+                    constraints.push("Provider driver is unavailable.");
+                }
                 if !provider.probe.installed { constraints.push("Provider executable is not installed."); }
                 if provider.probe.status != ServerProviderState::Ready { constraints.push("Provider is not ready."); }
                 if provider.probe.auth.status == ServerProviderAuthStatus::Unauthenticated { constraints.push("Provider is not authenticated."); }
@@ -2661,6 +2682,9 @@ impl McpHost for Host {
                 "batchThreadCreation": false, "threadManagement": true, "incrementalThreadRead": false,
                 "scheduledTasks": false, "maxBatchThreads": 0, "taskForceStop": false}
         });
+        if let Some(machine) = remote_machine {
+            answer["machine"] = json!(machine);
+        }
         redact_provider_value(&mut answer, &secrets);
         SurfaceResult::ok(answer)
     }
@@ -8636,8 +8660,12 @@ impl McpHost for Host {
         crate::control::provider_diagnosis::diagnose(self, args).await
     }
 
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
-        crate::control::provider_diagnosis::addable_list(self).await
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderAddableListArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self, args).await
     }
 
     async fn provider_check(

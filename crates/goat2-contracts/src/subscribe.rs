@@ -755,6 +755,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Start the inbox feed (docs/structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
     /// every open item and again on each change, whole or (with `acceptParts`) in parts.
@@ -815,6 +824,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Start the usage ledger feed: sends `usage` on subscribe and whenever aggregated usage changes.
     SubscribeUsage {
@@ -1353,6 +1371,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<String>")]
         disabled_built_in_skills: Option<Vec<String>>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
     /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
@@ -1780,6 +1807,15 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         refresh_models: Option<bool>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderInstallStart {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1911,6 +1947,15 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<Vec<ProviderEnvironmentPatch>>")]
         #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
         environment: Vec<ProviderEnvironmentPatch>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Remove a user-added provider instance (extra account or ACP agent), its stored settings
     /// and its per-instance credentials. Refused for built-in default instances.
@@ -1922,6 +1967,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
 
     /// Start `subscribeCards`. No cursor means "from the start".
@@ -6663,6 +6717,13 @@ pub enum HostFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         soft_delete_receipts: Option<bool>,
+        /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
+        /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
+        /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+        /// false (older hosts drop unknown `machine` fields and would apply writes locally).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_settings: bool,
         /// This host sends a person's answer to a secret request of a thread on another machine
         /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
         /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
@@ -6841,6 +6902,15 @@ pub enum HostFrame {
     },
     Providers {
         sub_id: String,
+        /// Present when this feed serves another Pen-linked machine; absent for the local host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         providers: Vec<ServerProviderEntry>,
         /// True when this host can move a started thread to another provider instance (G16,
         /// `provider.switched`). A UI offers the switch only when this is true AND both
@@ -6927,6 +6997,15 @@ pub enum HostFrame {
     /// The current host settings (answer for `subscribe_settings`).
     Settings {
         sub_id: String,
+        /// Present when this feed serves another Pen-linked machine; absent for the local host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         settings: crate::settings::HostSettings,
         /// True when the host injects external MCP servers and `agentToolListing` into engine
         /// sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
@@ -7735,13 +7814,14 @@ closed_frame!(closed_locate_thread, (String, String, ThreadId), {
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
-closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstanceId>, Option<String>, Option<bool>), {
+closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstanceId>, Option<String>, Option<bool>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default)] instance_id: Option<ProviderInstanceId>,
     #[serde(default, deserialize_with = "provider_cwd")] cwd: Option<String>,
-    #[serde(default)] refresh_models: Option<bool>
-}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id, r.cwd, r.refresh_models));
+    #[serde(default)] refresh_models: Option<bool>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id, r.cwd, r.refresh_models, r.machine));
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));

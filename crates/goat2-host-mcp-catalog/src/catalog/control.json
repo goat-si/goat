@@ -37,11 +37,11 @@
     "path": "environment.settings_read",
     "name": "goat_environment_settings_read",
     "summary": "Read allowlisted host environment settings.",
-    "description": "Read redacted host settings on this machine. Pass optional allowlisted keys or omit keys to read all readable settings. Person-only and secret settings are never returned.",
-    "guide": "Read allowlisted host settings on this machine. Omit keys to inspect all readable settings, or pass an array of allowlisted setting keys. Secret and person-only settings are omitted or refused.",
+    "description": "Read redacted host settings on this machine or an authorized remote Pen 2 machine. Pass optional allowlisted keys or omit keys to read all readable settings. Person-only and secret settings are never returned.",
+    "guide": "Read allowlisted host settings on this machine or a named remote machine via host. Omit keys to inspect all readable settings, or pass an array of allowlisted setting keys. Secret and person-only settings are omitted or refused.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -53,6 +53,12 @@
             "minLength": 1
           },
           "description": "Optional allowlisted setting keys to read. Omit to read all readable settings."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": []
@@ -75,15 +81,15 @@
     "path": "environment.settings_update",
     "name": "goat_environment_settings_update",
     "summary": "Update allowlisted host environment settings.",
-    "description": "Apply a patch of allowlisted host settings on this machine. Requires clientRequestId and settings.write authorization; disallowed or secret settings are refused before approval.",
-    "guide": "Update allowlisted host settings through the host settings command. Disallowed and person-only keys are refused before authorization or key reservation. Requires clientRequestId; reconcile with environment.settings_read after an uncertain outcome.",
+    "description": "Apply a patch of allowlisted host settings on this machine or an authorized remote Pen 2 machine. Requires clientRequestId and settings.write authorization; disallowed or secret settings are refused before approval.",
+    "guide": "Update allowlisted host settings through the host settings command on this machine or a named remote machine via host. Disallowed and person-only keys are refused before authorization or key reservation. Requires clientRequestId; reconcile with environment.settings_read after an uncertain outcome.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "environment.settings_read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -96,6 +102,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": ["patch", "clientRequestId"]
@@ -171,15 +183,15 @@
     "path": "provider.set_enabled",
     "name": "goat_provider_set_enabled",
     "summary": "Enable or disable a configured provider instance.",
-    "description": "Enable or disable a provider instance on this machine. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
-    "guide": "Toggle whether a provider instance is enabled on this machine. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
+    "description": "Enable or disable a provider instance on this machine or an authorized remote Pen 2 machine. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Toggle whether a provider instance is enabled on this machine or a named remote machine via host. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "provider.list",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -197,6 +209,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": ["instanceId", "enabled", "clientRequestId"]
@@ -221,15 +239,15 @@
     "path": "provider.update",
     "name": "goat_provider_update",
     "summary": "Update a provider instance's enabled state or Code Mode preference.",
-    "description": "Update a configured provider instance on this machine (enabled toggle and/or codeMode: auto | off). Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
-    "guide": "Update a provider instance's enabled flag and/or Code Mode preference ('auto' or 'off'). Provide at least one of enabled or codeMode along with instanceId and clientRequestId. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
+    "description": "Update a configured provider instance on this machine or an authorized remote Pen 2 machine (enabled toggle and/or codeMode: auto | off). Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Update a provider instance's enabled flag and/or Code Mode preference ('auto' or 'off') on this machine or a named remote machine via host. Provide at least one of enabled or codeMode along with instanceId and clientRequestId. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "provider.list",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -252,6 +270,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": ["instanceId", "clientRequestId"]
@@ -276,15 +300,15 @@
     "path": "provider.set_default",
     "name": "goat_provider_set_default",
     "summary": "Set the default provider instance and optional default model.",
-    "description": "Set the host default provider instance and optionally its default model. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
-    "guide": "Update the default provider instance and optional default model on this machine. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
+    "description": "Set the host default provider instance and optionally its default model on this machine or an authorized remote Pen 2 machine. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Update the default provider instance and optional default model on this machine or a named remote machine via host. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "provider.list",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -303,6 +327,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": ["instanceId", "clientRequestId"]
@@ -327,15 +357,15 @@
     "path": "provider.check",
     "name": "goat_provider_check",
     "summary": "Refresh provider probes and optional model catalogs.",
-    "description": "Probe one or all provider instances on this machine and optionally refresh model catalogs. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
-    "guide": "Trigger provider availability checks and optional model catalog refreshes on this machine. Omit instanceId to check all configured providers. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
+    "description": "Probe one or all provider instances on this machine or an authorized remote Pen 2 machine and optionally refresh model catalogs. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
+    "guide": "Trigger provider availability checks and optional model catalog refreshes on this machine or a named remote machine via host. Omit instanceId to check all configured providers. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "provider.list",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -353,6 +383,12 @@
           "type": "string",
           "minLength": 1,
           "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
         }
       },
       "required": ["clientRequestId"]

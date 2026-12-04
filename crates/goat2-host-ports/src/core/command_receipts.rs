@@ -40,6 +40,12 @@ pub enum Found {
     Conflict,
 }
 
+#[derive(Debug)]
+pub enum RawFound {
+    Replay(Value),
+    Conflict,
+}
+
 fn request_hash(key: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"goat2:command-receipt:v1\0");
@@ -100,6 +106,93 @@ pub async fn record_parts(
             Ok(())
         })
     }).await.map_err(|_| ())?.map_err(|_| ())
+}
+
+/// Atomically checks for an existing unexpired receipt for `(key, args)` and, if absent, inserts
+/// `pending_reply` BEFORE the caller performs any side effect. Fails closed (`Err(())`) when the
+/// durable key store is unavailable or encounters an I/O error.
+pub async fn reserve_raw(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    pending_reply: &Value,
+) -> Result<Option<RawFound>, ()> {
+    let Some(store) = store(keys)? else {
+        return Ok(None);
+    };
+    let key = request_hash(key);
+    let digest = store.digest(args);
+    let pending = serde_json::to_string(pending_reply).map_err(|_| ())?;
+    tokio::task::spawn_blocking(move || {
+        store.with_db(|db| {
+            let now = now_ms();
+            let row: Option<(String, String)> = db
+                .query_row(
+                    "SELECT args_digest, reply FROM command_receipts WHERE request_hash = ?1 AND expires_at > ?2",
+                    params![key, now],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((saved, reply)) = row {
+                if saved != digest {
+                    return Ok(Some(RawFound::Conflict));
+                }
+                return serde_json::from_str::<Value>(&reply)
+                    .map(|v| Some(RawFound::Replay(v)))
+                    .map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    });
+            }
+            db.execute(
+                "INSERT INTO command_receipts (request_hash, args_digest, reply, expires_at)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(request_hash) DO UPDATE SET args_digest=excluded.args_digest,
+                reply=excluded.reply, expires_at=excluded.expires_at WHERE command_receipts.expires_at <= ?5",
+                params![key, digest, pending, now + RETENTION_MS, now],
+            )?;
+            Ok(None)
+        })
+    })
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())
+}
+
+/// Replaces a pending raw receipt with its final serialized outcome. Fails closed (`Err(())`) if
+/// the durable store is unavailable or the reserved row cannot be updated.
+pub async fn finalize_raw(
+    keys: &KeysHandle,
+    key: &str,
+    args: &Value,
+    final_reply: &Value,
+) -> Result<(), ()> {
+    let Some(store) = store(keys)? else {
+        return Ok(());
+    };
+    let key = request_hash(key);
+    let digest = store.digest(args);
+    let reply = serde_json::to_string(final_reply).map_err(|_| ())?;
+    tokio::task::spawn_blocking(move || {
+        store.with_db(|db| {
+            let now = now_ms();
+            let updated = db.execute(
+                "UPDATE command_receipts SET reply = ?1, expires_at = ?2
+                WHERE request_hash = ?3 AND args_digest = ?4",
+                params![reply, now + RETENTION_MS, key, digest],
+            )?;
+            if updated == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -213,5 +306,71 @@ mod tests {
         }));
         let send: Command = serde_json::from_value(json!({"type":"send_input", "reqId":"req", "clientRequestId":"key", "threadId":"thread", "text":"hello", "mode":"followup"})).unwrap();
         assert!(!is_durable_receipt_command(&send));
+    }
+
+    #[tokio::test]
+    async fn reserve_raw_and_finalize_raw_fail_closed_and_replay_exact_value() {
+        let unavailable = KeysHandle(Keys::Unavailable);
+        assert!(
+            reserve_raw(
+                &unavailable,
+                "k1",
+                &json!({"a":1}),
+                &json!({"pending":true})
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            finalize_raw(&unavailable, "k1", &json!({"a":1}), &json!({"ok":true}))
+                .await
+                .is_err()
+        );
+
+        let dir = crate::server::test_support::private_tempdir();
+        let keys = KeysHandle(Keys::Durable(Arc::new(
+            KeyStore::open(dir.path(), now_ms()).unwrap(),
+        )));
+        let args = json!({"type":"patch_provider_instance","instanceId":"codex","enabled":false});
+        assert!(
+            reserve_raw(&keys, "k1", &args, &json!({"pending":true}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Same key + same args while still pending -> Replay({"pending": true}).
+        assert!(matches!(
+            reserve_raw(&keys, "k1", &args, &json!({"pending":true}))
+                .await
+                .unwrap(),
+            Some(RawFound::Replay(v)) if v["pending"] == true
+        ));
+        // Same key + different args -> Conflict.
+        assert!(matches!(
+            reserve_raw(
+                &keys,
+                "k1",
+                &json!({"type":"patch_provider_instance","instanceId":"codex","enabled":true}),
+                &json!({"pending":true})
+            )
+            .await
+            .unwrap(),
+            Some(RawFound::Conflict)
+        ));
+        // Finalize -> subsequent reserve_raw replays finalized value.
+        finalize_raw(
+            &keys,
+            "k1",
+            &args,
+            &json!({"outcome":"ok","enabled":false,"code_mode":"off"}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            reserve_raw(&keys, "k1", &args, &json!({"pending":true}))
+                .await
+                .unwrap(),
+            Some(RawFound::Replay(v)) if v["enabled"] == false && v["code_mode"] == "off"
+        ));
     }
 }

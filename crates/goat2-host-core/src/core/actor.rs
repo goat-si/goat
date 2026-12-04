@@ -11344,6 +11344,7 @@ mod switch_blocker_tests {
             display_name: Some("Account 2".into()),
             config: Default::default(),
             environment: Vec::new(),
+            machine: None,
         })
         .await
         .unwrap();
@@ -11541,6 +11542,7 @@ mod switch_blocker_tests {
             client_request_id: "rp-drop".into(),
             instance_id: None,
             refresh_models: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -11640,6 +11642,7 @@ mod switch_blocker_tests {
             display_name: None,
             config: Default::default(),
             environment: Vec::new(),
+            machine: None,
         })
         .await
         .unwrap();

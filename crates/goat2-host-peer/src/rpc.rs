@@ -69,6 +69,24 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
+    /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiSettings {
+        #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_settings")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
+    /// Target-side partial patch of an existing provider instance (`enabled` and/or `codeMode`),
+    /// preserving authoritative `driver`, `acpAgentId`, `displayName`, secrets, and other config
+    /// keys on the target host without round-tripping sanitized snapshots. Requires
+    /// [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    UiPatchProviderInstance {
+        client_request_id: String,
+        instance_id: goat2_contracts::ProviderInstanceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -610,6 +628,37 @@ pub trait PeerDialer: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_patch_provider_instance_wire_is_closed() {
+        let valid = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "ui_patch_provider_instance",
+                "clientRequestId": "k1",
+                "instanceId": "codex",
+                "enabled": false,
+                "codeMode": "off"
+            }
+        });
+        assert!(serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok());
+        for forbidden in [
+            "displayName",
+            "acpAgentId",
+            "driver",
+            "config",
+            "environment",
+            "binaryPath",
+            "machine",
+        ] {
+            let mut bad = valid.clone();
+            bad["body"][forbidden] = json!("x");
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(bad).is_err(),
+                "ui_patch_provider_instance must reject {forbidden}"
+            );
+        }
+    }
 
     #[test]
     fn ui_control_wire_rejects_other_commands_extra_fields_and_forwarding() {

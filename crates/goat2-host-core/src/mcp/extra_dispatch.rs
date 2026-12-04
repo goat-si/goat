@@ -4680,6 +4680,7 @@ pub mod test_support {
             client_request_id: "init-refresh".to_owned(),
             instance_id: None,
             refresh_models: Some(true),
+            machine: None,
         })
         .await
         .unwrap();

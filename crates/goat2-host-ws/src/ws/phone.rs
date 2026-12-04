@@ -407,7 +407,9 @@ async fn upgrade(
     };
     ws.max_message_size(limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| phone_connection(socket, app, client, environment_id, label))
+        .on_upgrade(move |socket| {
+            Box::pin(phone_connection(socket, app, client, environment_id, label))
+        })
 }
 
 async fn phone_connection(
@@ -465,11 +467,11 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
-    connection(
+    Box::pin(connection(
         socket,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
-    )
+    ))
     .await;
 }
 
@@ -806,15 +808,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
-        | ClientFrame::SubscribeProviders { .. }
-        | ClientFrame::RefreshProviders { .. }
         | ClientFrame::SubscribeHostStatus { .. }
         | ClientFrame::SubscribeFleet { .. }
         | ClientFrame::SubscribeFleetSummary { .. }
         | ClientFrame::OpenMachine { .. }
         | ClientFrame::GetMachineNewThreadOptions { .. }
         | ClientFrame::SetMachineInterest { .. }
-        | ClientFrame::SubscribeSettings { .. }
         | ClientFrame::ComputerUsePermissions { .. }
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
@@ -968,6 +967,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+
+        // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
+        // while remote-machine reads (`machine: Some(_)`) stay desktop-only so a phone never pivots via a hub.
+        ClientFrame::SubscribeProviders { machine, .. }
+        | ClientFrame::RefreshProviders { machine, .. }
+        | ClientFrame::SubscribeSettings { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("orchestration:read")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
 
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay

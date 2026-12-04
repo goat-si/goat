@@ -645,6 +645,14 @@ pub(crate) fn circuit_key_for_call(
             | "host.status"
             | "host.diagnostics"
             | "environment.usage"
+            | "environment.settings_read"
+            | "environment.settings_update"
+            | "provider.list"
+            | "provider.diagnose"
+            | "provider.addable_list"
+            | "provider.set_enabled"
+            | "provider.update"
+            | "provider.set_default"
     ) {
         let remote = extract_remote_host_target(args)?;
         return Some(circuit_breaker::CircuitKey::new(
@@ -710,12 +718,21 @@ pub(crate) fn circuit_key_for_call(
         ));
     }
 
-    // External provider health/catalog check: guard only when scoped to a specific instanceId.
+    // External provider health/catalog check: isolate remote targets by host (+ optional instanceId),
+    // and guard local checks only when scoped to a specific instanceId.
     if path == "provider.check" {
-        let target = args
+        let instance = args
             .get("instanceId")
             .and_then(Value::as_str)
-            .and_then(sanitize_circuit_target)?;
+            .and_then(sanitize_circuit_target);
+        if let Some(remote) = extract_remote_host_target(args) {
+            let key = match instance {
+                Some(inst) => format!("remote:{remote}:{inst}"),
+                None => format!("remote:{remote}"),
+            };
+            return Some(circuit_breaker::CircuitKey::new(key, path));
+        }
+        let target = instance?;
         return Some(circuit_breaker::CircuitKey::new(target, path));
     }
 
@@ -1180,8 +1197,8 @@ async fn dispatch(
                 .await
         }
         "provider.addable_list" => {
-            let _: api::TerminalListArgs = decode!(args, e, api::TerminalListArgs);
-            host.provider_addable_list(caller).await
+            host.provider_addable_list(caller, decode!(args, e, api::ProviderAddableListArgs))
+                .await
         }
         "terminal.list" => {
             host.terminal_list(caller, decode!(args, e, api::TerminalListArgs))
@@ -1738,7 +1755,7 @@ impl Service {
                 serde_json::from_value::<api::ProviderDiagnoseArgs>(args.clone()).map(|_| ())
             }
             "provider.addable_list" => {
-                serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
+                serde_json::from_value::<api::ProviderAddableListArgs>(args.clone()).map(|_| ())
             }
             "terminal.list" => {
                 serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
@@ -2238,6 +2255,28 @@ impl Service {
         {
             return invalid(e, "clientRequestId is required".into());
         }
+        if matches!(
+            path,
+            "environment.settings_read"
+                | "environment.settings_update"
+                | "provider.list"
+                | "provider.diagnose"
+                | "provider.addable_list"
+                | "provider.set_enabled"
+                | "provider.update"
+                | "provider.set_default"
+                | "provider.check"
+        ) && let Some(host_val) = args.get("host")
+            && host_val.as_str().is_none_or(|h| {
+                let t = h.trim();
+                t.is_empty() || t.encode_utf16().count() > 256 || t.chars().any(char::is_control)
+            })
+        {
+            return invalid(
+                e,
+                "host must be a non-empty machine identifier (1 to 256 characters)".into(),
+            );
+        }
         match path {
             "environment.settings_read" => {
                 let decoded: api::EnvironmentSettingsReadArgs =
@@ -2651,6 +2690,17 @@ impl Service {
                 let decoded: api::MachineTrustArgs =
                     serde_json::from_value(args.clone()).expect("decoded");
                 Some(format!("{}:{}", decoded.pen_node_id, decoded.device_id))
+            } else if matches!(
+                path,
+                "environment.settings_update"
+                    | "provider.set_enabled"
+                    | "provider.update"
+                    | "provider.set_default"
+                    | "provider.check"
+            ) {
+                args.get("host")
+                    .and_then(Value::as_str)
+                    .map(|host| format!("mcp_host:{host}"))
             } else {
                 control_extended::write_gate_target(path, &args)
             };

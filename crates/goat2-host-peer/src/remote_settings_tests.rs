@@ -1,0 +1,163 @@
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::access::PeerAccess;
+use crate::peer::{PeerCapability, PeerRole};
+
+use super::*;
+
+#[derive(Debug, Deserialize)]
+struct SettingsEnvelope {
+    #[serde(deserialize_with = "deserialize_ui_settings")]
+    frame: Box<ClientFrame>,
+}
+
+#[test]
+fn deserialize_ui_settings_accepts_allowlisted_frames() {
+    let valid_frames = [
+        json!({ "type": "subscribe_settings", "subId": "sub-s" }),
+        json!({ "type": "subscribe_providers", "subId": "sub-p" }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "computerUseEnabled": false
+        }),
+        json!({
+            "type": "set_provider_instance",
+            "reqId": "r2",
+            "clientRequestId": "c2",
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "config": { "binaryPath": "/opt/homebrew/bin/codex" }
+        }),
+        json!({
+            "type": "delete_provider_instance",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "instanceId": "codex-work"
+        }),
+        json!({
+            "type": "refresh_providers",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "instanceId": "codex",
+            "refreshModels": true
+        }),
+    ];
+    for raw in valid_frames {
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw }))
+            .expect("allowlisted settings frame must deserialize");
+        assert!(settings_machine(&parsed.frame).is_none());
+    }
+}
+
+#[test]
+fn deserialize_ui_settings_rejects_disallowed_frames() {
+    let disallowed = [
+        json!({ "type": "unknown_settings_op", "reqId": "r" }),
+        json!({ "type": "send_input", "reqId": "r", "clientRequestId": "c", "threadId": "t1", "text": "hi" }),
+        json!({ "type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t1" }),
+        json!({ "type": "provider_auth_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
+        json!({ "type": "provider_install_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
+        json!({ "type": "create_secret", "reqId": "r", "clientRequestId": "c", "name": "k", "value": "v" }),
+        json!({ "type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/repo", "relativePath": "a", "threadId": "t1" }),
+        json!("not-an-object"),
+        json!({ "reqId": "r" }),
+    ];
+    for frame in disallowed {
+        let err = serde_json::from_value::<SettingsEnvelope>(json!({ "frame": frame }))
+            .expect_err("disallowed frame must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unsupported UI settings frame")
+                || msg.contains("expected UI settings frame")
+                || msg.contains("missing UI settings frame type"),
+            "unexpected error for {frame}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn deserialize_ui_settings_rejects_machine_field() {
+    for machine_val in [
+        json!({ "nodeId": "device-c", "name": "Mac C" }),
+        Value::Null,
+    ] {
+        let frame = json!({
+            "type": "update_settings",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "computerUseEnabled": false,
+            "machine": machine_val
+        });
+        let err = serde_json::from_value::<SettingsEnvelope>(json!({ "frame": frame }))
+            .expect_err("machine field must be rejected to prevent two-hop forwarding");
+        assert!(
+            err.to_string().contains("must not carry machine"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn mutating_classification_and_clear_machine_work() {
+    let mut upd: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "r1",
+        "clientRequestId": "c1",
+        "computerUseEnabled": true,
+        "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+    }))
+    .unwrap();
+    assert!(is_mutating_settings_frame(&upd));
+    assert_eq!(settings_machine(&upd).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut upd));
+    assert!(settings_machine(&upd).is_none());
+
+    let refresh: ClientFrame = serde_json::from_value(json!({
+        "type": "refresh_providers",
+        "reqId": "r2",
+        "clientRequestId": "c2"
+    }))
+    .unwrap();
+    assert!(!is_mutating_settings_frame(&refresh));
+
+    let sub: ClientFrame = serde_json::from_value(json!({
+        "type": "subscribe_settings",
+        "subId": "s1"
+    }))
+    .unwrap();
+    assert!(!is_mutating_settings_frame(&sub));
+}
+
+#[test]
+fn manage_settings_capability_is_full_peer_only() {
+    let access = PeerAccess::new("self-node");
+    access.set_members(BTreeSet::from([
+        "peer-node".to_owned(),
+        "worker-node".to_owned(),
+        "voter-node".to_owned(),
+        "phone-node".to_owned(),
+        "revoked-peer".to_owned(),
+    ]));
+    access.set_member_role("peer-node", PeerRole::Peer);
+    access.set_member_role("worker-node", PeerRole::Worker);
+    access.set_member_role("voter-node", PeerRole::Voter);
+    access.set_member_role("phone-node", PeerRole::Phone);
+    access.set_member_role("revoked-peer", PeerRole::Peer);
+    access.revoke_member("revoked-peer");
+
+    assert!(access.peer_may("peer-node", PeerCapability::ManageSettings));
+    // Stronger than thread dispatch: Workers have RemoteDispatch but must NOT get ManageSettings.
+    assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+    assert!(!access.peer_may("worker-node", PeerCapability::ManageSettings));
+    assert!(!access.peer_may("voter-node", PeerCapability::ManageSettings));
+    assert!(!access.peer_may("phone-node", PeerCapability::ManageSettings));
+    assert!(!access.peer_may("revoked-peer", PeerCapability::ManageSettings));
+    assert!(!access.peer_may("self-node", PeerCapability::ManageSettings));
+    assert!(!access.peer_may("unknown-node", PeerCapability::ManageSettings));
+}

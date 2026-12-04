@@ -52,6 +52,27 @@ pub(crate) async fn read(
         None => ALL_KNOWN_KEYS.iter().map(|k| (*k).to_owned()).collect(),
     };
 
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
+
+    if let Some(remote) = target {
+        let (current, actual_machine) =
+            match super::remote_settings::fetch_remote_settings(host, &remote).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let entries: Vec<Value> = selected_keys
+            .iter()
+            .map(|key| setting_entry_json(host, &current, key))
+            .collect();
+        return SurfaceResult::ok(json!({
+            "machine": actual_machine,
+            "settings": entries,
+        }));
+    }
+
     let current = host.inner.settings.get();
     let entries: Vec<Value> = selected_keys
         .iter()
@@ -68,24 +89,56 @@ pub(crate) async fn update(
 ) -> SurfaceResult {
     const PATH: &str = "environment.settings_update";
 
+    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        Ok(target) => target,
+        Err(res) => return res,
+    };
     let client_request_id = crate::control::command_key(caller, PATH, &args.client_request_id);
     let frame = match build_update_frame("mcp".to_owned(), client_request_id, &args.patch) {
         Ok(frame) => frame,
         Err(err) => return (*err).into(),
     };
 
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
+    let gate_target = target.as_ref().map(super::remote_settings::gate_target);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        gate_target.as_deref(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
+
+    let updated_keys: Vec<&str> = args.patch.keys().map(String::as_str).collect();
+    if let Some(remote) = target {
+        let (_, actual_machine) =
+            match super::remote_settings::call_remote(host, &remote, frame).await {
+                Ok(res) => res,
+                Err(res) => return res,
+            };
+        let entries: Vec<Value> =
+            match super::remote_settings::fetch_remote_settings(host, &actual_machine).await {
+                Ok((current, _)) => updated_keys
+                    .iter()
+                    .map(|key| setting_entry_json(host, &current, key))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+        return SurfaceResult::ok(json!({
+            "machine": actual_machine,
+            "updated": updated_keys,
+            "settings": entries,
+        }));
+    }
 
     if let Err(error) = WsHost::command(host, frame).await {
         return crate::control::command_error_to_surface(host, error);
     }
 
     let current = host.inner.settings.get();
-    let updated_keys: Vec<&str> = args.patch.keys().map(String::as_str).collect();
     let entries: Vec<Value> = updated_keys
         .iter()
         .map(|key| setting_entry_json(host, &current, key))
