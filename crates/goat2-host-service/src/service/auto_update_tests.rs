@@ -203,6 +203,7 @@ impl FakeHost {
     }
 }
 
+#[async_trait]
 impl AutoUpdateHost for FakeHost {
     fn busy_threads(&self) -> Option<u32> {
         *self.busy.lock().unwrap()
@@ -210,7 +211,7 @@ impl AutoUpdateHost for FakeHost {
     fn switches(&self) -> Switches {
         *self.switches.lock().unwrap()
     }
-    fn home_switches(&self, home: &str) -> Option<Switches> {
+    async fn home_switches(&self, home: &str) -> Option<Switches> {
         assert_eq!(
             home, "studio",
             "a Child asks its Home's own target for switches"
@@ -234,7 +235,7 @@ impl AutoUpdateHost for FakeHost {
         self.holds.fetch_add(1, Ordering::SeqCst);
         Some(Box::new(()))
     }
-    fn machine_busy(&self, target_id: &str) -> Option<u32> {
+    async fn machine_busy(&self, target_id: &str) -> Option<u32> {
         self.remote_busy.lock().unwrap().get(target_id).copied()
     }
 }

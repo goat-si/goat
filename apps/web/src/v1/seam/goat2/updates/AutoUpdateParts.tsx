@@ -1,4 +1,5 @@
 // Automatic updates in the Update dialog: this machine's two switches, and each machine's last result.
+import { useEffect } from "react";
 import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type { FleetAutoUpdateState } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -109,4 +110,24 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
       ) : null}
     </div>
   );
+}
+
+/**
+ * Keeps the desktop app's own updater under the host's automatic-update switch wherever it was
+ * changed (this dialog, `goat2 settings`, another client): while the switch is off the app's
+ * installs stay paused. Turning it on leaves the person's install choice (About) as it is.
+ * Mounted once, in the rail's update trigger.
+ */
+export function AutoUpdateDesktopSync() {
+  const host = useHostGeneralSettings();
+  const desktop = useDesktopUpdates();
+  const off = host.status === "live" && host.settings.automaticServerUpdates === false;
+  const app = desktop.state !== null && desktop.state.enabled ? desktop.state : null;
+  const needsPause = off && app !== null && app.installPolicy !== "paused";
+  const { setInstallPolicy } = desktop;
+  // ratchet-allow react-effect-hooks -- Synchronize the external desktop updater's install policy with the host setting.
+  useEffect(() => {
+    if (needsPause) void setInstallPolicy("paused");
+  }, [needsPause, setInstallPolicy]);
+  return null;
 }

@@ -17,6 +17,7 @@ fn plan_round(
         role,
         home,
         children_busy: Some(0),
+        opencodex_installed: false,
     };
     super::plan_round(switches, &context, candidates, memory, now_ms)
 }
@@ -258,6 +259,7 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
         role: Some(Role::Home),
         home: None,
         children_busy,
+        opencodex_installed: true,
     };
     for children_busy in [Some(2), None] {
         let plan = super::plan_round(ON, &home(children_busy), &rows, &memory, 0);
@@ -266,4 +268,25 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
     }
     let idle = super::plan_round(ON, &home(Some(0)), &rows, &memory, 0);
     assert_eq!(ids(&idle), ["local:opencodex", "local:codex"]);
+}
+
+#[test]
+fn a_machine_with_opencodex_but_no_readable_role_keeps_its_server_too() {
+    let rows = [
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+    ];
+    let context = |opencodex_installed| Context {
+        busy_threads: Some(0),
+        role: None,
+        home: None,
+        children_busy: Some(0),
+        opencodex_installed,
+    };
+    let unknown = super::plan_round(ON, &context(true), &rows, &Memory::default(), 0);
+    assert_eq!(ids(&unknown), ["local:codex"]);
+    assert_eq!(unknown.held[0].1, Held::RoleUnknown);
+    // A machine without OpenCodex is standalone: its server follows its own switch.
+    let standalone = super::plan_round(ON, &context(false), &rows, &Memory::default(), 0);
+    assert_eq!(ids(&standalone), ["local:server", "local:codex"]);
 }

@@ -12,6 +12,9 @@ use goat2_fleet::auto_update::Switches;
 use crate::core::{Host, Inner};
 use crate::service::auto_update::{AutoUpdateHost, AutoUpdateRunner};
 
+/// How long a live host-status read over Pen may take before the machine counts as unknown.
+const LIVE_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct HostAdapter {
     inner: Weak<Inner>,
     data_dir: PathBuf,
@@ -24,6 +27,24 @@ impl HostAdapter {
     }
 }
 
+impl HostAdapter {
+    /// This fleet machine's host status read now over Pen (bounded), never a stale cached one.
+    async fn live_status(&self, target_id: &str) -> Option<crate::ws::peer::PeerHostStatus> {
+        let host = self.host()?;
+        let links = host
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        match tokio::time::timeout(LIVE_STATUS_TIMEOUT, links.fetch_host_status(target_id)).await {
+            Ok(Ok((_, status))) => Some(status),
+            _ => None,
+        }
+    }
+}
+
+#[async_trait::async_trait]
 impl AutoUpdateHost for HostAdapter {
     fn busy_threads(&self) -> Option<u32> {
         self.host()
@@ -41,15 +62,8 @@ impl AutoUpdateHost for HostAdapter {
         }
     }
 
-    fn home_switches(&self, home_target_id: &str) -> Option<Switches> {
-        let host = self.host()?;
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
-        let state = links.cached_host_status(home_target_id)?.auto_update?;
+    async fn home_switches(&self, home_target_id: &str) -> Option<Switches> {
+        let state = self.live_status(home_target_id).await?.auto_update?;
         Some(Switches {
             runtimes: state.runtimes,
             servers: state.servers,
@@ -79,15 +93,8 @@ impl AutoUpdateHost for HostAdapter {
         idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
     }
 
-    fn machine_busy(&self, target_id: &str) -> Option<u32> {
-        let host = self.host()?;
-        let links = host
-            .inner
-            .pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
-        let status = links.cached_host_status(target_id)?;
+    async fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        let status = self.live_status(target_id).await?;
         let threads = status
             .threads
             .running

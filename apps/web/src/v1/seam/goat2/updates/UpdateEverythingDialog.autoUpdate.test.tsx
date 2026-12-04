@@ -13,6 +13,7 @@ import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "../generalSettingsHost.ts";
 import { V1I18n } from "../i18n.tsx";
+import { AutoUpdateDesktopSync } from "./AutoUpdateParts.tsx";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -178,6 +179,38 @@ describe("Automatic updates in the Update dialog", () => {
     act(() => { serverSwitch?.click(); });
 
     expect(transport.last("update_settings")?.["automaticServerUpdates"]).toBe(false);
+    expect(setInstallPolicy).toHaveBeenCalledWith("paused");
+  });
+
+  it("pauses the desktop app's installs whenever the host switch is off, with no dialog open", async () => {
+    const desktopState = { enabled: true, status: "idle", channel: "nightly", installPolicy: "restart-when-idle" };
+    const setInstallPolicy = vi.fn(async (policy: string) => ({ ...desktopState, installPolicy: policy }));
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { getUpdateState: async () => desktopState, setInstallPolicy },
+    });
+    cleanups.push(() => { Reflect.deleteProperty(window, "goat2Desktop"); });
+    const transport = new ScriptedTransport();
+    let entries: OutboxEntry[] = [];
+    const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
+    const client = new HostClient(transport, { outbox, cache: null, demo: null });
+    transport.setState("open");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => { act(() => root.unmount()); container.remove(); client.close(); });
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}>
+          <AutoUpdateDesktopSync />
+        </HostProvider>,
+      );
+    });
+    await act(async () => { await Promise.resolve(); });
+    // Turned off from somewhere else (goat2 settings, another client).
+    act(() => { transport.replySettings({ ...DEFAULT_HOST_SETTINGS, automaticServerUpdates: false }); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
     expect(setInstallPolicy).toHaveBeenCalledWith("paused");
   });
 });

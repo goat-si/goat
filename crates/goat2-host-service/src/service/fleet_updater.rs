@@ -581,6 +581,19 @@ impl FleetUpdater {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
     ) -> FleetUpdateApplyResult {
+        self.apply_expecting(server_ids, runtime_ids, &HashMap::new())
+            .await
+    }
+
+    /// [FleetUpdater::apply], refusing a runtime whose offered version is no longer the one in
+    /// `expected` (id -> version): automatic updates validate a version (a Child against its
+    /// Home) and must not apply a newer offer a concurrent check put in the shared snapshot.
+    pub async fn apply_expecting(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        expected: &HashMap<String, String>,
+    ) -> FleetUpdateApplyResult {
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
 
@@ -611,6 +624,24 @@ impl FleetUpdater {
 
         for (idx, req_id) in runtime_ids.iter().enumerate() {
             if let Some((entry, target)) = resolve_runtime_entry(&snapshot, req_id) {
+                if let Some(want) = expected.get(req_id)
+                    && entry.available_version.as_deref() != Some(want.as_str())
+                {
+                    pre_failed_runtimes.push(FleetApplyItemResult {
+                        id: entry.id.clone(),
+                        host: entry.host.clone(),
+                        target: entry.runtime.clone(),
+                        status: FleetApplyItemStatus::Skipped,
+                        from_version: entry.current_version.clone(),
+                        to_version: None,
+                        open_codex_role: entry.open_codex_role,
+                        error: Some(format!(
+                            "the offered version changed from {want} to {}; it is checked again",
+                            entry.available_version.as_deref().unwrap_or("unknown")
+                        )),
+                    });
+                    continue;
+                }
                 match entry.kind {
                     FleetRuntimeKind::ProviderCli => {
                         if let Some(short_circuit) = check_runtime_entry_actionable(entry) {

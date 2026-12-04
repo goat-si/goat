@@ -96,8 +96,8 @@ pub enum Held {
     /// A Home waits to restart OpenCodex until none of its Children is working (GOAT 1 moves a
     /// Home only in a window where every Child is idle, opencodexUpdatePlan.ts:90-99).
     WaitingForChildren,
-    /// OpenCodex is installed but its Home/Child role could not be read: it is never updated on
-    /// a guess (it could be a Child running ahead of its Home).
+    /// OpenCodex is installed but its Home/Child role could not be read: OpenCodex and the server
+    /// are never updated on a guess (this could be a Child running ahead of its Home).
     RoleUnknown,
 }
 
@@ -149,6 +149,9 @@ pub struct Context<'a> {
     /// For a Home: threads working on all its Children together; None when any Child's activity
     /// is unknown.
     pub children_busy: Option<u32>,
+    /// OpenCodex is installed here: with an unreadable role this machine may be a Child, so its
+    /// Home-ordered updates (OpenCodex and the server) wait.
+    pub opencodex_installed: bool,
 }
 
 /// Decides one round for this machine.
@@ -165,6 +168,7 @@ pub fn plan_round(
         role,
         home,
         children_busy,
+        opencodex_installed,
     } = *context;
     let mut plan = Plan {
         apply: Vec::new(),
@@ -189,7 +193,10 @@ pub fn plan_round(
             Some(Held::SwitchedOff)
         } else if attempts >= MAX_ATTEMPTS_PER_TARGET {
             Some(Held::GaveUp { attempts })
-        } else if candidate.kind == ItemKind::OpenCodex && role.is_none() {
+        } else if role.is_none()
+            && (candidate.kind == ItemKind::OpenCodex
+                || (candidate.kind == ItemKind::Server && opencodex_installed))
+        {
             Some(Held::RoleUnknown)
         } else if role == Some(Role::Child) && !home_runs(home, candidate) {
             Some(Held::WaitingForHome)

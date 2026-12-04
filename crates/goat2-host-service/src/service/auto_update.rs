@@ -27,14 +27,16 @@ pub const ROUND_APPLY_DEADLINE: Duration = Duration::from_secs(15 * 60);
 pub const SERVER_CONFIRM_MS: u64 = 20 * 60 * 1000;
 
 /// What the runner needs from its host; the real host and tests implement it.
+#[async_trait::async_trait]
 pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Threads with work on this machine (a run, queued input or a live subagent); None when the
     /// host cannot tell, which counts as busy.
     fn busy_threads(&self) -> Option<u32>;
     /// This machine's own switches.
     fn switches(&self) -> Switches;
-    /// The switches the Home (by fleet target id) published in its host status, when known.
-    fn home_switches(&self, home_target_id: &str) -> Option<Switches>;
+    /// The switches the Home (by fleet target id) publishes in its host status, read live over
+    /// Pen; None when it cannot be read now.
+    async fn home_switches(&self, home_target_id: &str) -> Option<Switches>;
     /// Whether this host may replace its own server: it runs as the background service. A
     /// desktop app's host is updated by the app.
     fn replaces_own_server(&self) -> bool;
@@ -45,9 +47,9 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// (GOAT 1 closes admission and rechecks idle before a replacement,
     /// sshRuntimeAutoUpdate.ts:669-685). Dropping the hold reopens admission.
     fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>>;
-    /// Threads working on another fleet machine (by target id), from the host status it last
-    /// published; None when unknown.
-    fn machine_busy(&self, target_id: &str) -> Option<u32>;
+    /// Threads working on another fleet machine (by target id), from its host status read live
+    /// over Pen; None when it cannot be read now.
+    async fn machine_busy(&self, target_id: &str) -> Option<u32>;
 }
 
 /// How long a server replacement keeps admission closed while this host is still alive (it
@@ -276,14 +278,14 @@ impl AutoUpdateRunner {
                 }
             };
             if let Some((target_id, label, view)) = home {
-                home_switches = self.host.home_switches(&target_id);
+                home_switches = self.host.home_switches(&target_id).await;
                 follows_home = home_switches.map(|_| label.clone());
                 home_label = Some(label);
                 home_view = view;
             }
         } else if role == Some(Role::Home) && local.iter().any(|c| c.kind == ItemKind::OpenCodex) {
             check = self.updater.check_with_force(true, None, true).await;
-            children_busy = check
+            let children: Vec<String> = check
                 .runtimes
                 .iter()
                 .filter(|e| {
@@ -291,12 +293,19 @@ impl AutoUpdateRunner {
                         && e.kind == FleetRuntimeKind::Opencodex
                         && e.open_codex_role == Some(OpenCodexRole::Child)
                 })
-                .map(|e| target_id_of(&e.id, &e.runtime))
-                .try_fold(0u32, |sum, id| {
-                    self.host.machine_busy(id).map(|n| sum.saturating_add(n))
-                });
-            // A Child that did not answer the check may be working: wait for it too.
-            if !check.timed_out_hosts.is_empty() {
+                .map(|e| target_id_of(&e.id, &e.runtime).to_owned())
+                .collect();
+            children_busy = Some(0);
+            for child in &children {
+                children_busy = match (children_busy, self.host.machine_busy(child).await) {
+                    (Some(sum), Some(n)) => Some(sum.saturating_add(n)),
+                    _ => None,
+                };
+            }
+            // A Child the check did not reach (timed out, still running, or failed) has no row
+            // here and may be working: an incomplete fleet is never read as idle.
+            if check.checking_more || !check.timed_out_hosts.is_empty() || !check.errors.is_empty()
+            {
                 children_busy = None;
             }
         }
@@ -332,6 +341,10 @@ impl AutoUpdateRunner {
             role,
             home: home_view.as_ref(),
             children_busy,
+            opencodex_installed: check
+                .runtimes
+                .iter()
+                .any(|e| e.host == "local" && e.kind == FleetRuntimeKind::Opencodex),
         };
         let plan = policy::plan_round(switches, &context, &candidates, &memory, now);
         if let Some(wait) = plan.wait {
@@ -392,9 +405,13 @@ impl AutoUpdateRunner {
 
         if !runtimes.is_empty() {
             let ids: Vec<String> = runtimes.iter().map(|c| c.id.clone()).collect();
-            match tokio::time::timeout(ROUND_APPLY_DEADLINE, self.updater.apply(Vec::new(), ids))
-                .await
-            {
+            // Exactly the versions this round validated (a Child's against its Home).
+            let expected: std::collections::HashMap<String, String> = runtimes
+                .iter()
+                .map(|c| (c.id.clone(), c.to_version.clone()))
+                .collect();
+            let apply = self.updater.apply_expecting(Vec::new(), ids, &expected);
+            match tokio::time::timeout(ROUND_APPLY_DEADLINE, apply).await {
                 Ok(result) => {
                     for candidate in runtimes {
                         let item = result.runtimes.iter().find(|r| r.id == candidate.id);
