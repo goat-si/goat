@@ -196,33 +196,31 @@ impl PenControlTransport for UnixPenControlTransport {
     }
 }
 
-#[cfg(unix)]
+/// One request line to the node's control socket and its answer line. goat2_mesh::pen::connect checks the node's
+/// channel first and, on Windows, that the socket admits this user alone (it bridges Pen's AF_UNIX socket there).
 async fn call_pen_socket(
     node: &goat2_mesh::pen::PenNode,
     request: Value,
 ) -> Result<Value, PenControlError> {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
-    node.check_channel()
-        .map_err(|e| PenControlError::NotRunning(e.to_string()))?;
+    use goat2_mesh::pen::ControlError;
 
     let sock_path = node.socket_path();
     let op_timeout = timeout_for_request(&request);
-    let stream = tokio::time::timeout(
-        PEN_CONNECT_TIMEOUT,
-        tokio::net::UnixStream::connect(&sock_path),
-    )
-    .await
-    .map_err(|_| PenControlError::Transport("timed out connecting to Pen control socket".into()))?
-    .map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-            PenControlError::NotRunning(format!(
+    let stream = tokio::time::timeout(PEN_CONNECT_TIMEOUT, goat2_mesh::pen::connect(node))
+        .await
+        .map_err(|_| {
+            PenControlError::Transport("timed out connecting to Pen control socket".into())
+        })?
+        .map_err(|err| match err {
+            ControlError::Node(e) => PenControlError::NotRunning(e.to_string()),
+            ControlError::NoNode(_) => PenControlError::NotRunning(format!(
                 "no Pen node answers at {} (start it before running connect commands)",
                 sock_path.display()
-            ))
-        }
-        _ => PenControlError::Transport(format!("Pen control socket error: {err}")),
-    })?;
+            )),
+            other => PenControlError::Transport(format!("Pen control socket error: {other}")),
+        })?;
 
     let mut payload = serde_json::to_vec(&request)
         .map_err(|err| PenControlError::Transport(format!("encode Pen request: {err}")))?;
@@ -270,18 +268,6 @@ async fn call_pen_socket(
         return Err(PenControlError::Refused(err_msg.to_owned()));
     }
     Ok(value)
-}
-
-#[cfg(not(unix))]
-async fn call_pen_socket(
-    node: &goat2_mesh::pen::PenNode,
-    _request: Value,
-) -> Result<Value, PenControlError> {
-    node.check_channel()
-        .map_err(|e| PenControlError::NotRunning(e.to_string()))?;
-    Err(PenControlError::Transport(
-        "Pen control socket is not supported on this platform yet".into(),
-    ))
 }
 
 /// The verified host record for `data_dir`, or why it is not attachable.
