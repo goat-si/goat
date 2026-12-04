@@ -102,10 +102,9 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
       else setError(String(squashAtomCommandFailure(result)));
     } catch (cause) {
       setError(String(cause));
-    } finally {
-      lock.current = false;
-      setBusy(false);
     }
+    lock.current = false;
+    setBusy(false);
   }
   async function createRoom(selections: ModelSelection[], settings: RoomCreationSettings) {
     if (lock.current) return;
