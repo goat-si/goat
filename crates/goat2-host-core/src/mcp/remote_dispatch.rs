@@ -2646,60 +2646,67 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let caller_runtime_mode = if let Some(client) =
-        crate::core::mcp_ops::outside_client_for_caller(caller)
-    {
-        let Some(ceiling) = client.runtime_mode_ceiling() else {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "capability_denied",
-                "This tool changes the environment, and this MCP client was approved for read-only access.",
-                false,
-            );
-        };
-        ceiling
-    } else {
-        let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "caller thread not found",
-                false,
-            );
-        };
-        caller_card.engine.runtime_mode
+    let caller_runtime_mode = match remote_send_ceiling(host, caller) {
+        Ok(mode) => mode,
+        Err(e) => return e,
     };
     let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
         Ok(client) => client,
         Err(err) => return err,
     };
+    // A machine that cannot apply the caller's runtime mode takes no message from it, a thread the
+    // caller launched there included: its launch binding may be broader than the caller is now
+    // (GOAT 1 SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
     if !client.supports_send_mode {
-        let owned = host
-            .inner
-            .remote_dispatch
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .persisted
-            .dispatched
-            .values()
-            .any(|entry| {
-                entry.origin_thread_id == caller.thread_id
-                    && entry.remote_peer_node_id == client.peer_node_id
-                    && entry.remote_thread_id.as_ref() == Some(&args.thread_id)
-            });
-        if !owned {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {}: it cannot apply this thread's runtime mode to a message, so nothing was sent",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    // The handshake can take a while: the caller must still be live and in the same mode right
+    // before the message leaves (GOAT 1 reruns its authorization there, SshRemoteDispatch.ts:1775-1790).
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    match remote_send_ceiling(host, caller) {
+        Ok(now) if now == caller_runtime_mode => {}
+        Ok(now) => {
             return SurfaceResult::err(
                 ErrorCode::FailedPrecondition,
-                "remote_outdated",
-                "peer cannot enforce the caller runtime mode",
+                "caller_changed",
+                format!(
+                    "This thread's runtime mode changed from {} to {} during the call; nothing was sent to {}.",
+                    caller_runtime_mode.as_str(),
+                    now.as_str(),
+                    client.peer_name
+                ),
                 false,
             );
         }
+        Err(e) => return e,
+    }
+    // Nor may it have turned to Plan mode meanwhile: the router refused a Plan caller only when the
+    // call came in (GOAT 1: a remote write needs a caller in default interaction mode, checked again
+    // right before the request, HostToolAuthorization.ts:23-28, SshRemoteDispatch.ts:1775-1790).
+    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            format!(
+                "This thread switched to Plan mode during the call; nothing was sent to {}.",
+                client.peer_name
+            ),
+            false,
+        );
     }
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
-        caller_runtime_mode: client.supports_send_mode.then_some(caller_runtime_mode),
+        caller_runtime_mode: Some(caller_runtime_mode),
         thread_id: args.thread_id,
         text: args.text,
         mode: args.mode,
@@ -3512,6 +3519,11 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
         Err(e) => return e,
     };
     if let Some(peer_host) = remote_host {
+        // A remote status is a read of another machine: the caller's run must still be live, as
+        // for a remote read (GOAT 1 HostToolAuthorization.ts:21-22 runs for reads too).
+        if let Err(e) = verify_caller_active(host, caller).await {
+            return e;
+        }
         let body = PeerRpcBody::StatusThread {
             caller_thread_id: caller.thread_id.clone(),
             thread_id: args.thread_id,
@@ -4166,7 +4178,13 @@ pub async fn handle_peer_rpc_with_access(
         PeerRpcBody::StatusThread {
             caller_thread_id,
             thread_id,
-        } => handle_remote_status(host, peer, caller_thread_id, thread_id),
+        } => handle_remote_status(
+            host,
+            peer,
+            caller_thread_id,
+            thread_id,
+            access.map(Arc::as_ref),
+        ),
         PeerRpcBody::StopThread {
             caller_thread_id,
             thread_id,
@@ -5705,15 +5723,37 @@ async fn handle_remote_read_options(
     host.thread_read(&caller, args).await
 }
 
+/// Peer side of a remote `thread.status`: the launcher, or any thread of a full peer
+/// (`RemoteThreads`), as for a remote read. GOAT 1 answers a status for any thread of the machine
+/// (OrchestratorMcpService.ts:3604-3612 @9a305e95e5b); worker and voter members keep their limits.
 fn handle_remote_status(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
     thread_id: ThreadId,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
     let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
         Ok(c) => c,
-        Err(e) => return *e,
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return *e;
+            }
+            match host.inner.store.card(&thread_id) {
+                Some(card) => card,
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "remote thread not found",
+                        false,
+                    );
+                }
+            }
+        }
     };
     SurfaceResult::ok(status_json(host, card))
 }
@@ -6381,6 +6421,34 @@ async fn fence_caller(
 async fn verify_caller_active(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
     let _guard = fence_caller(host, caller).await?;
     Ok(())
+}
+
+/// The runtime mode a remote send carries as its ceiling: an outside client's token ceiling (none
+/// for a read-only token, which may not send), else the calling thread's current mode.
+#[allow(clippy::result_large_err)]
+fn remote_send_ceiling(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
+    if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
+        return client.runtime_mode_ceiling().ok_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This tool changes the environment, and this MCP client was approved for read-only access.",
+                false,
+            )
+        });
+    }
+    host.inner
+        .store
+        .card(&caller.thread_id)
+        .map(|card| card.engine.runtime_mode)
+        .ok_or_else(|| {
+            SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "caller thread not found",
+                false,
+            )
+        })
 }
 
 fn status_json(host: &Host, card: ThreadCard) -> Value {

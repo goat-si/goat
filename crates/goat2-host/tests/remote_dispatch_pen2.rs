@@ -1080,22 +1080,22 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .await,
     );
 
-    // Status is still scoped to the launcher.
+    // Status, like a read, reaches any thread of a full peer, not only the launcher's (GOAT 1
+    // OrchestratorMcpService.ts:3604-3612 @9a305e95e5b).
     for (caller, tid) in [(&coord_1, &private_b_id), (&coord_2, &worker_b_id)] {
-        match peer_a
-            .host
-            .thread_status(
-                caller,
-                ThreadStatusArgs {
-                    thread_id: tid.clone(),
-                    host: Some("peer-b".into()),
-                },
-            )
-            .await
-        {
-            SurfaceResult::Error { error } => assert_eq!(error.code, ErrorCode::PermissionDenied),
-            other => panic!("expected scoped status refusal, got {other:?}"),
-        }
+        let st = unwrap_ok(
+            peer_a
+                .host
+                .thread_status(
+                    caller,
+                    ThreadStatusArgs {
+                        thread_id: tid.clone(),
+                        host: Some("peer-b".into()),
+                    },
+                )
+                .await,
+        );
+        assert_eq!(st["threadId"], tid.as_str(), "{st}");
     }
 
     let target_args: ThreadListArgs = serde_json::from_value(serde_json::json!({
@@ -3715,6 +3715,31 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "must omit launchedBy for legacy peer: {val}"
     );
 
+    // A peer that cannot apply the caller's runtime mode takes no message, not even for the thread
+    // the caller launched there: its launch binding may be broader than the caller is now (GOAT 1
+    // SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
+    *captured.lock().unwrap() = None;
+    let refused = surface_error(
+        peer_a
+            .host
+            .thread_send(
+                &coord_caller,
+                ThreadSendArgs {
+                    thread_id: ThreadId::new("thr_legacy_remote_1"),
+                    host: Some("peer-legacy".into()),
+                    text: "to the old peer".into(),
+                    mode: None,
+                    client_request_id: None,
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a send frame reached the old peer"
+    );
+
     let stop = serde_json::from_value(serde_json::json!({
         "type":"stop_thread", "reqId":"r-old", "clientRequestId":"ui-old",
         "threadId":"thr_legacy_remote_1", "machine":{"nodeId":"peer-legacy", "name":"Legacy Mac"}
@@ -4847,4 +4872,296 @@ async fn remote_delete_to_an_older_peer_is_refused_before_sending() {
         "nothing was sent"
     );
     a.host.shutdown().await;
+}
+
+/// Owner 2026-12-04: any thread reads, checks and messages any thread on another machine, as in
+/// GOAT 1, where the caller's machine calls the other machine's own goat_thread_send /
+/// goat_thread_read / goat_thread_status as an outside client whose ceiling is the caller's runtime
+/// mode (SshRemoteDispatch.ts:330-338, HostThreadsMcpService.ts:383-402 @9a305e95e5b), and that
+/// machine admits any of its threads within that ceiling (OrchestratorMcpService.ts:3453-3458).
+/// Here the sending thread on machine B never launched or touched the thread on machine A. A full
+/// peer needs no grant beyond its membership; a worker member keeps its limits.
+#[tokio::test]
+async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_another_machine() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+
+    // A person's thread on machine A; two threads on machine B that launched nothing there.
+    let (target, _) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "a-target",
+        "Target on A",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, sender) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "b-sender",
+        "Sender on B",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (_, narrow) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "b-narrow",
+        "Narrow on B",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let send = |text: &str| ThreadSendArgs {
+        thread_id: target.clone(),
+        host: Some("peer-a".into()),
+        text: text.into(),
+        mode: None,
+        client_request_id: None,
+    };
+    let read = || ThreadReadArgs {
+        thread_id: target.clone(),
+        host: Some("peer-a".into()),
+        before: None,
+        limit: None,
+        view: None,
+        tail: None,
+        after_position: None,
+        run_limit: None,
+        max_chars_per_item: None,
+    };
+    let status = || ThreadStatusArgs {
+        thread_id: target.clone(),
+        host: Some("peer-a".into()),
+    };
+
+    let sent = unwrap_ok(b.host.thread_send(&sender, send("hello from B")).await);
+    assert_eq!(sent["threadId"], target.as_str(), "{sent}");
+    assert_eq!(sent["host"], "peer-a", "{sent}");
+    let log = a.host.store().read_after(&target, 0).unwrap();
+    assert!(
+        log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input)
+            if input.text.contains("hello from B") && input.text.contains(sender.thread_id.as_str()))),
+        "machine A never took the message"
+    );
+    let page = unwrap_ok(b.host.thread_read(&sender, read()).await);
+    assert_eq!(page["host"], "peer-a");
+    assert_eq!(page["card"]["threadId"], target.as_str());
+    assert!(page["lines"].to_string().contains("hello from B"), "{page}");
+    let st = unwrap_ok(b.host.thread_status(&sender, status()).await);
+    assert_eq!(st["threadId"], target.as_str(), "{st}");
+    assert_eq!(st["host"], "peer-a", "{st}");
+    assert_eq!(st["title"], "Target on A", "{st}");
+
+    // A caller in a narrower runtime mode reads and checks the broader thread but cannot message it.
+    let up = surface_error(b.host.thread_send(&narrow, send("escalate")).await);
+    assert_eq!(up.reason, "runtime_mode_escalation_denied", "{up:?}");
+    let log = a.host.store().read_after(&target, 0).unwrap();
+    assert!(
+        !log.iter()
+            .any(|line| matches!(&line.event, LogEvent::InputAccepted(input)
+            if input.text.contains("escalate"))),
+        "a refused send reached machine A"
+    );
+    unwrap_ok(b.host.thread_read(&narrow, read()).await);
+    unwrap_ok(b.host.thread_status(&narrow, status()).await);
+
+    // A worker member of the mesh keeps its limits: no messages, reads or status for threads it did
+    // not launch.
+    a.access.set_member_role("peer-b", PeerRole::Worker);
+    for refused in [
+        b.host.thread_send(&sender, send("as a worker")).await,
+        b.host.thread_read(&sender, read()).await,
+        b.host.thread_status(&sender, status()).await,
+    ] {
+        assert_eq!(surface_error(refused).reason, "not_authorized");
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// How a person changes the calling thread while its remote send waits in the handshake.
+enum CallerChange {
+    RuntimeMode(RuntimeMode),
+    Plan,
+}
+
+/// A dialer that holds every stream open until released, after saying it reached the handshake.
+struct GatedDialer {
+    inner: Arc<LoopbackMeshDialer>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl PeerDialer for GatedDialer {
+    fn bound_peers(&self) -> Vec<String> {
+        self.inner.bound_peers()
+    }
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        self.inner.is_bound_peer(node_id)
+    }
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        self.entered
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.release.notified().await;
+        self.inner.open_rpc_stream(host).await
+    }
+}
+
+/// Starts a full-access thread's send to a thread on peer-b, holds it in the peer handshake, lets a
+/// person change the calling thread with `change` until `changed` holds on its card, then releases
+/// the handshake. Returns the send's answer and whether peer-b's thread took the message.
+async fn send_while_the_caller_changes(
+    key: &str,
+    change: CallerChange,
+    changed: impl Fn(&goat2_contracts::ThreadCard) -> bool,
+) -> (SurfaceResult, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let inner = LoopbackMeshDialer::new("peer-a", "Peer A");
+    inner.register("peer-b", "peer-b", b.streams.clone());
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    a.host.set_peer_dialer(Arc::new(GatedDialer {
+        inner,
+        entered: entered.clone(),
+        release: release.clone(),
+    }));
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+
+    let (target, _) =
+        create_active_thread(&b.host, &b.fake, "race-target", "Target", RuntimeMode::Auto).await;
+    let (caller_id, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "race-caller",
+        "Caller",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let text = format!("sent while changed {key}");
+    let sending = {
+        let host = a.host.clone();
+        let caller = caller.clone();
+        let target = target.clone();
+        let text = text.clone();
+        tokio::spawn(async move {
+            host.thread_send(
+                &caller,
+                ThreadSendArgs {
+                    thread_id: target,
+                    host: Some("peer-b".into()),
+                    text,
+                    mode: None,
+                    client_request_id: None,
+                },
+            )
+            .await
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !entered.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the send never reached the handshake"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    match change {
+        CallerChange::RuntimeMode(mode) => {
+            a.host
+                .command(ClientFrame::ChangeThread {
+                    machine: None,
+                    interaction_mode: None,
+                    req_id: format!("r-{key}"),
+                    client_request_id: key.into(),
+                    thread_id: caller_id.clone(),
+                    model_selection: None,
+                    runtime_mode: Some(mode),
+                    follow_up_mode: None,
+                })
+                .await
+                .unwrap();
+        }
+        // The fake provider offers no Plan mode, so the switch a person makes on one that does is
+        // written to the card directly.
+        CallerChange::Plan => {
+            a.host
+                .store()
+                .append(
+                    &caller_id,
+                    vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+                            ..Default::default()
+                        },
+                    ))],
+                )
+                .unwrap();
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !a
+        .host
+        .store()
+        .card(&caller_id)
+        .is_some_and(|card| changed(&card))
+    {
+        assert!(Instant::now() < deadline, "the caller never changed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    release.notify_one();
+    let answer = sending.await.unwrap();
+    let delivered = b.host.store().read_after(&target, 0).unwrap().iter().any(
+        |line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains(&text)),
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    (answer, delivered)
+}
+
+/// GOAT 1 reruns the caller's authorization right before a remote write and sends nothing when the
+/// caller's mode changed meanwhile (SshRemoteDispatch.ts:1775-1790 @9a305e95e5b, caller_changed).
+/// Here a person lowers the calling thread's runtime mode while its send waits in the peer handshake.
+#[tokio::test]
+async fn a_caller_whose_mode_drops_during_the_peer_handshake_sends_nothing() {
+    let (answer, delivered) = send_while_the_caller_changes(
+        "race-lower",
+        CallerChange::RuntimeMode(RuntimeMode::ApprovalRequired),
+        |card| card.engine.runtime_mode == RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let refused = surface_error(answer);
+    assert_eq!(refused.reason, "caller_changed", "{refused:?}");
+    assert!(
+        !delivered,
+        "the narrowed caller's message reached machine B"
+    );
+}
+
+/// GOAT 1 lets only a caller in default interaction mode change a thread on another machine,
+/// checked again right before the request (HostToolAuthorization.ts:23-28 @9a305e95e5b). Here a
+/// person switches the calling thread to Plan mode while its send waits in the peer handshake.
+#[tokio::test]
+async fn a_caller_that_turns_to_plan_mode_during_the_peer_handshake_sends_nothing() {
+    let (answer, delivered) =
+        send_while_the_caller_changes("race-plan", CallerChange::Plan, |card| {
+            card.engine.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan)
+        })
+        .await;
+    let refused = surface_error(answer);
+    assert_eq!(refused.reason, "caller_changed", "{refused:?}");
+    assert!(
+        !delivered,
+        "the Plan-mode caller's message reached machine B"
+    );
 }
