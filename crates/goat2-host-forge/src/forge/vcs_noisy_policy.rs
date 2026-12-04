@@ -188,11 +188,14 @@ pub(super) async fn resolve_noisy_dir_policy(
         return NoisyDirPolicy::WatchAll;
     }
 
+    // Use `--no-index` so a `.gitignore`d directory that happens to contain a force-tracked file
+    // (`git add -f build/keep.txt`) still tests as ignored; `git ls-files` below then narrows it
+    // to `TrackedOnly` instead of falling back to `WatchAll` and waking on ignored build outputs.
     let check = git
         .run(
             "vcs_broadcaster.check_ignore",
             worktree_root,
-            &["check-ignore", "-q", "--", &git_arg],
+            &["check-ignore", "-q", "--no-index", "--", &git_arg],
             GitOptions {
                 allow_non_zero_exit: true,
                 timeout: Some(QUICK_GIT_TIMEOUT),

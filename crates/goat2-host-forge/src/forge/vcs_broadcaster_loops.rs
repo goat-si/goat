@@ -506,7 +506,10 @@ async fn handle_linux_dir_event(entry: &StatusEntry, git: &Git, dir_event: Linux
                             resolved
                         }
                     };
-                    if policy == NoisyDirPolicy::IgnoreAll {
+                    if matches!(
+                        policy,
+                        NoisyDirPolicy::IgnoreAll | NoisyDirPolicy::TrackedOnly { .. }
+                    ) {
                         return;
                     }
                 }
