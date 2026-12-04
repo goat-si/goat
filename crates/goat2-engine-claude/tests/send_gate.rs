@@ -574,6 +574,10 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
             held.load(Ordering::SeqCst) == 1
         })
         .await;
+        assert!(
+            fence.try_write().is_err(),
+            "the memory pause must queue behind the permit the gated write holds"
+        );
         events.lock().unwrap().push("pause requested".into());
         let pausing = async {
             let guard = tokio::time::timeout(Duration::from_secs(30), fence.write())
@@ -653,4 +657,81 @@ async fn a_stop_while_a_gated_frame_waits_writes_nothing_and_ends_the_cli() {
     run.assert_replayed(1);
     assert!(user_texts(&run).is_empty(), "{:?}", run.stdin_frames());
     assert_eq!(turn_gate.events(), vec!["acquire 1"]);
+}
+
+/// Claude review R1 P2: a turn start that would take a pending wake (Claude began it before this
+/// message) and whose gate refuses declines before it touches the wake: the host sees no
+/// ContinuationWithdrawn and no TurnStarted for a turn that never started, and the wake is still
+/// offered and runs as a continuation afterwards.
+#[tokio::test]
+async fn a_refused_turn_with_a_pending_wake_keeps_the_wake_and_announces_nothing() {
+    let run = Run::new("wire/wake_blocks_reopen.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    let first = handle
+        .session
+        .start_turn(
+            input("Start the work."),
+            &settings(MODEL, RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(first, TurnStartResult::Accepted { .. }),
+        "{first:?}"
+    );
+    until_finished(&mut handle).await;
+    let offered = until(&mut handle, |e| {
+        matches!(e, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let Some(EngineEvent::ContinuationRequested { key, .. }) = offered.last().cloned() else {
+        unreachable!()
+    };
+    let refusing = Arc::new(TestGate::new(false));
+    let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
+    with_run.run_id = Some(goat2_contracts::RunId::from("run-refused"));
+    let refused = handle
+        .session
+        .start_turn_gated(
+            input("<recalled_memories>Prefers Rust</recalled_memories>"),
+            &with_run,
+            gate(&refusing),
+        )
+        .await;
+    declined_refused(&refused);
+    let mut leaked = Vec::new();
+    while let Ok(event) = handle.events.try_recv() {
+        leaked.push(event);
+    }
+    assert!(
+        !leaked.iter().any(|e| matches!(
+            e,
+            EngineEvent::ContinuationWithdrawn { .. } | EngineEvent::TurnStarted { .. }
+        )),
+        "a declined turn was announced or took the wake: {leaked:?}"
+    );
+    assert!(user_texts(&run).iter().all(|t| t == "Start the work."));
+    let continued = handle
+        .session
+        .start_continuation(
+            &key,
+            input("continuation"),
+            &settings(MODEL, RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(continued, TurnStartResult::Accepted { .. }),
+        "the wake is no longer offered after the refusal: {continued:?}"
+    );
+    until_finished(&mut handle).await;
+    let next = handle
+        .session
+        .start_turn(
+            input("Next."),
+            &settings(MODEL, RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(matches!(next, TurnStartResult::Accepted { .. }), "{next:?}");
+    until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
 }
