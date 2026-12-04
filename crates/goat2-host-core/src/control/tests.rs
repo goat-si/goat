@@ -1910,7 +1910,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 12);
-    assert_eq!(person_count, 13);
+    assert_eq!(person_count, 15);
 }
 
 #[test]
