@@ -404,6 +404,20 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     if (!tab) throw new ScreenError('unsupported', 'Logs are only available on tabs.', true);
     return call('tab_logs', __only('logs options', options, ['since']));
   },
+  readSiteNote: (origin) => {
+    if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
+    if (origin !== undefined && typeof origin !== 'string')
+      throw new ScreenError('invalid_argument', 'origin must be a string; nothing was sent.', true);
+    return call('read_site_note', origin === undefined ? {} : { origin });
+  },
+  writeSiteNote: (text, origin) => {
+    if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
+    if (typeof text !== 'string')
+      throw new ScreenError('invalid_argument', 'Site note text must be a string; nothing was sent.', true);
+    if (origin !== undefined && typeof origin !== 'string')
+      throw new ScreenError('invalid_argument', 'origin must be a string; nothing was sent.', true);
+    return call('write_site_note', origin === undefined ? { text } : { text, origin });
+  },
 });
 
 const __target = (binding, note, owner, extraProps = {}) => {
@@ -439,6 +453,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
         : arg;
     const args = { ...withRegion, ...(!tab && __debug && ['get_window_state', 'get_accessibility_tree', 'screenshot'].includes(method) ? { debug: true } : {}), targetRef: ref };
     if (method === 'tab_evaluate') return __call(method, args);
+    if (method === 'read_site_note') return __call(method, args);
+    if (method === 'write_site_note') return __call(method, args).then((value) => {
+      if (tab && value && typeof value.siteNote === 'string') {
+        currentNote = value.siteNote;
+        const { siteNote: _siteNote, ...rest } = value;
+        return rest;
+      }
+      return value;
+    });
     if (method === 'tab_fill_secret' || method === 'tab_fill_login' || method === 'tab_fill_card' || method === 'tab_fill_one_time_code')
       return __checked(method, args).then((reply) => {
         __remember({ call: method, filled: reply.v?.filled === true });
@@ -1338,7 +1361,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
-    'tab_fill_card', 'tab_fill_one_time_code',
+    'tab_fill_card', 'tab_fill_one_time_code', 'read_site_note', 'write_site_note',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

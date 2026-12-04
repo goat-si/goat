@@ -1131,8 +1131,10 @@ impl Host {
         ) {
             Ok(store) => Arc::new(store),
             Err(err) => {
-                tracing::warn!(error = %err, "site_notes.sqlite failed to open; falling back to in-memory site notes");
-                Arc::new(crate::screen::site_notes::SiteNotesStore::new())
+                tracing::warn!(error = %err, "site_notes.sqlite failed to open; site notes running in read-only seed mode");
+                Arc::new(crate::screen::site_notes::SiteNotesStore::unavailable(
+                    err.to_string(),
+                ))
             }
         };
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());

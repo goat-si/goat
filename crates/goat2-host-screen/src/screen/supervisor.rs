@@ -1182,12 +1182,12 @@ impl CellActions {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
-            | FillLogin | FillCard | FillOneTimeCode => {
+            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
-            | Claim | Keep | Status | ReadPage | Fetch => {}
+            | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -1225,6 +1225,8 @@ impl CellActions {
             FillLogin => "fillLogin",
             FillCard => "fillCard",
             FillOneTimeCode => "fillOneTimeCode",
+            ReadSiteNote => "readSiteNote",
+            WriteSiteNote => "writeSiteNote",
         };
         self.push_step(verb);
     }
