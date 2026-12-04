@@ -15,7 +15,10 @@ use super::{panel_machine, panel_thread_id};
 use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
-use crate::ws::peer::{MESH_CAP_UI_REMOTE_PANELS, PEER_CARDS_PATH, PEER_PANEL_STREAM_PATH, PeerIo};
+use crate::ws::peer::{
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_CARDS_PATH,
+    PEER_PANEL_STREAM_PATH, PeerIo,
+};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
 type TerminalInputMap =
@@ -342,6 +345,96 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
+        ClientFrame::SubscribeVcsStatus {
+            sub_id,
+            cwd,
+            thread_id,
+            include_pr,
+            include_branch_changes,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_vcs_status requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribeVcsStatus {
+                sub_id: sub_id.clone(),
+                cwd,
+                thread_id: Some(thread_id),
+                include_pr,
+                include_branch_changes,
+                machine: None,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::VcsStatus,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
+        ClientFrame::SubscribeVcsBranch {
+            sub_id,
+            cwd,
+            thread_id,
+            ..
+        } => {
+            let Some(thread_id) = thread_id else {
+                error(
+                    tx,
+                    Some(sub_id),
+                    None,
+                    "bad_frame",
+                    "remote subscribe_vcs_branch requires threadId",
+                );
+                return None;
+            };
+            conn.unsubscribe(&sub_id);
+            subs.remove(&sub_id);
+            let peer_frame = ClientFrame::SubscribeVcsBranch {
+                sub_id: sub_id.clone(),
+                cwd,
+                thread_id: Some(thread_id),
+                machine: None,
+            };
+            let sub_tx = tx.for_subscription();
+            let live = sub_tx.live.clone();
+            let host = host.clone();
+            let id = sub_id.clone();
+            let handle = tokio::spawn(async move {
+                forward_panel_stream(
+                    host,
+                    sub_tx,
+                    machine,
+                    id,
+                    peer_frame,
+                    None,
+                    StreamKind::VcsBranch,
+                )
+                .await;
+            });
+            subs.insert(sub_id, Sub::new(handle, None, live));
+            None
+        }
         ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
             send(
                 tx,
@@ -382,7 +475,9 @@ fn clear_reused_local_sub(conn: &mut RemotePanelConn, frame: &ClientFrame) {
     match frame {
         ClientFrame::SubscribeTerminal { sub_id, .. }
         | ClientFrame::SubscribeWorkspace { sub_id, .. }
-        | ClientFrame::SubscribePullRequest { sub_id, .. } => conn.unsubscribe(sub_id),
+        | ClientFrame::SubscribePullRequest { sub_id, .. }
+        | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+        | ClientFrame::SubscribeVcsBranch { sub_id, .. } => conn.unsubscribe(sub_id),
         _ => {}
     }
 }
@@ -529,6 +624,8 @@ pub(super) enum StreamKind {
     Terminal,
     Workspace,
     PullRequest,
+    VcsStatus,
+    VcsBranch,
 }
 
 pub(super) enum OpenPanelError {
@@ -597,11 +694,22 @@ pub(super) fn is_terminal_stream_error(kind: StreamKind, code: Option<&str>) -> 
     if code == Some("payload_too_large") {
         return false;
     }
-    if matches!(kind, StreamKind::PullRequest) {
-        // Local `serve_pull_request_subscription` keeps the lease open across transient poll
-        // errors (`rate_limited`, `timeout`, `busy`, `not_available`, `internal`, etc.); only
-        // stop forwarding on permanent setup/validation rejections.
-        return matches!(code, Some("thread_not_found" | "not_allowed" | "bad_frame"));
+    if matches!(
+        kind,
+        StreamKind::PullRequest | StreamKind::VcsStatus | StreamKind::VcsBranch
+    ) {
+        // Keep subscription open across transient poll/refresh errors; stop only on permanent
+        // setup/validation rejections.
+        return matches!(
+            code,
+            Some(
+                "thread_not_found"
+                    | "not_allowed"
+                    | "bad_frame"
+                    | "not_available"
+                    | "invalid_request"
+            )
+        );
     }
     true
 }
@@ -623,34 +731,31 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     };
+    let requires_vcs_live_cap = matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch);
+    let has_required_caps = |caps: &[String]| {
+        caps.iter().any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
+            && (!requires_vcs_live_cap || caps.iter().any(|c| c == MESH_CAP_UI_REMOTE_VCS_STATUS))
+    };
     let setup = async {
         let (cards, hello) = open_panel_stream(&*dialer, &machine, PEER_CARDS_PATH)
             .await
             .map_err(|_| false)?;
         drop(cards);
-        if !hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
-        {
+        if !has_required_caps(&hello.hello.capabilities) {
             return Err(true);
         }
-        open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
-            .await
-            .map_err(|_| false)
-    };
-    let (mut socket, _hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
-        Ok(Ok(result))
-            if result
-                .1
-                .hello
-                .capabilities
-                .iter()
-                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
-        {
-            result
+        let (panel_sock, panel_hello) =
+            open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
+                .await
+                .map_err(|_| false)?;
+        if !has_required_caps(&panel_hello.hello.capabilities) {
+            return Err(true);
         }
+        Ok((panel_sock, panel_hello))
+    };
+    let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
+    {
+        Ok(Ok(result)) => result,
         Ok(Err(true)) => {
             fail(
                 "remote_outdated",
@@ -718,7 +823,7 @@ async fn forward_panel_stream(
                         break;
                     }
                 };
-                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                     fail("remote_unreachable", offline());
                     break;
                 };
@@ -736,6 +841,8 @@ async fn forward_panel_stream(
                     StreamKind::Terminal => matches!(frame_type, "terminal_output" | "terminal_exited" | "error"),
                     StreamKind::Workspace => matches!(frame_type, "workspace_watching" | "workspace_changed" | "error"),
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
+                    StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
+                    StreamKind::VcsBranch => matches!(frame_type, "vcs_branch_changed" | "error"),
                 };
                 if !allowed {
                     fail("remote_unreachable", offline());
@@ -752,6 +859,12 @@ async fn forward_panel_stream(
                 let terminal_error = frame_type == "error"
                     && frame_sub == Some(sub_id.as_str())
                     && is_terminal_stream_error(kind, value.get("code").and_then(Value::as_str));
+                if matches!(frame_type, "vcs_status_changed" | "vcs_branch_changed")
+                    && let Some(obj) = value.as_object_mut()
+                    && let Ok(machine_val) = serde_json::to_value(&panel_hello.machine)
+                {
+                    obj.insert("machine".to_owned(), machine_val);
+                }
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
                 tx.wait_drained().await;
                 send(&tx.unbounded(), value);

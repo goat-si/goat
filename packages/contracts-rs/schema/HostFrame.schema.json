@@ -19739,6 +19739,15 @@
       ],
       "type": "object"
     },
+    "VcsStatusUpdateKind": {
+      "description": "What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,\n`packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).",
+      "enum": [
+        "snapshot",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
       "properties": {
@@ -21190,6 +21199,10 @@
           "const": "host_status",
           "type": "string"
         },
+        "vcsLiveStatus": {
+          "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",
+          "type": "boolean"
+        },
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
           "type": "boolean"
@@ -22478,6 +22491,83 @@
         "type",
         "subId",
         "detail"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live Git status snapshot emitted to `subscribe_vcs_status` subscribers on initial read,\nlocal `.git/` / worktree changes, and ref-moving upstream refreshes. `revision` is a\nmonotonic per-repo counter incremented on every real local FS / `.git/` change (including\nsame-line-count edits) and on ref-moving upstream refreshes.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "revision": {
+          "description": "Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/GitStatusResult"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_status_changed",
+          "type": "string"
+        },
+        "updateKind": {
+          "$ref": "#/$defs/VcsStatusUpdateKind",
+          "description": "What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward\ncompatibility."
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live current-branch snapshot emitted to `subscribe_vcs_branch` subscribers on initial read\nand whenever HEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "refName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_branch_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "refName",
+        "isRepo"
       ],
       "type": "object"
     },

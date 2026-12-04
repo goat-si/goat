@@ -42,9 +42,17 @@ interface ClientWorkspaceWatchEntry {
   readonly close: () => void;
 }
 
+interface LiveGitStatusEntry {
+  readonly revision: number;
+  readonly mutationRev: number;
+  readonly status: GitStatusResult;
+  readonly includesBranchChanges: boolean;
+}
+
 const mutationRevisions = new Map<string, number>();
 const mutationListeners = new Map<string, Set<MutationListener>>();
 const clientWatches = new WeakMap<HostClient, Map<string, ClientWorkspaceWatchEntry>>();
+const clientLiveGitStatus = new WeakMap<HostClient, Map<string, LiveGitStatusEntry>>();
 const clientSubscribeCache = new WeakMap<HostClient, Map<string, SubscribeFn>>();
 const localSubscribeCache = new Map<string, SubscribeFn>();
 const noopMutationSubscribe: SubscribeFn = () => () => {};
@@ -101,6 +109,39 @@ export function notifyWorkspaceMutation(
   return next;
 }
 
+/** Returns the latest live-pushed Git status for `(cwd, machineNodeId)` if it matches the current mutation revision. */
+export function getCachedLiveGitStatus(
+  client: HostClient | null | undefined,
+  cwd: string,
+  machineNodeId?: string | null,
+  requireBranchChanges = false,
+): GitStatusResult | null {
+  if (!client) return null;
+  const key = normalizeWorkspaceKey(cwd, machineNodeId);
+  const cached = clientLiveGitStatus.get(client)?.get(key);
+  if (!cached) return null;
+  if (requireBranchChanges && !cached.includesBranchChanges) return null;
+  if (cached.mutationRev !== getWorkspaceMutationRevision(cwd, machineNodeId)) return null;
+  return cached.status;
+}
+
+function setCachedLiveGitStatus(
+  client: HostClient,
+  key: string,
+  entry: LiveGitStatusEntry,
+): void {
+  let byKey = clientLiveGitStatus.get(client);
+  if (byKey === undefined) {
+    byKey = new Map();
+    clientLiveGitStatus.set(client, byKey);
+  }
+  byKey.set(key, entry);
+}
+
+function clearCachedLiveGitStatus(client: HostClient, key: string): void {
+  clientLiveGitStatus.get(client)?.delete(key);
+}
+
 function retainClientWatch(
   client: HostClient,
   cwd: string,
@@ -123,17 +164,105 @@ function retainClientWatch(
         notifyWorkspaceMutation(cwd, machineNodeId);
       }, WORKSPACE_MUTATION_DEBOUNCE_MS);
     };
-    const watch =
-      typeof client.watchWorkspace === "function"
-        ? client.watchWorkspace(
-            cwd,
-            [""],
-            (frame) => {
-              if (frame.type === "workspace_changed") scheduleBump();
-            },
-            scope,
-          )
-        : null;
+    let fallbackWatch: { close(): void } | null = null;
+    let vcsUnsub: (() => void) | null = null;
+    let lastVcsRevision: number | null = null;
+    let closed = false;
+
+    const ensureFallbackWatch = () => {
+      if (closed || fallbackWatch !== null) return;
+      fallbackWatch =
+        typeof client.watchWorkspace === "function"
+          ? client.watchWorkspace(
+              cwd,
+              [""],
+              (frame) => {
+                if (frame.type === "workspace_changed") scheduleBump();
+              },
+              scope,
+            )
+          : null;
+    };
+    const closeFallbackWatch = () => {
+      fallbackWatch?.close();
+      fallbackWatch = null;
+    };
+    const closeVcsSub = () => {
+      vcsUnsub?.();
+      vcsUnsub = null;
+      lastVcsRevision = null;
+      clearCachedLiveGitStatus(client, key);
+    };
+    const startVcsSub = () => {
+      if (closed || vcsUnsub !== null || typeof client.subscribeVcsStatus !== "function") return;
+      closeFallbackWatch();
+      vcsUnsub = client.subscribeVcsStatus(
+        {
+          cwd,
+          includePr: false,
+          includeBranchChanges: true,
+          ...(scope?.threadId !== undefined ? { threadId: scope.threadId } : {}),
+          ...(scope?.machine !== undefined ? { machine: scope.machine } : {}),
+        },
+        (update) => {
+          if (closed) return;
+          const isInitial = lastVcsRevision === null;
+          const advanced = lastVcsRevision !== null && update.revision > lastVcsRevision;
+          const isLiveUpdate = advanced || (isInitial && update.updateKind !== undefined && update.updateKind !== "snapshot");
+          lastVcsRevision = Math.max(lastVcsRevision ?? 0, update.revision);
+          if (isLiveUpdate) {
+            if (entry && entry.timer !== null) {
+              clearTimeout(entry.timer);
+              entry.timer = null;
+            }
+            // Store before notifying so subscribers reading `getCachedLiveGitStatus` inside their
+            // synchronous callback or follow-up `getGitStatus` immediately see the live snapshot.
+            const nextMutRev = getWorkspaceMutationRevision(cwd, machineNodeId) + 1;
+            setCachedLiveGitStatus(client, key, {
+              revision: update.revision,
+              mutationRev: nextMutRev,
+              status: update.status,
+              includesBranchChanges: true,
+            });
+            notifyWorkspaceMutation(cwd, machineNodeId);
+          } else {
+            setCachedLiveGitStatus(client, key, {
+              revision: update.revision,
+              mutationRev: getWorkspaceMutationRevision(cwd, machineNodeId),
+              status: update.status,
+              includesBranchChanges: true,
+            });
+          }
+        },
+        (err) => {
+          if (closed) return;
+          // Fall back cleanly to legacy root watch on older peers/hosts.
+          if (err.code === "remote_outdated" || err.code === "not_available" || err.code === "bad_frame") {
+            closeVcsSub();
+            ensureFallbackWatch();
+          }
+        },
+      );
+    };
+
+    let stopCap: (() => void) | null = null;
+    if (
+      typeof client.watchVcsLiveStatusCapability === "function" &&
+      typeof client.subscribeVcsStatus === "function"
+    ) {
+      stopCap = client.watchVcsLiveStatusCapability((liveEnabled) => {
+        if (closed) return;
+        if (liveEnabled === true) {
+          startVcsSub();
+        } else {
+          closeVcsSub();
+          ensureFallbackWatch();
+        }
+      });
+    } else {
+      ensureFallbackWatch();
+    }
+
     const stopAny =
       typeof client.onWorkspaceChanged === "function"
         ? client.onWorkspaceChanged((changedCwd, changedScope) => {
@@ -144,12 +273,15 @@ function retainClientWatch(
       refCount: 0,
       timer: null,
       close: () => {
+        closed = true;
         if (entry && entry.timer !== null) {
           clearTimeout(entry.timer);
           entry.timer = null;
         }
+        stopCap?.();
         stopAny?.();
-        watch?.close();
+        closeVcsSub();
+        closeFallbackWatch();
       },
     };
     byKey.set(key, entry);
@@ -553,13 +685,38 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async getGitStatus(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      if (input.includePr !== true && input.refreshUpstream !== true) {
+        const cachedLive = getCachedLiveGitStatus(
+          client,
+          input.cwd,
+          machineNodeId,
+          input.includeBranchChanges === true,
+        );
+        if (cachedLive !== null) {
+          return cachedLive;
+        }
+      }
       // Include the cwd's mutation revision so a post-mutation refresh never joins a stale
       // pre-mutation in-flight read; omit threadId on local-only reads so panel + toolbar coalesce.
       const mutRev = getWorkspaceMutationRevision(input.cwd, machineNodeId);
       const scopeThread = machineNodeId || input.includePr ? (input.threadId ?? "") : "";
       const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:${input.includeBranchChanges ? "1" : "0"}:${input.refreshUpstream ? "1" : "0"}:m${mutRev}`;
       return coalesced(key, async () => {
-        const result = await client.gitStatus(input);
+        const useUpstreamRpc =
+          input.refreshUpstream === true &&
+          typeof client.vcsRefreshUpstream === "function" &&
+          client.hasVcsLiveStatusCapability?.() === true;
+        const result = useUpstreamRpc
+          ? await client.vcsRefreshUpstream({
+              cwd: input.cwd,
+              ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+              ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
+              ...(input.includeBranchChanges !== undefined
+                ? { includeBranchChanges: input.includeBranchChanges }
+                : {}),
+              ...(input.machine !== undefined ? { machine: input.machine } : {}),
+            })
+          : await client.gitStatus(input);
         if (!result.ok) {
           throw toForgeReadError(result.error, "Could not load Git status.");
         }
@@ -598,6 +755,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           prCache.delete(scopedPrCacheKey(pullRequestKey(summaryToRef(gitAction.pr.summary)), machineNodeId));
         }
       }
+      clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, machineNodeId));
       notify();
       notifyWorkspaceMutation(input.cwd, machineNodeId);
       return gitAction;

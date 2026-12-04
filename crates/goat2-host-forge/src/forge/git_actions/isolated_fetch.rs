@@ -106,13 +106,29 @@ impl UpstreamFetchCoordinator {
     /// Never fails local status reads: offline/unauthenticated errors record backoff and return
     /// [`UpstreamRefreshOutcome::Failed`].
     pub async fn refresh_for_cwd(&self, git: &Git, cwd: &Path) -> UpstreamRefreshOutcome {
+        self.refresh_for_cwd_with_options(git, cwd, false).await
+    }
+
+    /// Explicit user-initiated upstream refresh for `cwd`: bypasses any background failure
+    /// cooldown so a manual retry succeeds immediately once connectivity returns.
+    pub async fn refresh_for_cwd_force(&self, git: &Git, cwd: &Path) -> UpstreamRefreshOutcome {
+        self.refresh_for_cwd_with_options(git, cwd, true).await
+    }
+
+    async fn refresh_for_cwd_with_options(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        bypass_cooldown: bool,
+    ) -> UpstreamRefreshOutcome {
         let Some(common_dir) = resolve_common_dir(git, cwd).await.ok().flatten() else {
             return UpstreamRefreshOutcome::Skipped;
         };
         let Some(remote_name) = resolve_status_fetch_remote(git, cwd).await else {
             return UpstreamRefreshOutcome::Skipped;
         };
-        self.fetch_remote(git, common_dir, remote_name).await
+        self.fetch_remote_with_options(git, common_dir, remote_name, bypass_cooldown)
+            .await
     }
 
     /// Runs (or joins an in-flight) isolated status fetch for `(common_dir, remote_name)`.
@@ -121,6 +137,17 @@ impl UpstreamFetchCoordinator {
         git: &Git,
         common_dir: PathBuf,
         remote_name: String,
+    ) -> UpstreamRefreshOutcome {
+        self.fetch_remote_with_options(git, common_dir, remote_name, false)
+            .await
+    }
+
+    async fn fetch_remote_with_options(
+        &self,
+        git: &Git,
+        common_dir: PathBuf,
+        remote_name: String,
+        bypass_cooldown: bool,
     ) -> UpstreamRefreshOutcome {
         let canonical = tokio::fs::canonicalize(&common_dir)
             .await
@@ -132,7 +159,8 @@ impl UpstreamFetchCoordinator {
             if let Some(existing) = guard.in_flight.get(&key) {
                 (existing.clone(), None)
             } else {
-                if let Some(failure) = guard.failures.get(&key)
+                if !bypass_cooldown
+                    && let Some(failure) = guard.failures.get(&key)
                     && Instant::now() < failure.retry_at
                 {
                     return UpstreamRefreshOutcome::Skipped;

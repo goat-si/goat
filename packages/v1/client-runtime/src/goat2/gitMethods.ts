@@ -369,10 +369,43 @@ export function refreshGoat2VcsStatus(
   input: VcsStatusInput & { readonly localOnly?: boolean },
 ): Effect.Effect<VcsRefreshStatusResult, GitManagerError> {
   const fetchRemote = input.localOnly !== true;
-  return readGitStatus(wire, input.cwd, fetchRemote, {
-    includeBranchChanges: true,
-    refreshUpstream: fetchRemote,
-  }).pipe(
+  const readEffect =
+    fetchRemote && wire.vcsLiveStatus?.() === true
+      ? wire
+          .command({
+            type: "vcs_refresh_upstream",
+            cwd: input.cwd,
+            includePr: true,
+            includeBranchChanges: true,
+          })
+          .pipe(
+            Effect.flatMap((value) =>
+              value?.gitStatus
+                ? Effect.succeed(value.gitStatus)
+                : Effect.fail(
+                    new GitManagerError({
+                      operation: "vcs_refresh_upstream",
+                      cwd: input.cwd,
+                      detail: "Host did not return git status",
+                    }),
+                  ),
+            ),
+            Effect.mapError((error) =>
+              error instanceof GitManagerError
+                ? error
+                : new GitManagerError({
+                    operation: "vcs_refresh_upstream",
+                    cwd: input.cwd,
+                    detail: wireDetail(error, "Failed to refresh upstream git status"),
+                    cause: error,
+                  }),
+            ),
+          )
+      : readGitStatus(wire, input.cwd, fetchRemote, {
+          includeBranchChanges: true,
+          refreshUpstream: fetchRemote,
+        });
+  return readEffect.pipe(
     Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
     Effect.map((status) => {
       const { local, remote } = splitGitStatus(status);
@@ -386,6 +419,54 @@ export function subscribeGoat2VcsStatus(
   input: VcsStatusSubscriptionInput,
 ): Stream.Stream<VcsStatusStreamEvent, GitManagerError> {
   const includeRemote = input.includeRemote !== false;
+  if (wire.vcsLiveStatus?.() === true) {
+    let sawInitial = false;
+    return wire
+      .subscribe({
+        type: "subscribe_vcs_status",
+        cwd: input.cwd,
+        includePr: includeRemote,
+        includeBranchChanges: true,
+      })
+      .pipe(
+        Stream.filter(
+          (frame): frame is Extract<typeof frame, { readonly type: "vcs_status_changed" }> =>
+            frame.type === "vcs_status_changed",
+        ),
+        Stream.flatMap((frame) => {
+          publishGitStatus(wire, input.cwd, frame.status);
+          if (!sawInitial || frame.updateKind === "snapshot") {
+            sawInitial = true;
+            return Stream.fromIterable<VcsStatusStreamEvent>([toStatusSnapshot(frame.status, includeRemote)]);
+          }
+          const { local, remote } = splitGitStatus(frame.status);
+          if (frame.updateKind === "remote") {
+            return Stream.fromIterable<VcsStatusStreamEvent>(
+              includeRemote
+                ? [
+                    { _tag: "remoteUpdated", remote },
+                    { _tag: "localUpdated", local },
+                  ]
+                : [{ _tag: "localUpdated", local }],
+            );
+          }
+          const events: Array<VcsStatusStreamEvent> = [{ _tag: "localUpdated", local }];
+          if (includeRemote) {
+            events.push({ _tag: "remoteUpdated", remote });
+          }
+          return Stream.fromIterable<VcsStatusStreamEvent>(events);
+        }),
+        Stream.mapError(
+          (error) =>
+            new GitManagerError({
+              operation: "subscribe_vcs_status",
+              cwd: input.cwd,
+              detail: wireDetail(error, "Live VCS status subscription failed"),
+              cause: error,
+            }),
+        ),
+      );
+  }
   return Stream.callback<VcsStatusStreamEvent, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
@@ -430,6 +511,35 @@ export function subscribeGoat2VcsBranch(
   wire: Wire,
   input: VcsStatusInput,
 ): Stream.Stream<VcsBranchStatus, GitManagerError> {
+  if (wire.vcsLiveStatus?.() === true) {
+    let lastKey: string | null = null;
+    return wire
+      .subscribe({
+        type: "subscribe_vcs_branch",
+        cwd: input.cwd,
+      })
+      .pipe(
+        Stream.filter(
+          (frame): frame is Extract<typeof frame, { readonly type: "vcs_branch_changed" }> =>
+            frame.type === "vcs_branch_changed",
+        ),
+        Stream.flatMap((frame) => {
+          const key = `${frame.isRepo ? "1" : "0"}\u0000${frame.refName ?? ""}`;
+          if (key === lastKey) return Stream.fromIterable<VcsBranchStatus>([]);
+          lastKey = key;
+          return Stream.fromIterable<VcsBranchStatus>([{ refName: frame.refName, isRepo: frame.isRepo }]);
+        }),
+        Stream.mapError(
+          (error) =>
+            new GitManagerError({
+              operation: "subscribe_vcs_branch",
+              cwd: input.cwd,
+              detail: wireDetail(error, "Live VCS branch subscription failed"),
+              cause: error,
+            }),
+        ),
+      );
+  }
   return Stream.callback<VcsBranchStatus, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {

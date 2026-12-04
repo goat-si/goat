@@ -3438,6 +3438,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
         | Command::SubscribePullRequest { .. }
+        | Command::SubscribeVcsStatus { .. }
+        | Command::SubscribeVcsBranch { .. }
+        | Command::VcsRefreshUpstream { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
@@ -6328,6 +6331,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(ms) = automatic_git_fetch_interval {
+                host.inner.forge.set_automatic_git_fetch_interval(ms);
             }
             Ok(CommandValue::default())
         }

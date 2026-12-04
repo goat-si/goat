@@ -2883,3 +2883,299 @@ async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_
     host.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval() {
+    let (_repo_dir, bare, work) = init_repo_with_origin();
+    std::fs::create_dir_all(work.join("src/nested")).unwrap();
+    std::fs::write(work.join("src/nested/file.txt"), "aaa\n").unwrap();
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "add nested file"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+
+    let data = TempDir::new().unwrap();
+    let (host, mut ws, server) = start_ws_host_with_config(data.path(), None).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. Capability flag host-handler test: host_status advertises vcsLiveStatus: true even without forge service.
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_host_status", "subId": "hs-vcs"}),
+    )
+    .await;
+    let hs = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "hs-vcs"
+    })
+    .await;
+    assert_eq!(hs["vcsLiveStatus"], true, "{hs}");
+
+    // 2. Open live subscribe_vcs_status + subscribe_vcs_branch subscriptions.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "sub-vcs-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let initial = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "sub-vcs-live"
+    })
+    .await;
+    let rev1 = initial["revision"].as_u64().expect("revision");
+    assert_eq!(initial["updateKind"], "snapshot", "{initial}");
+    assert_eq!(initial["status"]["refName"], "main", "{initial}");
+    assert_eq!(initial["status"]["behindCount"], 0, "{initial}");
+    assert_eq!(
+        initial["status"]["hasWorkingTreeChanges"], false,
+        "{initial}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "sub-branch-live",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let init_branch = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "sub-branch-live"
+    })
+    .await;
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+    assert_eq!(init_branch["isRepo"], true, "{init_branch}");
+
+    // 3. Subdir edit + same-line-count edit both push live vcs_status_changed with rising revision.
+    std::fs::write(work.join("src/nested/file.txt"), "bbb\n").unwrap();
+    let edit1 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    let rev2 = edit1["revision"].as_u64().unwrap();
+    assert_eq!(edit1["updateKind"], "local", "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["insertions"], 1, "{edit1}");
+    assert_eq!(edit1["status"]["workingTree"]["deletions"], 1, "{edit1}");
+
+    std::fs::write(work.join("src/nested/file.txt"), "ccc\n").unwrap();
+    let edit2 = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["revision"].as_u64().unwrap_or(0) > rev2
+    })
+    .await;
+    let rev3 = edit2["revision"].as_u64().unwrap();
+    assert!(rev3 > rev2, "same-line-count edit must advance revision");
+
+    // 4. External CLI git add + commit + branch switch push both status and branch updates live.
+    for args in [
+        &["add", "src/nested/file.txt"][..],
+        &["commit", "-q", "-m", "cli commit"][..],
+        &["checkout", "-q", "-b", "feat/cli-live"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let mut saw_status_branch = false;
+    let mut saw_branch_frame = false;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !(saw_status_branch && saw_branch_frame) {
+            let frame = recv_until(&mut ws, |v| {
+                v["subId"] == "sub-vcs-live" || v["subId"] == "sub-branch-live"
+            })
+            .await;
+            if frame["type"] == "vcs_status_changed"
+                && frame["status"]["refName"] == "feat/cli-live"
+                && frame["status"]["hasWorkingTreeChanges"] == false
+            {
+                saw_status_branch = true;
+            }
+            if frame["type"] == "vcs_branch_changed" && frame["refName"] == "feat/cli-live" {
+                saw_branch_frame = true;
+            }
+        }
+    })
+    .await
+    .expect("both status and branch streams should reflect CLI checkout");
+
+    // Switch back to main and test lifecycle-bound automaticGitFetchInterval + vcs_refresh_upstream.
+    let s = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["checkout", "-q", "main"])
+        .status()
+        .unwrap();
+    assert!(s.success());
+    let _ = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["status"]["refName"] == "main"
+    })
+    .await;
+
+    // 5. Lower automaticGitFetchInterval to 150ms via update_settings -> peer push auto-updates behindCount!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-fast-fetch",
+            "clientRequestId": "set-fast-fetch-key",
+            "automaticGitFetchInterval": 150,
+        }),
+    )
+    .await;
+    let set_fast = recv_command_result(&mut ws, "set-fast-fetch").await;
+    assert_eq!(set_fast["ok"], true, "{set_fast}");
+
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                peer.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(peer.join("remote_1.txt"), "one\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 1"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let auto_behind = recv_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "sub-vcs-live"
+            && v["status"]["behindCount"] == 1
+    })
+    .await;
+    assert_eq!(auto_behind["updateKind"], "remote", "{auto_behind}");
+
+    // 6. Disable automatic fetching (0), push a second commit, verify explicit vcs_refresh_upstream
+    //    updates behindCount == 2 and broadcasts to active subscribers.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-off-fetch",
+            "clientRequestId": "set-off-fetch-key",
+            "automaticGitFetchInterval": 0,
+        }),
+    )
+    .await;
+    let set_off = recv_command_result(&mut ws, "set-off-fetch").await;
+    assert_eq!(set_off["ok"], true, "{set_off}");
+
+    std::fs::write(peer.join("remote_2.txt"), "two\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "remote 2"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&peer)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "req-refresh-up",
+            "clientRequestId": "cid-refresh-up",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let mut saw_cmd = false;
+    let mut saw_push = false;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !(saw_cmd && saw_push) {
+            let frame = recv_until(&mut ws, |v| {
+                v["reqId"] == "req-refresh-up" || v["subId"] == "sub-vcs-live"
+            })
+            .await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-refresh-up" {
+                assert_eq!(frame["ok"], true, "{frame}");
+                assert_eq!(frame["value"]["gitStatus"]["behindCount"], 2, "{frame}");
+                saw_cmd = true;
+            }
+            if frame["type"] == "vcs_status_changed"
+                && frame["subId"] == "sub-vcs-live"
+                && frame["status"]["behindCount"] == 2
+            {
+                saw_push = true;
+            }
+        }
+    })
+    .await
+    .expect("vcs_refresh_upstream must return behindCount=2 and broadcast live");
+
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-vcs-live"}),
+    )
+    .await;
+    send_json(
+        &mut ws,
+        json!({"type": "unsubscribe", "subId": "sub-branch-live"}),
+    )
+    .await;
+    host.shutdown().await;
+    server.abort();
+}

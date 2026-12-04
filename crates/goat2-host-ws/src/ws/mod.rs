@@ -1220,8 +1220,11 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
+                                | ClientFrame::VcsRefreshUpstream { .. }
                                 | ClientFrame::ThreadPullRequest { .. }
                                 | ClientFrame::SubscribePullRequest { .. }
+                                | ClientFrame::SubscribeVcsStatus { .. }
+                                | ClientFrame::SubscribeVcsBranch { .. }
                                 | ClientFrame::WorkspaceListEntries { .. }
                                 | ClientFrame::WorkspaceReadFile { .. }
                                 | ClientFrame::WorkspaceAssetUrl { .. }
@@ -1248,6 +1251,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             if matches!(
                                 frame,
                                 ClientFrame::GitStatus { .. }
+                                    | ClientFrame::VcsRefreshUpstream { .. }
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
                                     | ClientFrame::PullRequestGet { .. }
@@ -1267,6 +1271,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             ) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
                             } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
+                                | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+                                | ClientFrame::SubscribeVcsBranch { sub_id, .. }
                                 | ClientFrame::SubscribeWorkspace { sub_id, .. }
                                 | ClientFrame::SubscribeTerminal { sub_id, .. } = &frame
                             {
@@ -1751,6 +1757,74 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                         subs.insert(sub_id, Sub::new(handle, None, live));
                                     }
                                     None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsStatus {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                include_pr,
+                                include_branch_changes,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_status_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                include_pr == Some(true),
+                                                include_branch_changes == Some(true),
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS status is not available on this host"),
+                                }
+                            }
+                            ClientFrame::SubscribeVcsBranch {
+                                sub_id,
+                                cwd,
+                                thread_id,
+                                ..
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_wire = cwd.as_str().to_owned();
+                                        let cwd_path = std::path::PathBuf::from(&cwd_wire);
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_vcs_branch_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                cwd_wire,
+                                                thread_id,
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "live VCS branch status is not available on this host"),
                                 }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
@@ -2603,6 +2677,8 @@ async fn host_status(
                         screen_relay_ready: value.screen_relay_ready,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
+                        // Live VCS status/branch subscriptions + isolated upstream refresh.
+                        vcs_live_status: host.forge().is_some(),
                         // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
                         secrets: host.serves_secrets(),
                         // CQ remote @thread context resolution capability.

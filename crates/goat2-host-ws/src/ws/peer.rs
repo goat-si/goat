@@ -961,6 +961,126 @@ async fn panel_stream_connection(
                                 None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
                             }
                         }
+                        Ok(ClientFrame::SubscribeVcsStatus {
+                            sub_id,
+                            cwd,
+                            thread_id: Some(tid),
+                            include_pr,
+                            include_branch_changes,
+                            machine: None,
+                        }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            let ws = match super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &tid,
+                                Some(cwd.as_str()),
+                                super::remote_panel::WorkspaceAccess::Read,
+                            )
+                            .await
+                            {
+                                Ok(Some(ws)) => ws,
+                                Ok(None) => {
+                                    error(&tx, Some(sub_id), None, "not_available", "Thread has no workspace folder.");
+                                    continue;
+                                }
+                                Err(err) => {
+                                    error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                    continue;
+                                }
+                            };
+                            if let Err(err) = super::remote_panel::validate_peer_git_repo_boundary(&ws).await {
+                                error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            match app.host.forge() {
+                                Some(forge) => {
+                                    let host = app.host.clone();
+                                    let sub_tx = tx.tagged();
+                                    let live = sub_tx.live.clone();
+                                    let id = sub_id.clone();
+                                    let cwd_wire = cwd.as_str().to_owned();
+                                    let cwd_path = std::path::PathBuf::from(ws.canonical_cwd);
+                                    let handle = tokio::spawn(async move {
+                                        crate::forge::ws::serve_vcs_status_subscription(
+                                            host,
+                                            forge,
+                                            id,
+                                            cwd_path,
+                                            cwd_wire,
+                                            Some(tid),
+                                            include_pr == Some(true),
+                                            include_branch_changes == Some(true),
+                                            move |frame| send(&sub_tx, frame),
+                                        )
+                                        .await
+                                    });
+                                    subs.insert(sub_id, super::Sub::new(handle, None, live));
+                                }
+                                None => error(&tx, Some(sub_id), None, "not_available", "live VCS status is not available on this host"),
+                            }
+                        }
+                        Ok(ClientFrame::SubscribeVcsBranch {
+                            sub_id,
+                            cwd,
+                            thread_id: Some(tid),
+                            machine: None,
+                        }) => {
+                            if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
+                                continue;
+                            }
+                            let ws = match super::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &tid,
+                                Some(cwd.as_str()),
+                                super::remote_panel::WorkspaceAccess::Read,
+                            )
+                            .await
+                            {
+                                Ok(Some(ws)) => ws,
+                                Ok(None) => {
+                                    error(&tx, Some(sub_id), None, "not_available", "Thread has no workspace folder.");
+                                    continue;
+                                }
+                                Err(err) => {
+                                    error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                    continue;
+                                }
+                            };
+                            if let Err(err) = super::remote_panel::validate_peer_git_repo_boundary(&ws).await {
+                                error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            subs.remove(&sub_id);
+                            match app.host.forge() {
+                                Some(forge) => {
+                                    let host = app.host.clone();
+                                    let sub_tx = tx.tagged();
+                                    let live = sub_tx.live.clone();
+                                    let id = sub_id.clone();
+                                    let cwd_wire = cwd.as_str().to_owned();
+                                    let cwd_path = std::path::PathBuf::from(ws.canonical_cwd);
+                                    let handle = tokio::spawn(async move {
+                                        crate::forge::ws::serve_vcs_branch_subscription(
+                                            host,
+                                            forge,
+                                            id,
+                                            cwd_path,
+                                            cwd_wire,
+                                            Some(tid),
+                                            move |frame| send(&sub_tx, frame),
+                                        )
+                                        .await
+                                    });
+                                    subs.insert(sub_id, super::Sub::new(handle, None, live));
+                                }
+                                None => error(&tx, Some(sub_id), None, "not_available", "live VCS branch status is not available on this host"),
+                            }
+                        }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
                             let mut spawn_sub = |_: String, _: tokio::task::JoinHandle<()>, _: Option<Arc<std::sync::atomic::AtomicBool>>| {};
                             let _ = crate::files::ws::handle(

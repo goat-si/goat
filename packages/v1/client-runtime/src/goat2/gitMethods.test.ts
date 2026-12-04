@@ -560,4 +560,89 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
     expect(events[4]).toMatchObject({ kind: "hook_output", stream: "stderr", text: "1 warning" });
     expect(events[5]).toMatchObject({ kind: "hook_finished", hookName: "pre-commit", exitCode: 0, durationMs: 42 });
   });
+
+  it("streams live vcs_status_changed, vcs_branch_changed, and vcs_refresh_upstream when host_status.vcsLiveStatus is true", async () => {
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_host_status: [{ type: "host_status", vcsLiveStatus: true } as never],
+        subscribe_vcs_status: [
+          {
+            type: "vcs_status_changed",
+            cwd: "/repo-live",
+            revision: 1,
+            updateKind: "snapshot",
+            status: { ...SAMPLE_STATUS, behindCount: 0 },
+          } as never,
+          {
+            type: "vcs_status_changed",
+            cwd: "/repo-live",
+            revision: 2,
+            updateKind: "local",
+            status: {
+              ...SAMPLE_STATUS,
+              workingTree: { ...SAMPLE_STATUS.workingTree, insertions: 9 },
+              behindCount: 0,
+            },
+          } as never,
+          {
+            type: "vcs_status_changed",
+            cwd: "/repo-live",
+            revision: 3,
+            updateKind: "remote",
+            status: {
+              ...SAMPLE_STATUS,
+              workingTree: { ...SAMPLE_STATUS.workingTree, insertions: 9 },
+              behindCount: 2,
+            },
+          } as never,
+        ],
+        subscribe_vcs_branch: [
+          { type: "vcs_branch_changed", cwd: "/repo-live", refName: "main", isRepo: true } as never,
+          { type: "vcs_branch_changed", cwd: "/repo-live", refName: "feat/live", isRepo: true } as never,
+        ],
+      },
+      command: (frame) => {
+        if (frame.type === "vcs_refresh_upstream") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: { gitStatus: { ...SAMPLE_STATUS, behindCount: 3 } },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+
+    const { statusEvents, branchEvents, refreshed } = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.gen(function* () {
+            yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.take(1), Stream.runDrain);
+            const statusEvents = yield* subscribeGoat2VcsStatus(wire, { cwd: "/repo-live" }).pipe(
+              Stream.take(5),
+              Stream.runCollect,
+            );
+            const branchEvents = yield* subscribeGoat2VcsBranch(wire, { cwd: "/repo-live" }).pipe(
+              Stream.take(2),
+              Stream.runCollect,
+            );
+            const refreshed = yield* refreshGoat2VcsStatus(wire, { cwd: "/repo-live" });
+            return { statusEvents, branchEvents, refreshed };
+          }),
+        host,
+      ),
+    );
+
+    expect(host.sent.some((f) => f.type === "subscribe_vcs_status")).toBe(true);
+    expect(host.sent.some((f) => f.type === "subscribe_vcs_branch")).toBe(true);
+    expect(host.sent.some((f) => f.type === "vcs_refresh_upstream")).toBe(true);
+    expect(statusEvents[0]).toMatchObject({ _tag: "snapshot", local: { refName: "feat/mobile" }, remote: { behindCount: 0 } });
+    expect(statusEvents[1]).toMatchObject({ _tag: "localUpdated", local: { workingTree: { insertions: 9 } } });
+    expect(statusEvents[3]).toMatchObject({ _tag: "remoteUpdated", remote: { behindCount: 2 } });
+    expect(branchEvents).toEqual([
+      { refName: "main", isRepo: true },
+      { refName: "feat/live", isRepo: true },
+    ]);
+    expect(refreshed.behindCount).toBe(3);
+  });
 });

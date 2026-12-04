@@ -38,6 +38,7 @@ use super::git_actions::{
     run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
+use super::vcs_broadcaster::{VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription};
 use super::{
     ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService, PullRequestListRef,
     PullRequestRef, SurfaceId,
@@ -413,6 +414,8 @@ pub struct ForgeHost {
     poll: ForgePollCadence,
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     upstream_fetcher: Arc<UpstreamFetchCoordinator>,
+    automatic_git_fetch_interval_tx: watch::Sender<u32>,
+    vcs_broadcaster: Arc<VcsStatusBroadcaster>,
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
     discovery_cache: Arc<Mutex<DiscoveryCacheState>>,
@@ -456,6 +459,14 @@ impl ForgeHost {
             .unwrap_or_else(|| Arc::new(GhCliPrDriver::default()));
         let thread_prs = load_thread_prs(&data_dir);
         let (pr_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
+        let upstream_fetcher = Arc::new(UpstreamFetchCoordinator::new());
+        let (automatic_git_fetch_interval_tx, automatic_git_fetch_interval_rx) =
+            watch::channel(goat2_contracts::DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS);
+        let vcs_broadcaster = VcsStatusBroadcaster::new(
+            cfg.git.clone(),
+            Arc::clone(&upstream_fetcher),
+            automatic_git_fetch_interval_rx,
+        );
         Arc::new(Self {
             data_dir,
             service,
@@ -467,7 +478,9 @@ impl ForgeHost {
             git: cfg.git,
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
-            upstream_fetcher: Arc::new(UpstreamFetchCoordinator::new()),
+            upstream_fetcher,
+            automatic_git_fetch_interval_tx,
+            vcs_broadcaster,
             thread_prs: Mutex::new(thread_prs),
             thread_prs_save_lock: Mutex::new(()),
             discovery_cache: Arc::new(Mutex::new(DiscoveryCacheState::default())),
@@ -883,11 +896,118 @@ impl ForgeHost {
         }
     }
 
+    /// Update the live automatic background Git fetch interval (milliseconds; 0 disables
+    /// periodic background upstream fetches while leaving explicit refreshes enabled).
+    pub fn set_automatic_git_fetch_interval(&self, interval_ms: u32) {
+        let _ = self.automatic_git_fetch_interval_tx.send(interval_ms);
+    }
+
+    /// Open a ref-counted live VCS status subscription for `cwd`.
+    pub async fn subscribe_vcs_status(
+        &self,
+        cwd: &Path,
+        include_branch_changes: bool,
+    ) -> Result<VcsStatusSubscription, ForgeHostError> {
+        self.vcs_broadcaster
+            .subscribe_status(cwd, include_branch_changes)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Open a lightweight ref-counted live current-branch subscription for `cwd`.
+    pub async fn subscribe_vcs_branch(
+        &self,
+        cwd: &Path,
+    ) -> Result<VcsBranchSubscription, ForgeHostError> {
+        self.vcs_broadcaster
+            .subscribe_branch(cwd)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Explicit user-triggered isolated upstream fetch that broadcasts any updated status to
+    /// active `subscribe_vcs_status` subscribers and returns the fresh status snapshot.
+    pub async fn vcs_refresh_upstream(
+        &self,
+        cwd: &Path,
+        thread_id: Option<&ThreadId>,
+        include_pr: bool,
+        include_branch_changes: bool,
+    ) -> Result<GitStatusResult, ForgeHostError> {
+        let mut status = self
+            .vcs_broadcaster
+            .refresh_upstream_now(cwd, include_branch_changes)
+            .await?;
+        if include_pr && status.is_repo {
+            self.enrich_status_pr(cwd, thread_id, &mut status).await;
+        }
+        Ok(status)
+    }
+
+    /// Attach linked or open PR summary to a status snapshot when requested (`include_pr`).
+    pub async fn enrich_status_pr(
+        &self,
+        cwd: &Path,
+        thread_id: Option<&ThreadId>,
+        status: &mut GitStatusResult,
+    ) {
+        if !status.is_repo {
+            return;
+        }
+        let mut fallback_linked: Option<PullRequestSummary> = None;
+        if let Some(tid) = thread_id
+            && let Some(branch) = status.ref_name.as_deref()
+        {
+            let linked = self.linked_thread_prs(tid);
+            let matching: Vec<&LinkedPullRequest> = linked
+                .iter()
+                .filter(|l| l.summary.head_branch == branch)
+                .collect();
+            if let Some(open_matched) = matching
+                .iter()
+                .rev()
+                .find(|l| l.summary.state == PullRequestState::Open)
+            {
+                status.pr = Some(open_matched.summary.clone());
+                return;
+            }
+            fallback_linked = matching.last().map(|l| l.summary.clone());
+        }
+        if let Some(branch) = status.ref_name.as_deref()
+            && status.has_upstream
+            && let Ok(found_list) = self.discover_open_prs_cached(cwd, branch).await
+            && !found_list.is_empty()
+        {
+            if let Some(tid) = thread_id {
+                let existing_keys: HashSet<(String, String, NonZeroU32)> = self
+                    .linked_thread_prs(tid)
+                    .into_iter()
+                    .map(|l| l.identity_key())
+                    .collect();
+                for found in &found_list {
+                    let key = pr_identity_key(&found.host, &found.repository, found.number);
+                    if !existing_keys.contains(&key) {
+                        self.link_thread_pr(tid.clone(), cwd.to_path_buf(), found.clone());
+                    }
+                }
+            }
+            status.pr = found_list.into_iter().next();
+            return;
+        }
+        if let Some(fallback) = fallback_linked {
+            status.pr = Some(fallback);
+        }
+    }
+
     /// Read local Git status (and optionally attach linked/open PR summary).
     /// Best-effort isolated non-interactive upstream fetch for `cwd` (never locks working tree
     /// or writes `FETCH_HEAD`).
     pub async fn refresh_upstream(&self, cwd: &Path) -> UpstreamRefreshOutcome {
-        self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await
+        let outcome = self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await;
+        if outcome == UpstreamRefreshOutcome::Updated {
+            self.vcs_broadcaster.notify_upstream_updated(cwd).await;
+        }
+        outcome
     }
 
     pub async fn git_status(
@@ -915,7 +1035,7 @@ impl ForgeHost {
         options: GitStatusReadOptions,
     ) -> Result<GitStatusResult, ForgeHostError> {
         if options.refresh_upstream {
-            let _ = self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await;
+            let _ = self.refresh_upstream(cwd).await;
         }
         let mut status = read_git_status_with_options(
             &self.git,
@@ -926,49 +1046,7 @@ impl ForgeHost {
         )
         .await?;
         if options.include_pr && status.is_repo {
-            let mut fallback_linked: Option<PullRequestSummary> = None;
-            if let Some(tid) = thread_id
-                && let Some(branch) = status.ref_name.as_deref()
-            {
-                let linked = self.linked_thread_prs(tid);
-                let matching: Vec<&LinkedPullRequest> = linked
-                    .iter()
-                    .filter(|l| l.summary.head_branch == branch)
-                    .collect();
-                if let Some(open_matched) = matching
-                    .iter()
-                    .rev()
-                    .find(|l| l.summary.state == PullRequestState::Open)
-                {
-                    status.pr = Some(open_matched.summary.clone());
-                    return Ok(status);
-                }
-                fallback_linked = matching.last().map(|l| l.summary.clone());
-            }
-            if let Some(branch) = status.ref_name.as_deref()
-                && status.has_upstream
-                && let Ok(found_list) = self.discover_open_prs_cached(cwd, branch).await
-                && !found_list.is_empty()
-            {
-                if let Some(tid) = thread_id {
-                    let existing_keys: HashSet<(String, String, NonZeroU32)> = self
-                        .linked_thread_prs(tid)
-                        .into_iter()
-                        .map(|l| l.identity_key())
-                        .collect();
-                    for found in &found_list {
-                        let key = pr_identity_key(&found.host, &found.repository, found.number);
-                        if !existing_keys.contains(&key) {
-                            self.link_thread_pr(tid.clone(), cwd.to_path_buf(), found.clone());
-                        }
-                    }
-                }
-                status.pr = found_list.into_iter().next();
-                return Ok(status);
-            }
-            if let Some(fallback) = fallback_linked {
-                status.pr = Some(fallback);
-            }
+            self.enrich_status_pr(cwd, thread_id, &mut status).await;
         }
         Ok(status)
     }
@@ -991,6 +1069,7 @@ impl ForgeHost {
         if checkout {
             self.invalidate_discovery_cache(&cwd, None);
         }
+        self.vcs_broadcaster.notify_mutation(&cwd);
         Ok(result)
     }
 
@@ -1010,6 +1089,7 @@ impl ForgeHost {
         let cwd = input.cwd.clone();
         let result = checkout_branch(&self.git, input).await?;
         self.invalidate_discovery_cache(&cwd, None);
+        self.vcs_broadcaster.notify_mutation(&cwd);
         Ok(result)
     }
 
@@ -1029,6 +1109,7 @@ impl ForgeHost {
         let branch = input.branch.clone();
         let result = delete_branch(&self.git, input).await?;
         self.invalidate_discovery_cache(&cwd, Some(&branch));
+        self.vcs_broadcaster.notify_mutation(&cwd);
         Ok(result)
     }
 
@@ -1081,6 +1162,7 @@ impl ForgeHost {
                     self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
                 }
+                self.vcs_broadcaster.notify_mutation(&cwd);
                 Ok(result)
             }
             Err(failure) => {
@@ -1088,6 +1170,9 @@ impl ForgeHost {
                 if failure.push.status == GitPushStepStatus::Pushed {
                     self.invalidate_discovery_cache(&cwd, None);
                     self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
+                }
+                if failure.mutated {
+                    self.vcs_broadcaster.notify_mutation(&cwd);
                 }
                 let completed = failure.mutated.then(|| {
                     json!({

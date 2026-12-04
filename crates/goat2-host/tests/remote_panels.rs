@@ -2447,3 +2447,160 @@ async fn remote_git_run_action_peer_drop_after_mutation_starts_returns_unknown_o
 
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live() {
+    let mesh = Mesh::new(false).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("origin.git");
+    let remote_repo = tmp.path().join("work");
+    let peer_clone = tmp.path().join("peer");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            remote_repo.to_str().unwrap(),
+        ],
+    );
+    git(&remote_repo, &["config", "user.name", "Test User"]);
+    git(&remote_repo, &["config", "user.email", "test@example.com"]);
+    std::fs::create_dir_all(remote_repo.join("src/sub")).unwrap();
+    std::fs::write(remote_repo.join("src/sub/app.txt"), "v1\n").unwrap();
+    git(&remote_repo, &["add", "."]);
+    git(&remote_repo, &["commit", "-q", "-m", "initial"]);
+    git(&remote_repo, &["push", "-q", "-u", "origin", "main"]);
+
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            peer_clone.to_str().unwrap(),
+        ],
+    );
+    git(&peer_clone, &["config", "user.name", "Peer"]);
+    git(&peer_clone, &["config", "user.email", "peer@example.com"]);
+
+    let remote_cwd = remote_repo.to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, &remote_repo).await;
+    let mut ws = mesh.connect().await;
+
+    // 1. Remote subscribe_vcs_status without threadId fails closed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "remote-vcs-notid",
+            "cwd": remote_cwd,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let err = read_until(&mut ws, |v| {
+        v["type"] == "error" && v["subId"] == "remote-vcs-notid"
+    })
+    .await;
+    assert_eq!(err["code"], "bad_frame", "{err}");
+
+    // 2. Remote subscribe_vcs_status & subscribe_vcs_branch with threadId stream initial snapshots stamped with device-b.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "remote-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_status = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "remote-vcs-status"
+    })
+    .await;
+    assert_eq!(
+        init_status["machine"]["nodeId"], "device-b",
+        "{init_status}"
+    );
+    let rev1 = init_status["revision"].as_u64().unwrap();
+    assert_eq!(init_status["status"]["hasWorkingTreeChanges"], false);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "remote-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_branch = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "remote-vcs-branch"
+    })
+    .await;
+    assert_eq!(
+        init_branch["machine"]["nodeId"], "device-b",
+        "{init_branch}"
+    );
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    // 3. Edit nested subdir file on Host B -> Host A receives live vcs_status_changed!
+    std::fs::write(remote_repo.join("src/sub/app.txt"), "v2\n").unwrap();
+    let edited = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed"
+            && v["subId"] == "remote-vcs-status"
+            && v["revision"].as_u64().unwrap_or(0) > rev1
+            && v["status"]["hasWorkingTreeChanges"] == true
+    })
+    .await;
+    assert_eq!(edited["machine"]["nodeId"], "device-b", "{edited}");
+
+    // 4. Push commit from peer to bare origin -> Host A calls remote vcs_refresh_upstream -> behindCount == 1!
+    std::fs::write(peer_clone.join("pushed.txt"), "remote push\n").unwrap();
+    git(&peer_clone, &["add", "."]);
+    git(&peer_clone, &["commit", "-q", "-m", "upstream push"]);
+    git(&peer_clone, &["push", "-q", "origin", "main"]);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "remote-refresh-up",
+            "clientRequestId": "cid-remote-refresh-up",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let refreshed = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-refresh-up"
+    })
+    .await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["value"]["gitStatus"]["behindCount"], 1,
+        "{refreshed}"
+    );
+
+    // 5. CLI branch switch on Host B -> Host A receives live vcs_branch_changed!
+    git(&remote_repo, &["checkout", "-q", "-b", "feat/remote-live"]);
+    let branch_upd = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed"
+            && v["subId"] == "remote-vcs-branch"
+            && v["refName"] == "feat/remote-live"
+    })
+    .await;
+    assert_eq!(branch_upd["machine"]["nodeId"], "device-b", "{branch_upd}");
+
+    mesh.close().await;
+}

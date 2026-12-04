@@ -29,6 +29,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
 import {
   ForgeReadError,
+  getCachedLiveGitStatus,
   getForgePort,
   isRetryableForgeReadError,
   subscribeWorkspaceMutation,
@@ -151,13 +152,45 @@ function toVcsBranchStatus(status: GitStatusResult): VcsBranchStatus {
 
 async function readGoat2GitStatus(
   client: HostClient,
-  input: { readonly cwd: string; readonly includePr: boolean; readonly threadId?: string; readonly machine?: MachineRef },
+  input: {
+    readonly cwd: string;
+    readonly includePr: boolean;
+    readonly includeBranchChanges?: boolean;
+    readonly refreshUpstream?: boolean;
+    readonly threadId?: string;
+    readonly machine?: MachineRef;
+  },
 ): Promise<GitStatusResult> {
+  if (!input.includePr && !input.refreshUpstream) {
+    const cached = getCachedLiveGitStatus(
+      client,
+      input.cwd,
+      input.machine?.nodeId,
+      input.includeBranchChanges === true,
+    );
+    if (cached !== null) {
+      return cached;
+    }
+  }
   const port = getForgePort(client);
   if (port.isEnabled()) {
     return port.getGitStatus(input);
   }
-  const answer = await client.gitStatus(input);
+  const useUpstreamRpc =
+    input.refreshUpstream === true &&
+    typeof client.vcsRefreshUpstream === "function" &&
+    client.hasVcsLiveStatusCapability?.() === true;
+  const answer = useUpstreamRpc
+    ? await client.vcsRefreshUpstream({
+        cwd: input.cwd,
+        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        ...(input.includePr !== undefined ? { includePr: input.includePr } : {}),
+        ...(input.includeBranchChanges !== undefined
+          ? { includeBranchChanges: input.includeBranchChanges }
+          : {}),
+        ...(input.machine !== undefined ? { machine: input.machine } : {}),
+      })
+    : await client.gitStatus(input);
   if (!answer.ok) {
     throw toForgeReadError(answer.error, "Could not load Git status.");
   }
@@ -275,6 +308,7 @@ function createGitStatusAtom<A>(
       void readGoat2GitStatus(client, {
         cwd,
         includePr: false,
+        includeBranchChanges: true,
         ...(scope?.threadId ? { threadId: scope.threadId } : {}),
         ...(scope?.machine ? { machine: scope.machine } : {}),
       }).then(
@@ -356,15 +390,188 @@ const statusFamily = Atom.family((key: string) => {
   );
 });
 
+function createGitBranchAtom(
+  label: string,
+  cwd: string,
+  scope?: { readonly threadId?: string; readonly machine?: MachineRef },
+): Atom.Atom<AsyncResult.AsyncResult<VcsBranchStatus, Error>> {
+  return Atom.make((get): AsyncResult.AsyncResult<VcsBranchStatus, Error> => {
+    const client =
+      get(vcsClientAtom) ??
+      get(timelineHostAtom) ??
+      resolveGoat2VcsClient();
+    let live = true;
+    let generation = 0;
+    let forgeEnabled = false;
+    let vcsLiveEnabled: boolean | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopForgeCap: (() => void) | null = null;
+    let stopVcsCap: (() => void) | null = null;
+    let stopBranchSub: (() => void) | null = null;
+    let stopWorkspaceWatch: (() => void) | null = null;
+    let stopRefsWatch: (() => void) | null = null;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+    const closeBranchSub = () => {
+      stopBranchSub?.();
+      stopBranchSub = null;
+    };
+    const closeLegacyWatch = () => {
+      stopWorkspaceWatch?.();
+      stopWorkspaceWatch = null;
+      stopRefsWatch?.();
+      stopRefsWatch = null;
+    };
+
+    const onClientChange = () => {
+      if (live) get.refreshSelf();
+    };
+    vcsClientListeners.add(onClientChange);
+
+    get.addFinalizer(() => {
+      live = false;
+      generation += 1;
+      clearRetryTimer();
+      vcsClientListeners.delete(onClientChange);
+      stopForgeCap?.();
+      stopForgeCap = null;
+      stopVcsCap?.();
+      stopVcsCap = null;
+      closeBranchSub();
+      closeLegacyWatch();
+    });
+
+    if (
+      client === null ||
+      typeof client.gitStatus !== "function" ||
+      typeof client.watchForgeCapability !== "function"
+    ) {
+      return AsyncResult.initial(false);
+    }
+
+    const fetchLegacyBranch = (attempt = 0) => {
+      if (!live || !forgeEnabled || vcsLiveEnabled === true) return;
+      clearRetryTimer();
+      const currentGen = ++generation;
+      void readGoat2GitStatus(client, {
+        cwd,
+        includePr: false,
+        ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+        ...(scope?.machine ? { machine: scope.machine } : {}),
+      }).then(
+        (status) => {
+          if (!live || currentGen !== generation || vcsLiveEnabled === true) return;
+          clearRetryTimer();
+          get.setSelf(AsyncResult.success(toVcsBranchStatus(status)));
+        },
+        (error: unknown) => {
+          if (!live || currentGen !== generation || vcsLiveEnabled === true) return;
+          if (isRetryableForgeReadError(error) && attempt < VCS_STATUS_RETRY_DELAYS_MS.length) {
+            const delayMs = VCS_STATUS_RETRY_DELAYS_MS[attempt] ?? 6_000;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (live && currentGen === generation) fetchLegacyBranch(attempt + 1);
+            }, delayMs);
+            return;
+          }
+          get.setSelf(
+            AsyncResult.failure(
+              Cause.fail(error instanceof Error ? error : new Error(String(error))),
+            ),
+          );
+        },
+      );
+    };
+
+    const ensureLegacyMode = () => {
+      if (!live || stopWorkspaceWatch !== null) return;
+      stopWorkspaceWatch = subscribeWorkspaceMutation(
+        cwd,
+        () => {
+          if (forgeEnabled && vcsLiveEnabled !== true) fetchLegacyBranch();
+        },
+        client,
+        scope,
+      );
+      stopRefsWatch = subscribeGoat2Refs(() => {
+        if (forgeEnabled && vcsLiveEnabled !== true) fetchLegacyBranch();
+      });
+      if (forgeEnabled) fetchLegacyBranch();
+    };
+
+    const startLiveBranchSub = () => {
+      if (!live || stopBranchSub !== null || typeof client.subscribeVcsBranch !== "function") return;
+      clearRetryTimer();
+      closeLegacyWatch();
+      stopBranchSub = client.subscribeVcsBranch(
+        {
+          cwd,
+          ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+          ...(scope?.machine ? { machine: scope.machine } : {}),
+        },
+        (update) => {
+          if (!live) return;
+          get.setSelf(AsyncResult.success({ refName: update.refName, isRepo: update.isRepo }));
+        },
+        (err) => {
+          if (!live) return;
+          if (err.code === "remote_outdated" || err.code === "not_available" || err.code === "bad_frame") {
+            vcsLiveEnabled = false;
+            closeBranchSub();
+            ensureLegacyMode();
+          } else {
+            get.setSelf(AsyncResult.failure(Cause.fail(new Error(err.message))));
+          }
+        },
+      );
+    };
+
+    if (
+      typeof client.watchVcsLiveStatusCapability === "function" &&
+      typeof client.subscribeVcsBranch === "function"
+    ) {
+      stopVcsCap = client.watchVcsLiveStatusCapability((flag) => {
+        if (!live) return;
+        vcsLiveEnabled = flag;
+        if (flag === true) {
+          startLiveBranchSub();
+        } else if (flag === false) {
+          closeBranchSub();
+          ensureLegacyMode();
+        }
+      });
+    } else {
+      vcsLiveEnabled = false;
+      ensureLegacyMode();
+    }
+
+    stopForgeCap = client.watchForgeCapability((flag) => {
+      if (!live) return;
+      forgeEnabled = flag === true;
+      if (forgeEnabled && vcsLiveEnabled !== true) {
+        ensureLegacyMode();
+        fetchLegacyBranch();
+      } else if (!forgeEnabled && vcsLiveEnabled !== true) {
+        generation += 1;
+      }
+    });
+
+    return AsyncResult.initial(false);
+  }).pipe(Atom.setIdleTTL(VCS_STATUS_IDLE_TTL_MS), Atom.withLabel(label));
+}
+
 const branchFamily = Atom.family((key: string) => {
   const parsed = key.startsWith("{")
     ? (JSON.parse(key) as { readonly cwd: string; readonly threadId?: string; readonly machine?: MachineRef })
     : { cwd: key };
-  return createGitStatusAtom(
+  return createGitBranchAtom(
     `goat2-vcs:branch:${key}`,
     parsed.cwd,
-    false,
-    toVcsBranchStatus,
     parsed.threadId || parsed.machine
       ? { ...(parsed.threadId ? { threadId: parsed.threadId } : {}), ...(parsed.machine ? { machine: parsed.machine } : {}) }
       : undefined,
@@ -458,6 +665,8 @@ export const vcsEnvironment = {
         const status = await readGoat2GitStatus(client, {
           cwd,
           includePr: input?.localOnly === true ? false : true,
+          includeBranchChanges: true,
+          refreshUpstream: input?.localOnly !== true,
           ...(input?.threadId ? { threadId: input.threadId } : {}),
           ...(input?.machine ? { machine: input.machine } : {}),
         });

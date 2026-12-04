@@ -6517,6 +6517,124 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Open a live VCS status subscription for a folder (v1 `vcs.status` / `VcsStatusBroadcaster`,\n`apps/server/src/vcs/VcsStatusBroadcaster.ts` @ 9a305e95e5b). Emits `vcs_status_changed` on\ninitial read, on local `.git/` or worktree edits, and on periodic isolated upstream fetches\nwhen `automaticGitFetchInterval > 0`. Stops watching and fetching once unsubscribed.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeBranchChanges": {
+          "description": "When true, compute branch-vs-base diff totals (`branchChanges`) on each update\n(default false).",
+          "type": "boolean"
+        },
+        "includePr": {
+          "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_vcs_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a lightweight live current-branch subscription for a folder (v1 `vcs.watchBranch` /\n`headWatchers.ts` @ 9a305e95e5b). Emits `vcs_branch_changed` on initial read and whenever\nHEAD switches branches, detaches, or enters/leaves a Git repository.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_vcs_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Run an explicit non-interactive isolated upstream fetch for a folder, broadcast any fresh\nsnapshot to active `subscribe_vcs_status` subscribers, and answer `command_result` with\n`gitStatus`. A read outside the command lock: key reserved with its arguments, every\nidentical repeat refreshes afresh.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeBranchChanges": {
+          "description": "When true, compute branch-vs-base diff totals (`branchChanges`, default false).",
+          "type": "boolean"
+        },
+        "includePr": {
+          "description": "When true, also consult the linked/open PR for the current branch (default false).",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_refresh_upstream",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,\nthreadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,\na read outside the command lock: its `clientRequestId` is reserved with its arguments\n(another command or other arguments under it: `idempotency_conflict`), an identical repeat\nsearches again and nothing is replayed. The bounds are the frame's own (a bad frame\notherwise): `query` trimmed to 2..=200 UTF-16 units (MCP `thread.search`'s `SearchQuery`),\n`limit` 1..=50, at most 200 `projectIds`, every option absent-only (null invalid). A host\nwithout a search index answers `not_available`; more than 2 running and 8 waiting searches on\none connection answer `search_busy` (resource_exhausted, retryable).",
       "properties": {
         "clientRequestId": {

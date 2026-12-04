@@ -698,6 +698,16 @@ pub enum GitActionProgressEvent {
     },
 }
 
+/// What triggered a `HostFrame::VcsStatusChanged` emission (v1 `VcsStatusStreamEvent.type`,
+/// `packages/contracts/src/git.ts:281-297` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsStatusUpdateKind {
+    Snapshot,
+    Local,
+    Remote,
+}
+
 /// Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
