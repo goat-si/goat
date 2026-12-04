@@ -107,12 +107,13 @@ pub fn destination_args(dest: &SshDestination) -> Vec<String> {
     args
 }
 
-fn with_floor(options: &[&str], dest_args: Vec<String>) -> Vec<String> {
+fn with_floor(options: &[&str], extra: &[String], dest_args: Vec<String>) -> Vec<String> {
     let mut args: Vec<String> = PROBE_FLOOR.iter().map(|s| (*s).to_owned()).collect();
     for o in options {
         args.push("-o".into());
         args.push((*o).to_owned());
     }
+    args.extend(extra.iter().cloned());
     args.extend(dest_args);
     args.push("true".into());
     args
@@ -187,9 +188,14 @@ pub fn classify_probe(out: &SshExecOutput) -> HostKeyState {
 }
 
 /// Checks the host key without signing in.
-pub async fn probe_host_key(runner: &dyn SshRunner, dest_args: Vec<String>) -> HostKeyState {
+pub async fn probe_host_key(
+    runner: &dyn SshRunner,
+    extra: &[String],
+    dest_args: Vec<String>,
+) -> HostKeyState {
     let args = with_floor(
         &["StrictHostKeyChecking=yes", "PreferredAuthentications=none"],
+        extra,
         dest_args,
     );
     match runner.ssh(args, PROBE_TIMEOUT).await {
@@ -272,6 +278,7 @@ pub fn read_collected(text: &str, expected_name: &str) -> Result<CollectedKey, S
 /// without signing in, and returns the one line for `expected_name`.
 pub async fn collect_host_key(
     runner: &dyn SshRunner,
+    extra: &[String],
     dest_args: Vec<String>,
     scratch_dir: &Path,
     expected_name: &str,
@@ -293,6 +300,7 @@ pub async fn collect_host_key(
             "CheckHostIP=no",
             "PreferredAuthentications=none",
         ],
+        extra,
         dest_args,
     );
     let out = runner
@@ -318,9 +326,10 @@ pub enum SignIn {
     Unreachable(String),
 }
 
-pub async fn check_sign_in(runner: &dyn SshRunner, alias: &str) -> SignIn {
+pub async fn check_sign_in(runner: &dyn SshRunner, extra: &[String], alias: &str) -> SignIn {
     let args = with_floor(
         &["StrictHostKeyChecking=yes"],
+        extra,
         vec!["--".into(), alias.to_owned()],
     );
     let out = match runner.ssh(args, PROBE_TIMEOUT).await {
@@ -337,17 +346,187 @@ pub async fn check_sign_in(runner: &dyn SshRunner, alias: &str) -> SignIn {
     }
 }
 
-/// Writes a file only its owner can read, replacing it atomically.
+/// Writes a file only its owner can read, replacing it atomically: the text goes to a fresh, randomly named file
+/// created exclusively with mode 0600 (never through an existing file or link), then renamed over the path.
 pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    use std::io::Write as _;
+    let mut random = [0u8; 8];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random)
+        .map_err(|_| "no system random".to_owned())?;
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.goat2-{suffix}"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("could not protect {}: {e}", path.display()))?;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("could not write {}: {e}", path.display()))
+    let written = options.open(&tmp).and_then(|mut file| {
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", path.display()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("could not write {}: {e}", path.display())
+    })
+}
+
+/// Longest jump route GOAT follows (v1 probeOptions.ts:37).
+const MAX_HOPS: usize = 8;
+
+/// Quotes one ProxyCommand word: POSIX ssh runs it through the shell; Windows OpenSSH starts it without one
+/// (CommandLineToArgvW rules).
+fn quote_proxy_arg(value: &str) -> String {
+    if cfg!(windows) {
+        let mut out = String::from("\"");
+        let mut backslashes = 0usize;
+        for c in value.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                    out.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    out.push_str(&"\\".repeat(backslashes));
+                    out.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        out.push_str(&"\\".repeat(backslashes * 2));
+        out.push('"');
+        out
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// A jump route (ProxyJump a,b) flattened into one ProxyCommand whose every hop runs the read-only floor with
+/// StrictHostKeyChecking=yes and no shared connection, so no hop can accept an unknown key on its own (OpenSSH
+/// starts ProxyJump hops as their own ssh, which does not inherit options from the command line). Ported from
+/// GOAT 1 packages/ssh/src/probeOptions.ts:26-101 @ 916b5ccc1b2. Empty when there is no route.
+pub async fn jump_options(
+    runner: &dyn SshRunner,
+    proxy_jump: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let Some(jump) = proxy_jump.filter(|j| !j.is_empty() && *j != "none") else {
+        return Ok(Vec::new());
+    };
+    let mut hops: std::collections::VecDeque<String> = jump.split(',').map(str::to_owned).collect();
+    let mut seen = std::collections::HashSet::new();
+    let first_proxy;
+    loop {
+        let first = hops.front().cloned().unwrap_or_default();
+        if hops.len() > MAX_HOPS || !seen.insert(first.clone()) {
+            return Err("The SSH jump route loops or has more than 8 hops.".into());
+        }
+        let hop = super::destination::parse_ssh_destination(
+            first.trim_start_matches("ssh://"),
+            None,
+            None,
+        )
+        .map_err(|_| "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned())?;
+        let mut args = vec!["-G".to_owned()];
+        args.extend(destination_args(&hop));
+        let out = runner
+            .ssh(args, PROBE_TIMEOUT)
+            .await
+            .map_err(|e| e.to_string())?;
+        if out.exit_code != 0 {
+            return Err("ssh could not read the jump host's settings from ~/.ssh/config.".into());
+        }
+        let resolved = parse_ssh_g(&out.stdout);
+        match resolved.proxy_jump {
+            Some(nested) => {
+                for h in nested.split(',').rev() {
+                    hops.push_front(h.to_owned());
+                }
+            }
+            None => {
+                first_proxy = resolved.proxy_command;
+                break;
+            }
+        }
+    }
+    let mut proxy: Option<String> = None;
+    for hop in &hops {
+        let dest =
+            super::destination::parse_ssh_destination(hop.trim_start_matches("ssh://"), None, None)
+                .map_err(|_| {
+                    "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned()
+                })?;
+        let mut args: Vec<String> = vec!["ssh".into()];
+        args.extend(PROBE_FLOOR.iter().map(|s| (*s).to_owned()));
+        args.extend([
+            "-o".to_owned(),
+            "StrictHostKeyChecking=yes".to_owned(),
+            "-o".to_owned(),
+            "ProxyJump=none".to_owned(),
+            "-o".to_owned(),
+            format!(
+                "ProxyCommand={}",
+                proxy
+                    .as_deref()
+                    .or(first_proxy.as_deref())
+                    .unwrap_or("none")
+            ),
+        ]);
+        if let Some(user) = &dest.user {
+            args.extend(["-l".to_owned(), user.clone()]);
+        }
+        if let Some(port) = dest.port {
+            args.extend(["-p".to_owned(), port.to_string()]);
+        }
+        // Each ssh expands its own %h/%p; a nested command survives one expansion.
+        let mut parts: Vec<String> = args
+            .iter()
+            .map(|a| quote_proxy_arg(&a.replace('%', "%%")))
+            .collect();
+        parts.extend([
+            "-W".to_owned(),
+            quote_proxy_arg("[%h]:%p"),
+            "--".to_owned(),
+            quote_proxy_arg(&dest.hostname.replace('%', "%%")),
+        ]);
+        proxy = Some(parts.join(" "));
+    }
+    Ok(vec![
+        "-o".into(),
+        "ProxyJump=none".into(),
+        "-o".into(),
+        format!("ProxyCommand={}", proxy.unwrap_or_default()),
+    ])
+}
+
+/// Options that make every ssh to a GOAT alias check exactly its pin, whatever ~/.ssh/config says.
+pub fn pin_options(alias: &str, pin_file: &Path, algorithm: &str) -> Vec<String> {
+    let algorithms = if algorithm == "ssh-rsa" {
+        "rsa-sha2-512,rsa-sha2-256".to_owned()
+    } else {
+        algorithm.to_owned()
+    };
+    [
+        format!("HostKeyAlias={alias}"),
+        format!("UserKnownHostsFile=\"{}\"", pin_file.display()),
+        format!("GlobalKnownHostsFile={NULL_FILE}"),
+        "StrictHostKeyChecking=yes".to_owned(),
+        "UpdateHostKeys=no".to_owned(),
+        format!("HostKeyAlgorithms={algorithms}"),
+    ]
+    .into_iter()
+    .flat_map(|o| ["-o".to_owned(), o])
+    .collect()
 }
 
 #[cfg(test)]

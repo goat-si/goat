@@ -51,6 +51,7 @@ export type HostCapabilityField =
   | "forge"
   | "remotePanels"
   | "remoteThreadContext"
+  | "sshConnect"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
@@ -66,6 +67,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   forge: null,
   remotePanels: null,
   remoteThreadContext: null,
+  sshConnect: null,
   hostStatus: null,
 };
 
@@ -166,6 +168,7 @@ export class HostCapabilityFeed {
       forge: value === null ? null : value.forge === true,
       remotePanels: value === null ? null : value.remotePanels === true,
       remoteThreadContext: value === null ? (errored ? false : null) : value.remoteThreadContext === true,
+      sshConnect: value === null ? null : value.sshConnect === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

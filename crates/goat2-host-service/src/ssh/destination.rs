@@ -18,16 +18,12 @@ impl SshDestination {
         self.user.is_none() && self.port.is_none()
     }
 
-    /// `user@host` (IPv6 in brackets), the form ssh and scp take as one argument; the port goes in `-p`.
+    /// `user@host` the destination argument ssh takes; the port goes in `-p`.
     pub fn ssh_argument(&self) -> String {
-        let host = if self.hostname.contains(':') {
-            format!("[{}]", self.hostname)
-        } else {
-            self.hostname.clone()
-        };
+        // An IPv6 address stays bare: ssh reads the port from -p only, so brackets would become part of the name.
         match &self.user {
-            Some(user) => format!("{user}@{host}"),
-            None => host,
+            Some(user) => format!("{user}@{}", self.hostname),
+            None => self.hostname.clone(),
         }
     }
 }
@@ -178,7 +174,7 @@ mod tests {
             parse_ssh_destination("ops@[::1]:22", None, None)
                 .unwrap()
                 .ssh_argument(),
-            "ops@[::1]"
+            "ops@::1"
         );
     }
 

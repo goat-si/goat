@@ -1308,7 +1308,9 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
-                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                ssh_transport: Mutex::new(Arc::new(
+                    crate::ssh::host_prepare::ProcessSshTransport::default(),
+                )),
                 ssh_connector: OnceLock::new(),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),

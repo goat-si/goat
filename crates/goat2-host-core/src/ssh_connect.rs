@@ -81,7 +81,12 @@ impl FleetJoin for HostFleetJoin<'_> {
         pen_invite(&self.host.inner.opts.data_dir).await
     }
 
-    async fn prepare(&self, alias: &str, join_code: Option<String>) -> SshHostPrepareResult {
+    async fn prepare(
+        &self,
+        alias: &str,
+        options: Vec<String>,
+        join_code: Option<String>,
+    ) -> SshHostPrepareResult {
         let request = SshHostPrepareRequest {
             host: alias.to_owned(),
             // This build's channel (Nightly host feed or the stable releases), as `goat2 update` resolves it.
@@ -89,7 +94,10 @@ impl FleetJoin for HostFleetJoin<'_> {
             join_code,
             ..SshHostPrepareRequest::default()
         };
-        let transport = self.host.ssh_transport();
+        // The pin and the flattened jump route go on every ssh and scp of the install (the system transport);
+        // a test transport takes none.
+        let base = self.host.ssh_transport();
+        let transport = base.with_options(options).unwrap_or(base);
         prepare_host(transport.as_ref(), &request).await
     }
 

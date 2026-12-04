@@ -2,13 +2,15 @@
 //! to this fleet (`ssh_connect`), list the hosts to pick from (`ssh_hosts_list`) and forget GOAT's alias
 //! (`ssh_forget`).
 //!
-//! Adapted from GOAT 1 `apps/server/src/sshRemote/SshDeviceAdd.ts:131-447` and `SshHostSetup.ts:311-836` @ 916b5ccc1b2:
-//! a configured alias whose key the person's known_hosts already trusts is used as is; an address, or an alias whose
-//! key nobody approved, gets a GOAT alias pinned to the key the person approved. Approval is a single-use review
-//! token bound to the request, the resolved endpoint and the key (v1's probe id, sshHost.ts:283-286); on approval
-//! GOAT resolves and collects again and pins only when all three still match. A changed key is refused, never re-pinned.
+//! Adapted from GOAT 1 `apps/server/src/sshRemote/SshDeviceAdd.ts:131-447`, `SshHostSetup.ts:311-836` and
+//! `packages/ssh/src/managedTrust.ts` @ 916b5ccc1b2: a configured alias whose key the person's known_hosts already
+//! trusts is used as is; an address, or an alias whose key nobody approved, gets a GOAT alias pinned to the key the
+//! person approved. Approval is a single-use review token bound to the request, the resolved endpoint and the key
+//! (v1's probe id, sshHost.ts:283-286); on approval GOAT resolves and collects again and pins only when all three
+//! still match. Every later use of a GOAT alias re-checks its files and endpoint and passes the pin on the command
+//! line. Jump routes are flattened so every hop checks its key strictly. A changed key is refused, never re-pinned.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,9 +27,12 @@ use super::config_hosts::{ResolvedSsh, list_ssh_hosts};
 use super::destination::{SshDestination, parse_ssh_destination};
 use super::host_key::{
     CollectedKey, HostKeyState, SignIn, SshRunner, check_sign_in, collect_host_key,
-    destination_args, probe_host_key, resolve,
+    destination_args, jump_options, pin_options, probe_host_key, resolve,
 };
-use super::pin::{PinError, check_effective, forget, managed_alias, pinned_key, write_pin};
+use super::pin::{
+    PinError, check_effective, forget, managed_alias, pin_path, pinned_key, rollback,
+    verify_managed, write_pin,
+};
 
 /// How long a review token stays usable (the person reads a fingerprint and decides).
 pub const TRUST_TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
@@ -37,13 +42,22 @@ const MAX_PENDING: usize = 64;
 pub const JOIN_WAIT: Duration = Duration::from_secs(90);
 const JOIN_POLL: Duration = Duration::from_secs(1);
 
+/// One writer of `~/.ssh/goat2-hosts` and `~/.ssh/config` at a time in this process (approve, check, rollback).
+static PIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The fleet side of a connect: a Pen invite, the install, and this fleet's members. Injectable for tests.
 #[async_trait]
 pub trait FleetJoin: Send + Sync {
     /// A single-use Pen join code for a new member (never logged or returned).
     async fn invite(&self) -> Result<String, String>;
-    /// Installs or upgrades GOAT on `alias` and joins it with `join_code` (None: it is already a Pen member).
-    async fn prepare(&self, alias: &str, join_code: Option<String>) -> SshHostPrepareResult;
+    /// Installs or upgrades GOAT on `alias` (with `options` on every ssh and scp: the pin and the jump route) and
+    /// joins it with `join_code` (None: it is already a Pen member).
+    async fn prepare(
+        &self,
+        alias: &str,
+        options: Vec<String>,
+        join_code: Option<String>,
+    ) -> SshHostPrepareResult;
     /// This fleet's bound machines now: (Pen node id, machine).
     fn members(&self) -> Vec<(String, MachineRef)>;
 }
@@ -78,6 +92,12 @@ struct Pending {
     key: CollectedKey,
     alias: String,
     expires: Instant,
+}
+
+/// The alias GOAT uses for a host and the options every ssh to it takes.
+struct Route {
+    alias: String,
+    options: Vec<String>,
 }
 
 /// One per host: the ssh runner, the person's home, a private scratch folder and the pending reviews.
@@ -133,6 +153,35 @@ fn new_token() -> String {
 }
 
 const CHANGED_FIX: &str = "Verify the new fingerprint with the host's owner. To trust a new key, forget the host in GOAT (or remove its line from known_hosts) and add it again.";
+
+fn changed(target: &str, alias: Option<&str>, message: &str) -> Box<SshConnectResult> {
+    let mut r = failed(
+        target,
+        alias,
+        SshConnectStep::HostKey,
+        SshConnectFailure::HostKeyChanged,
+        message,
+    );
+    r.fix = Some(CHANGED_FIX.into());
+    Box::new(r)
+}
+
+fn pin_failure(target: &str, alias: &str, e: PinError) -> Box<SshConnectResult> {
+    match e {
+        PinError::KeyChanged => changed(
+            target,
+            Some(alias),
+            "GOAT already saved a different key for this host.",
+        ),
+        PinError::Conflict(m) | PinError::Io(m) => Box::new(failed(
+            target,
+            Some(alias),
+            SshConnectStep::HostKey,
+            SshConnectFailure::SshConfigConflict,
+            m,
+        )),
+    }
+}
 
 impl SshConnector {
     pub fn new(runner: Arc<dyn SshRunner>, home: PathBuf, scratch: PathBuf) -> Self {
@@ -243,23 +292,82 @@ impl SshConnector {
             }
         };
         let request = (target.to_owned(), user.map(str::to_owned), port);
-
-        let alias = if let Some(token) = trust_token {
-            match self.approve(token, &request, &dest_args, &resolved).await {
-                Ok(alias) => alias,
-                Err(r) => return *r,
-            }
+        let route = if let Some(token) = trust_token {
+            self.approve(token, &request, &dest_args, &resolved).await
         } else {
-            match self
-                .check_key(target, source, &dest, dest_args, &resolved, request)
+            self.check_key(target, source, &dest, dest_args, &resolved, request)
                 .await
-            {
-                Ok(alias) => alias,
-                Err(r) => return *r,
-            }
         };
-        self.join(join, target, &alias, source == Some(SshHostSource::Pen))
+        match route {
+            Ok(route) => {
+                self.join(join, target, &route, source == Some(SshHostSource::Pen))
+                    .await
+            }
+            Err(r) => *r,
+        }
+    }
+
+    /// The route to a GOAT alias, after checking its files, its endpoint and the host's key against the pin.
+    async fn use_pinned(&self, target: &str, alias: &str) -> Result<Route, Box<SshConnectResult>> {
+        let Some(key) = pinned_key(&self.home, alias) else {
+            return Err(pin_failure(
+                target,
+                alias,
+                PinError::Conflict(format!(
+                    "The saved key for {alias} is missing or unreadable; add the host again."
+                )),
+            ));
+        };
+        let pin = pin_options(alias, &pin_path(&self.home, alias), &key.algorithm);
+        let mut args = pin.clone();
+        args.extend(["--".to_owned(), alias.to_owned()]);
+        let effective = resolve(self.runner.as_ref(), args).await.map_err(|m| {
+            Box::new(failed(
+                target,
+                Some(alias),
+                SshConnectStep::Address,
+                SshConnectFailure::InvalidTarget,
+                m,
+            ))
+        })?;
+        verify_managed(&self.home, alias, &effective).map_err(|e| pin_failure(target, alias, e))?;
+        let jump = jump_options(self.runner.as_ref(), effective.proxy_jump.as_deref())
             .await
+            .map_err(|m| {
+                Box::new(failed(
+                    target,
+                    Some(alias),
+                    SshConnectStep::Reachability,
+                    SshConnectFailure::Unreachable,
+                    m,
+                ))
+            })?;
+        let mut options = pin;
+        options.extend(jump);
+        match probe_host_key(
+            self.runner.as_ref(),
+            &options,
+            vec!["--".into(), alias.to_owned()],
+        )
+        .await
+        {
+            HostKeyState::Trusted => Ok(Route {
+                alias: alias.to_owned(),
+                options,
+            }),
+            HostKeyState::Unreachable(why) => Err(Box::new(failed(
+                target,
+                Some(alias),
+                SshConnectStep::Reachability,
+                SshConnectFailure::Unreachable,
+                why,
+            ))),
+            HostKeyState::Changed | HostKeyState::Unknown => Err(changed(
+                target,
+                Some(alias),
+                "The SSH host key changed since you approved it.",
+            )),
+        }
     }
 
     /// First call: the key state decides between using the alias, using GOAT's existing pin, or asking for review.
@@ -271,14 +379,22 @@ impl SshConnector {
         dest_args: Vec<String>,
         resolved: &ResolvedSsh,
         request: (String, Option<String>, Option<u16>),
-    ) -> Result<String, Box<SshConnectResult>> {
+    ) -> Result<Route, Box<SshConnectResult>> {
         if source == Some(SshHostSource::Goat) {
-            return self
-                .probe_pinned(target, &dest.hostname)
-                .await
-                .map(|()| dest.hostname.clone());
+            return self.use_pinned(target, &dest.hostname).await;
         }
-        let state = probe_host_key(self.runner.as_ref(), dest_args.clone()).await;
+        let jump = jump_options(self.runner.as_ref(), resolved.proxy_jump.as_deref())
+            .await
+            .map_err(|m| {
+                Box::new(failed(
+                    target,
+                    None,
+                    SshConnectStep::Reachability,
+                    SshConnectFailure::Unreachable,
+                    m,
+                ))
+            })?;
+        let state = probe_host_key(self.runner.as_ref(), &jump, dest_args.clone()).await;
         match state {
             HostKeyState::Unreachable(why) => {
                 return Err(Box::new(failed(
@@ -290,17 +406,14 @@ impl SshConnector {
                 )));
             }
             HostKeyState::Changed => {
-                let mut r = failed(
-                    target,
-                    None,
-                    SshConnectStep::HostKey,
-                    SshConnectFailure::HostKeyChanged,
-                    "The SSH host key changed.",
-                );
-                r.fix = Some(CHANGED_FIX.into());
-                return Err(Box::new(r));
+                return Err(changed(target, None, "The SSH host key changed."));
             }
-            HostKeyState::Trusted if source.is_some() => return Ok(dest.hostname.clone()),
+            HostKeyState::Trusted if source.is_some() => {
+                return Ok(Route {
+                    alias: dest.hostname.clone(),
+                    options: jump,
+                });
+            }
             HostKeyState::Trusted | HostKeyState::Unknown => {}
         }
         // An address, or an alias whose key nobody approved: GOAT's alias for where it resolves.
@@ -311,9 +424,9 @@ impl SshConnector {
         };
         let alias = managed_alias(&named);
         if pinned_key(&self.home, &alias).is_some() {
-            return self.probe_pinned(target, &alias).await.map(|()| alias);
+            return self.use_pinned(target, &alias).await;
         }
-        let scratch = self.scratch_dir().map_err(|m| {
+        let unverified = |m: String| {
             Box::new(failed(
                 target,
                 None,
@@ -321,31 +434,19 @@ impl SshConnector {
                 SshConnectFailure::HostKeyUnverified,
                 m,
             ))
-        })?;
+        };
+        let scratch = self.scratch_dir().map_err(unverified)?;
         let key = collect_host_key(
             self.runner.as_ref(),
+            &jump,
             dest_args,
             scratch.path(),
             &resolved.known_hosts_name(),
         )
         .await
-        .map_err(|m| {
-            Box::new(failed(
-                target,
-                None,
-                SshConnectStep::HostKey,
-                SshConnectFailure::HostKeyUnverified,
-                m,
-            ))
-        })?;
+        .map_err(unverified)?;
         let Some(fingerprint) = key.fingerprint() else {
-            return Err(Box::new(failed(
-                target,
-                None,
-                SshConnectStep::HostKey,
-                SshConnectFailure::HostKeyUnverified,
-                "The host showed a key GOAT cannot read.",
-            )));
+            return Err(unverified("The host showed a key GOAT cannot read.".into()));
         };
         let algorithm = key.algorithm.clone();
         let token = self.hold_pending(Pending {
@@ -376,31 +477,6 @@ impl SshConnector {
         }))
     }
 
-    /// GOAT's own alias: ssh enforces the pin; a changed key is refused.
-    async fn probe_pinned(&self, target: &str, alias: &str) -> Result<(), Box<SshConnectResult>> {
-        match probe_host_key(self.runner.as_ref(), vec!["--".into(), alias.to_owned()]).await {
-            HostKeyState::Trusted => Ok(()),
-            HostKeyState::Unreachable(why) => Err(Box::new(failed(
-                target,
-                Some(alias),
-                SshConnectStep::Reachability,
-                SshConnectFailure::Unreachable,
-                why,
-            ))),
-            HostKeyState::Changed | HostKeyState::Unknown => {
-                let mut r = failed(
-                    target,
-                    Some(alias),
-                    SshConnectStep::HostKey,
-                    SshConnectFailure::HostKeyChanged,
-                    "The SSH host key changed since you approved it.",
-                );
-                r.fix = Some(CHANGED_FIX.into());
-                Err(Box::new(r))
-            }
-        }
-    }
-
     /// Approval: the token must be live, for this request and endpoint, and the host must show the same key.
     async fn approve(
         &self,
@@ -408,7 +484,7 @@ impl SshConnector {
         request: &(String, Option<String>, Option<u16>),
         dest_args: &[String],
         resolved: &ResolvedSsh,
-    ) -> Result<String, Box<SshConnectResult>> {
+    ) -> Result<Route, Box<SshConnectResult>> {
         let target = request.0.as_str();
         let unverified = |m: &str| {
             Box::new(failed(
@@ -429,9 +505,13 @@ impl SshConnector {
                 "The host's address or ssh settings changed since you reviewed its key. Check it again.",
             ));
         }
+        let jump = jump_options(self.runner.as_ref(), resolved.proxy_jump.as_deref())
+            .await
+            .map_err(|m| unverified(&m))?;
         let scratch = self.scratch_dir().map_err(|m| unverified(&m))?;
         let key = collect_host_key(
             self.runner.as_ref(),
+            &jump,
             dest_args.to_vec(),
             scratch.path(),
             &resolved.known_hosts_name(),
@@ -444,45 +524,30 @@ impl SshConnector {
             ));
         }
         let alias = pending.alias;
-        let conflict = |e: PinError| {
-            Box::new(match e {
-                PinError::KeyChanged => {
-                    let mut r = failed(
-                        target,
-                        Some(&alias),
-                        SshConnectStep::HostKey,
-                        SshConnectFailure::HostKeyChanged,
-                        "GOAT already pinned a different key for this host.",
-                    );
-                    r.fix = Some(CHANGED_FIX.into());
-                    r
-                }
-                PinError::Conflict(m) | PinError::Io(m) => failed(
-                    target,
-                    Some(&alias),
-                    SshConnectStep::HostKey,
-                    SshConnectFailure::SshConfigConflict,
-                    m,
-                ),
-            })
-        };
-        write_pin(&self.home, &alias, resolved, &key).map_err(conflict)?;
-        let effective = resolve(self.runner.as_ref(), vec!["--".into(), alias.clone()]).await;
-        let checked = match &effective {
-            Ok(eff) => check_effective(&self.home, &alias, eff).and_then(|()| {
-                if same_place(eff, resolved) {
-                    Ok(())
-                } else {
-                    Err(PinError::Conflict("~/.ssh/config changes where GOAT's alias for this host connects; GOAT removed it again.".into()))
-                }
-            }),
-            Err(m) => Err(PinError::Conflict(m.clone())),
-        };
-        if let Err(e) = checked {
-            let _ = forget(&self.home, &alias);
-            return Err(conflict(e));
+        {
+            let _writer = PIN_LOCK.lock().await;
+            let txn = write_pin(&self.home, &alias, resolved, &key)
+                .map_err(|e| pin_failure(target, &alias, e))?;
+            let effective = resolve(self.runner.as_ref(), vec!["--".into(), alias.clone()]).await;
+            let checked = match &effective {
+                Ok(eff) => check_effective(&self.home, &alias, eff).and_then(|()| {
+                    if same_place(eff, resolved) {
+                        Ok(())
+                    } else {
+                        Err(PinError::Conflict(
+                            "~/.ssh/config changes where GOAT's alias for this host connects."
+                                .into(),
+                        ))
+                    }
+                }),
+                Err(m) => Err(PinError::Conflict(m.clone())),
+            };
+            if let Err(e) = checked {
+                rollback(&txn);
+                return Err(pin_failure(target, &alias, e));
+            }
         }
-        Ok(alias)
+        self.use_pinned(target, &alias).await
     }
 
     /// Sign-in, install and join.
@@ -490,10 +555,11 @@ impl SshConnector {
         &self,
         join: &dyn FleetJoin,
         target: &str,
-        alias: &str,
+        route: &Route,
         pen_alias: bool,
     ) -> SshConnectResult {
-        match check_sign_in(self.runner.as_ref(), alias).await {
+        let alias = route.alias.as_str();
+        match check_sign_in(self.runner.as_ref(), &route.options, alias).await {
             SignIn::Ok => {}
             SignIn::Refused => {
                 let mut r = failed(
@@ -509,15 +575,7 @@ impl SshConnector {
                 return r;
             }
             SignIn::HostKey(_) => {
-                let mut r = failed(
-                    target,
-                    Some(alias),
-                    SshConnectStep::HostKey,
-                    SshConnectFailure::HostKeyChanged,
-                    "The SSH host key changed.",
-                );
-                r.fix = Some(CHANGED_FIX.into());
-                return r;
+                return *changed(target, Some(alias), "The SSH host key changed.");
             }
             SignIn::Unreachable(why) => {
                 return failed(
@@ -529,7 +587,6 @@ impl SshConnector {
                 );
             }
         }
-        let before: HashSet<String> = join.members().into_iter().map(|(pen, _)| pen).collect();
         let join_code = if pen_alias {
             None
         } else {
@@ -546,7 +603,7 @@ impl SshConnector {
                 }
             }
         };
-        let prepared = join.prepare(alias, join_code).await;
+        let prepared = join.prepare(alias, route.options.clone(), join_code).await;
         if prepared.status != SshHostPrepareStatus::Ready {
             let message = prepared
                 .error
@@ -562,17 +619,16 @@ impl SshConnector {
             r.prepare = Some(prepared);
             return r;
         }
-        // The host's own Pen node id names the machine, also when it was in this fleet before.
-        let remote_node = remote_pen_node(self.runner.as_ref(), alias).await;
+        // Only the host's own Pen node id names the machine: never guess from who joined meanwhile.
         let deadline = Instant::now() + JOIN_WAIT;
+        let mut remote_node = None;
         loop {
-            let members = join.members();
-            let found = match &remote_node {
-                Some(node) => members.into_iter().find(|(pen, _)| pen == node),
-                None => members.into_iter().find(|(pen, _)| !before.contains(pen)),
+            if remote_node.is_none() {
+                remote_node = remote_pen_node(self.runner.as_ref(), &route.options, alias).await;
             }
-            .map(|(_, machine)| machine);
-            if let Some(machine) = found {
+            if let Some(node) = &remote_node
+                && let Some((_, machine)) = join.members().into_iter().find(|(pen, _)| pen == node)
+            {
                 return SshConnectResult {
                     machine: Some(machine),
                     prepare: Some(prepared),
@@ -585,12 +641,17 @@ impl SshConnector {
                 };
             }
             if Instant::now() >= deadline {
+                let message = if remote_node.is_none() {
+                    "GOAT runs on the host, but GOAT could not read the host's Pen identity to find it in this fleet. Check Pen on that machine, then try again."
+                } else {
+                    "GOAT runs on the host, but it did not join this fleet within 90 seconds. Check Pen on that machine, then try again."
+                };
                 let mut r = failed(
                     target,
                     Some(alias),
                     SshConnectStep::Join,
                     SshConnectFailure::JoinTimedOut,
-                    "GOAT runs on the host, but it did not join this fleet within 90 seconds. Check Pen on that machine, then try again.",
+                    message,
                 );
                 r.prepare = Some(prepared);
                 return r;
@@ -610,17 +671,18 @@ fn same_place(a: &ResolvedSsh, b: &ResolvedSsh) -> bool {
 }
 
 /// The host's Pen node id (`goat2-pen identity --json`), or None when it cannot be read.
-async fn remote_pen_node(runner: &dyn SshRunner, alias: &str) -> Option<String> {
+async fn remote_pen_node(
+    runner: &dyn SshRunner,
+    options: &[String],
+    alias: &str,
+) -> Option<String> {
     let mut args: Vec<String> = super::host_key::PROBE_FLOOR
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    args.extend([
-        "-o".into(),
-        "StrictHostKeyChecking=yes".into(),
-        "--".into(),
-        alias.to_owned(),
-    ]);
+    args.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]);
+    args.extend(options.iter().cloned());
+    args.extend(["--".into(), alias.to_owned()]);
     args.push(r#"PATH="$HOME/.local/bin:$PATH" goat2-pen identity --json"#.into());
     let out = runner
         .ssh(args, super::host_key::PROBE_TIMEOUT)

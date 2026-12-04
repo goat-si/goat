@@ -211,3 +211,151 @@ fn real_openssh_resolves_the_written_pin() {
     assert_eq!(effective.proxy_jump.as_deref(), Some("bastion"));
     assert_eq!(effective.known_hosts_name(), alias);
 }
+
+#[test]
+fn a_configured_identity_is_kept_without_forcing_identities_only() {
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-devbox-1a2b3c4d";
+    let with_identity = ResolvedSsh {
+        identity_files: vec!["~/.ssh/work_ed25519".into()],
+        ..resolved()
+    };
+    write_pin(home.path(), alias, &with_identity, &key()).unwrap();
+    let conf =
+        std::fs::read_to_string(hosts_dir(home.path()).join(format!("{alias}.conf"))).unwrap();
+    assert!(
+        conf.lines()
+            .any(|l| l == "  IdentityFile ~/.ssh/work_ed25519"),
+        "{conf}"
+    );
+    assert!(!conf.contains("IdentitiesOnly"));
+}
+
+#[test]
+fn rollback_undoes_only_what_this_write_made() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    std::fs::write(home.path().join(".ssh/config"), "Host other\n").unwrap();
+    let a = "goat2-a-00000001";
+    let b = "goat2-b-00000002";
+    let txn_a = write_pin(home.path(), a, &resolved(), &key()).unwrap();
+    // A second host pinned after it (its Include is already there).
+    let txn_b = write_pin(home.path(), b, &resolved(), &key()).unwrap();
+    rollback(&txn_b);
+    assert_eq!(pinned_key(home.path(), b), None);
+    assert_eq!(pinned_key(home.path(), a), Some(key()), "a's pin stays");
+    assert!(
+        std::fs::read_to_string(home.path().join(".ssh/config"))
+            .unwrap()
+            .contains(INCLUDE_LINE),
+        "a still needs the Include"
+    );
+    rollback(&txn_a);
+    assert_eq!(pinned_key(home.path(), a), None);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".ssh/config")).unwrap(),
+        "Host other\n"
+    );
+
+    // A pin that existed before is never removed by a failed re-approval.
+    write_pin(home.path(), a, &resolved(), &key()).unwrap();
+    let again = write_pin(home.path(), a, &resolved(), &key()).unwrap();
+    rollback(&again);
+    assert_eq!(pinned_key(home.path(), a), Some(key()));
+}
+
+#[test]
+fn a_managed_alias_is_refused_when_the_config_moves_it_or_its_files_are_wrong() {
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    write_pin(home.path(), alias, &resolved(), &key()).unwrap();
+    let pin = hosts_dir(home.path()).join(format!("{alias}.known_hosts"));
+    let effective = ResolvedSsh {
+        host_key_alias: Some(alias.into()),
+        user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
+        global_known_hosts_files: vec!["/dev/null".into()],
+        strict_host_key_checking: "true".into(),
+        update_host_keys: "false".into(),
+        ..resolved()
+    };
+    assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
+    // An earlier stanza sends the alias to another, already trusted host.
+    let moved = ResolvedSsh {
+        hostname: "198.51.100.9".into(),
+        ..effective.clone()
+    };
+    assert!(matches!(
+        verify_managed(home.path(), alias, &moved),
+        Err(PinError::Conflict(_))
+    ));
+    let rerouted = ResolvedSsh {
+        proxy_jump: None,
+        ..effective.clone()
+    };
+    assert!(matches!(
+        verify_managed(home.path(), alias, &rerouted),
+        Err(PinError::Conflict(_))
+    ));
+    // A pin file with two keys is not a pin.
+    std::fs::write(
+        &pin,
+        format!("{alias} ssh-ed25519 {KEY}\n{alias} ssh-ed25519 {KEY}\n"),
+    )
+    .unwrap();
+    assert!(verify_managed(home.path(), alias, &effective).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&pin).unwrap();
+        let elsewhere = home.path().join("other_known_hosts");
+        std::fs::write(&elsewhere, format!("{alias} ssh-ed25519 {KEY}\n")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &pin).unwrap();
+        assert!(
+            verify_managed(home.path(), alias, &effective).is_err(),
+            "a linked pin is refused"
+        );
+    }
+}
+
+/// With a stanza placed before GOAT's Include, real OpenSSH resolves the alias elsewhere; GOAT refuses to use it.
+#[test]
+fn real_openssh_override_before_the_include_is_refused() {
+    if std::process::Command::new("ssh")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-10-0-0-5-1a2b3c4d";
+    write_pin(home.path(), alias, &resolved(), &key()).unwrap();
+    let probe_config = home.path().join("probe_config");
+    std::fs::write(
+        &probe_config,
+        format!(
+            "Host {alias}\n  HostName 198.51.100.9\nInclude {}/*.conf\n",
+            hosts_dir(home.path()).display()
+        ),
+    )
+    .unwrap();
+    let pin = super::super::host_key::pin_options(
+        alias,
+        &hosts_dir(home.path()).join(format!("{alias}.known_hosts")),
+        "ssh-ed25519",
+    );
+    let out = std::process::Command::new("ssh")
+        .arg("-F")
+        .arg(&probe_config)
+        .arg("-G")
+        .args(&pin)
+        .args(["--", alias])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let effective = super::super::config_hosts::parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(effective.hostname, "198.51.100.9");
+    assert!(matches!(
+        verify_managed(home.path(), alias, &effective),
+        Err(PinError::Conflict(_))
+    ));
+}
