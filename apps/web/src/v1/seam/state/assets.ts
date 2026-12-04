@@ -1,4 +1,6 @@
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
+import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 // Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/state/assets.ts @916b5cc.
 // Wires assetEnvironment.createUrl through GOAT 2's host asset RPCs (`create_asset_url` / `workspace_asset_url`).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
@@ -25,13 +27,15 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
     }
     const resource = target.input.resource;
     const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;
-    const cardCwd = threadId ? (effectiveThreadCwd(client.getSnapshot().state.cards[threadId])) : null;
+    const scopedThreadId = threadId && !threadKeyParts(threadId) && target.environmentId !== GOAT2_ENVIRONMENT_ID
+      ? threadKey(threadId, { nodeId: target.environmentId }) : threadId;
+    const cardCwd = scopedThreadId ? effectiveThreadCwd(client.getSnapshot().state.cards[scopedThreadId]) : null;
     const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd);
     let cancelled = false;
     get.addFinalizer(() => {
       cancelled = true;
     });
-    void mintAssetResourceUrl(client, resource, { threadId, cwd }).then(
+    void mintAssetResourceUrl(client, resource, { threadId: scopedThreadId, cwd }).then(
       (minted) => {
         if (cancelled) return;
         if (minted === null) {

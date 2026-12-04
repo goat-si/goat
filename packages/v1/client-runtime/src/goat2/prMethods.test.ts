@@ -11,11 +11,13 @@ import {
   getGoat2PullRequestDetail,
   getGoat2PullRequestFilterOptions,
   getGoat2PullRequestSummary,
+  getGoat2ReviewDiffFileContents,
+  getGoat2ReviewDiffPreview,
   getGoat2ThreadPullRequest,
   listGoat2PullRequests,
 } from "./prMethods.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { recordGoat2ProjectRoot } from "./threadRegistry.ts";
+import { recordGoat2ProjectRoot, recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
@@ -516,5 +518,177 @@ describe("GOAT 2 pull request refresh after an invalidation", () => {
       yield* getGoat2PullRequestSummary(wire, ref);
     })));
     expect(host.sent.map((frame) => "refresh" in frame)).toEqual([true, true, false]);
+  });
+});
+
+describe("GOAT 2 review diff file contents", () => {
+  const FROM = "a".repeat(40);
+  const TO = "b".repeat(40);
+  const FROM2 = "c".repeat(40);
+  const TO2 = "d".repeat(40);
+
+  it("reuses the issued (from, to) range cached by reviewGetDiffPreview", async () => {
+    const { registerGoat2PrMethods } = await import("./prMethods.ts");
+    const { WS_METHODS } = await import("@goat/contracts");
+    const host = makeHostDouble({
+      read: (frame) => {
+        if (frame.type === "vcs_diff") {
+          return {
+            type: "vcs_diff",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            diff: {
+              scope: frame.scope,
+              state: "ready",
+              from: FROM,
+              to: TO,
+              files: [{ path: "src/a.ts", previousPath: null, changeType: "change", additions: 1, deletions: 1 }],
+              totals: { count: 1, additions: 1, deletions: 1 },
+              turns: [],
+            },
+          };
+        }
+        if (frame.type === "vcs_diff_file_contents") {
+          return {
+            type: "vcs_diff_file_contents",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            contents: { oldContents: "old\n", newContents: "new\n" },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "thr-1",
+            appliedSeq: 1,
+            cwd: "/work/app",
+            projectId: null,
+          });
+
+          yield* getGoat2ReviewDiffPreview(wire, {
+            cwd: "/work/app",
+            scope: "working-tree",
+            metadataOnly: true,
+          });
+          return yield* registerGoat2PrMethods()[WS_METHODS.reviewGetDiffFileContents](wire, {
+            cwd: "/work/app",
+            sourceKind: "working-tree",
+            changeType: "change",
+            baseRef: null,
+            headRef: null,
+            oldPath: "src/a.ts",
+            newPath: "src/a.ts",
+          });
+        }),
+      ),
+    );
+
+    expect(result).toEqual({ oldContents: "old\n", newContents: "new\n" });
+    expect(host.sent.map((f) => f.type)).toEqual(["vcs_diff", "vcs_diff_file_contents"]);
+    expect(host.sent[1]).toMatchObject({
+      type: "vcs_diff_file_contents",
+      threadId: "thr-1",
+      from: FROM,
+      to: TO,
+      oldPath: "src/a.ts",
+      newPath: "src/a.ts",
+      changeType: "change",
+    });
+  });
+
+  it("auto-issues vcs_diff on cache miss and retries once when a cached range is evicted", async () => {
+    let diffCalls = 0;
+    let fcCalls = 0;
+    const host = makeHostDouble({
+      read: (frame) => {
+        if (frame.type === "vcs_diff") {
+          diffCalls += 1;
+          return {
+            type: "vcs_diff",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            diff: {
+              scope: frame.scope,
+              state: "ready",
+              from: diffCalls === 1 ? FROM : FROM2,
+              to: diffCalls === 1 ? TO : TO2,
+              files: [{ path: "src/a.ts", previousPath: null, changeType: "change", additions: 1, deletions: 1 }],
+              totals: { count: 1, additions: 1, deletions: 1 },
+              turns: [],
+            },
+          };
+        }
+        if (frame.type === "vcs_diff_file_contents") {
+          fcCalls += 1;
+          if (fcCalls === 2) {
+            return {
+              type: "error",
+              reqId: frame.reqId,
+              code: "bad_frame",
+              message: "ask vcs_diff first: this range or path was not listed for the thread",
+            };
+          }
+          return {
+            type: "vcs_diff_file_contents",
+            reqId: frame.reqId,
+            threadId: frame.threadId,
+            contents: { oldContents: `old-${frame.from}\n`, newContents: `new-${frame.to}\n` },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const [first, second] = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "thr-1",
+            appliedSeq: 1,
+            cwd: "/work/app",
+            projectId: null,
+          });
+
+          const a = yield* getGoat2ReviewDiffFileContents(wire, {
+            cwd: "/work/app",
+            sourceKind: "staged",
+            changeType: "change",
+            baseRef: null,
+            headRef: null,
+            oldPath: "src/a.ts",
+            newPath: "src/a.ts",
+          });
+          const b = yield* getGoat2ReviewDiffFileContents(wire, {
+            cwd: "/work/app",
+            sourceKind: "staged",
+            changeType: "change",
+            baseRef: null,
+            headRef: null,
+            oldPath: "src/a.ts",
+            newPath: "src/a.ts",
+          });
+          return [a, b] as const;
+        }),
+      ),
+    );
+
+    expect(first).toEqual({ oldContents: `old-${FROM}\n`, newContents: `new-${TO}\n` });
+    expect(second).toEqual({ oldContents: `old-${FROM2}\n`, newContents: `new-${TO2}\n` });
+    expect(host.sent.map((f) => f.type)).toEqual([
+      "vcs_diff",
+      "vcs_diff_file_contents",
+      "vcs_diff_file_contents",
+      "vcs_diff",
+      "vcs_diff_file_contents",
+    ]);
   });
 });

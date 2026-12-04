@@ -12,6 +12,7 @@ import {
   type ThreadAgentCursorSummary,
 } from "../browser/agentCursorStore";
 import type { Goat2BrowserTab, Goat2ThreadBrowserState } from "../../previewStateStore";
+import { threadKey } from "../../../../host/threadIdentity";
 
 export type SpacePreviewCard = Pick<ThreadCard, "title" | "status"> & {
   readonly updatedAt?: string | undefined;
@@ -339,6 +340,10 @@ export interface CollectSpacesInput {
   readonly cards: Readonly<Record<string, SpacePreviewCard>>;
 }
 
+function cardForSpace(input: CollectSpacesInput, threadId: string, environmentId: EnvironmentId): SpacePreviewCard | undefined {
+  return input.cards[threadKey(threadId, environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: environmentId })];
+}
+
 export interface ThreadSpaceSliceInput {
   readonly environmentId?: EnvironmentId;
   readonly threadId: string;
@@ -427,14 +432,18 @@ export function buildThreadSpacePreviewFromSlice(
 function resolveCursorSummary(
   input: CollectSpacesInput,
   threadId: string,
+  environmentId?: EnvironmentId,
 ): ThreadAgentCursorSummary {
+  let summary: ThreadAgentCursorSummary;
   if (input.cursorSummariesByThreadId !== undefined) {
-    return input.cursorSummariesByThreadId[threadId] ?? EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
+    summary = input.cursorSummariesByThreadId[threadId] ?? EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
+  } else if (input.cursorsByThreadId !== undefined) {
+    summary = selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
+  } else {
+    return EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
   }
-  if (input.cursorsByThreadId !== undefined) {
-    return selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
-  }
-  return EMPTY_THREAD_AGENT_CURSOR_SUMMARY;
+  return environmentId && summary.environmentId && summary.environmentId !== environmentId
+    ? EMPTY_THREAD_AGENT_CURSOR_SUMMARY : summary;
 }
 
 /** Builds a hover-preview descriptor for a single thread, or null if it has no active browser/cursor space. */
@@ -444,7 +453,7 @@ export function collectThreadSpacePreview(
   fallbackTitle?: string,
   environmentId?: EnvironmentId,
 ): ThreadSpacePreview | null {
-  const cursor = resolveCursorSummary(input, threadId);
+  const cursor = resolveCursorSummary(input, threadId, environmentId);
   const resolvedEnvId =
     environmentId ??
     (cursor.environmentId ? EnvironmentId.make(cursor.environmentId) : GOAT2_ENVIRONMENT_ID);
@@ -462,7 +471,7 @@ export function collectThreadSpacePreview(
     cursor,
     thumbnailsByKey: input.thumbnailsByKey,
     ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
-    card: input.cards[threadId],
+    card: cardForSpace(input, threadId, resolvedEnvId),
     ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
   });
 }
@@ -482,7 +491,7 @@ export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArra
     const ref = parseScopedThreadKey(key);
     if (!ref) continue;
     const panel = selectThreadRightPanelState(input.panelByThreadKey, ref);
-    const cursor = resolveCursorSummary(input, ref.threadId);
+    const cursor = resolveCursorSummary(input, ref.threadId, ref.environmentId);
     for (const tab of Object.values(browserState.tabs)) {
       const preview = buildThreadSpacePreviewFromSlice({
         environmentId: ref.environmentId,
@@ -494,7 +503,7 @@ export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArra
         cursor,
         thumbnailsByKey: input.thumbnailsByKey,
         ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
-        card: input.cards[ref.threadId],
+        card: cardForSpace(input, ref.threadId, ref.environmentId),
         tab,
       });
       if (preview) result.push(preview);
@@ -510,36 +519,31 @@ export function isIdleSpaceCloseEligible(space: ThreadSpacePreview, nowMs: numbe
 
 /** Collects all active browser/agent spaces across threads, ordered with waiting & active agents first. */
 export function collectActiveSpaces(input: CollectSpacesInput): ReadonlyArray<ThreadSpacePreview> {
-  const environmentByThreadId = new Map<string, EnvironmentId>();
+  const refs = new Map<string, { threadId: string; environmentId: EnvironmentId }>();
   for (const threadKey of Object.keys(input.browserByThreadKey)) {
     const ref = parseScopedThreadKey(threadKey);
-    if (ref) environmentByThreadId.set(ref.threadId, ref.environmentId);
+    if (ref) refs.set(scopedThreadKey(ref), ref);
   }
   if (input.cursorSummariesByThreadId !== undefined) {
     for (const [threadId, summary] of Object.entries(input.cursorSummariesByThreadId)) {
-      if (!environmentByThreadId.has(threadId)) {
-        environmentByThreadId.set(
-          threadId,
-          summary.environmentId ? EnvironmentId.make(summary.environmentId) : GOAT2_ENVIRONMENT_ID,
-        );
-      }
+      const ref = scopeThreadRef(summary.environmentId ? EnvironmentId.make(summary.environmentId) : GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+      if (!refs.has(scopedThreadKey(ref))) refs.set(scopedThreadKey(ref), ref);
     }
   } else if (input.cursorsByThreadId !== undefined) {
     for (const threadId of Object.keys(input.cursorsByThreadId)) {
-      if (!environmentByThreadId.has(threadId)) {
-        environmentByThreadId.set(threadId, GOAT2_ENVIRONMENT_ID);
-      }
+      const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+      if (!refs.has(scopedThreadKey(ref))) refs.set(scopedThreadKey(ref), ref);
     }
   }
 
   const previews: ThreadSpacePreview[] = [];
-  for (const [threadId, environmentId] of environmentByThreadId) {
+  for (const { threadId, environmentId } of refs.values()) {
     const preview = collectThreadSpacePreview(threadId, input, undefined, environmentId);
     if (preview !== null) {
       const protectedSpace = preview.isActiveThread || preview.statusKind !== "idle" || preview.closeProtected;
       const expired = preview.lastActivityAt !== null &&
         (input.nowMs ?? Date.now()) >= preview.lastActivityAt + (input.idleTtlMs ?? DEFAULT_SPACE_IDLE_TTL_MS);
-      if (protectedSpace || preview.lastActivityAt === null || (!input.cards[threadId]?.archivedAt && !expired)) previews.push(preview);
+      if (protectedSpace || preview.lastActivityAt === null || (!cardForSpace(input, threadId, environmentId)?.archivedAt && !expired)) previews.push(preview);
     }
   }
   return previews.toSorted((left, right) => {
