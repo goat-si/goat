@@ -519,7 +519,7 @@ function LocalGitActionsControl({
       })
     : null;
   const ActionGroup = isPanel ? "div" : Group;
-  const pullReason = draftWriteBlocked ? draftWriteReason : isBusy ? "Git action in progress." : !port.supportsGitPull?.() ? "Pull is unavailable on this host. Use a terminal." : !gitStatus?.refName || !gitStatus.hasUpstream ? "The current branch has no upstream." : null;
+  const pullReason = draftWriteBlocked ? draftWriteReason : isBusy ? "Git action in progress." : !port.supportsGitPull?.() ? (gitStatus?.behindCount ? "Branch is behind upstream. Pull or rebase in a terminal first." : "Pull is unavailable on this host. Use a terminal.") : !gitStatus?.refName || !gitStatus.hasUpstream ? "The current branch has no upstream." : null;
   const controls = (
     <>
       {presentation === "menu" && gitStatus?.isRepo ? <>

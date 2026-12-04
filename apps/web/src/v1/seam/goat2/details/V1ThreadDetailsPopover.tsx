@@ -40,7 +40,6 @@ import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
-import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { toServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
@@ -186,7 +185,9 @@ function Details({ card, threadId, agents, density, stamp }: {
       ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false} separated={density === "full"}>
-      {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
+      {/* A remote thread gets the same control: git_status / git_run_action / git_pull carry the thread's
+          machine (HostClient.panelThreadFields) and the host forwards them to the owner (remote panels). */}
+      {writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
       {gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo && <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />}
