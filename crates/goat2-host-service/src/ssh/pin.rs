@@ -284,6 +284,19 @@ pub struct PinTxn {
     writes: Vec<(PathBuf, Option<String>, String)>,
 }
 
+/// Takes [PinLock] (blocking) and writes the pin like [write_pin]. The caller keeps the lock through its `ssh -G` check
+/// and any [rollback], so no other GOAT thread or process publishes, checks or forgets a pin meanwhile.
+pub fn publish_pin(
+    home: &Path,
+    alias: &str,
+    resolved: &ResolvedSsh,
+    key: &CollectedKey,
+) -> Result<(PinLock, PinTxn), PinError> {
+    let lock = PinLock::acquire(home)?;
+    let txn = write_pin(home, alias, resolved, key)?;
+    Ok((lock, txn))
+}
+
 /// Writes the pin and conf for `alias` and the Include line. An existing pin for the same key is kept as it is, a
 /// different one is refused. The caller holds the pin lock, then checks the result with `ssh -G`
 /// ([check_effective]) and calls [rollback] on a mismatch.

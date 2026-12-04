@@ -447,3 +447,58 @@ fn lock_comes_free(home: &Path) -> bool {
     }
     false
 }
+
+/// Many writers (threads with their own lock files, as separate GOAT processes would be) publish different keys for one
+/// alias at once: exactly one wins, the pin holds that key whole, every other writer is refused (review R2 P1).
+#[test]
+fn concurrent_publishers_of_one_alias_leave_exactly_one_whole_pin() {
+    use base64::Engine as _;
+    const WRITERS: usize = 8;
+    for round in 0..20u8 {
+        let home = tempfile::tempdir().unwrap();
+        let alias = "goat2-devbox-1a2b3c4d";
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(WRITERS));
+        let handles: Vec<_> = (0..WRITERS)
+            .map(|i| {
+                let home = home.path().to_path_buf();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut blob = vec![0u8, 0, 0, 11];
+                    blob.extend_from_slice(b"ssh-ed25519");
+                    blob.extend_from_slice(&[0, 0, 0, 32]);
+                    blob.extend_from_slice(&[round.wrapping_add(i as u8); 32]);
+                    let key = CollectedKey {
+                        algorithm: "ssh-ed25519".into(),
+                        key_base64: base64::engine::general_purpose::STANDARD.encode(&blob),
+                    };
+                    barrier.wait();
+                    let won =
+                        publish_pin(&home, alias, &resolved(), &key).map(|(lock, _txn)| drop(lock));
+                    (key, won)
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "round {round}: {} writers published a pin",
+            winners.len()
+        );
+        for (_, r) in results.iter().filter(|(_, r)| r.is_err()) {
+            assert_eq!(r, &Err(PinError::KeyChanged), "round {round}");
+        }
+        assert_eq!(
+            pinned_key(home.path(), alias),
+            Some(winners[0].0.clone()),
+            "round {round}: pin is the winner's"
+        );
+        let config = std::fs::read_to_string(home.path().join(".ssh/config")).unwrap();
+        assert_eq!(
+            config.matches(INCLUDE_LINE).count(),
+            1,
+            "round {round}: one Include"
+        );
+    }
+}

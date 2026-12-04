@@ -31,7 +31,7 @@ use super::host_key::{
 };
 use super::pin::{
     PinError, PinLock, check_effective, forget, has_managed_files, managed_alias, pin_path,
-    pinned_key, rollback, verify_managed, write_pin,
+    pinned_key, publish_pin, rollback, verify_managed,
 };
 
 /// How long a review token stays usable (the person reads a fingerprint and decides).
@@ -44,18 +44,6 @@ const JOIN_POLL: Duration = Duration::from_secs(1);
 
 /// One writer of `~/.ssh/goat2-hosts` and `~/.ssh/config` at a time in this process (approve, check, rollback).
 static PIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Both pin locks: this process's, then [PinLock] (taken on a blocking thread) against other GOAT processes.
-async fn lock_pins(
-    home: &std::path::Path,
-) -> Result<(tokio::sync::MutexGuard<'static, ()>, PinLock), PinError> {
-    let local = PIN_LOCK.lock().await;
-    let home = home.to_path_buf();
-    let file = tokio::task::spawn_blocking(move || PinLock::acquire(&home))
-        .await
-        .map_err(|e| PinError::Io(format!("could not lock ~/.ssh/goat2-hosts: {e}")))??;
-    Ok((local, file))
-}
 
 /// The fleet side of a connect: a Pen invite, the install, and this fleet's members. Injectable for tests.
 #[async_trait]
@@ -556,11 +544,21 @@ impl SshConnector {
         }
         let alias = pending.alias;
         {
-            let _writer = lock_pins(&self.home)
-                .await
-                .map_err(|e| pin_failure(target, &alias, e))?;
-            let txn = write_pin(&self.home, &alias, resolved, &key)
-                .map_err(|e| pin_failure(target, &alias, e))?;
+            // This process's writers queue here; publish_pin's file lock then shuts out other GOAT processes.
+            let _local = PIN_LOCK.lock().await;
+            let (home, pin_alias, pin_resolved, pin_key) = (
+                self.home.clone(),
+                alias.clone(),
+                resolved.clone(),
+                key.clone(),
+            );
+            let (_file_lock, txn) = tokio::task::spawn_blocking(move || {
+                publish_pin(&home, &pin_alias, &pin_resolved, &pin_key)
+            })
+            .await
+            .map_err(|e| PinError::Io(format!("could not write the pin: {e}")))
+            .and_then(|r| r)
+            .map_err(|e| pin_failure(target, &alias, e))?;
             let effective = resolve(self.runner.as_ref(), vec!["--".into(), alias.clone()]).await;
             let checked = match &effective {
                 Ok(eff) => check_effective(&self.home, &alias, eff).and_then(|()| {
