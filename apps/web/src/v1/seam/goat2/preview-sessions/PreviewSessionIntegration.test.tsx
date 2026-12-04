@@ -12,6 +12,7 @@ import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { openGoat2BrowserTab } from "../../previewStateStore.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
@@ -236,4 +237,62 @@ it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergency
   });
   expect(client.stopComputerUse).not.toHaveBeenCalled();
   expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "tab-thread" });
+});
+
+it("hides the docked stack for an open empty right-panel launcher", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  const card = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null };
+  state.cards.t = card as never;
+  const call = item("t", "r", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calendar" }] } } });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, now, { type: "item.completed", runId: "r", engineLocator: null, item: call })] };
+  let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const listeners = new Set<() => void>();
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
+    expect(container.querySelector("article")).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+    state.cards.t = { ...card, activeRunId: null } as never;
+    snapshot = { ...snapshot, state: { ...state } };
+    await act(async () => { for (const listener of listeners) listener(); });
+    expect(container.textContent).toContain("Stopped");
+    await act(async () => useRightPanelStore.getState().show(ref));
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-agent-screen-stack-position]")?.hidden).toBe(true);
+    expect(container.querySelector("article")).not.toBeNull();
+    await act(async () => useRightPanelStore.getState().close(ref));
+    expect(container.querySelector<HTMLElement>("[data-agent-screen-stack-position]")?.hidden).toBe(false);
+    expect(container.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+    expect(container.textContent).toContain("Stopped");
+  } finally { await act(async () => { useRightPanelStore.getState().close(ref); root.unmount(); }); container.remove(); }
+});
+
+it("does not intercept Escape from an expanded browser card while hidden behind the right panel", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const call = item("t", "r", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, now, { type: "item.completed", runId: "r", engineLocator: null, item: call })], running: { call } };
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {} };
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t"));
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack threadId="t" onOpenThread={() => {}} /></HostProvider>));
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!.click());
+    expect(container.querySelector("article")?.getAttribute("data-expanded")).toBe("true");
+    await act(async () => useRightPanelStore.getState().show(ref));
+    const hiddenEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { window.dispatchEvent(hiddenEscape); });
+    expect(hiddenEscape.defaultPrevented).toBe(false);
+    await act(async () => useRightPanelStore.getState().close(ref));
+    expect(container.querySelector("article")?.getAttribute("data-expanded")).toBe("true");
+    const visibleEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { window.dispatchEvent(visibleEscape); });
+    expect(visibleEscape.defaultPrevented).toBe(true);
+    expect(container.querySelector("article")?.getAttribute("data-expanded")).toBe("false");
+  } finally { await act(async () => { useRightPanelStore.getState().close(ref); root.unmount(); }); container.remove(); }
 });
