@@ -18,7 +18,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { resolveThreadOpenKey, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import {
@@ -123,7 +123,7 @@ function MarkdownStandardThreadLink(props: {
   );
 }
 
-export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
+export { THREAD_LINK_AMBIGUOUS };
 export const THREAD_LINK_NOT_FOUND = "This thread isn't on any machine that answered";
 export const THREAD_LINK_LOOKUP_FAILED = "Can't look up this thread right now";
 

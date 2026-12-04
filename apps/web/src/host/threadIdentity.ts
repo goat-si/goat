@@ -171,6 +171,9 @@ export function resolveThreadOpenKey<C extends { readonly id: string; readonly m
   return { key: own, held: false, ambiguous: false };
 }
 
+/** Shown when two other machines hold the id a link or child row names: neither opens. */
+export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
+
 /** The machine node id a store key names (null: this machine). */
 export function threadKeyNodeId(key: string | null | undefined): string | null {
   return key ? (threadKeyParts(key)?.nodeId ?? null) : null;
