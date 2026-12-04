@@ -6,10 +6,10 @@
 //! directories remain live-watched on macOS, Linux, and Windows while ignored build outputs emit
 //! zero churn.
 //!
-//! In degraded fallback-resync mode (Linux >512 dirs or OS watcher failure), dirty working-tree
-//! files — including >64 dirty files and files inside collapsed untracked directories — are
-//! covered with bounded per-tick rotating content-hash batches plus per-file state so edits
-//! (even same-line-count edits) never go stale indefinitely while idle polls emit zero churn.
+//! In degraded fallback-resync mode (Linux >512 dirs or OS watcher failure), every dirty tracked
+//! file and every file inside collapsed untracked directories (with zero permanent truncation at
+//! 64/128/32) is covered via a bounded 64-file-per-tick rotating bucket digest so edits — even
+//! same-line-count edits — never go stale indefinitely while idle polls emit zero churn.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -30,12 +30,12 @@ use super::vcs_watcher::{watch_linux_tracked_ancestors, watch_linux_worktree_dir
 
 const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FINGERPRINT_BATCH: usize = 64;
-const MAX_STAT_BASELINES: usize = 4096;
+const MAX_STAT_BASELINE_BUCKETS: usize = 64; // 4,096 files fast stat-only baseline
+const MAX_COLLAPSED_PATHSPEC_ARGS: usize = 64;
 const MAX_FINGERPRINT_BYTES_PER_FILE: u64 = 64 * 1024;
-const MAX_COLLAPSED_DIRS_TO_EXPAND: usize = 32;
-const MAX_UNTRACKED_FILES_PER_DIR: usize = 128;
-const MAX_TOTAL_EXPANDED_UNTRACKED: usize = 512;
 const MAX_INITIAL_NOISY_SCAN_DIRS: usize = 512;
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Common build/cache directory names that may hold tens of thousands of untracked generated files.
 const CANDIDATE_NOISY_DIRS: &[&str] = &[
@@ -68,80 +68,115 @@ pub(super) enum NoisyDirPolicy {
 
 pub(super) type NoisyDirMap = HashMap<PathBuf, NoisyDirPolicy>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DirtyFileFingerprint {
-    pub(super) present: bool,
-    pub(super) len: u64,
-    pub(super) mtime_nanos: u128,
-    pub(super) head_hash: Option<u64>,
-}
-
-/// Per-file fingerprint cache with a rotating cursor so every dirty file (even beyond 64 files
-/// or inside collapsed untracked directories) is swept with bounded per-tick I/O.
+/// Bounded per-bucket fingerprint state with a rotating cursor so every dirty file — including
+/// >64 dirty tracked files, >128 files inside a collapsed untracked directory, and >32 collapsed
+/// untracked directories — is swept with strictly bounded O(64) file reads per tick and O(N/64)
+/// memory.
 #[derive(Debug, Default)]
 pub(super) struct DirtyFingerprintCache {
     initialized: bool,
-    known_paths: HashSet<String>,
-    entries: HashMap<String, DirtyFileFingerprint>,
-    cursor: usize,
+    all_paths_digest: u64,
+    total_paths: usize,
+    /// Bucket index (`0..num_buckets`) -> full content-hash + metadata digest over its <=64 files.
+    content_buckets: HashMap<usize, u64>,
+    /// Bucket index -> fast stat-only digest (len + mtime) captured before first content pass.
+    stat_buckets: HashMap<usize, u64>,
+    next_bucket: usize,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyFingerprintBatch {
-    all_paths: Vec<String>,
-    hashed_batch: Vec<(String, DirtyFileFingerprint)>,
-    stat_baselines: Vec<(String, DirtyFileFingerprint)>,
-    next_cursor: usize,
+    all_paths_digest: u64,
+    total_paths: usize,
+    bucket_idx: usize,
+    num_buckets: usize,
+    content_digest: u64,
+    stat_digest: u64,
+    extra_stat_buckets: Vec<(usize, u64)>,
 }
 
 impl DirtyFingerprintCache {
-    pub(super) fn snapshot_for_batch(&self) -> (usize, HashSet<String>) {
-        (self.cursor, self.entries.keys().cloned().collect())
+    pub(super) fn snapshot_for_batch(&self) -> (usize, bool, u64) {
+        (self.next_bucket, self.initialized, self.all_paths_digest)
     }
 
-    /// Merge a bounded rotating fingerprint batch into per-file state.
-    /// Returns `true` if any dirty file was added, removed, or modified since the prior state.
+    /// Merge a bounded rotating 64-file bucket digest into cached state.
+    /// Returns `true` if any path was added/removed or any file in the visited bucket changed.
     pub(super) fn apply_batch(&mut self, batch: DirtyFingerprintBatch) -> bool {
         if !self.initialized {
-            self.known_paths = batch.all_paths.into_iter().collect();
-            self.entries.clear();
-            for (path, fp) in batch.stat_baselines {
-                self.entries.insert(path, fp);
-            }
-            for (path, fp) in batch.hashed_batch {
-                self.entries.insert(path, fp);
-            }
-            self.cursor = batch.next_cursor;
             self.initialized = true;
+            self.all_paths_digest = batch.all_paths_digest;
+            self.total_paths = batch.total_paths;
+            self.content_buckets.clear();
+            self.stat_buckets.clear();
+            if batch.num_buckets > 0 {
+                self.content_buckets
+                    .insert(batch.bucket_idx, batch.content_digest);
+                self.stat_buckets
+                    .insert(batch.bucket_idx, batch.stat_digest);
+                for (idx, digest) in batch.extra_stat_buckets {
+                    self.stat_buckets.insert(idx, digest);
+                }
+                self.next_bucket = (batch.bucket_idx + 1) % batch.num_buckets;
+            } else {
+                self.next_bucket = 0;
+            }
             return false;
         }
 
-        let new_set: HashSet<String> = batch.all_paths.into_iter().collect();
-        let mut changed = self.known_paths.len() != new_set.len()
-            || new_set.iter().any(|p| !self.known_paths.contains(p));
-        self.entries.retain(|k, _| new_set.contains(k));
-        self.known_paths = new_set;
-
-        for (path, fp) in batch.stat_baselines {
-            self.entries.entry(path).or_insert(fp);
-        }
-
-        for (path, next_fp) in batch.hashed_batch {
-            if let Some(prev) = self.entries.get(&path) {
-                let meta_changed = prev.present != next_fp.present
-                    || prev.len != next_fp.len
-                    || prev.mtime_nanos != next_fp.mtime_nanos;
-                let content_changed =
-                    prev.head_hash.is_some() && prev.head_hash != next_fp.head_hash;
-                if meta_changed || content_changed {
-                    changed = true;
+        if batch.total_paths != self.total_paths || batch.all_paths_digest != self.all_paths_digest
+        {
+            self.total_paths = batch.total_paths;
+            self.all_paths_digest = batch.all_paths_digest;
+            self.content_buckets.clear();
+            self.stat_buckets.clear();
+            if batch.num_buckets > 0 {
+                self.content_buckets
+                    .insert(batch.bucket_idx, batch.content_digest);
+                self.stat_buckets
+                    .insert(batch.bucket_idx, batch.stat_digest);
+                for (idx, digest) in batch.extra_stat_buckets {
+                    self.stat_buckets.insert(idx, digest);
                 }
+                self.next_bucket = (batch.bucket_idx + 1) % batch.num_buckets;
+            } else {
+                self.next_bucket = 0;
             }
-            self.entries.insert(path, next_fp);
+            return true;
         }
 
-        self.cursor = batch.next_cursor;
+        if batch.num_buckets == 0 {
+            self.next_bucket = 0;
+            return false;
+        }
+
+        let mut changed = false;
+        if let Some(&prev_content) = self.content_buckets.get(&batch.bucket_idx) {
+            if prev_content != batch.content_digest {
+                changed = true;
+            }
+        } else if let Some(&prev_stat) = self.stat_buckets.get(&batch.bucket_idx)
+            && prev_stat != batch.stat_digest
+        {
+            changed = true;
+        }
+
+        self.content_buckets
+            .insert(batch.bucket_idx, batch.content_digest);
+        self.stat_buckets
+            .insert(batch.bucket_idx, batch.stat_digest);
+        for (idx, digest) in batch.extra_stat_buckets {
+            self.stat_buckets.entry(idx).or_insert(digest);
+        }
+        self.next_bucket = (batch.bucket_idx + 1) % batch.num_buckets;
         changed
+    }
+}
+
+fn fnv_write(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(FNV_PRIME);
     }
 }
 
@@ -353,52 +388,59 @@ async fn expand_dirty_paths(
     status: &GitStatusResult,
 ) -> Vec<String> {
     let mut paths = Vec::with_capacity(status.working_tree.files.len());
-    let mut expanded_dirs = 0usize;
-    let mut total_expanded = 0usize;
+    let mut collapsed_dirs = Vec::new();
 
     for file in &status.working_tree.files {
-        if file.path.ends_with('/')
-            && expanded_dirs < MAX_COLLAPSED_DIRS_TO_EXPAND
-            && total_expanded < MAX_TOTAL_EXPANDED_UNTRACKED
-        {
-            expanded_dirs += 1;
+        if file.path.ends_with('/') {
             let trimmed = file.path.trim_end_matches('/');
-            if !trimmed.is_empty()
-                && let Ok(out) = git
-                    .run(
-                        "vcs_broadcaster.expand_untracked",
-                        worktree_root,
-                        &[
-                            "ls-files",
-                            "--others",
-                            "--exclude-standard",
-                            "-z",
-                            "--",
-                            trimmed,
-                        ],
-                        GitOptions {
-                            allow_non_zero_exit: true,
-                            timeout: Some(QUICK_GIT_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                && out.success()
-            {
-                let remaining = MAX_TOTAL_EXPANDED_UNTRACKED - total_expanded;
-                let limit = MAX_UNTRACKED_FILES_PER_DIR.min(remaining);
-                let mut added = 0usize;
-                for rel in out.stdout.split('\0').filter(|s| !s.is_empty()).take(limit) {
-                    paths.push(rel.to_owned());
-                    added += 1;
-                    total_expanded += 1;
-                }
-                if added > 0 {
-                    continue;
-                }
+            if !trimmed.is_empty() {
+                collapsed_dirs.push(trimmed.to_owned());
+            } else {
+                paths.push(file.path.clone());
+            }
+        } else {
+            paths.push(file.path.clone());
+        }
+    }
+
+    if !collapsed_dirs.is_empty() {
+        // One git invocation expands every collapsed untracked directory without permanently
+        // truncating at 32 directories or 128 files; per-tick I/O stays bounded to 64 files via
+        // rotating buckets below.
+        let mut args: Vec<&str> = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+        if collapsed_dirs.len() <= MAX_COLLAPSED_PATHSPEC_ARGS {
+            args.push("--");
+            for dir in &collapsed_dirs {
+                args.push(dir.as_str());
             }
         }
-        paths.push(file.path.clone());
+        let expanded = git
+            .run(
+                "vcs_broadcaster.expand_untracked",
+                worktree_root,
+                &args,
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    timeout: Some(QUICK_GIT_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        let mut added_any = false;
+        if let Ok(out) = expanded
+            && out.success()
+        {
+            for rel in out.stdout.split('\0').filter(|s| !s.is_empty()) {
+                paths.push(rel.to_owned());
+                added_any = true;
+            }
+        }
+        if !added_any {
+            for dir in collapsed_dirs {
+                paths.push(format!("{dir}/"));
+            }
+        }
     }
 
     paths.sort();
@@ -406,14 +448,15 @@ async fn expand_dirty_paths(
     paths
 }
 
-/// Compute a bounded rotating batch of dirty-file fingerprints (plus fast stat baselines for
-/// newly discovered paths beyond the 64-file content-hash batch).
+/// Compute a bounded rotating 64-file bucket digest over all dirty working-tree files (including
+/// expanded collapsed untracked directories).
 pub(super) async fn compute_dirty_fingerprint_batch(
     git: &Git,
     worktree_root: Option<PathBuf>,
     status: &GitStatusResult,
-    cursor: usize,
-    existing_keys: HashSet<String>,
+    next_bucket: usize,
+    initialized: bool,
+    prev_paths_digest: u64,
 ) -> DirtyFingerprintBatch {
     if status.working_tree.files.is_empty() {
         return DirtyFingerprintBatch::default();
@@ -428,84 +471,100 @@ pub(super) async fn compute_dirty_fingerprint_batch(
     }
 
     tokio::task::spawn_blocking(move || {
-        let len = all_paths.len();
-        let start = cursor % len;
-        let batch_len = len.min(MAX_FINGERPRINT_BATCH);
-        let mut batched_indices = HashSet::with_capacity(batch_len);
-        let mut hashed_batch = Vec::with_capacity(batch_len);
-
-        for offset in 0..batch_len {
-            let idx = (start + offset) % len;
-            batched_indices.insert(idx);
-            let rel = &all_paths[idx];
-            hashed_batch.push((rel.clone(), fingerprint_one_file(&root, rel, true)));
+        let total_paths = all_paths.len();
+        let mut all_paths_digest = FNV_OFFSET_BASIS;
+        for rel in &all_paths {
+            fnv_write(&mut all_paths_digest, rel.as_bytes());
+            fnv_write(&mut all_paths_digest, &[0]);
         }
 
-        let mut stat_baselines = Vec::new();
-        for (idx, rel) in all_paths.iter().enumerate() {
-            if stat_baselines.len() >= MAX_STAT_BASELINES {
-                break;
+        let num_buckets = total_paths.div_ceil(MAX_FINGERPRINT_BATCH);
+        let paths_reset = !initialized || all_paths_digest != prev_paths_digest;
+        let bucket_idx = if paths_reset {
+            0
+        } else {
+            next_bucket % num_buckets
+        };
+
+        let start = bucket_idx * MAX_FINGERPRINT_BATCH;
+        let end = (start + MAX_FINGERPRINT_BATCH).min(total_paths);
+        let (content_digest, stat_digest) = digest_file_slice(&root, &all_paths[start..end], true);
+
+        let mut extra_stat_buckets = Vec::new();
+        if paths_reset && num_buckets > 1 {
+            let max_extra = num_buckets.min(MAX_STAT_BASELINE_BUCKETS);
+            for b in 1..max_extra {
+                let s = b * MAX_FINGERPRINT_BATCH;
+                let e = (s + MAX_FINGERPRINT_BATCH).min(total_paths);
+                let (_, b_stat) = digest_file_slice(&root, &all_paths[s..e], false);
+                extra_stat_buckets.push((b, b_stat));
             }
-            if batched_indices.contains(&idx) || existing_keys.contains(rel) {
-                continue;
-            }
-            stat_baselines.push((rel.clone(), fingerprint_one_file(&root, rel, false)));
         }
 
-        let next_cursor = (start + batch_len) % len;
         DirtyFingerprintBatch {
-            all_paths,
-            hashed_batch,
-            stat_baselines,
-            next_cursor,
+            all_paths_digest,
+            total_paths,
+            bucket_idx,
+            num_buckets,
+            content_digest,
+            stat_digest,
+            extra_stat_buckets,
         }
     })
     .await
     .unwrap_or_default()
 }
 
-fn fingerprint_one_file(root: &Path, rel: &str, with_hash: bool) -> DirtyFileFingerprint {
-    let full = root.join(git_rel_to_pathbuf(rel));
-    let Ok(meta) = std::fs::symlink_metadata(&full) else {
-        return DirtyFileFingerprint {
-            present: false,
-            len: 0,
-            mtime_nanos: 0,
-            head_hash: if with_hash { Some(0) } else { None },
+fn digest_file_slice(root: &Path, slice: &[String], with_hash: bool) -> (u64, u64) {
+    let mut content_digest = FNV_OFFSET_BASIS;
+    let mut stat_digest = FNV_OFFSET_BASIS;
+
+    for rel in slice {
+        fnv_write(&mut stat_digest, rel.as_bytes());
+        fnv_write(&mut stat_digest, &[0]);
+        fnv_write(&mut content_digest, rel.as_bytes());
+        fnv_write(&mut content_digest, &[0]);
+
+        let full = root.join(git_rel_to_pathbuf(rel));
+        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+            fnv_write(&mut stat_digest, &[0]);
+            fnv_write(&mut content_digest, &[0]);
+            continue;
         };
-    };
-    let mtime_nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    let head_hash = if with_hash {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        if meta.is_file()
-            && let Ok(file) = std::fs::File::open(&full)
-        {
-            let mut buf = [0u8; 4096];
-            let mut reader = file.take(MAX_FINGERPRINT_BYTES_PER_FILE);
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                for &b in &buf[..n] {
-                    hash ^= u64::from(b);
-                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        let len = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+
+        fnv_write(&mut stat_digest, &[1]);
+        fnv_write(&mut stat_digest, &len.to_le_bytes());
+        fnv_write(&mut stat_digest, &mtime_nanos.to_le_bytes());
+
+        fnv_write(&mut content_digest, &[1]);
+        fnv_write(&mut content_digest, &len.to_le_bytes());
+        fnv_write(&mut content_digest, &mtime_nanos.to_le_bytes());
+
+        if with_hash {
+            let mut file_hash = FNV_OFFSET_BASIS;
+            if meta.is_file()
+                && let Ok(file) = std::fs::File::open(&full)
+            {
+                let mut buf = [0u8; 4096];
+                let mut reader = file.take(MAX_FINGERPRINT_BYTES_PER_FILE);
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    fnv_write(&mut file_hash, &buf[..n]);
                 }
             }
+            fnv_write(&mut content_digest, &file_hash.to_le_bytes());
         }
-        Some(hash)
-    } else {
-        None
-    };
-    DirtyFileFingerprint {
-        present: true,
-        len: meta.len(),
-        mtime_nanos,
-        head_hash,
     }
+
+    (content_digest, stat_digest)
 }
 
 pub(super) async fn refresh_cached_noisy_policies(entry: &StatusEntry, git: &Git) {

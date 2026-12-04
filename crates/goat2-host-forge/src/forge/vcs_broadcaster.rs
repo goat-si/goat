@@ -388,15 +388,21 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let (cursor, existing_keys) = entry
+            let (next_bucket, initialized, prev_paths_digest) = entry
                 .snapshot
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .dirty_cache
                 .snapshot_for_batch();
-            let dirty_batch =
-                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
-                    .await;
+            let dirty_batch = compute_dirty_fingerprint_batch(
+                &self.git,
+                root,
+                &status,
+                next_bucket,
+                initialized,
+                prev_paths_digest,
+            )
+            .await;
             publish_status_update(
                 &entry,
                 status.clone(),
@@ -446,15 +452,21 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let (cursor, existing_keys) = entry
+            let (next_bucket, initialized, prev_paths_digest) = entry
                 .snapshot
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .dirty_cache
                 .snapshot_for_batch();
-            let dirty_batch =
-                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
-                    .await;
+            let dirty_batch = compute_dirty_fingerprint_batch(
+                &self.git,
+                root,
+                &status,
+                next_bucket,
+                initialized,
+                prev_paths_digest,
+            )
+            .await;
             publish_status_update(
                 &entry,
                 status,
@@ -784,15 +796,21 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let (cursor, existing_keys) = entry
+            let (next_bucket, initialized, prev_paths_digest) = entry
                 .snapshot
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .dirty_cache
                 .snapshot_for_batch();
-            let dirty_batch =
-                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
-                    .await;
+            let dirty_batch = compute_dirty_fingerprint_batch(
+                &self.git,
+                root,
+                &status,
+                next_bucket,
+                initialized,
+                prev_paths_digest,
+            )
+            .await;
 
             let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
             if snap.revision > start_rev {

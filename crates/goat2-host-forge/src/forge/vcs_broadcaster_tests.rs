@@ -596,6 +596,84 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
     assert_eq!(broadcaster.active_branch_count(), 0);
 }
 
+#[tokio::test]
+async fn degraded_mode_sweeps_over_128_files_in_collapsed_dir_and_over_32_collapsed_dirs() {
+    let (_interval_tx, interval_rx) = watch::channel(0u32);
+    let broadcaster = VcsStatusBroadcaster::with_config(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        interval_rx,
+        BroadcasterConfig {
+            max_linux_dir_watches: 512,
+            degraded_resync_interval: Duration::from_millis(80),
+            force_watcher_init_failure: true,
+        },
+    );
+
+    // Part 1: >128 files inside one collapsed untracked dir with include_branch_changes=true.
+    let dir1 = tempfile::tempdir().unwrap();
+    init_repo(dir1.path());
+    let nested = dir1.path().join("untracked_large/nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    for i in 0..135 {
+        std::fs::write(nested.join(format!("f_{i:03}.txt")), "aaa\n").unwrap();
+    }
+    let mut sub1 = broadcaster
+        .subscribe_status(dir1.path(), true)
+        .await
+        .unwrap();
+    let init1 = sub1.take_initial().unwrap();
+    assert!(
+        init1
+            .status
+            .working_tree
+            .files
+            .iter()
+            .any(|f| f.path == "untracked_large/")
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(320), sub1.recv())
+            .await
+            .is_err()
+    );
+
+    std::fs::write(nested.join("f_134.txt"), "bbb\n").unwrap();
+    let hit1 = recv_until(&mut sub1, Duration::from_secs(5), |u| {
+        u.revision > init1.revision
+    })
+    .await;
+    assert_eq!(hit1.kind, VcsStatusUpdateKind::Local);
+    drop(sub1);
+
+    // Part 2: >32 collapsed untracked directories (36 dirs) with include_branch_changes=true.
+    let dir2 = tempfile::tempdir().unwrap();
+    init_repo(dir2.path());
+    for i in 0..36 {
+        let d = dir2.path().join(format!("udir_{i:02}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("item.txt"), "one\n").unwrap();
+    }
+    let mut sub2 = broadcaster
+        .subscribe_status(dir2.path(), true)
+        .await
+        .unwrap();
+    let init2 = sub2.take_initial().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), sub2.recv())
+            .await
+            .is_err()
+    );
+
+    std::fs::write(dir2.path().join("udir_35/item.txt"), "two\n").unwrap();
+    let hit2 = recv_until(&mut sub2, Duration::from_secs(5), |u| {
+        u.revision > init2.revision
+    })
+    .await;
+    assert_eq!(hit2.kind, VcsStatusUpdateKind::Local);
+    drop(sub2);
+    assert_eq!(broadcaster.active_status_count(), 0);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_watches() {
