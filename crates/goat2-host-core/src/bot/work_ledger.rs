@@ -159,7 +159,8 @@ pub struct FanoutState {
     pub recent: Vec<i64>,
     #[serde(default)]
     pub paused_until_ms: Option<i64>,
-    /// How many were admitted in the window that tripped the pause.
+    /// How many delegations were asked for in the window that tripped the pause (a refused one
+    /// included).
     #[serde(default)]
     pub tripped_at_count: u32,
     #[serde(default)]

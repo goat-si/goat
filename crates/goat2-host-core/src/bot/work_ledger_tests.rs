@@ -353,7 +353,7 @@ fn runaway_fanout_pauses_automatic_delegation_and_is_reported_once() {
     ));
     let alerts = scan(&mut l, T0 + 6);
     assert!(
-        matches!(&alerts[..], [WatchdogAlert::RunawayFanout { bot_id, admitted: 4, paused_until_ms, .. }]
+        matches!(&alerts[..], [WatchdogAlert::RunawayFanout { bot_id, requested: 4, paused_until_ms, .. }]
             if bot_id == &bot("b") && *paused_until_ms == until),
         "{alerts:?}"
     );

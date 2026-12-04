@@ -67,7 +67,7 @@ pub enum WatchdogAlert {
     },
     RunawayFanout {
         bot_id: BotId,
-        admitted: u32,
+        requested: u32,
         window_ms: i64,
         paused_until_ms: i64,
     },
@@ -165,7 +165,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                 f.alerted = true;
                 out.push(WatchdogAlert::RunawayFanout {
                     bot_id: bot_id.clone(),
-                    admitted: f.tripped_at_count,
+                    requested: f.tripped_at_count,
                     window_ms: cfg.fanout_window_ms,
                     paused_until_ms: until,
                 });
@@ -276,12 +276,12 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 clock_text(*ended_at_ms)
             ),
             WatchdogAlert::RunawayFanout {
-                admitted,
+                requested,
                 window_ms,
                 paused_until_ms,
                 ..
             } => format!(
-                "[GOAT watchdog: RUNAWAY_FANOUT] You started {admitted} pieces of work within {} minutes. Automatic delegation is paused until {}. Finish or stop running work first, or ask the person.",
+                "[GOAT watchdog: RUNAWAY_FANOUT] You asked for {requested} pieces of work within {} minutes. Automatic delegation is paused until {}. Finish or stop running work first, or ask the person.",
                 window_ms / 60_000,
                 clock_text(*paused_until_ms)
             ),
@@ -387,6 +387,7 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     let thread = &card.id;
     let tracked = work_ledger::with(host, |l| l.entry_for_thread(thread).map(|e| e.state));
     let mut structural = false;
+    let mut progressed = false;
     let mut queued = false;
     if card.active_run_id.is_some() {
         let machine = card.machine.as_ref().map(|m| m.node_id.clone());
@@ -394,7 +395,7 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         work_ledger::with(host, |l| {
             match l.observe_worker(&bot, &card.title, thread, machine, now_ms) {
                 Observed::Known => {
-                    l.progress(thread, now_ms);
+                    progressed = l.progress(thread, now_ms);
                 }
                 Observed::Bound => structural = true,
                 Observed::New { duplicate_of, .. } => {
@@ -441,7 +442,11 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
             });
         }
     }
-    persist(host, structural || queued);
+    if structural || queued {
+        persist(host, true);
+    } else if progressed {
+        persist(host, false);
+    }
     queued
 }
 
@@ -456,7 +461,9 @@ pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
         }
         true
     });
-    persist(host, changed);
+    if changed {
+        persist(host, true);
+    }
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.
