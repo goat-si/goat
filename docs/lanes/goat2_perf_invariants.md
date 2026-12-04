@@ -30,14 +30,16 @@ or decode a thread's whole log, or a whole table, when it needs only a few lines
 | 10 | `181bd02092` #46905 | Workflow lists by status/tag read only tagged runs | N/A | Same as row 9. |
 | 11 | `e4b3586f72` #46901 | Index the archived-inclusive PR thread sweep | N/A | No thread table to sweep: the PR watch sweep reads its own watch file every 120 s (`crates/goat2-host-core/src/core/pr_watch.rs:20`, `:741-745`). One whole-log read per delivered PR change (`pr_watch.rs:500`) is listed under "Open". |
 | 12 | `0491050317` #46827 | Cache PR chains, precompute sort timestamps | MEASURED, not adopted | The sidebar row derives the current PR and badge per render from the lifted v1 code (`apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx:580`, `packages/v1/source-control-core/src/shared/threadPullRequests.ts` @ 916b5ccc1b2, already caching URL normalization per link). Measured (temporary vitest, Node 26): re-deriving current PR, badge and chains for all 300 rows costs 1.0 ms per full sidebar render with 0-3 PRs per thread, 3.2 ms with 20 triage threads of 30 PRs; well under a 16 ms frame even when every row re-renders. GOAT 1 skipped it too (`80062494d1e`); the files are hash-pinned v1 lifts. |
-| + | #44713 / #44714 | Host CPU / memory / disk load warnings | PARTIAL (open UI gap) | Agents get the level and load per core (`crates/goat2-host-core/src/mcp/host_status.rs:384-404`, `:531-539`); the web app warns on low disk (`apps/web/src/v1/components/DiskPressureNotificationCoordinator.tsx:20`). Missing: the sidebar memory/overload warning (#44713 web part, upstream `SidebarHostPressureWarning.tsx`) and the thread-details machine load panel (#44714, `ThreadDetailsMachineLoad.tsx`); the host already publishes `HostPressure` (level, reasons, load per core; `packages/v1/contracts/src/hostPressure.ts:27`). A UI port (~600 lines plus i18n), not a perf invariant: left for the owner to assign. |
+| + | #44713 / #44714 | Host CPU / memory / disk load warnings | PORTED, LANDED goat2 `36a72822b84` | Agents already got the level and load per core (`crates/goat2-host-core/src/mcp/host_status.rs:384-404`). Now the person gets them too, from the fleet feed's `HostSample` the host already sends: a rail warning when any live machine's memory, disk or CPU (cpu, load, event loop) is critical (`apps/web/src/v1/seam/goat2/RailHostPressureWarning.tsx`, logic and tests in `hostLoad.ts`) and CPU / memory / disk of the thread's machine in thread details (`seam/components/chat/ThreadDetailsMachineLoad.tsx`). GOAT 1 has neither; copy from upstream (MIT), PROVENANCE 'Host load warnings'. Not ported: upstream's heaviest-agents list and Force stop (the host sends no per-agent memory or CPU). Light check APPROVE `82e66d7530` (P2 open: a stale snapshot can show briefly after a reconnect). |
 
 ## Landing
 
 | Branch | Head | Desk | Contents |
 |---|---|---|---|
-| `goat2_perf_invariants` | `d905891a23` | crates desk, READY | row 4 (scheduled firing reply) |
-| `goat2_perf_gate_log` | `549c223613` | crates desk, READY, stacked on the above | rows 1-2 (approval gate view, incarnation token) |
+| `goat2_perf_invariants` | `d905891a23` | crates desk, LANDED goat2 `25fbc362c05` | row 4 (scheduled firing reply) |
+| `goat2_perf_gate_log` | `549c223613` | crates desk (replayed as `goat2_perf_gate_log_desk@443fbf135c3`) | rows 1-2 (approval gate view, incarnation token) |
+| `goat2_perf_cua_desk` | `46c04c70a0` | crates desk, READY once the gate view lands | computer use desk (Open, first item) |
+| `goat2_perf_load_warnings` | `82e66d7530` | self-landed, LANDED goat2 `36a72822b84` | row + (load warnings) |
 
 Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`goat2-thread-store`, `goat2-host-store`,
 `goat2-host-search`, `goat2-host-core`), `cargo test` of those crates and `goat2-host`, `cargo check --workspace --all-targets
@@ -47,9 +49,13 @@ Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`go
 
 Whole-log readers left after this lane's fixes, by how often they run:
 
-- Computer use, on every gated call: `crates/goat2-host-core/src/cua/desk.rs:131`, `:181`, `:820`, `:1069`, `:1088`
-  (`always_allowed`, `person_started`, `state_with`). Same pattern as row 1 with a different event filter; next
-  slice candidate (computer use is a full-review area).
+- Computer use: FIXED on `goat2_perf_cua_desk` @ `46c04c70a0` (stacked on the gate view). `HostDesk` decoded the whole log on
+  every `answer` (every app call in full-access mode, goat2-host-cua `engine.rs` `approved()`), `always_allowed`,
+  `person_started`, `always_allowed_apps` and `revoke`: 111.1 ms per `desk.answer` at 20,000 lines (debug), now 3.0 ms
+  through the same incarnation-bound view (`gate_log.rs` made generic, `LogViews<S: Selector>`, desk selector `DeskEvents`).
+  Red-first: `a_repeated_desk_answer_reads_only_the_new_lines`, `a_restore_between_the_desk_read_and_its_decision_is_read_again`;
+  also `a_revoke_and_a_deny_after_the_desk_view_is_warm_count`. Full review (codex gpt-6.1-terra xhigh) APPROVE; P2 open
+  (fix forward): a view keeps every person input and run start, so its memory grows with the thread.
 - Per delivery or per firing: `core/pr_watch.rs:500`, `scheduled_tasks/runner.rs:1081` (webhook re-admission check),
   `scheduled_tasks/runner.rs:200` (ancestry slow path), `core/secret_ledger.rs:226`.
 - Per send with a workspace strategy: `core/commands.rs:5398`; per settled upload binding: `core/commands.rs:831`.
