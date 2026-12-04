@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"r","ok":true,"value":{"threadLocation":{"threadId":"thread-1","outcome":"remote","machine":{"nodeId":"device-b","name":"B"}}}}

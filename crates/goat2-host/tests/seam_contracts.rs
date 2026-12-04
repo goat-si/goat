@@ -64,6 +64,10 @@ fn phone_policy_allows_memory_and_denies_admin() {
     for (v, allowed) in [
         (json!({"type":"subscribe_memory","subId":"s"}), true),
         (
+            json!({"type":"locate_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
+            false,
+        ),
+        (
             json!({"type":"subscribe_storage_cleanup","subId":"s"}),
             false,
         ),

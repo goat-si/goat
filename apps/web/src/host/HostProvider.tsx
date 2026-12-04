@@ -9,6 +9,7 @@ import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
+import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withOmittedOutput, withPlanAndCompaction, withQueue, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
@@ -274,8 +275,10 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
 export function useThread(threadId: string | null): ThreadResult {
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
+  // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
+  // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useHostSelector(
-    (s) => (threadId ? s.state.cards[threadId]?.machine ?? null : null),
+    (s) => (threadId ? s.state.cards[threadId]?.machine ?? keyMachine(s.state.cards, threadId) : null),
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });

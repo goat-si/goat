@@ -408,6 +408,11 @@ impl MachineCards {
             .collect())
     }
 
+    /// Whether this projection currently holds the thread's card.
+    pub fn contains_thread(&self, id: &ThreadId) -> bool {
+        self.held.contains_key(id)
+    }
+
     /// Every held card in seq order (a client starting from nothing).
     pub fn cards(&self) -> Vec<Arc<ThreadCard>> {
         self.by_seq

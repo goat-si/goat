@@ -16,12 +16,12 @@ import { setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
-import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { resolveLauncherOwnerKey, threadKey, threadKeyParts } from "../host/threadIdentity.ts";
+import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, cardActiveRun, deriveStopAgentsTargetsForChildren, pendingBackgroundWorkHoldsTurn, stopParentBackgroundWork, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, prepareThreadShells, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, SidebarResizeHandle, sideChat, ThreadComputerUseStrip, ThreadHeaderBreadcrumb, ThreadSidebarHeader, ThreadSidebarList, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import { composerStopButtonProps, usePersistentComposerStop } from "./usePersistentComposerStop.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, RuntimeModeKnown } from "@goat2/contracts-rs";
+import type { AgentCursorPhase, ChatAttachmentInput, ComposerContextRecord, MachineRef, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
@@ -142,6 +142,37 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
     client.sendMessage(target, text, followUpModeOf(card));
   }, [client]);
   return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+}
+
+const REMOTE_CARD_WAIT_MS = 10_000;
+
+/**
+ * A thread on another machine whose card this app does not hold yet (a child or a link of a thread on that machine):
+ * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
+ * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card).
+ */
+export function RemoteThreadPending({ machine, settled }: { machine: MachineRef; settled: boolean }) {
+  useMachineInterest(machine, "focus", { open: true });
+  const open = useMachineOpenState(machine.nodeId);
+  const name = machine.name.trim() || machine.nodeId;
+  // The machine is linked and this app's cards are settled, yet no card came within the wait: deleted there, or older
+  // than the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS; a thread view needs its card, open item
+  // of review round 2). Before that it is still arriving.
+  const linked = open.status === "open" && settled;
+  const [waited, setWaited] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- one bounded timer per linked machine while the card is missing
+  useEffect(() => {
+    setWaited(false);
+    if (!linked) return;
+    const timer = setTimeout(() => setWaited(true), REMOTE_CARD_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [linked]);
+  const text = open.status === "error"
+    ? `On ${name} · can't reach it`
+    : linked && waited
+      ? `On ${name} · this app hasn't received this thread from ${name}`
+      : `On ${name} · opening…`;
+  return <div data-remote-thread-pending={machine.nodeId} role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>{text}</div>;
 }
 
 // Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.
@@ -347,6 +378,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
   const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
+  // A thread id opened from the open thread's own surfaces (its timeline, agents panel, right panel, details): on that
+  // thread's machine first, then on the one other machine holding it, else on that machine (a thread on another
+  // machine starts its children there; owner bug 2026-12-04, GOAT 1 resolveThreadLinkRef threadLinks.ts:171).
+  // Two other machines holding the id open neither (fail closed, as GOAT 1's resolver returns null).
+  const openFromThread = (id: string) => {
+    const resolved = resolveThreadOpenKey(snap.cards, id, threadKeyNodeId(ui.threadId));
+    if (resolved.ambiguous) { shortcutActionToast("error", THREAD_LINK_AMBIGUOUS); return; }
+    open(resolved.key);
+  };
   const openAgent = useCallback((agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
@@ -668,9 +708,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={open}
+        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread}
           agentsCount={panelAgents.counts.total}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
+          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
@@ -723,7 +763,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             project={threadProjectLabel(selected, hostProjects.projects)}
             title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title}
             parent={breadcrumbParent}
-            onOpenThread={open}
+            onOpenThread={openFromThread}
           />
         );
       })() : null}
@@ -744,11 +784,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
+          : selected === null && ui.threadId !== null && threadKeyNodeId(ui.threadId) !== null
+          ? <RemoteThreadPending key={ui.threadId} machine={keyMachine(snap.cards, ui.threadId)!} settled={snap.cardsCaughtUp} />
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={snap.cards} stamp={stamp}
-              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={snap.cards} onOpenThread={open} />}>
-            <ThreadColumn card={selected} cards={snap.cards} onStarted={open} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={snap.cards} onOpenThread={openFromThread} />}>
+            <ThreadColumn card={selected} cards={snap.cards} onStarted={openFromThread} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }

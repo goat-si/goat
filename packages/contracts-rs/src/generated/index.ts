@@ -777,6 +777,8 @@ export type * from "./ThreadKind.ts";
 export type * from "./ThreadKindKnown.ts";
 export type * from "./ThreadLaunchMcpInput.ts";
 export type * from "./ThreadLaunchMcpResult.ts";
+export type * from "./ThreadLocation.ts";
+export type * from "./ThreadLocationOutcome.ts";
 export type * from "./ThreadOrganizeAction.ts";
 export type * from "./ThreadOrganizeInput.ts";
 export type * from "./ThreadOrganizeResult.ts";

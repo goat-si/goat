@@ -3460,6 +3460,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread { .. } => 1,

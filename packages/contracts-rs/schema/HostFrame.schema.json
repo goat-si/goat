@@ -2102,6 +2102,9 @@
             }
           ]
         },
+        "threadLocation": {
+          "$ref": "#/$defs/ThreadLocation"
+        },
         "threadPullRequest": {
           "$ref": "#/$defs/ThreadPullRequestStatus",
           "description": "Result of `thread_pull_request` (P3-G). Absent-only; null is invalid."
@@ -17172,6 +17175,55 @@
             "bot",
             "worker",
             "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadLocation": {
+      "description": "Location of a thread, including peers that could not answer.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ThreadLocationOutcome"
+        },
+        "owners": {
+          "items": {
+            "$ref": "#/$defs/MachineRef"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "unreachable": {
+          "items": {
+            "$ref": "#/$defs/MachineRef"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "threadId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ThreadLocationOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "remote",
+            "not_found",
+            "ambiguous"
           ],
           "type": "string"
         },

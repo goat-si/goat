@@ -428,6 +428,53 @@ crate::open_enum! {
     pub enum MachineInterest { Focus => "focus", Visible => "visible", Summary => "summary", }
 }
 
+crate::open_enum! {
+    /// Result of locating a thread across linked machines.
+    pub enum ThreadLocationOutcome { Local => "local", Remote => "remote", NotFound => "not_found", Ambiguous => "ambiguous", }
+}
+
+/// Location of a thread, including peers that could not answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadLocation {
+    pub thread_id: ThreadId,
+    pub outcome: ThreadLocationOutcome,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineRef")]
+    pub machine: Option<crate::MachineRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "location_machines"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::MachineRef>", length(max = 16))]
+    pub owners: Option<Vec<crate::MachineRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "location_machines"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::MachineRef>", length(max = 16))]
+    pub unreachable: Option<Vec<crate::MachineRef>>,
+}
+
+fn location_machines<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<crate::MachineRef>>, D::Error> {
+    let machines = Vec::<crate::MachineRef>::deserialize(d)?;
+    if machines.len() > 16 {
+        return Err(serde::de::Error::custom("too many machines"));
+    }
+    Ok(Some(machines))
+}
+
 /// Worktree contents to carry into a fork. Omission includes uncommitted changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -473,6 +520,18 @@ pub enum ClientFrame {
         client_request_id: String,
         #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
+    },
+    /// Locate a thread on this host or its bound peers.
+    #[serde(deserialize_with = "closed_locate_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    LocateThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
     },
     /// Open a remote machine. R-D handles remote connections; until then it is unavailable.
     #[serde(deserialize_with = "closed_open_machine")]
@@ -5186,6 +5245,9 @@ impl ClientFrame {
             Self::GetMachineNewThreadOptions {
                 client_request_id, ..
             }
+            | Self::LocateThread {
+                client_request_id, ..
+            }
             | Self::OpenMachine {
                 client_request_id, ..
             }
@@ -5671,6 +5733,14 @@ pub struct MachineNewThreadOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadLocation")]
+    pub thread_location: Option<Box<ThreadLocation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_clone_started: Option<Box<crate::ProjectCloneStarted>>,
@@ -7601,6 +7671,11 @@ pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<crate::MachineRef>, D::Error> {
     closed_machine_ref(d).map(Some)
 }
+closed_frame!(closed_locate_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));

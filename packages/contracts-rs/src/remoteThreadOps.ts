@@ -44,6 +44,7 @@ const no = (what: string): RemoteUnsupportedOp => ({ remote: "unsupported", what
 const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteThreadCommands", what });
 
 export const REMOTE_THREAD_OPS = {
+  locate_thread: { remote: "local", why: "The connected host locates a thread across its linked peers." },
   // control and thread view
   send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
   // panels: files

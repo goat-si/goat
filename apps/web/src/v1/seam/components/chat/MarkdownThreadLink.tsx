@@ -4,10 +4,10 @@
 // - Antigravity `conversation://<uuid>` links render as Light/Dark theme-aware interactive conversation chips and
 //   resolve deterministically: matching thread card -> matching subagent -> Right Panel Agents tab -> calm info toast.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import {
   formatConversationLink,
   formatThreadLink,
@@ -16,7 +16,10 @@ import {
   percentDecodedThreadLinkId,
 } from "@goat/shared/threadLinks";
 import { useNavigate } from "@tanstack/react-router";
+import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import {
   CONVERSATION_UNLINKED_TOAST_TITLE,
@@ -35,25 +38,72 @@ function MarkdownStandardThreadLink(props: {
   readonly label: string;
 }) {
   const navigate = useNavigate();
+  const client = useOptionalHostClient();
   const scoped = parseScopedThreadLinkToken(props.threadId);
-  const targetEnvId = scoped ? EnvironmentId.make(scoped.host) : props.environmentId;
   const rawThreadId = scoped ? ThreadId.make(scoped.threadId) : props.threadId;
   const decodedId = percentDecodedThreadLinkId(rawThreadId);
-  const written = useThreadShell(scopeThreadRef(targetEnvId, rawThreadId));
-  const decoded = useThreadShell(
-    written === null && decodedId !== null ? scopeThreadRef(targetEnvId, decodedId) : null,
+  // The message's own machine (null: this one). A scoped link names its machine itself.
+  const contextNodeId = scoped ? scoped.host : props.environmentId === GOAT2_ENVIRONMENT_ID ? null : String(props.environmentId);
+  // GOAT 1 (MarkdownThreadLink.tsx:20-41 @916b5ccc, threadLinks.ts:171 resolveThreadLinkRef): the link's own
+  // environment first, then the one other environment holding the id (none when two do), and it opens the matched
+  // thread's environment. A link to a thread on another machine that this app holds a card for opens there.
+  const resolvedKey = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    () => {
+      if (!client) return null;
+      const cards = client.getSnapshot().state.cards;
+      const ids = decodedId === null ? [rawThreadId] : [rawThreadId, decodedId];
+      // Both the written and the decoded id on the link's own machine first (GOAT 1 threadLinks.ts:175-181); a scoped
+      // link names its machine and resolves there only, never to another machine's card with that id.
+      for (const id of ids) {
+        const key = contextNodeId === null || contextNodeId === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: contextNodeId });
+        if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+      }
+      if (scoped) return null;
+      for (const id of ids) {
+        const resolved = resolveThreadOpenKey(cards, id, contextNodeId);
+        if (resolved.held || resolved.ambiguous) return JSON.stringify(resolved);
+      }
+      return null;
+    },
+    () => null,
   );
-  const thread = written ?? decoded;
-  const resolvedId = thread?.id ?? decodedId ?? rawThreadId;
+  const resolved = resolvedKey === null ? null : (JSON.parse(resolvedKey) as ReturnType<typeof resolveThreadOpenKey>);
+  const heldKey = resolved?.held ? resolved.key : null;
+  const parts = heldKey === null ? null : threadKeyParts(heldKey);
+  const targetEnvId = parts ? EnvironmentId.make(parts.nodeId) : heldKey !== null ? GOAT2_ENVIRONMENT_ID : scoped ? EnvironmentId.make(scoped.host) : props.environmentId;
+  const heldId = heldKey === null ? null : ThreadId.make(parts?.threadId ?? heldKey);
+  const thread = useThreadShell(heldId === null ? null : scopeThreadRef(targetEnvId, heldId));
+  const resolvedId = thread?.id ?? heldId ?? decodedId ?? rawThreadId;
   const displayLabel = props.label.replace(/^Thread:\s+/, "");
   const title = thread?.title.trim() || displayLabel || resolvedId;
   const copyMarkdown = scoped
     ? `[Thread: ${title}](thread:${encodeURIComponent(scoped.host)}:${encodeURIComponent(resolvedId)})`
     : formatThreadLink(resolvedId, title);
+  const [locating, setLocating] = useState(false);
 
+  const go = (environmentId: EnvironmentId, threadId: string) => {
+    void navigate({ to: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}` });
+  };
   const handleOpen = () => {
-    void navigate({
-      to: `/${encodeURIComponent(targetEnvId)}/${encodeURIComponent(resolvedId)}`,
+    if (resolved?.ambiguous) {
+      toastManager.add({ type: "error", title: THREAD_LINK_AMBIGUOUS });
+      return;
+    }
+    // A held card, a scoped link, or a link inside a thread on another machine (a child or report of that thread lives
+    // there: the open view links that machine and says so when it cannot reach it).
+    if (heldKey !== null || scoped || contextNodeId !== null || !client) {
+      go(targetEnvId, resolvedId);
+      return;
+    }
+    // No card here names the id: the host asks the machines it is linked to (locate_thread, bounded and cached).
+    if (locating) return;
+    setLocating(true);
+    void client.locateThread(decodedId ?? rawThreadId).then((answer) => {
+      setLocating(false);
+      const outcome = locateOutcome(answer);
+      if (outcome.kind === "open") go(outcome.environmentId, outcome.threadId);
+      else toastManager.add({ type: outcome.kind === "error" ? "error" : "info", title: outcome.title, ...(outcome.description ? { description: outcome.description } : {}) });
     });
   };
 
@@ -61,15 +111,38 @@ function MarkdownStandardThreadLink(props: {
     <button
       type="button"
       data-markdown-thread-link={resolvedId}
-      data-markdown-thread-host={scoped?.host}
+      data-markdown-thread-host={scoped?.host ?? parts?.nodeId}
       data-markdown-copy={copyMarkdown}
       title={`Open thread: ${title}`}
+      aria-busy={locating || undefined}
       onClick={handleOpen}
       className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[0.88em] font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring align-baseline"
     >
       <span className="truncate">{title}</span>
     </button>
   );
+}
+
+export { THREAD_LINK_AMBIGUOUS };
+export const THREAD_LINK_NOT_FOUND = "This thread isn't on any machine that answered";
+export const THREAD_LINK_LOOKUP_FAILED = "Can't look up this thread right now";
+
+const machineName = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
+
+/** What a link does with the host's locate_thread answer. */
+export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThread"]>>):
+  | { readonly kind: "open"; readonly environmentId: EnvironmentId; readonly threadId: string }
+  | { readonly kind: "info" | "error"; readonly title: string; readonly description?: string } {
+  if (!answer.ok) return { kind: "error", title: THREAD_LINK_LOOKUP_FAILED, description: answer.error.message };
+  const location = answer.value;
+  if (location.outcome === "local") return { kind: "open", environmentId: GOAT2_ENVIRONMENT_ID, threadId: location.threadId };
+  if (location.outcome === "remote" && location.machine) return { kind: "open", environmentId: EnvironmentId.make(location.machine.nodeId), threadId: location.threadId };
+  if (location.outcome === "ambiguous") {
+    const owners = (location.owners ?? []).map(machineName);
+    return { kind: "error", title: THREAD_LINK_AMBIGUOUS, ...(owners.length > 0 ? { description: owners.join(", ") } : {}) };
+  }
+  const unreachable = (location.unreachable ?? []).map((machine) => `On ${machineName(machine)} · can't reach it`);
+  return { kind: "info", title: THREAD_LINK_NOT_FOUND, ...(unreachable.length > 0 ? { description: unreachable.join("\n") } : {}) };
 }
 
 function MarkdownConversationLink(props: {

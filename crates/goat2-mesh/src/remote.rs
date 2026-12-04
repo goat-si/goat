@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason};
+use goat2_contracts::{
+    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadId,
+};
 use tokio::sync::broadcast;
 
 pub use crate::cards::MAX_HOT_CARDS;
@@ -223,6 +225,15 @@ impl RemoteCards {
             machine,
             generation,
         })
+    }
+
+    /// Machines in this hub and whether each currently holds the requested thread card.
+    /// This reads the per-machine indexes without copying the cards themselves.
+    pub fn thread_machines(&self, id: &ThreadId) -> Vec<(Arc<MachineRef>, bool)> {
+        self.lock()
+            .values()
+            .map(|entry| (entry.machine.clone(), entry.cards.contains_thread(id)))
+            .collect()
     }
 
     /// Synchronously detach `node_id` (used when stopping a link so an immediate reattach never
