@@ -3516,3 +3516,71 @@ async fn background_command_case(case: &str, status: &str, ack: &Value, ending: 
     }
     run.handle.session.shutdown().await;
 }
+
+/// GOAT 1 #3822 (v1 #3823 `isAntigravityBackgroundTaskWakeNotification`): a task report that
+/// arrives after the run already ended (here the ACK named no task, so nothing held the run)
+/// asks the host to continue the thread instead of being dropped.
+#[tokio::test]
+async fn a_task_report_after_the_run_ended_requests_a_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Run run_command",
+                "kind": "execute", "status": "completed",
+                "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000},
+                "rawOutput": "Command is still running in the background."}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                "text": "Task id \"conv-1/task-60\" finished with result:\nCommand exited with code 0."}}}),
+        ],
+    );
+    let mut run = start(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("check and commit"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+    let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                run.handle.events.recv().await.expect("event")
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("the run ends at end_turn");
+    assert_eq!(outcome, TurnOutcome::Done);
+
+    std::fs::write(&release, "go").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                run.handle.events.recv().await.expect("event"),
+                EngineEvent::ContinuationRequested { .. }
+            ) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the late task report requests a continuation");
+    run.handle.session.shutdown().await;
+}
