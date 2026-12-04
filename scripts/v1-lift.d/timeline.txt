@@ -131,7 +131,7 @@ apps/web/src/projectIconColors.ts
 adapted:apps/web/src/components/chat/MessagesTimeline.tsx ddf494f0d46f3fb265474ae069648ecffe37deefb6a8a918726a183dc9475d49  # GOAT 2: memory activity in timeline work
 adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx 94bc3948d5598e39f4b1ce322f1d25c968fd5020b1a3f9af8491246272f66242  # GOAT 2: show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx 5a59ce66b9a8b94a912a3442ba9f0551b1a33ef9a2450cf09d2edaaa4fe0f86a  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail
-apps/web/src/components/chat/TimelineUserMessageRow.logic.ts
+adapted:apps/web/src/components/chat/TimelineUserMessageRow.logic.ts bee8166c8066339a0aa5ddad7d33c7a3a6335d7926f897a053f46a9b9e9d862c  # GOAT 2: a bare @path file mention links like a composer-picked file (seam/goat2/timeline/messageFileMentions.ts)
 apps/web/src/components/chat/MessageCopyButton.tsx
 apps/web/src/components/chat/ThreadActivityAnnouncer.tsx
 apps/web/src/components/chat/TimelineHistoryControl.tsx

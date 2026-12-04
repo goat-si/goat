@@ -100,6 +100,7 @@ import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
+import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -411,6 +412,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const composed = historyProjection.combine(inheritedProjection, childProjection);
   useHistoryAddresses(client, threadId, composed);
   const projected = historyProjection.project(childProjected, composed, threadId);
+  // Installed skills a message names draw as chips (GOAT 1 ChatView gave MessagesTimeline its skills; messageSkills.ts).
+  const messageSkills = useThreadMessageSkills({ threadId, cwd: cwd ?? null, enabled: itemsMayNameSkills(projected.visibleTurnItems) });
   const setupRefusal = (() => {
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
@@ -825,7 +828,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
           {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
@@ -874,6 +877,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={!isRemoteThread || card?.machine != null ? cwd : undefined}
+            skills={messageSkills}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
             workspaceRoot={canWriteWorkspace ? cwd : undefined}
