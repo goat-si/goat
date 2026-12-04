@@ -1186,6 +1186,53 @@ it("advertises threadSnapshotPagination + threadResumeCompletionMarker on initia
   expect(result.afterReply).toBe(false);
 });
 
+it("offers bot memory isolation only on a host that serves memory (phone_hello host_memory)", async () => {
+  const { GOAT2_PHONE_CAPABILITY_HOST_MEMORY } = await import("./session.ts");
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+  const isolationFor = (capabilities: ReadonlyArray<string>) => {
+    const host = makeHostDouble({
+      hello: {
+        type: "phone_hello",
+        hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [...capabilities], hostVersion: "test" },
+        environmentId: "machine",
+        label: "Machine",
+        phoneId: "abcdefghijklmnopqrstuvwxyz",
+      },
+      command: () => undefined,
+    });
+    return Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(prepared, host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          const config = yield* session.initialConfig;
+          return config.environment.capabilities.goatBotMemoryIsolation;
+        }),
+      ),
+    );
+  };
+  expect(await isolationFor([])).toBeUndefined();
+  expect(await isolationFor([GOAT2_PHONE_CAPABILITY_HOST_MEMORY])).toBe(true);
+});
+
 it("gates mobile computer-use subscription and host memory RPCs on phone_hello capabilities and replays cached state", async () => {
   const { Fiber, Stream } = await import("effect");
   const {

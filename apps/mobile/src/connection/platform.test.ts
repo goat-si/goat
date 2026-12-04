@@ -105,10 +105,12 @@ describe("mobile connection platform PenSocket governor gating", () => {
       true,
     );
 
-    // Default environment leaves cap disabled so governor is NOT attached and registry is uncapped.
+    // Default environment leaves the hybrid cap disabled, so the governor is NOT attached. The
+    // registry stays demand-gated by the 1-hop policy; only both switches off leave it uncapped.
     expect(MOBILE_HYBRID_SOCKET_CAP_ENABLED).toBe(false);
     expect(resolvePenSocketGovernor(false)).toBeUndefined();
-    expect(resolveMobileMaxConcurrentConnections(false)).toBeUndefined();
+    expect(resolveMobileMaxConcurrentConnections(false)).toBe(MAX_ACTIVE_MOBILE_SOCKETS);
+    expect(resolveMobileMaxConcurrentConnections(false, false)).toBeUndefined();
 
     // When enabled, both governor and maxConcurrentConnections turn on in strict lockstep.
     expect(resolvePenSocketGovernor(true)).toBe(mobileSocketGovernor);
