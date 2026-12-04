@@ -4720,6 +4720,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the URL\nand serves its bytes itself (host status `remoteAssets`). A host before it refuses the field."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

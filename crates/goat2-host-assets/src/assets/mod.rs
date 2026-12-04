@@ -1577,8 +1577,14 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             .get(axum::http::header::IF_RANGE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        if let Some(response) =
-            remote::serve_remote(&assets, &token, false, range.as_deref(), if_range.as_deref()).await
+        if let Some(response) = remote::serve_remote(
+            &assets,
+            &token,
+            false,
+            range.as_deref(),
+            if_range.as_deref(),
+        )
+        .await
         {
             return response;
         }
