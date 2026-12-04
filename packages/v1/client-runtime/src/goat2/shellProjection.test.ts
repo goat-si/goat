@@ -36,6 +36,43 @@ describe("GOAT 2 shell projection", () => {
     expect(future.threads).toHaveLength(1);
     expect(future.threads[0]?.goal).toBeNull();
   });
+  it("passes a bot's work kind through unchanged and leaves it absent when the card has none", () => {
+    const kinds = { coding: "coding", general: "general", newer: "review" } as const;
+    const cards = [
+      ...Object.entries(kinds).map(([id, botWorkKind]) => card(id, { botWorkKind, status: "running", activeRunId: "run" })),
+      card("absent"),
+      // A malformed kind from a broken peer drops the kind, never the thread.
+      card("malformed", { botWorkKind: 7 as unknown as NonNullable<ThreadCard["botWorkKind"]> }),
+    ];
+    const snap = projectShellSnapshot(cards, [], "host");
+    valid(snap);
+    const kindOf = (id: string) => snap.threads.find((t) => t.id === id);
+    expect(kindOf("coding")).toMatchObject({ botWorkKind: "coding", activeRunId: "run" });
+    expect(kindOf("general")?.botWorkKind).toBe("general");
+    expect(kindOf("newer")?.botWorkKind).toBe("review");
+    expect(kindOf("absent")).toBeDefined();
+    expect(kindOf("absent")).not.toHaveProperty("botWorkKind");
+    expect(kindOf("malformed")).toBeDefined();
+    expect(kindOf("malformed")).not.toHaveProperty("botWorkKind");
+    // Live updates carry it the same way, and the client shell keeps it on its source.
+    const changed = applyCardChanged(card("live", { botWorkKind: "coding", activeRunId: "run", status: "running" }));
+    if (changed?.kind !== "thread.updated") throw new Error("expected thread.updated");
+    expect(changed.thread.botWorkKind).toBe("coding");
+    expect(presentThreadShell(EnvironmentId.make("env"), changed.thread).source.botWorkKind).toBe("coding");
+  });
+  it("keeps the kind on coding a bot started as its session's child (thread.start)", () => {
+    const session = card("goat-bot-session:conversation", { botId: "bot" });
+    const child = card("bot-child", {
+      botId: "bot", botWorkKind: "coding", status: "running", activeRunId: "run",
+      parent: { threadId: session.id, byItemId: "item" },
+    });
+    const snap = projectShellSnapshot([session, child], [], "host");
+    valid(snap);
+    expect(snap.threads.find((t) => t.id === "bot-child")).toMatchObject({
+      botWorkKind: "coding", activeRunId: "run",
+      lineage: { parentThreadId: session.id, relationshipToParent: "subagent" },
+    });
+  });
   it("projects real and folder projects, card fields, lineage and local sequence", () => {
     const project = { id: "real", title: "Real", workspaceRoot: "/real", defaultModelSelection: { instanceId: "codex", model: "m", options: null }, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as Project;
     const cards = [card("root", { projectId: "real", unread: true, pinnedAt: at, pinOrderKey: "x", latestAnswerExcerpt: "x".repeat(200), activeRunId: "run", activeRunStartedAt: at, latestRunCompletedAt: later, status: "running" }),

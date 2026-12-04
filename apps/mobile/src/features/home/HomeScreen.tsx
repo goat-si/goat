@@ -82,6 +82,7 @@ import {
   ThreadListV2WorkingShelfHeader,
 } from "../threads/thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "../threads/thread-list-v2-priority-header";
+import { ThreadListBotsFold } from "../threads/ThreadListBotsFold";
 import {
   ThreadListV2LaunchGroupRow,
   ThreadListV2LaunchMoreRow,
@@ -723,6 +724,14 @@ export function HomeScreen(props: HomeScreenProps) {
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const paneVisible =
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
+  // Bots' running coding work, which can exist when no row is listed (a bot's child thread).
+  const botsFold = hasSearchQuery ? null : (
+    <ThreadListBotsFold
+      visible={paneVisible}
+      pane={primaryColumn ? "sidebar" : "screen"}
+      onSelectThread={onSelectThread}
+    />
+  );
   const projectOptions = useMemo(
     () => props.projectOptions ?? homeProjectFilterOptions(projectScopes, props.threads),
     [props.projectOptions, projectScopes, props.threads],
@@ -767,6 +776,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }}
         >
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
+          {botsFold}
           {emptyState.showSkeleton ? (
             <View className="flex-1 pt-2">
               <ThreadListSkeleton rows={6} label={emptyState.title} />
@@ -825,6 +835,7 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       ) : null}
       {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
+      {botsFold}
     </>
   );
 
@@ -871,6 +882,7 @@ export function HomeScreen(props: HomeScreenProps) {
           style={{ paddingBottom: insets.bottom }}
         >
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
+          {botsFold}
           <View className="flex-1 items-center justify-center">{v2ListEmpty}</View>
         </View>
       </View>

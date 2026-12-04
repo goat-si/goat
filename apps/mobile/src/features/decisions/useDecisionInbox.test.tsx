@@ -139,6 +139,7 @@ vi.mock("../../state/threads", async () => {
     environmentThreads: { stateAtom },
     childThreadApprovalsAtom: () => emptyChildApprovals,
     launchSubagentRowsAtom: Atom.make([]),
+    environmentThreadShells: { quietThreadShellsAtom: Atom.make([]) },
   };
 });
 vi.mock("../../state/session", () => ({

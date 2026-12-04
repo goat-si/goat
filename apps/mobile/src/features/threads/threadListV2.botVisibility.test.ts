@@ -76,6 +76,45 @@ describe("threadListV2 with GOAT Bot threads", () => {
     expect(listed("observer", hiddenBotThreadKeys)).toEqual(["observer"]);
   });
 
+  it("hides a bot's general work while bot threads are off, lists it when shown, and keeps its coding listed", () => {
+    const withKind = (thread: EnvironmentThreadShell, botWorkKind: string): EnvironmentThreadShell => ({
+      ...thread,
+      source: { ...thread.source, botWorkKind },
+    });
+    const withKinds = [
+      ...threads,
+      withKind(
+        makeThread("general-kind", { worktreePath: "/wt/general" }, { by: SESSION, via: "thread_launch" }),
+        "general",
+      ),
+      withKind(
+        makeThread("coding-kind", { worktreePath: "/wt/coding" }, { by: SESSION, via: "thread_launch" }),
+        "coding",
+      ),
+    ];
+    const ids = (hidden?: ReadonlySet<string>, searchQuery = "") =>
+      buildThreadListV2Items({
+        threads: withKinds,
+        environmentId: null,
+        searchQuery,
+        now: NOW,
+        ...(hidden ? { hiddenBotThreadKeys: hidden } : {}),
+      })
+        .items.map((item) => String(item.thread.id))
+        .toSorted();
+    // Show GOAT Bot threads off: the list reads the observation keys.
+    const off = goatBotObservationThreadKeys({ threads: withKinds });
+    expect(ids(off)).toEqual(["coding", "coding-kind", "mine"]);
+    expect(ids(off, "general-kind")).toEqual(["general-kind"]);
+    // Show GOAT Bot threads on: nothing is held back; launched work folds under its launcher's
+    // row as today's coding launch does, general work included.
+    expect(ids()).toEqual(["channel-worker:work", SESSION, "mine", "observer"]);
+    const withoutKinds = buildThreadListV2Items({ threads, environmentId: null, searchQuery: "", now: NOW })
+      .items.map((item) => String(item.thread.id))
+      .toSorted();
+    expect(ids()).toEqual(withoutKinds);
+  });
+
   it("regression GB-M-01: hides member bots and listed chores, lists them when shown, and finds them in search", () => {
     const withBot = [
       ...threads,

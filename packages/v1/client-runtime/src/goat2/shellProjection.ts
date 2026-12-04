@@ -359,6 +359,8 @@ function shell(
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
     // P0 "A turn waits forever when the model never answers": the run's wait on its model.
     ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
+    // A malformed kind from a broken peer drops the kind; the thread still projects.
+    ...(typeof card.botWorkKind === "string" ? { botWorkKind: card.botWorkKind } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,

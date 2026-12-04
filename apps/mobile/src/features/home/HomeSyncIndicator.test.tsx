@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@goat/contracts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@goat/client-runtime/state/shell";
+import { type Atom, AtomRegistry } from "effect/reactivity";
 import { act, createContext, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -239,6 +241,10 @@ vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     launchSubagentRowsAtom: Atom.make(new Map()),
+    // Every thread shell, subagent children included; the Bots fold reads it.
+    environmentThreadShells: {
+      quietThreadShellsAtom: Atom.make([] as ReadonlyArray<unknown>).pipe(Atom.keepAlive),
+    },
   };
 });
 vi.mock("../threads/remoteLauncherReads", () => ({
@@ -315,6 +321,8 @@ vi.mock("../workspace/navigation-tab-order", () => ({ resolveSelectedNavigationT
 vi.mock("../workspace/WorkspaceSearchField", () => ({ WorkspaceSearchField: () => null }));
 
 import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadShellFixture } from "../../test-fixtures";
 import { WorkspaceTabsContext } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { HomeScreen } from "./HomeScreen";
@@ -431,6 +439,7 @@ function makeHomeProps(
 function PhoneThreadsHomeHarness(props: {
   readonly catalogState: WorkspaceState;
   readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onSelectThread?: (thread: EnvironmentThreadShell) => void;
 }) {
   const workspaceValue = {
     state: initialWorkspaceTabsState("threads"),
@@ -448,7 +457,10 @@ function PhoneThreadsHomeHarness(props: {
         <div data-testid="phone-threads-home">
           <ThreadsTabHeader onOpenAccountMenu={noop} />
           <WorkspaceTabHeaderAboveContext value>
-            <HomeScreen {...makeHomeProps(props.catalogState, props.threads)} />
+            <HomeScreen
+              {...makeHomeProps(props.catalogState, props.threads)}
+              {...(props.onSelectThread ? { onSelectThread: props.onSelectThread } : {})}
+            />
           </WorkspaceTabHeaderAboveContext>
         </div>
       </WorkspaceTabsContext>
@@ -698,4 +710,90 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
       }
     },
   );
+});
+
+describe("Bots · N running on the phone Threads home", () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+  let registry: AtomRegistry.AtomRegistry;
+  const shellsAtom = environmentThreadShells.quietThreadShellsAtom as unknown as Atom.Writable<
+    ReadonlyArray<EnvironmentThreadShell>
+  >;
+  const SESSION = ThreadId.make("goat-bot-session:conversation");
+
+  function botCoding(id: string, running: boolean, childOfSession: boolean): EnvironmentThreadShell {
+    const base = makeThreadShellFixture({ environmentId: ENV_ID, id: ThreadId.make(id), title: id });
+    return {
+      ...base,
+      ...(childOfSession
+        ? { lineage: { ...base.lineage, parentThreadId: SESSION, relationshipToParent: "subagent" as const } }
+        : {}),
+      source: {
+        ...base.source,
+        botWorkKind: "coding",
+        activeRunId: running ? RunId.make(`run-${id}`) : null,
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    fixture.catalogState = makeWorkspaceState();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    registry = AtomRegistry.make();
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = null;
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  const renderHome = (
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+    onSelectThread?: (thread: EnvironmentThreadShell) => void,
+  ) =>
+    act(() =>
+      root!.render(
+        <RegistryContext.Provider value={registry}>
+          <PhoneThreadsHomeHarness
+            catalogState={fixture.catalogState}
+            threads={threads}
+            {...(onSelectThread ? { onSelectThread } : {})}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+  const foldHeader = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Bots, "]');
+
+  it("shows one folded line in the list header while a bot runs coding", () => {
+    act(() => registry.set(shellsAtom, [botCoding("bot-coding", true, false)]));
+    renderHome([makeThread()]);
+    const listHeader = container.querySelector('[data-testid="home-list-header"]')!;
+    expect(listHeader.textContent).toContain("Bots · 1 running");
+    expect(container.querySelector('button[aria-label="bot-coding, running"]')).toBeNull();
+  });
+
+  it("shows the fold on an empty Threads home when the only running coding is a bot's child", () => {
+    const child = botCoding("bot-child", true, true);
+    const onSelectThread = vi.fn();
+    act(() => registry.set(shellsAtom, [child]));
+    // The navigation list leaves subagent children out, so Home has no row to list.
+    renderHome([], onSelectThread);
+    expect(container.querySelector('[data-testid="empty-state"]')).not.toBeNull();
+    expect(foldHeader()?.getAttribute("aria-label")).toBe("Bots, 1 running");
+
+    act(() => foldHeader()?.click());
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="bot-child, running"]')?.click());
+    expect(onSelectThread).toHaveBeenCalledWith(child);
+
+    act(() => registry.set(shellsAtom, [botCoding("bot-child", false, true)]));
+    expect(foldHeader()).toBeNull();
+    expect(container.textContent).not.toContain("Bots ·");
+    expect(onSelectThread).toHaveBeenCalledTimes(1);
+  });
 });

@@ -89,3 +89,18 @@ it("refuses a Cursor session store directory that is not an absolute path", () =
   expect(decode({ cursorStoreCwd: "C:\\work\\repo" }).cursorStoreCwd).toBe("C:\\work\\repo");
   expect(decode({ cursorStoreCwd: "\\\\server\\share" }).cursorStoreCwd).toBe("\\\\server\\share");
 });
+
+it("carries a bot's work kind across older clients and servers, newer kinds included", () => {
+  const decodeOlder = Schema.decodeUnknownSync(
+    OrchestrationV2ThreadShellJson.mapFields(({ botWorkKind: _kind, ...fields }) => fields),
+  );
+  // A server before S1b, or a thread no bot started, sends no kind.
+  expect(decode(shell).botWorkKind).toBeUndefined();
+  expect(decode({ ...shell, botWorkKind: "coding" }).botWorkKind).toBe("coding");
+  expect(decode({ ...shell, botWorkKind: "general" }).botWorkKind).toBe("general");
+  // A kind a newer host writes still decodes; clients must not count it as coding.
+  expect(decode({ ...shell, botWorkKind: "review" }).botWorkKind).toBe("review");
+  expect(decodeOlder({ ...shell, botWorkKind: "coding" })).toMatchObject({ id: "thread-test" });
+  expect(() => decode({ ...shell, botWorkKind: null })).toThrow();
+  expect(() => decode({ ...shell, botWorkKind: 1 })).toThrow();
+});
