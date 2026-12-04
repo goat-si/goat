@@ -52,7 +52,11 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
       ? card.launchedBy.threadId
       : undefined;
   const parentId = directParentId ?? launchedParentId;
-  const parentKey = directParentId ? threadKey(directParentId, card.machine) : parentId;
+  const launcherEnvironment = card.launchedBy?.environmentId;
+  const machine = directParentId ? card.machine : launcherEnvironment ? { nodeId: launcherEnvironment } : card.machine;
+  const scopedKey = parentId ? threadKey(parentId, machine) : undefined;
+  const parentKey = !directParentId && scopedKey && parentId && machine && !cards[scopedKey] && cards[parentId]
+    ? parentId : scopedKey;
   const parentTitle = parentId
     ? (parentKey ? cards[parentKey]?.title : undefined) ??
       (directParentId ? undefined : card.launchedBy?.threadTitle || undefined)

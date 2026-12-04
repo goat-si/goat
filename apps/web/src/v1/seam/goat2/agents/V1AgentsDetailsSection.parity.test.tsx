@@ -11,6 +11,7 @@ import { FakeHost } from "../../../../host/fakeHost.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,6 +49,21 @@ function makeCard(id: string, overrides: Record<string, unknown> = {}): ThreadCa
 }
 
 describe("V1AgentsDetailsSection parity (Lineage / Previous agents)", () => {
+  it.each(["thread_launch", "delegate_task"])("opens the scoped %s origin on an id collision", (via) => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const key = threadKey("origin", machine);
+    const card = makeCard("child", { launchedBy: { threadId: "origin", environmentId: "peer", kind: "launch", via } });
+    const cards = { child: card, origin: makeCard("origin", { title: "Local" }), [key]: makeCard("origin", { title: "Remote", machine }) };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    act(() => root.render(createElement(V1AgentsDetailsSection, { threadId: card.id, card, cards, onOpenThread })));
+    cleanup = () => act(() => root.unmount());
+    const button = container.querySelector<HTMLButtonElement>(via === "delegate_task" ? '[data-lineage-delegated-from] button' : '[aria-label="Launcher thread"] button');
+    expect(button?.textContent).toContain("Remote");
+    act(() => button?.click());
+    expect(onOpenThread).toHaveBeenCalledWith(key);
+  });
   it("hides the entire Lineage section when a thread has no lineage", () => {
     const solo = makeCard("solo-thread");
     const container = document.createElement("div");

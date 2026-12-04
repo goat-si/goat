@@ -631,7 +631,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     act(() => {
       launcherBtn?.click();
     });
-    expect(onOpenThread).toHaveBeenCalledWith("t-launcher");
+    expect(onOpenThread).toHaveBeenCalledWith(':remote:["node","t-launcher"]');
     expect(onClose).toHaveBeenCalledTimes(1);
 
     const parentBtn = container.querySelector<HTMLButtonElement>('[aria-label="Open parent thread: Epic parent"]');

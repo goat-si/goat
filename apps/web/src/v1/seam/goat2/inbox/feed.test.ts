@@ -9,6 +9,16 @@ const approval = (requestId: string, at: string) => ({ type: "request.opened", r
 const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
 
 describe("GOAT 2 inbox feed", () => {
+  it("names and links the scoped launcher when its id collides", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const key = threadKey("launcher", machine);
+    const source: Goat2InboxSource = { connected: true, waiting: ["child"], threads: {}, cards: {
+      child: card("child", { launchedBy: { threadId: "launcher", environmentId: "peer", kind: "launch" } } as Partial<Card>),
+      launcher: card("launcher", { title: "Local" }),
+      [key]: card("launcher", { title: "Remote", machine }),
+    } };
+    expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ parentThreadId: key, parentThreadTitle: "Remote" });
+  });
   it("names and links the remote parent when a local id collides", () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const childKey = threadKey("child", machine);
@@ -116,7 +126,7 @@ describe("GOAT 2 inbox feed", () => {
     };
     expect(goat2InboxFeed(withoutLoadedOrigin).items[0]?.from).toMatchObject({
       threadId: "remote-kid",
-      parentThreadId: "origin-2",
+      parentThreadId: threadKey("origin-2", { nodeId: "peer-a" }),
       parentThreadTitle: "Origin Snapshot Title",
     });
   });
