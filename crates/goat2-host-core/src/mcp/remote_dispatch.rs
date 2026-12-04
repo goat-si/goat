@@ -4214,7 +4214,9 @@ pub async fn handle_peer_rpc_with_access(
             launched_by,
             bot_work_kind,
         } => {
-            handle_remote_launch(
+            // Boxed: the launch future is the largest branch, and keeping it out of this future
+            // keeps every peer RPC (panels, git status) within a test thread's stack in debug.
+            Box::pin(handle_remote_launch(
                 host,
                 peer,
                 caller_thread_id,
@@ -4236,7 +4238,7 @@ pub async fn handle_peer_rpc_with_access(
                 caller_thread_title,
                 launched_by,
                 bot_work_kind,
-            )
+            ))
             .await
         }
         PeerRpcBody::SendThread {
