@@ -15,8 +15,8 @@
 //!   with `defers_finalize_for_background_work` keeps the turn open after its prompt answers while
 //!   background tasks or subagents run, finishes it a debounce after the work ends, finishes it at
 //!   once on the agent's own wake turn, and with `preserve_runtime_on_settled_interrupt` ends it on
-//!   interrupt without cancelling or restarting the agent. v1's post-settle continuation runs (wake
-//!   frames replayed as a new run) need host support and are not carried.
+//!   interrupt without cancelling or restarting the agent. Post-settle wake frames are held for a
+//!   continuation run and replayed before live output; a quiet window settles that run.
 //!
 //! Requests are built from `agent_client_protocol::v1::schema` types. Inbound traffic is taken as
 //! `UntypedMessage` so v1's normalization (`normalize.rs`) and each flavor's fixes run on the JSON
@@ -377,6 +377,7 @@ enum QuestionForm {
 
 struct ActiveTurn {
     turn_id: String,
+    continuation: bool,
     projector: TurnProjector,
     /// The latest prompt of this turn; an earlier prompt's answer no longer settles it.
     prompt_seq: u64,
@@ -510,6 +511,7 @@ fn outgoing_v2_prompt(
 struct State {
     turn: Option<ActiveTurn>,
     wake: Option<HeldWake>,
+    stopped_wake_quarantine: bool,
     turn_counter: u64,
     prompt_counter: u64,
     request_counter: u64,
@@ -548,6 +550,8 @@ struct State {
 struct HeldWake {
     key: String,
     frames: Vec<Value>,
+    bytes: usize,
+    offered: bool,
 }
 
 fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
@@ -613,6 +617,7 @@ struct Shared {
     thread_id: ThreadId,
     events: mpsc::UnboundedSender<EngineEvent>,
     state: Mutex<State>,
+    wake_gate: Mutex<()>,
     policy: Mutex<RuntimePolicy>,
     session_id: OnceLock<String>,
     init: OnceLock<InitializeInfo>,
@@ -1169,6 +1174,7 @@ impl Shared {
     }
 
     fn on_session_update(self: &Arc<Self>, params: &Value) -> bool {
+        let _gate = self.wake_gate.lock().expect("wake gate");
         self.on_session_update_inner(params, false)
     }
 
@@ -1208,10 +1214,28 @@ impl Shared {
                     .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
             });
         // v1 adapter.ts:3880-3899: the wake belongs to a new provider turn.
-        if !replay && child.is_none() && self.flavor.is_wake_notification(params) {
+        let continuation = self
+            .state
+            .lock()
+            .expect("state")
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.continuation);
+        let is_wake = self.flavor.is_wake_notification(params);
+        let held = self.state.lock().expect("state").wake.is_some();
+        if !replay && is_wake && self.state.lock().expect("state").stopped_wake_quarantine {
+            return false;
+        }
+        if !replay
+            && !continuation
+            && child.is_none()
+            && (is_wake || held && self.state.lock().expect("state").turn.is_none())
+            && session.as_deref() == self.session_id.get().map(String::as_str)
+        {
             let finish = {
                 let state = self.state.lock().expect("state");
                 match state.turn.as_ref() {
+                    Some(_) if held => None,
                     Some(turn) if turn.prompt_settled.is_some() => Some((
                         turn.turn_id.clone(),
                         turn.prompt_seq,
@@ -1230,29 +1254,45 @@ impl Shared {
                 }
             }
             let mut state = self.state.lock().expect("state");
-            if state.turn.is_none() {
-                let mut offer = None;
+            if state.turn.is_none() || held && is_wake {
                 if state.wake.is_none() {
                     let key = format!("wake:{}", uuid::Uuid::new_v4());
                     state.wake = Some(HeldWake {
-                        key: key.clone(),
+                        key,
                         frames: Vec::new(),
+                        bytes: 0,
+                        offered: false,
                     });
-                    offer = Some(key);
                 }
                 let wake = state.wake.as_mut().expect("wake");
-                if wake.frames.len() < 512 {
+                let kind = update
+                    .get("sessionUpdate")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let content = user_message_text(update.get("content"));
+                let text = content.as_deref().unwrap_or("").trim();
+                let chatter = text.starts_with("<monitor-event ")
+                    || text.starts_with("Monitor ") && text.contains(" ended");
+                let result = kind == "agent_message_chunk" && !text.is_empty() && !chatter
+                    || matches!(kind, "tool_call" | "tool_call_update")
+                        && matches!(
+                            update.get("status").and_then(Value::as_str),
+                            Some("completed" | "failed")
+                        );
+                let size = params.to_string().len();
+                if !chatter && wake.frames.len() < 128 && size <= 4 * 1024 * 1024 - wake.bytes {
+                    wake.bytes += size;
                     wake.frames.push(params.clone());
-                }
-                drop(state);
-                if let Some(key) = offer {
-                    emit(
-                        self,
-                        EngineEvent::ContinuationRequested {
-                            key,
-                            text: "The agent continued after background work finished.".into(),
-                        },
-                    );
+                    if result && !wake.offered {
+                        wake.offered = true;
+                        emit(
+                            self,
+                            EngineEvent::ContinuationRequested {
+                                key: wake.key.clone(),
+                                text: "The agent continued after background work finished.".into(),
+                            },
+                        );
+                    }
                 }
                 return false;
             }
@@ -3438,6 +3478,7 @@ impl Shared {
 
     /// The process or connection ended: fail an open turn, then `Exited` once.
     fn on_exit(&self, reason: String) {
+        let _gate = self.wake_gate.lock().expect("wake gate");
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -3452,7 +3493,7 @@ impl Shared {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
-            if let Some(wake) = state.wake.take() {
+            if let Some(wake) = state.wake.take().filter(|wake| wake.offered) {
                 out.push(EngineEvent::ContinuationWithdrawn { key: wake.key });
             }
             state.subagents.exited(&mut out);
@@ -3785,6 +3826,7 @@ impl EngineSession for AcpSession {
             }
             state.turn_counter += 1;
             state.prompt_counter += 1;
+            state.stopped_wake_quarantine = false;
             let turn_id = turn_id_of(
                 &shared.session_id(),
                 &shared.launch_nonce,
@@ -3803,6 +3845,7 @@ impl EngineSession for AcpSession {
             let outgoing_prompt = outgoing_v2_prompt(shared.init.get(), &blocks);
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
+                continuation: false,
                 projector,
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
@@ -3855,12 +3898,16 @@ impl EngineSession for AcpSession {
         settings: &TurnSettings,
     ) -> TurnStartResult {
         let shared = &self.shared;
-        let (turn_id, prompt_seq, wake) = {
+        let _gate = shared.wake_gate.lock().expect("wake gate");
+        let (turn_id, wake) = {
             let mut state = shared.state.lock().expect("state");
             if shared.exited.load(Ordering::SeqCst)
                 || shared.closing.load(Ordering::SeqCst)
                 || state.turn.is_some()
-                || state.wake.as_ref().is_none_or(|w| w.key != key)
+                || state
+                    .wake
+                    .as_ref()
+                    .is_none_or(|w| w.key != key || !w.offered)
             {
                 return TurnStartResult::Declined {
                     reason: "continuation no longer available".into(),
@@ -3887,12 +3934,13 @@ impl EngineSession for AcpSession {
             let outgoing_prompt = None;
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
+                continuation: true,
                 projector,
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
                 settled_tx,
                 work_accepted: false,
-                prompt_settled: None,
+                prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
                 finalize_generation: 0,
                 preserve_runtime: false,
                 outgoing_prompt,
@@ -3912,7 +3960,7 @@ impl EngineSession for AcpSession {
                 pending_token_usage: None,
                 prompt_abort: None,
             });
-            (turn_id, state.prompt_counter, wake)
+            (turn_id, wake)
         };
         if let Some(run_id) = settings.run_id.clone() {
             emit(
@@ -3929,7 +3977,7 @@ impl EngineSession for AcpSession {
         for frame in wake.frames {
             shared.on_session_update_inner(&frame, true);
         }
-        shared.finalize(&turn_id, prompt_seq, Ok(json!({"stopReason": "end_turn"})));
+        shared.rearm_deferred_finalize();
         TurnStartResult::Accepted { turn_id }
     }
 
@@ -4008,6 +4056,19 @@ impl EngineSession for AcpSession {
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let shared = &self.shared;
+        {
+            let mut state = shared.state.lock().expect("state");
+            if state
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.turn_id == turn_id)
+            {
+                state.stopped_wake_quarantine = true;
+                if let Some(wake) = state.wake.take().filter(|wake| wake.offered) {
+                    emit(shared, EngineEvent::ContinuationWithdrawn { key: wake.key });
+                }
+            }
+        }
         // v1 adapter.ts:7874-8082: the prompt already answered and the turn waits for background
         // work. There is no prompt to cancel, so the turn ends here; with
         // `preserveRuntimeOnSettledInterrupt` the agent is neither cancelled nor restarted and its
@@ -5184,6 +5245,7 @@ impl AcpEngineFactory {
             thread_id: spec.thread_id.clone(),
             events: events_tx,
             state: Mutex::new(state),
+            wake_gate: Mutex::new(()),
             policy: Mutex::new(RuntimePolicy {
                 runtime_mode: spec.engine.runtime_mode.clone(),
                 cwd: Some(spec.engine.cwd.clone()),
@@ -6322,6 +6384,7 @@ mod protocol_v2_tests {
         let (settled_tx, _) = watch::channel(false);
         ActiveTurn {
             turn_id: "turn-1".into(),
+            continuation: false,
             projector: TurnProjector::new("thread-1".into(), "grok", "sess-1", "turn-1", 0),
             prompt_seq: 1,
             interrupted: false,

@@ -1903,6 +1903,10 @@ async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
             json!({"waitFor": release.to_str().unwrap()}),
             json!({"notify": "x.ai/task_completed", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": "call-1-0", "output": "done", "exit_code": 0, "kind": "bash"}}}}),
             json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "wake answer"}}}}),
+            json!({"waitFor": dir.path().join("release-live").to_str().unwrap()}),
+            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " live"}}}}),
+            json!({"waitFor": dir.path().join("release-exit").to_str().unwrap()}),
+            json!({"exit": 3}),
         ],
     );
     let mut session_spec = spec(dir.path(), RuntimeMode::FullAccess);
@@ -1923,7 +1927,7 @@ async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
     });
     let mut handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()))
-        .with_deferred_finalize(Duration::from_secs(60))
+        .with_deferred_finalize(Duration::from_millis(200))
         .start(session_spec)
         .await
         .unwrap();
@@ -1957,7 +1961,7 @@ async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
 
 #[tokio::test]
 async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
-    let (_dir, mut handle, key) = held_grok_wake().await;
+    let (dir, mut handle, key) = held_grok_wake().await;
     let turn_id = match handle
         .session
         .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
@@ -1966,6 +1970,7 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
         TurnStartResult::Accepted { turn_id } => turn_id,
         other => panic!("continuation declined: {other:?}"),
     };
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
     let (events, outcome) = until_finished(&mut handle).await;
     assert_eq!(outcome, TurnOutcome::Done);
     let text: String = events
@@ -1977,7 +1982,7 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
             _ => None,
         })
         .collect();
-    assert_eq!(text, "wake answer");
+    assert_eq!(text, "wake answer live");
     assert!(
         !events
             .iter()
@@ -1988,8 +1993,9 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
 
 #[tokio::test]
 async fn grok_held_wake_is_withdrawn_when_agent_exits() {
-    let (_dir, mut handle, key) = held_grok_wake().await;
-    handle.session.shutdown().await;
+    let (dir, mut handle, key) = held_grok_wake().await;
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
+    std::fs::write(dir.path().join("release-exit"), "go").unwrap();
     loop {
         match next(&mut handle).await {
             EngineEvent::ContinuationWithdrawn { key: withdrawn } => {
