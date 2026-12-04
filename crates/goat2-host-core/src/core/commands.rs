@@ -631,7 +631,7 @@ fn record_git_branch(
     thread_id: Option<&ThreadId>,
     cwd: &std::path::Path,
     branch: &str,
-) -> Result<(), CommandError> {
+) -> Result<(), StoreError> {
     let Some(id) = thread_id else {
         return Ok(());
     };
@@ -656,8 +656,7 @@ fn record_git_branch(
         host.append(
             id,
             vec![crate::worktree::wiring::workspace_changed(workspace)],
-        )
-        .map_err(store_error)?;
+        )?;
     }
     Ok(())
 }
@@ -6517,7 +6516,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
                         && let Some(branch) = result.branch.name.as_deref()
                     {
-                        record_git_branch(host, thread_id.as_ref(), &cwd_path, branch)?;
+                        record_git_branch(host, thread_id.as_ref(), &cwd_path, branch)
+                            .map_err(store_error)?;
                     }
                     Ok(CommandValue {
                         git_action: Some(Box::new(result)),
@@ -6569,7 +6569,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             match host.inner.forge.git_create_branch(input).await {
                 Ok(result) => {
                     if result.checked_out {
-                        record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)?;
+                        record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)
+                            .map_err(store_error)?;
                     }
                     Ok(CommandValue {
                         git_create_branch: Some(result),
@@ -6622,7 +6623,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             };
             match host.inner.forge.git_checkout_branch(input).await {
                 Ok(result) => {
-                    record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)?;
+                    record_git_branch(host, thread_id.as_ref(), &cwd_path, &result.branch)
+                        .map_err(store_error)?;
                     Ok(CommandValue {
                         git_checkout_branch: Some(result),
                         ..Default::default()
