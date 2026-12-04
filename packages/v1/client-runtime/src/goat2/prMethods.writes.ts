@@ -1,0 +1,125 @@
+// v1 RPC shapes: packages/contracts/src/rpc.ts:1374-1470 and pullRequest.ts:838-969.
+// Kept unregistered until the host frames and capability switch land.
+import {
+  PullRequestCapabilities, PullRequestDetail, PullRequestOperationError, PullRequestReviewerCandidateList,
+  PullRequestLabelCandidateList, PullRequestSummary, PullRequestViewerPermissions,
+  type PullRequestActionInput, type PullRequestCommentInput, type PullRequestCommentUpdateInput,
+  type PullRequestLabelChangeInput, type PullRequestReactionInput, type PullRequestRef,
+  type PullRequestReviewerCandidatesInput, type PullRequestReviewerRequestInput,
+  type PullRequestSubmitReviewInput, type PullRequestThreadReplyInput,
+  type PullRequestThreadResolutionInput, type PullRequestUpdateInput,
+} from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type { PullRequestSummary as HostPullRequestSummary } from "@goat2/contracts-rs";
+import { getGoat2ProjectRoot, type Goat2Wire } from "./threadRegistry.ts";
+import { Goat2CommandError, Goat2ResultUnknownError, Goat2WireClosedError } from "./wire.ts";
+
+export type PullRequestWriteCommandName =
+  | "pull_request_run_action" | "pull_request_update" | "pull_request_comment"
+  | "pull_request_update_comment" | "pull_request_submit_review" | "pull_request_reply_thread"
+  | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_reviewer_candidates"
+  | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels";
+
+type Reference = { readonly projectId: string; readonly repository: string; readonly number: number;
+  readonly host?: string | undefined; readonly expectedAccountId?: string | undefined; readonly allowStale?: boolean | undefined };
+type Input = Reference & object;
+type Response = { readonly pullRequestAction?: { readonly summary?: unknown }; readonly pullRequestCapabilities?: unknown;
+  readonly pullRequestReviewerCandidates?: unknown; readonly pullRequestLabelCandidates?: unknown };
+
+export function toPullRequestWriteCommand<T extends Reference>(type: PullRequestWriteCommandName, cwd: string, input: T) {
+  const { projectId: _projectId, host, repository, number, expectedAccountId, allowStale: _allowStale, ...fields } = input;
+  if (expectedAccountId !== undefined) throw new Error("The expected account cannot be verified by this host.");
+  return { type, cwd, pullRequest: { host: host ?? "github.com", repository, number }, input: fields };
+}
+
+function failure(operation: string, error: unknown): PullRequestOperationError {
+  if (error instanceof PullRequestOperationError) return error;
+  const detail = error instanceof Goat2ResultUnknownError || error instanceof Goat2WireClosedError
+    ? "The pull request write may have been applied; refresh before trying again."
+    : error instanceof Goat2CommandError || error instanceof Error ? error.message : `Pull request ${operation} failed`;
+  return new PullRequestOperationError({ operation, detail, cause: error });
+}
+
+function execute(wire: Goat2Wire, type: PullRequestWriteCommandName, input: Input): Effect.Effect<Response, PullRequestOperationError> {
+  return Effect.suspend(() => {
+    const cwd = getGoat2ProjectRoot(wire, input.projectId);
+    if (cwd === undefined) return Effect.fail(failure(type, new Error("Workspace root is unknown.")));
+    let command: ReturnType<typeof toPullRequestWriteCommand>;
+    try { command = toPullRequestWriteCommand(type, cwd, input); }
+    catch (error) { return Effect.fail(failure(type, error)); }
+    // The wire creates one clientRequestId per command; these frames are added by the wiring slice.
+    return wire.command(command as unknown as Parameters<Goat2Wire["command"]>[0]).pipe(
+      Effect.map((value) => value as unknown as Response),
+      Effect.mapError((error) => failure(type, error)),
+    );
+  });
+}
+
+function voidWrite(wire: Goat2Wire, type: PullRequestWriteCommandName, input: Input) {
+  return execute(wire, type, input).pipe(Effect.asVoid);
+}
+
+export function toV1WriteSummary(ref: Reference, summary: HostPullRequestSummary): PullRequestSummary {
+  return Schema.decodeUnknownSync(PullRequestSummary)({
+    provider: summary.host.toLowerCase().includes("gitlab") ? "gitlab" : "github",
+    projectId: ref.projectId, repository: summary.repository, number: summary.number,
+    title: summary.title, url: summary.url,
+    state: summary.state === "closed" || summary.state === "merged" ? summary.state : "open",
+    isDraft: summary.isDraft, headBranch: summary.headBranch, baseBranch: summary.baseBranch,
+    updatedAt: summary.updatedAt ?? summary.syncedAt,
+    ...(summary.author !== undefined ? { author: summary.author } : {}),
+    ...(summary.additions !== undefined ? { additions: summary.additions } : {}),
+    ...(summary.deletions !== undefined ? { deletions: summary.deletions } : {}),
+    ...(summary.changedFiles !== undefined ? { changedFiles: summary.changedFiles } : {}),
+    ...(summary.reviewDecision !== undefined ? { reviewDecision: summary.reviewDecision } : {}),
+    ...(summary.checksState !== undefined ? { checksState: summary.checksState } : {}),
+    ...(summary.mergeability !== undefined ? { mergeability: summary.mergeability } : {}),
+    ...(summary.rebaseRequired !== undefined ? { rebaseRequired: summary.rebaseRequired } : {}),
+  });
+}
+
+export const runGoat2PullRequestAction = (wire: Goat2Wire, input: PullRequestActionInput) =>
+  execute(wire, "pull_request_run_action", input).pipe(Effect.flatMap((response) => {
+    const summary = response?.pullRequestAction?.summary;
+    if (summary === undefined || !input.replyWithSummary) return Effect.succeed(undefined);
+    return Effect.try({ try: () => toV1WriteSummary(input, summary as HostPullRequestSummary), catch: (error) => failure("runAction", error) });
+  }));
+export const updateGoat2PullRequest = (wire: Goat2Wire, input: PullRequestUpdateInput) => voidWrite(wire, "pull_request_update", input);
+export const commentOnGoat2PullRequest = (wire: Goat2Wire, input: PullRequestCommentInput) => voidWrite(wire, "pull_request_comment", input);
+export const updateGoat2PullRequestComment = (wire: Goat2Wire, input: PullRequestCommentUpdateInput) => voidWrite(wire, "pull_request_update_comment", input);
+export const submitGoat2PullRequestReview = (wire: Goat2Wire, input: PullRequestSubmitReviewInput) => voidWrite(wire, "pull_request_submit_review", input);
+export const replyToGoat2PullRequestThread = (wire: Goat2Wire, input: PullRequestThreadReplyInput) => voidWrite(wire, "pull_request_reply_thread", input);
+export const setGoat2PullRequestThreadResolution = (wire: Goat2Wire, input: PullRequestThreadResolutionInput) => voidWrite(wire, "pull_request_set_thread_resolution", input);
+export const setGoat2PullRequestReaction = (wire: Goat2Wire, input: PullRequestReactionInput) => voidWrite(wire, "pull_request_set_reaction", input);
+export const requestGoat2PullRequestReviewers = (wire: Goat2Wire, input: PullRequestReviewerRequestInput) => voidWrite(wire, "pull_request_request_reviewers", input);
+export const setGoat2PullRequestLabels = (wire: Goat2Wire, input: PullRequestLabelChangeInput) => voidWrite(wire, "pull_request_set_labels", input);
+
+export const getGoat2PullRequestReviewerCandidates = (wire: Goat2Wire, input: PullRequestReviewerCandidatesInput) =>
+  execute(wire, "pull_request_reviewer_candidates", input).pipe(Effect.flatMap((response) => Effect.try({
+    try: () => Schema.decodeUnknownSync(PullRequestReviewerCandidateList)(response?.pullRequestReviewerCandidates),
+    catch: (error) => failure("reviewerCandidates", error),
+  })));
+export const getGoat2PullRequestLabelCandidates = (wire: Goat2Wire, input: PullRequestRef) =>
+  execute(wire, "pull_request_label_candidates", input).pipe(Effect.flatMap((response) => Effect.try({
+    try: () => Schema.decodeUnknownSync(PullRequestLabelCandidateList)(response?.pullRequestLabelCandidates),
+    catch: (error) => failure("labelCandidates", error),
+  })));
+
+export function applyGoat2PullRequestPermissions(detail: PullRequestDetail, raw: unknown): PullRequestDetail {
+  if (typeof raw !== "object" || raw === null || !("capabilities" in raw) || !("viewerPermissions" in raw)) throw new Error("Host did not return pull request permissions.");
+  return { ...detail, capabilities: Schema.decodeUnknownSync(PullRequestCapabilities)(raw.capabilities),
+    viewerPermissions: Schema.decodeUnknownSync(PullRequestViewerPermissions)(raw.viewerPermissions) };
+}
+
+export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullRequestRef, detail: PullRequestDetail) {
+  return Effect.suspend(() => {
+    const cwd = getGoat2ProjectRoot(wire, input.projectId);
+    if (cwd === undefined || input.expectedAccountId !== undefined) return Effect.fail(failure("capabilities", new Error("Workspace or account identity cannot be verified.")));
+    const command = { type: "pull_request_capabilities", cwd, pullRequest: { host: input.host ?? "github.com", repository: input.repository, number: input.number } };
+    return wire.command(command as unknown as Parameters<Goat2Wire["command"]>[0]).pipe(
+      Effect.flatMap((value) => Effect.try({ try: () => applyGoat2PullRequestPermissions(detail, (value as unknown as Response)?.pullRequestCapabilities), catch: (error) => failure("capabilities", error) })),
+      Effect.mapError((error) => failure("capabilities", error)),
+    );
+  });
+}
