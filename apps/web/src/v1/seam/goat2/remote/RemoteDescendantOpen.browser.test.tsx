@@ -35,17 +35,18 @@ function world() {
   const coordinator = blankCard("t-coord", "user", "Coordinator", AT, { botId: null, parent: null, model: "test", cwd: "/demo" });
   const lane = blankCard("t-lane", "user", "Lane on the studio", AT, { botId: null, parent: null, model: "test", cwd: "/demo" });
   const review = blankCard("t-review", "worker", "Review round 1", AT, { botId: null, parent: { threadId: "t-lane", byItemId: "call-review" }, model: "test", cwd: "/demo" });
-  const turn = (threadId: string, text: string, extra: Parameters<typeof line>[2][] = []) => [
+  const turn = (threadId: string, text: string, extra: Parameters<typeof line>[2][] = [], finished = true) => [
     line(1, AT, { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "go", clientRequestId: "cr-1" }),
     line(2, AT, { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
     ...extra.map((event, i) => line(3 + i, AT, event)),
     line(3 + extra.length, AT, { type: "item.completed", runId: "r1", engineLocator: null, item: item(threadId, "r1", "answer", AT, { type: "assistant_message", messageId: "m-1", text, streaming: false } as never) }),
-    line(4 + extra.length, AT, { type: "run.finished", runId: "r1", outcome: "completed" }),
+    ...(finished ? [line(4 + extra.length, AT, { type: "run.finished", runId: "r1", outcome: "completed" })] : []),
   ];
   w.threads["t-coord"] = { card: { ...coordinator, appliedSeq: 4 }, lines: turn("t-coord", "Lane report: review is in [Review round 1](goat-thread://v1/t-review).") };
-  w.threads["t-lane"] = { card: { ...lane, appliedSeq: 5, children: { total: 1, running: 0 } }, lines: turn("t-lane", "Started the review.", [
+  // The lane is still working (its run open), so its work rows show unfolded, as while a lane runs its tasks.
+  w.threads["t-lane"] = { card: { ...lane, status: "running", activeRunId: "r1", appliedSeq: 4, children: { total: 1, running: 0 } }, lines: turn("t-lane", "Started the review.", [
     { type: "item.completed", runId: "r1", engineLocator: null, item: item("t-lane", "r1", "created-review", AT, { type: "thread_created", targetThreadId: "t-review", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "test" } as never) },
-  ]) };
+  ], false) };
   w.threads["t-review"] = { card: { ...review, appliedSeq: 4 }, lines: turn("t-review", "Review transcript: no P0 or P1.") };
   return w;
 }
