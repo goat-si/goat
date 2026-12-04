@@ -3,7 +3,13 @@
 //! goat2-host `control/mod.rs`, PART_HOT Wave 2 W2-ports).
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use base64::Engine as _;
+use base64::alphabet::URL_SAFE;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use regex::Regex;
 use serde_json::Value;
 
 use crate::secrets::approval_values::ApprovalValues;
@@ -61,4 +67,152 @@ pub fn redact_value_with_sorted(
         }
         _ => {}
     }
+}
+
+const PROSE_AFTER_CREDENTIAL: &str = "under in on at from via behind below above inside \
+    shown found located stored saved kept managed set sent required optional needed \
+    not never only always usually available hidden visible case case-sensitive case-insensitive \
+    the a an your my this that each per valid expired rotated reset changed";
+const PROSE_AFTER_BEARER: &str = "token tokens auth authentication authorization \
+    header headers scheme prefix format mode type value credential credentials";
+
+static PROSE_SET: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| PROSE_AFTER_CREDENTIAL.split_whitespace().collect());
+static BEARER_PROSE_SET: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| PROSE_AFTER_BEARER.split_whitespace().collect());
+
+static CREDENTIAL_VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:(?:(?:access|refresh|id|session|auth|bearer|csrf|xsrf|api|client)[_ -]?)?token",
+        r"|(?:x[_ -])?api[_ -]?key|client[_ -]?secret|secret|password|passwd|authorization",
+        r"|(?:set[_ -]?)?cookie|passcode|pin|access[ -]key|private[ -]key|credential)",
+        r"\b\s*(?:[:=]|\s+is\b)\s*(\S+)",
+    ))
+    .expect("credential value regex")
+});
+static BEARER_VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bBearer\s+(\S+)").expect("bearer regex"));
+static EXTRA_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
+        r"|\b(?:goat|g2)_(?:pat|tok|sec|key|auth|mcp|live|test)_[A-Za-z0-9_-]{8,}\b",
+        r"|\b(?:goat|g2)_[A-Za-z0-9-]{20,}\b",
+        r"|(?i:\b(?:GOAT_ACP_MCP_AUTHORIZATION|GOAT_MCP_AUTHORIZATION|GOAT_MCP_BEARER_TOKEN|GOAT_CUA_LEASE_AUTHORIZATION)\s*[=:]\s*\S+)",
+        r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        r"|\bAIza[0-9A-Za-z_-]{35,}\b",
+        r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b",
+        r"|\brk-[A-Za-z0-9_-]{16,}\b",
+        r"|\b(?:xoxe\.)?(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}\b",
+    ))
+    .expect("extra secret regex")
+});
+static JOSE_RUN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){2,}").expect("jose regex"));
+static URL_SAFE_INDIFFERENT: LazyLock<GeneralPurpose> = LazyLock::new(|| {
+    GeneralPurpose::new(
+        &URL_SAFE,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    )
+});
+
+fn decode_b64url(input: &str) -> String {
+    let trimmed = input.trim_end_matches('=');
+    let usable = if trimmed.len() % 4 == 1 {
+        &trimmed[..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    URL_SAFE_INDIFFERENT
+        .decode(usable)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
+}
+
+fn may_start_json_object(part: &[u8], offset: usize) -> bool {
+    match (part.get(offset), part.get(offset + 1)) {
+        (Some(b'e'), Some(n)) => matches!(n, b'w'..=b'z' | b'0'..=b'9' | b'-' | b'_'),
+        (Some(b'I'), Some(n)) => matches!(n, b'A'..=b'P'),
+        (Some(b'C'), Some(n)) => matches!(n, b'Q'..=b'Z' | b'a'..=b'v'),
+        (Some(b'D'), Some(n)) => matches!(n, b'Q'..=b'Z' | b'a'..=b'f'),
+        _ => false,
+    }
+}
+
+fn is_jose_header(part: &str) -> bool {
+    let d = decode_b64url(part);
+    d.trim_start().starts_with('{')
+        && serde_json::from_str::<Value>(&d)
+            .ok()
+            .and_then(|v| v.as_object().map(|o| o.contains_key("alg")))
+            .unwrap_or(false)
+}
+
+fn is_json_object(part: &str) -> bool {
+    let b = part.as_bytes();
+    if b.len() < 2 || !may_start_json_object(b, 0) {
+        return false;
+    }
+    let d = decode_b64url(part);
+    d.trim_end().ends_with('}')
+        && serde_json::from_str::<Value>(&d)
+            .ok()
+            .is_some_and(|v| v.is_object())
+}
+
+fn has_jose_header(part: &str) -> bool {
+    let b = part.as_bytes();
+    if b.len() < 8 {
+        return false;
+    }
+    let mut checks = 0usize;
+    for off in 0..=b.len() - 8 {
+        if !may_start_json_object(b, off) {
+            continue;
+        }
+        let rest = &part[off..];
+        if !decode_b64url(&rest[..rest.len().min(16)])
+            .trim_start()
+            .starts_with('{')
+        {
+            continue;
+        }
+        checks += 1;
+        if checks > 8 || is_jose_header(rest) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detects JWT / JWS / JWE tokens in free text without flagging dotted filenames or versions.
+fn contains_jose_token(text: &str) -> bool {
+    JOSE_RUN_RE.find_iter(text).any(|m| {
+        let p: Vec<&str> = m.as_str().split('.').collect();
+        p.len() >= 3 && (0..p.len() - 2).any(|i| has_jose_header(p[i]) || is_json_object(p[i + 1]))
+    })
+}
+
+fn has_credential_value(text: &str) -> bool {
+    let clean = |v: &str| {
+        v.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']'])
+            .to_ascii_lowercase()
+    };
+    CREDENTIAL_VALUE_RE.captures_iter(text).any(|c| {
+        c.get(1)
+            .is_some_and(|m| !PROSE_SET.contains(clean(m.as_str()).as_str()))
+    }) || BEARER_VALUE_RE.captures_iter(text).any(|c| {
+        c.get(1).is_some_and(|m| {
+            let w = clean(m.as_str());
+            !w.is_empty() && !BEARER_PROSE_SET.contains(w.as_str())
+        })
+    })
+}
+
+/// Returns `true` if `text` looks like it carries a secret, token, key, or credential value
+/// (used to block secret persistence in browser site notes).
+pub fn contains_site_note_secret(text: &str) -> bool {
+    redact_text(text) != text
+        || EXTRA_SECRET_RE.is_match(text)
+        || contains_jose_token(text)
+        || has_credential_value(text)
 }

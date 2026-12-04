@@ -608,7 +608,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -619,6 +619,8 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
                     ...(bad === undefined ? [] : [() => target.type('x', bad), () => target.press('Enter', bad)]),
                     ...(bad === undefined || (bad && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && !('elementHandle' in bad))
                         ? [] : [() => target.pressKey(bad), () => target.typeText(bad)]),
+                    ...(bad === undefined ? [] : [() => target.readSiteNote(bad), () => target.writeSiteNote('note', bad)]),
+                    ...(typeof bad === 'string' ? [] : [() => target.writeSiteNote(bad)]),
                     ...('{kind}' === 'tab' ? [() => target.select(bad), () => target.upload(bad, []),
                         () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
                         () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])] : [])]) {{
