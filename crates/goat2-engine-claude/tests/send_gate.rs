@@ -617,3 +617,40 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// A stop while a gated turn frame waits for its permit: the frame is never written, the turn is
+/// Declined (nothing reached Claude), and the CLI reads EOF at once (the stop does not wait for the
+/// permit).
+#[tokio::test]
+async fn a_stop_while_a_gated_frame_waits_writes_nothing_and_ends_the_cli() {
+    let run = Run::new("wire/gate_open_only.ndjson");
+    let handle = run
+        .factory()
+        .start(run.spec(MODEL, RuntimeMode::ApprovalRequired, None))
+        .await
+        .expect("start");
+    let hold = Arc::new(Semaphore::new(0));
+    let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
+    let turn_settings = settings(MODEL, RuntimeMode::ApprovalRequired);
+    let turn = handle
+        .session
+        .start_turn_gated(input("one"), &turn_settings, gate(&turn_gate));
+    let stop = async {
+        wait_for("the turn frame to wait for its permit", || {
+            turn_gate.events().contains(&"acquire 1".to_string())
+        })
+        .await;
+        handle.session.shutdown().await;
+    };
+    let (started, ()) =
+        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
+            .await
+            .expect("the stop and the turn end while the permit is still withheld");
+    assert!(
+        matches!(started, TurnStartResult::Declined { .. }),
+        "{started:?}"
+    );
+    run.assert_replayed(1);
+    assert!(user_texts(&run).is_empty(), "{:?}", run.stdin_frames());
+    assert_eq!(turn_gate.events(), vec!["acquire 1"]);
+}
