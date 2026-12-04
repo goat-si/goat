@@ -38,9 +38,17 @@ type macNode struct {
 	nodeID, noisePub string
 	direct           string // the listener's ip:port
 	d                *daemon.Daemon
+	// op sends one line on the registration's control socket and requires the answer's type (test goroutine only).
+	op func(line, want string)
 }
 
 func startMacNode(t *testing.T, ctx context.Context, rs *relaytest.Server, phone *Identity) *macNode {
+	t.Helper()
+	return startNode(t, ctx, rs, phone, echoProgram, nil)
+}
+
+// startNode is startMacNode with program as the registered goat2 program and opts applied to the node's options.
+func startNode(t *testing.T, ctx context.Context, rs *relaytest.Server, phone *Identity, program func(*testing.T, []byte) int, opts func(*daemon.Options)) *macNode {
 	t.Helper()
 	root := ""
 	if runtime.GOOS != "windows" {
@@ -66,9 +74,13 @@ func startMacNode(t *testing.T, ctx context.Context, rs *relaytest.Server, phone
 		t.Fatal(err)
 	}
 	ready := make(chan struct{})
-	d, err := daemon.New(daemon.Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true,
+	o := daemon.Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true,
 		DirectListen: "127.0.0.1:0", DirectAddrs: []string{"127.0.0.1"}, InterfaceAddrs: func() []daemon.IfaceAddr { return nil },
-		Ready: func() { close(ready) }, Logf: t.Logf})
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	if opts != nil {
+		opts(&o)
+	}
+	d, err := daemon.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +93,7 @@ func startMacNode(t *testing.T, ctx context.Context, rs *relaytest.Server, phone
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	port := echoProgram(t, key)
+	port := program(t, key)
 	ctl, err := net.Dial("unix", daemon.SocketPath(st))
 	if err != nil {
 		t.Fatal(err)
@@ -104,11 +116,21 @@ func startMacNode(t *testing.T, ctx context.Context, rs *relaytest.Server, phone
 	}
 	op(fmt.Sprintf(`{"op":"service.register","name":"goat2","port":%d,"key":"%s"}`, port, ident.B64.EncodeToString(key)), "registered")
 	op(fmt.Sprintf(`{"op":"service.clients","gen":1,"clients":[{"id":"%s","noisePub":"%s"}]}`, strings.Repeat("a", 26), phone.NoisePub()), "clients")
-	return &macNode{nodeID: d.NodeID(), noisePub: ident.B64.EncodeToString(id.NoisePub), direct: d.DirectAddr(), d: d}
+	return &macNode{nodeID: d.NodeID(), noisePub: ident.B64.EncodeToString(id.NoisePub), direct: d.DirectAddr(), d: d, op: op}
 }
 
 // echoProgram is a goat2 program: it answers the node's local delivery proof (contract "Local delivery") and echoes.
 func echoProgram(t *testing.T, key []byte) int {
+	t.Helper()
+	return goat2Program(t, key, func(c net.Conn, r *bufio.Reader) {
+		io.Copy(c, r)
+		c.(*net.TCPConn).CloseWrite()
+	})
+}
+
+// goat2Program runs a goat2 program that answers the node's local delivery proof and hands every delivered stream,
+// after its identity line, to serve; the connection closes when serve returns.
+func goat2Program(t *testing.T, key []byte, serve func(c net.Conn, r *bufio.Reader)) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -149,8 +171,7 @@ func echoProgram(t *testing.T, key []byte) int {
 				if _, err := r.ReadBytes('\n'); err != nil { // the identity line
 					return
 				}
-				io.Copy(c, r)
-				c.(*net.TCPConn).CloseWrite()
+				serve(c, r)
 			}()
 		}
 	}()

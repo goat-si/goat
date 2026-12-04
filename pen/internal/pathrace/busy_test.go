@@ -15,21 +15,23 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-// startAdmittingResponder serves node's sessions on rs with admit deciding each handshake before message 2.
-func startAdmittingResponder(t *testing.T, ctx context.Context, rs *relaytest.Server, node *ident.Identity, admit func() error) {
+// startAdmittingResponder serves node's sessions on rs with admit deciding each handshake before message 2. Every
+// goroutine it starts is counted in wg and ends once ctx is done.
+func startAdmittingResponder(t *testing.T, ctx context.Context, wg *sync.WaitGroup, rs *relaytest.Server, node *ident.Identity, admit func() error) {
 	t.Helper()
 	up := relay.NewUplink(rs.URL, node)
-	go up.Run(ctx)
+	wg.Go(func() { up.Run(ctx) })
 	if err := rs.WaitOnline(ctx, node.NodeID()); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
+	wg.Go(func() {
 		for {
 			conn, err := up.Accept(ctx)
 			if err != nil {
 				return
 			}
-			go func(c relay.Conn) {
+			wg.Go(func() {
+				c := conn
 				sec, err := session.Respond(ctx, c, node, node.NodeID(), func(byte, []byte, session.Payload) ([]byte, error) {
 					return nil, admit()
 				})
@@ -46,17 +48,32 @@ func startAdmittingResponder(t *testing.T, ctx context.Context, rs *relaytest.Se
 						return
 					}
 				}
-			}(conn)
+			})
 		}
-	}()
+	})
 }
 
 // raceAfterClose races a phone's service session over two relays of one node: relay a refuses with code, relay b
-// answers only once the race has traced a's close, so a's answer is always the first the race sees.
+// answers only once the race has traced a's close, so a's answer is always the first the race sees. At the end it
+// cancels the responders first, then closes the relays, then waits (bounded) until every responder goroutine has
+// ended, so none outlives the test and skews a later test's goroutine count (race_leak_test.go).
 func raceAfterClose(t *testing.T, code uint16) (sec *session.Secure, used, relayB string, err error) {
 	t.Helper()
+	var wg sync.WaitGroup
+	t.Cleanup(func() { // registered first, so it runs last
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("a responder goroutine was still running 10 s after the test")
+		}
+	})
+	ra, rb := relaytest.New(), relaytest.New()
+	t.Cleanup(ra.Close)
+	t.Cleanup(rb.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
+	t.Cleanup(cancel) // registered last, so it runs first
 	node, err := ident.Generate(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -65,15 +82,14 @@ func raceAfterClose(t *testing.T, code uint16) (sec *session.Secure, used, relay
 	if err != nil {
 		t.Fatal(err)
 	}
-	ra, rb := relaytest.New(), relaytest.New()
-	t.Cleanup(ra.Close)
-	t.Cleanup(rb.Close)
 	aClosed := make(chan struct{})
-	startAdmittingResponder(t, ctx, ra, node, func() error { return &relay.CloseError{Code: code} })
-	startAdmittingResponder(t, ctx, rb, node, func() error {
+	startAdmittingResponder(t, ctx, &wg, ra, node, func() error { return &relay.CloseError{Code: code} })
+	startAdmittingResponder(t, ctx, &wg, rb, node, func() error {
 		select {
 		case <-aClosed:
 			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-time.After(10 * time.Second):
 			return fmt.Errorf("the race never traced relay a's close")
 		}
