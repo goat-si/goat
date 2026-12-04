@@ -263,18 +263,19 @@ mod tests {
         (dir, reg, wt, inside)
     }
 
-    /// Waits (bounded) until a crashed server's lock reads as free. A sibling spawn forked while
-    /// the lock was open keeps a copy of it until exec, and flock belongs to the open file, so
-    /// for that window the dead server still looks alive (the safe direction: claims refuse).
-    fn wait_until_dead(reg: &Path, holder: &str) {
+    /// Waits (bounded, 10 s) until a crashed server's lock reads as free; false at the deadline.
+    /// A sibling spawn forked while the lock was open keeps a copy of it until exec, and flock
+    /// belongs to the open file, so for that window the dead server still looks alive (the safe
+    /// direction: claims refuse). Returns instead of panicking so callers clean up first.
+    fn wait_until_dead(reg: &Path, holder: &str) -> bool {
         let until = Instant::now() + Duration::from_secs(10);
         while holder_alive(reg, holder) != Ok(false) {
-            assert!(
-                Instant::now() < until,
-                "the dead server's lock was not released within 10 s"
-            );
+            if Instant::now() >= until {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
+        true
     }
 
     #[test]
@@ -340,7 +341,10 @@ mod tests {
             "alive, it holds"
         );
         dead.crash();
-        wait_until_dead(&reg, &dead_holder);
+        assert!(
+            wait_until_dead(&reg, &dead_holder),
+            "the dead server's lock was not released within 10 s"
+        );
         assert!(live.claim(Kind::Shared, &inside).is_ok());
         let names: Vec<String> = std::fs::read_dir(&reg)
             .unwrap()
@@ -388,8 +392,14 @@ mod tests {
     impl Drop for ForkedHolder {
         fn drop(&mut self) {
             Self::kill(self.0);
-            // SAFETY: reaps our own child.
-            unsafe { libc::waitpid(self.0, std::ptr::null_mut(), 0) };
+            // SAFETY: reaps our own child; retried when a signal interrupts the wait.
+            while unsafe { libc::waitpid(self.0, std::ptr::null_mut(), 0) } < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    // Not ours to wait for any more (ECHILD): nothing left to reap.
+                    break;
+                }
+            }
         }
     }
 
@@ -417,11 +427,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             ForkedHolder::kill(pid);
         });
-        wait_until_dead(&reg, &holder);
-        let claimed = live.claim(Kind::Shared, &inside).is_ok();
-        // Joined and reaped before any assertion, so no path leaves the child running.
+        let freed = wait_until_dead(&reg, &holder);
+        let claimed = freed && live.claim(Kind::Shared, &inside).is_ok();
+        // Joined and reaped before any assertion: the release thread's kill always precedes the
+        // reap, so it can never reach a reused pid, and no path leaves the child running.
         release.join().unwrap();
         drop(sibling);
+        assert!(freed, "the dead server's lock was not released within 10 s");
         assert!(claimed, "the dead server's claim was not dropped");
     }
 }
