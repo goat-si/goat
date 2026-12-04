@@ -1266,6 +1266,8 @@ impl Shared {
                     });
                 }
                 let wake = state.wake.as_mut().expect("wake");
+                // v1 adapter.ts:3071-3081,3103-3127: keep the current offer until dispatch;
+                // its unique key is the generation guard against a stale continuation start.
                 if wake.buffer.append(params.clone(), result)
                     && result
                     && !background_running

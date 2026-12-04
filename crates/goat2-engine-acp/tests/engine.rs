@@ -1904,7 +1904,8 @@ async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
             json!({"notify": "x.ai/task_completed", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": "call-1-0", "output": "done", "exit_code": 0, "kind": "bash"}}}}),
             json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "wake answer"}}}}),
             json!({"waitFor": dir.path().join("release-live").to_str().unwrap()}),
-            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " live"}}}}),
+            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-1"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " live"}}}}),
+            json!({"appendFile": dir.path().join("live-sent").to_str().unwrap(), "lines": ["ready"]}),
             json!({"waitFor": dir.path().join("release-exit").to_str().unwrap()}),
             json!({"exit": 3}),
         ],
@@ -2050,6 +2051,50 @@ async fn grok_user_turn_preserves_a_queued_wake() {
         })
         .collect();
     assert_eq!(text, "wake answer");
+    handle.session.shutdown().await;
+}
+
+/// v1 adapter.ts:3071-3081,3103-3127: a pending offer retains its generation until dispatch;
+/// a newer wake joins its buffer, and must not enqueue a replacement.
+#[tokio::test]
+async fn grok_new_wake_keeps_the_existing_offer_current() {
+    let (dir, mut handle, key) = held_grok_wake().await;
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !dir.path().join("live-sent").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("agent sent second wake");
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        EngineEvent::ContinuationRequested { .. } | EngineEvent::ContinuationWithdrawn { .. }
+    )));
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer live");
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&key, input("stale"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Declined { .. }
+    ));
     handle.session.shutdown().await;
 }
 
