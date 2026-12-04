@@ -663,6 +663,15 @@ pub trait WsHost: Send + Sync + 'static {
             false,
         )
     }
+    /// RPC dispatch with the live authenticated peer policy from the mesh listener.
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+        _access: &crate::ws::peer::PeerAccess,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        self.handle_peer_rpc(peer, request).await
+    }
 }
 
 // ---------------------------------------------------------------- MCP

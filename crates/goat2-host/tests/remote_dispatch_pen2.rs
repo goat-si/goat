@@ -31,7 +31,7 @@ use goat2_host::mcp::remote_dispatch::{
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers};
+use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
@@ -969,6 +969,134 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
 
     peer_a.host.shutdown().await;
     peer_b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_send_respects_mode_and_worker_scope() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+
+    let (restricted_id, restricted) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "restricted",
+        "Restricted",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let (_, full) =
+        create_active_thread(&a.host, &a.fake, "full", "Full", RuntimeMode::FullAccess).await;
+    let (target, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "target",
+        "Target",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let send = |thread_id: ThreadId, text: &str| ThreadSendArgs {
+        thread_id,
+        host: Some("peer-b".into()),
+        text: text.into(),
+        mode: Some(InputMode::Followup),
+        client_request_id: None,
+    };
+    let denied = a
+        .host
+        .thread_send(&restricted, send(target.clone(), "denied"))
+        .await;
+    assert!(
+        matches!(denied, SurfaceResult::Error { error } if error.reason == "runtime_mode_escalation_denied")
+    );
+    unwrap_ok(
+        a.host
+            .thread_send(&full, send(target.clone(), "from full"))
+            .await,
+    );
+    let log = b.host.store().read_after(&target, 0).unwrap();
+    assert!(log.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains("from full") && input.text.contains("Peer A (peer-a)") && input.text.contains(full.thread_id.as_str()))));
+
+    // Legacy send frames omit the mode and must take the most restrictive ceiling.
+    let peer = Peer {
+        node_id: "peer-a".into(),
+        name: "Peer A".into(),
+    };
+    let legacy: PeerRpcRequest = serde_json::from_value(serde_json::json!({
+        "reqId": "legacy-send", "body": {"op":"send_thread", "callerThreadId": restricted_id,
+            "threadId": target, "text":"legacy"}
+    }))
+    .unwrap();
+    let response = b
+        .host
+        .handle_peer_rpc_with_access(&peer, legacy, &b.access)
+        .await;
+    assert_eq!(
+        response.error.unwrap().reason,
+        "runtime_mode_escalation_denied"
+    );
+
+    let launched = unwrap_ok(
+        a.host
+            .thread_launch(
+                &restricted,
+                ThreadLaunchArgs {
+                    title: "own child".into(),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some("start child".into()),
+                    notify_on_completion: None,
+                    report_delivery: None,
+                    client_request_id: None,
+                },
+            )
+            .await,
+    );
+    let child = ThreadId::new(launched["threadId"].as_str().unwrap());
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    unwrap_ok(
+        a.host
+            .thread_send(&restricted, send(child.clone(), "own child"))
+            .await,
+    );
+    let denied = a
+        .host
+        .thread_send(&full, send(target.clone(), "worker denied"))
+        .await;
+    assert!(matches!(denied, SurfaceResult::Error { error } if error.reason == "not_authorized"));
+    let read = |id: ThreadId| ThreadReadArgs {
+        thread_id: id,
+        host: Some("peer-b".into()),
+        before: None,
+        limit: None,
+        view: None,
+        tail: None,
+        after_position: None,
+        run_limit: None,
+        max_chars_per_item: None,
+    };
+    unwrap_ok(a.host.thread_read(&restricted, read(child)).await);
+    assert!(
+        matches!(a.host.thread_read(&full, read(target)).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
+    );
+    let args: ThreadListArgs =
+        serde_json::from_value(serde_json::json!({"host":"peer-b"})).unwrap();
+    assert!(
+        matches!(a.host.thread_list(&full, args).await, SurfaceResult::Error { error } if error.reason == "not_authorized")
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
 }
 
 #[tokio::test]

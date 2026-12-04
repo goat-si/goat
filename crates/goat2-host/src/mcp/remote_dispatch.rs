@@ -48,7 +48,8 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, PEER_RPC_PATH, Peer, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
+    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -367,6 +368,8 @@ pub enum PeerRpcBody {
     },
     SendThread {
         caller_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_runtime_mode: Option<RuntimeMode>,
         thread_id: ThreadId,
         text: String,
         #[serde(default)]
@@ -544,6 +547,10 @@ pub trait PeerDialer: Send + Sync + 'static {
     fn bound_peers(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The device id and display name bound to an authenticated Pen node.
+    fn bound_peer_identity(&self, _node_id: &str) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// Production Pen 2 dialer backed by the host's live [`PenLinks`] mesh snapshot.
@@ -559,6 +566,15 @@ impl PenPeerDialer {
 
 #[async_trait]
 impl PeerDialer for PenPeerDialer {
+    fn bound_peer_identity(&self, node_id: &str) -> Option<(String, String)> {
+        self.pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .bound_members()
+            .into_iter()
+            .find_map(|(node, device, name)| (node == node_id).then_some((device, name)))
+    }
     fn bound_peers(&self) -> Vec<String> {
         self.pen_links
             .lock()
@@ -1062,6 +1078,7 @@ struct PeerRpcClient {
     peer_device_id: String,
     peer_name: String,
     supports_lineage: bool,
+    supports_send_mode: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1173,6 +1190,11 @@ async fn open_and_handshake_peer_rpc(
         peer_device_id: hello.machine.node_id,
         peer_name,
         supports_lineage,
+        supports_send_mode: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_SEND_MODE),
         deadline,
     })
 }
@@ -2215,14 +2237,53 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
+        return SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "caller thread not found",
+            false,
+        );
+    };
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
+    if !client.supports_send_mode {
+        let owned = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .persisted
+            .dispatched
+            .values()
+            .any(|entry| {
+                entry.origin_thread_id == caller.thread_id
+                    && entry.remote_peer_node_id == client.peer_node_id
+                    && entry.remote_thread_id.as_ref() == Some(&args.thread_id)
+            });
+        if !owned {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                "peer cannot enforce the caller runtime mode",
+                false,
+            );
+        }
+    }
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
+        caller_runtime_mode: client
+            .supports_send_mode
+            .then_some(caller_card.engine.runtime_mode),
         thread_id: args.thread_id,
         text: args.text,
         mode: args.mode,
         client_request_id: args.client_request_id,
     };
-    match call_peer_rpc(&host.inner.remote_dispatch, peer_host, body).await {
+    match send_peer_rpc(client, body).await {
         Ok((resp, _, peer_name)) => {
             if resp.ok {
                 let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -2361,9 +2422,18 @@ async fn handle_remote_list(
     peer: &Peer,
     caller_thread_id: ThreadId,
     mut args: ThreadListArgs,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
+    }
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_authorized",
+            "Peer caller is not authorized to list threads",
+            false,
+        );
     }
     if args.host.is_some() || args.all_hosts == Some(true) {
         return SurfaceResult::err(
@@ -2475,16 +2545,24 @@ pub async fn thread_list_everywhere(
     for (source, result) in results {
         match result {
             Ok(SurfaceResult::Ok { value, .. }) => {
-                total = total.saturating_add(value.get("total").and_then(Value::as_u64).unwrap_or(0));
                 let has_more = value.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
-                source_has_more |= has_more;
-                source_budget_truncated |= value.get("truncatedByBudget").and_then(Value::as_bool).unwrap_or(false);
                 let Some(items) = value.get("threads").and_then(Value::as_array) else {
+                    if !source.is_empty() {
+                        unavailable.push(json!({"host": source, "code": "invalid_peer_response", "message": "Host returned an invalid thread list"}));
+                        continue;
+                    }
                     return SurfaceResult::err(ErrorCode::Internal, "invalid_peer_response", "Host returned an invalid thread list", false);
                 };
                 if has_more && items.is_empty() {
+                    if !source.is_empty() {
+                        unavailable.push(json!({"host": source, "code": "invalid_peer_response", "message": "Host returned an empty page with hasMore"}));
+                        continue;
+                    }
                     return SurfaceResult::err(ErrorCode::Unavailable, "invalid_peer_response", "Host returned an empty page with hasMore", false);
                 }
+                total = total.saturating_add(value.get("total").and_then(Value::as_u64).unwrap_or(0));
+                source_has_more |= has_more;
+                source_budget_truncated |= value.get("truncatedByBudget").and_then(Value::as_bool).unwrap_or(false);
                 for item in items {
                     let mut item = item.clone();
                     if source.is_empty() {
@@ -2872,6 +2950,15 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
 ///
 /// `peer` is ALWAYS the Pen-authenticated caller identity from `ConnectInfo(PeerAddr(peer))`.
 pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> PeerRpcResponse {
+    handle_peer_rpc_with_access(host, peer, req, None).await
+}
+
+pub async fn handle_peer_rpc_with_access(
+    host: &Host,
+    peer: &Peer,
+    req: PeerRpcRequest,
+    access: Option<&PeerAccess>,
+) -> PeerRpcResponse {
     let req_id = req.req_id;
     let result = match req.body {
         PeerRpcBody::LaunchThread {
@@ -2920,6 +3007,7 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
         }
         PeerRpcBody::SendThread {
             caller_thread_id,
+            caller_runtime_mode,
             thread_id,
             text,
             mode,
@@ -2929,10 +3017,12 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                 host,
                 peer,
                 caller_thread_id,
+                caller_runtime_mode,
                 thread_id,
                 text,
                 mode,
                 client_request_id,
+                access,
             )
             .await
         }
@@ -2941,15 +3031,26 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
             thread_id,
             before,
             limit,
-        } => handle_remote_read(host, peer, caller_thread_id, thread_id, before, limit).await,
+        } => {
+            handle_remote_read(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                before,
+                limit,
+                access,
+            )
+            .await
+        }
         PeerRpcBody::ReadThreadOptions {
             caller_thread_id,
             args,
-        } => handle_remote_read_options(host, peer, caller_thread_id, args).await,
+        } => handle_remote_read_options(host, peer, caller_thread_id, args, access).await,
         PeerRpcBody::ListThreads {
             caller_thread_id,
             args,
-        } => handle_remote_list(host, peer, caller_thread_id, args).await,
+        } => handle_remote_list(host, peer, caller_thread_id, args, access).await,
         PeerRpcBody::StatusThread {
             caller_thread_id,
             thread_id,
@@ -3611,25 +3712,49 @@ fn authorize_bound_peer(host: &Host, peer: &Peer, caller: &ThreadId) -> Result<(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_remote_send(
     host: &Host,
     peer: &Peer,
     caller_thread_id: ThreadId,
+    caller_runtime_mode: Option<RuntimeMode>,
     thread_id: ThreadId,
     text: String,
     mode: Option<InputMode>,
     client_request_id: Option<String>,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
     }
-    let Some(card) = host.inner.store.card(&thread_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "remote thread not found",
-            false,
-        );
+    let own = authorize_peer_thread(host, peer, &caller_thread_id, &thread_id);
+    let card = match own {
+        Ok(card) => card,
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return e;
+            }
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "remote thread not found",
+                    false,
+                );
+            };
+            if crate::bot::routing::exceeds(
+                &caller_runtime_mode.unwrap_or(RuntimeMode::ApprovalRequired),
+                &card.engine.runtime_mode,
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    "target runtime mode exceeds the caller runtime mode",
+                    false,
+                );
+            }
+            card
+        }
     };
     if crate::bot::registry::bot_of_thread(host, &card.id).is_some_and(|b| b.archived_at.is_some())
     {
@@ -3697,6 +3822,26 @@ async fn handle_remote_send(
             }
         }
     }
+    let (device, name) = host
+        .inner
+        .remote_dispatch
+        .current_dialer()
+        .and_then(|dialer| dialer.bound_peer_identity(&peer.node_id))
+        .unwrap_or_else(|| (peer.node_id.clone(), peer.name.clone()));
+    let environment = if name.is_empty() || name == device {
+        device
+    } else {
+        format!("{} ({})", name, device)
+    };
+    let actor = goat2_contracts::Actor::Agent;
+    let sender = crate::core::instructions::MessageSender {
+        raw_text: &text,
+        created_by: Some(&actor),
+        sender_thread_id: Some(&caller_thread_id),
+        remote_environment_id: Some(&environment),
+        ..Default::default()
+    };
+    let text = crate::core::instructions::with_message_sender_note(&sender, &text);
     let input = NewInput {
         caller_run: None,
         from: InputSource::System,
@@ -3737,6 +3882,7 @@ async fn handle_remote_read(
     thread_id: ThreadId,
     before: Option<u64>,
     limit: Option<u32>,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     handle_remote_read_options(
         host,
@@ -3753,6 +3899,7 @@ async fn handle_remote_read(
             run_limit: None,
             max_chars_per_item: None,
         },
+        access,
     )
     .await
 }
@@ -3762,6 +3909,7 @@ async fn handle_remote_read_options(
     peer: &Peer,
     caller_thread_id: ThreadId,
     mut args: ThreadReadArgs,
+    access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
@@ -3774,13 +3922,22 @@ async fn handle_remote_read_options(
             false,
         );
     }
-    let Some(card) = host.inner.store.card(&args.thread_id) else {
-        return SurfaceResult::err(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            "remote thread not found",
-            false,
-        );
+    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &args.thread_id) {
+        Ok(card) => card,
+        Err(e) => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
+                return e;
+            }
+            let Some(card) = host.inner.store.card(&args.thread_id) else {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "remote thread not found",
+                    false,
+                );
+            };
+            card
+        }
     };
     args.host = None;
     let caller = Caller {
