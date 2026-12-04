@@ -314,6 +314,9 @@ function capWatch(directories: readonly string[]): string[] {
 }
 
 export class HostClient {
+  /** Local watched cards known to be unfenced before a full card replay. */
+  private replayKnownUnfenced = new Set<string>();
+  private resubscribingThreads = false;
   private transport: Transport;
   private intentionallyClosed = false;
   private snapshot: HostSnapshot;
@@ -649,6 +652,7 @@ export class HostClient {
 
   private onState(s: ConnectionState) {
     if (this.cardDraft) this.publishCards();
+    if (s === "open") this.resubscribingThreads = true;
     if (s === "open" || s === "connecting") {
       this.intentionallyClosed = false;
     }
@@ -660,6 +664,13 @@ export class HostClient {
         : (prev.disconnectCount ?? 0);
     this.set({ connection: s, everConnected, disconnectCount, intentionallyClosed: this.intentionallyClosed });
     if (s === "open") {
+      if (prev.state.cardsCaughtUp && !prev.fromCache) {
+        for (const id of this.watched.keys()) {
+          const card = prev.state.cards[id];
+          if (card && !card.machine && !card.fenced) this.replayKnownUnfenced.add(id);
+          else this.replayKnownUnfenced.delete(id);
+        }
+      }
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
       // Resubscribe every watched thread from its cursor with a fresh subId (older frames become stale).
@@ -683,6 +694,8 @@ export class HostClient {
         if (next !== t) resubscribed = { ...resubscribed, [t.threadId]: next };
       }
       if (resubscribed !== threads) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
+      this.resubscribingThreads = false;
+      this.flushOutbox();
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
@@ -863,12 +876,18 @@ export class HostClient {
     }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
-      if (frame.type === "card_removed") { this.writeCard(threadKey(frame.threadId, frame.machine), null); return; }
+      if (frame.type === "card_removed") {
+        const key = threadKey(frame.threadId, frame.machine);
+        this.replayKnownUnfenced.delete(key);
+        this.writeCard(key, null);
+        return;
+      }
       const key = threadKey(frame.card.id, frame.card.machine);
       const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[key];
       if (full) full.cards.add(key);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
       else if (prev && prev.cardSeq > frame.card.cardSeq) return;
+      if (frame.card.fenced) this.replayKnownUnfenced.delete(key);
       // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
       // all read it as stopped.
       this.writeCard(key, presentFenced(frame.card));
@@ -1129,6 +1148,13 @@ export class HostClient {
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       goat2PerfHook()?.("cards_reset");
+      if (!frame.machine && !this.snapshot.fromCache) {
+        for (const id of this.watched.keys()) {
+          const card = this.snapshot.state.cards[id];
+          if (card && !card.machine && !card.fenced) this.replayKnownUnfenced.add(id);
+          else if (card) this.replayKnownUnfenced.delete(id);
+        }
+      }
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
     }
@@ -1146,6 +1172,7 @@ export class HostClient {
     }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
+      this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
       const perf = goat2PerfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
@@ -1307,11 +1334,23 @@ export class HostClient {
    * nothing for it until GOAT restarts, so the message waits in the outbox). */
   private sendTarget = (t: OutboxTarget): string | null => {
     const threadId = this.resolveTarget(t);
-    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
+    if (threadId === null) return null;
+    const state = this.snapshot.state;
+    if (this.resubscribingThreads) return null;
+    const key = t.machine ? threadKey(threadId, t.machine) : threadId;
+    const card = state.cards[key];
+    const remote = t.machine?.nodeId ?? threadKeyParts(key)?.nodeId ?? card?.machine?.nodeId;
+    if (card?.fenced || (remote && state.machinesReplaying?.includes(remote))) return null;
+    if (!state.cardsCaughtUp) {
+      const view = state.threads[key];
+      const known = this.replayKnownUnfenced.has(key) && !card?.fenced;
+      if (remote || !this.watched.has(key) || !view?.subId || view.subscriptionError || !known) return null;
+    }
+    return threadId;
   };
 
   private flushOutbox() {
-    if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
+    if (this.snapshot.connection !== "open") return;
     this.outbox.flush(this.sendTarget, (f) => this.send(f));
   }
 
@@ -1332,8 +1371,9 @@ export class HostClient {
     // (fenced review round 2).
     const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
     const threadId = entry ? this.resolveTarget(entry.target) : null;
-    if (threadId !== null && this.snapshot.state.cards[threadId]?.fenced) return;
-    const open = this.snapshot.connection === "open" && this.snapshot.state.cardsCaughtUp;
+    const key = threadId !== null && entry?.target.machine ? threadKey(threadId, entry.target.machine) : threadId;
+    if (key !== null && this.snapshot.state.cards[key]?.fenced) return;
+    const open = this.snapshot.connection === "open";
     this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f));
   }
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
@@ -1397,6 +1437,7 @@ export class HostClient {
       let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
+      this.flushOutbox();
     }
     return () => {
       const m = (this.watched.get(threadId) ?? 1) - 1;
