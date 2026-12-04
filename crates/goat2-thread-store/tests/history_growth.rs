@@ -1,27 +1,120 @@
 //! P0-02.4 (GOAT 1 #3865): GOAT 1 kept every superseded update of a settled thread, so history
-//! grew to 20x its budget. The store keeps finished items only, and the one line it writes per run on
-//! its own (`checkpoint` after `run.finished`) copies the current card and fold, which hold
-//! present state rather than history: a long thread's checkpoint is as small as a short one's, so a
-//! thread's log grows with what was said and done, not with how often it ran.
+//! grew to 20x its budget. The store writes finished items only, plus one `checkpoint` per
+//! `run.finished` that copies the card and fold. Only the newest copy is current; the older ones
+//! are superseded state. A fold holding native agent history (up to 256 agents) makes each copy
+//! about 170 KB, so the hot log must not keep those copies until it reaches the 64 MiB
+//! compaction threshold.
 
 mod common;
 
 use common::*;
+use goat2_thread_store::contract::*;
 use goat2_thread_store::{Store, StoreOptions};
+use serde_json::json;
 
-const RUNS: usize = 300;
-
-#[test]
-fn a_checkpoint_does_not_grow_with_the_number_of_runs_before_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = Store::open(
-        dir.path(),
+fn open_store(dir: &std::path::Path) -> Store {
+    Store::open(
+        dir,
         StoreOptions {
             fsync: false,
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0
+}
+
+fn run_with_new_agent(n: usize) -> Vec<LogEvent> {
+    let (run, input_id) = (format!("r{n}"), format!("i{n}"));
+    let sub = format!("agent-{n:04}-0123456789abcdef");
+    vec![
+        input(&input_id, "ask a subagent"),
+        started(&run, &[&input_id]),
+        accepted(&run),
+        item(
+            &run,
+            &format!("sa{n}"),
+            json!({
+                "type": "subagent", "subagentId": sub, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": "p".repeat(300), "result": null, "status": "completed",
+                "title": format!("{sub} {}", "t".repeat(150)),
+            }),
+        ),
+        answer(&run, &format!("m{n}"), "done"),
+        finished(&run, RunOutcome::Completed),
+    ]
+}
+
+fn checkpoint_lens(dir: &std::path::Path, id: &str) -> Vec<usize> {
+    log_text(dir, id)
+        .lines()
+        .filter(|line| line.contains("\"type\":\"checkpoint\""))
+        .map(str::len)
+        .collect()
+}
+
+#[test]
+fn superseded_checkpoint_copies_do_not_pile_up_in_the_hot_log() {
+    const RUNS: usize = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
+    let t = tid("agents");
+    store
+        .create_thread(Some(t.clone()), created("agents", "/w"))
+        .unwrap();
+    for n in 0..RUNS {
+        store.append(&t, run_with_new_agent(n)).unwrap();
+    }
+    let fold = store.fold(&t).unwrap().unwrap();
+    assert_eq!(fold.native_agents.len(), 256);
+    assert_eq!(fold.native_agents_truncated, (RUNS - 256) as u32);
+    let largest = *checkpoint_lens(dir.path(), "agents").iter().max().unwrap();
+    assert!(largest > 128 * 1024, "each copy is large: {largest} bytes");
+
+    let hot = std::fs::metadata(log_path(dir.path(), "agents"))
+        .unwrap()
+        .len();
+    assert!(
+        hot <= 8 * 1024 * 1024,
+        "hot log holds {hot} bytes after {RUNS} runs of ~1 KB each"
+    );
+
+    // Every line is still there, in order, across the sealed segments and the hot file.
+    let head = store.card(&t).unwrap().unwrap().applied_seq;
+    let mut seqs = Vec::new();
+    let mut agents = 0;
+    let mut before = head + 1;
+    loop {
+        let page = store.read_page(&t, before, 512).unwrap();
+        for line in page.lines.iter().rev() {
+            seqs.push(line.seq);
+            if let LogEvent::ItemCompleted(item) = &line.event
+                && matches!(item.item.body, TurnItemBody::Subagent { .. })
+            {
+                agents += 1;
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        before = page.first_seq.unwrap();
+    }
+    seqs.reverse();
+    assert_eq!(seqs, (1..=head).collect::<Vec<_>>());
+    assert_eq!(agents, RUNS);
+
+    // A reopened store reads the same thread.
+    drop(store);
+    let store = open_store(dir.path());
+    assert_eq!(store.fold(&t).unwrap().unwrap(), fold);
+}
+
+#[test]
+fn a_checkpoint_of_plain_runs_does_not_grow_with_the_number_of_runs_before_it() {
+    const RUNS: usize = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
     let t = tid("long");
     store
         .create_thread(Some(t.clone()), created("long", "/w"))
@@ -36,11 +129,7 @@ fn a_checkpoint_does_not_grow_with_the_number_of_runs_before_it() {
     }
     store.close().unwrap();
 
-    let checkpoints: Vec<usize> = log_text(dir.path(), "long")
-        .lines()
-        .filter(|line| line.contains("\"type\":\"checkpoint\""))
-        .map(str::len)
-        .collect();
+    let checkpoints = checkpoint_lens(dir.path(), "long");
     assert_eq!(checkpoints.len(), RUNS, "one checkpoint per finished run");
     let (tenth, last) = (checkpoints[9], checkpoints[RUNS - 1]);
     // Only counters, seqs and ids gain digits between run 10 and run 300.

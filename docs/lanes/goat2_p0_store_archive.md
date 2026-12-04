@@ -8,22 +8,34 @@ Rows: `docs/prd/catchup/P0.md:32` (P0-02.4), `:33` (P0-02.5); `docs/prd/catchup/
 
 | Row | GOAT 1 source | Verdict | Proof |
 |---|---|---|---|
-| P0-02.4 | #3865, PR #4026 (closed unmerged) | N/A | guard test `tests/history_growth.rs`; evidence below |
+| P0-02.4 | #3865, PR #4026 (closed unmerged) | FIXED (superseded checkpoint copies); rest N/A | red-first `tests/history_growth.rs` (30.3 MB hot log after 300 runs before, <= 8 MiB after); evidence below |
 | P0-02.5 | #3282 | N/A | evidence below |
 | P1-03.2 | #3357, #3434, #3740 (7 items) | N/A in this lane's crates; 4 of the #3740 items belong to other crates | evidence below |
-| P1-03.3 | #3533 | N/A | probe test `tests/pinned_reader.rs` (green on first run, kept as a guard) |
+| P1-03.3 | #3533 | N/A | probe test `tests/pinned_reader.rs` past GOAT 1's pause thresholds (green, kept as a guard) |
 
 ## P0-02.4: settled history, budget, archive watermark, doctor
 
 GOAT 1's database grew to 20x `historyBudgetBytes` because it kept every superseded update of a node or turn item
-in SQLite, and `goat doctor` could only reclaim SQLite free pages. None of these mechanisms exist on GOAT 2:
+in SQLite, and `goat doctor` could only reclaim SQLite free pages.
 
-- **No superseded history.** `goat.jsonl` takes finished items only; an `item.completed` that is still streaming
-  or non-terminal is refused (`crates/goat2-thread-store/DESIGN.md` "Write protocol" step 2), so deltas never
-  reach disk. The one line the store writes on its own per run, `checkpoint`, copies the card and fold, which
-  hold present state (queues, open requests, running children: `crates/goat2-contracts/src/log.rs:1186-1254`);
-  the only list that could grow, native agents, is capped at 256 (`crates/goat2-thread-store/src/fold.rs:93-94`).
-  `tests/history_growth.rs` shows a checkpoint after 300 runs is no larger than after 10.
+**Defect found and fixed: superseded checkpoint copies.** `goat.jsonl` takes finished items only (deltas are
+refused, `DESIGN.md` "Write protocol" step 2), but after every `run.finished` the store writes a `checkpoint`
+that copies the whole card and fold (`crates/goat2-thread-store/src/store.rs:3433`), and only the newest copy is current. The fold keeps up to 256 native agents, settled ones
+included (`fold.rs:93-94`, `:149-190`), so in a thread whose runs start provider-native subagents each copy
+reaches ~174 KB. Red on `18f04601874`: 300 runs of ~1 KB content each left a 30.3 MB hot log (~135 KB per run),
+and nothing compacted it before 64 MiB (review finding, terra xhigh round 1). Fix: `compaction_due` also cuts
+a hot file past 4 MiB whose lines are more than half checkpoint copies this process wrote
+(`store.rs:369-376`, `Slot::hot_checkpoint_bytes`), through the existing compaction path
+(no format or contract change). zstd keeps the near-identical copies in a few hundred bytes each (probe: 400
+such runs sealed into a 217 KB segment). `tests/history_growth.rs` now asserts a hot log <= 8 MiB after 300
+such runs with every line still readable in order and the same fold after a reopen; a second test keeps plain
+runs' checkpoints flat. Limit: the count starts at zero when a process opens a thread, so after a restart a
+hot file is cut once new copies outweigh what was there (or at 64 MiB).
+
+The rest of the GOAT 1 mechanism does not exist on GOAT 2:
+
+- **Present state only, otherwise.** Apart from native agents, the fold holds queues, open requests and running
+  children (`crates/goat2-contracts/src/log.rs:1186-1254`), so plain runs' checkpoints stay flat.
 - **Measured on lidge's live `~/.goat2`** (74 threads, sizes only): logs 8.0 MB, of which item.completed
   6.4 MB and checkpoints 0.52 MB (6.5%; median checkpoint 2.9 KB, largest 13 KB); tool-output blobs 12.1 MB;
   `cards.sqlite` 0.4 MB. Storage tracks content; there is no multiplier comparable to GOAT 1's 20x.
@@ -79,7 +91,10 @@ host's live item maps are per thread (`crates/goat2-host-core/src/core/mod.rs:46
 
 GOAT 1's writer worker refused writes while the WAL stayed past its limit. GOAT 2 has no such gate: `cards.sqlite`
 only runs `PRAGMA wal_checkpoint(PASSIVE)` (`index.rs:191-206`), and `search.sqlite` tries `TRUNCATE` only with a
-zero busy timeout (`crates/goat2-host-search/src/search/mod.rs:292-318`). `tests/pinned_reader.rs` holds an outside
-read transaction on `cards.sqlite` across 150 creates and appends (more than the 128-write maintenance interval):
-every write succeeds, the reader keeps its snapshot, the checkpoint stays behind, and after the reader leaves the WAL
-checkpoints fully and the index reopens without a rebuild.
+zero busy timeout (`crates/goat2-host-search/src/search/mod.rs:292-318`), and search indexing is queued after the
+store append has returned (`crates/goat2-host-search/src/search/wrapper.rs:177-187`), so it cannot hold back a store
+write. `tests/pinned_reader.rs` holds an outside read transaction on `cards.sqlite` across 4,000 finished runs: the
+WAL passes GOAT 1's pause thresholds (32,768 frames, `sqliteWriterWorkerSource.ts:127`, and the 64 MiB
+`journal_size_limit`) while every write succeeds and the reader keeps its snapshot; after the reader leaves the WAL
+checkpoints fully, the next writes cut it back under the limit, and the reopened index loads without a rebuild with
+every run in it.
