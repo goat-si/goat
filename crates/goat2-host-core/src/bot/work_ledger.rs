@@ -283,6 +283,10 @@ pub struct WorkLedger {
     /// never handled twice when the supervisor catches up after a lag or a restart.
     #[serde(default)]
     pub ended_runs: Vec<String>,
+    /// A catch-up could not read a worker's log: the cursor stays where it is and the next
+    /// tick reconciles again.
+    #[serde(default)]
+    pub catch_up_retry: bool,
 }
 
 /// Run ends remembered ([WorkLedger::ended_runs]).
@@ -614,7 +618,9 @@ impl WorkLedger {
         }
     }
 
-    /// The worker's current run ([WorkEntry::run]). Returns whether it changed.
+    /// The worker's current run ([WorkEntry::run]). Returns whether it changed. A new run starts
+    /// its report search from scratch: the launcher lines searched for the run before may hold
+    /// this run's report.
     pub fn set_run(&mut self, thread: &ThreadId, run: RunWatch) -> bool {
         let Some(e) = self
             .entries
@@ -625,6 +631,9 @@ impl WorkLedger {
         };
         if e.run.as_ref() == Some(&run) {
             return false;
+        }
+        if e.run.as_ref().is_some_and(|r| r.run_id != run.run_id) {
+            e.report_checked_seq = 0;
         }
         e.run = Some(run);
         true

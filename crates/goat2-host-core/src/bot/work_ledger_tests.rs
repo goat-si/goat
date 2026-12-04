@@ -1354,3 +1354,229 @@ async fn the_first_start_leaves_history_alone() {
     });
     host.shutdown().await;
 }
+
+#[test]
+fn a_new_run_searches_for_its_report_from_scratch() {
+    let mut l = WorkLedger::default();
+    started(&mut l, "b", "w", "t1", T0);
+    let run = |id: &str| work_ledger::RunWatch {
+        run_id: id.into(),
+        started_at_ms: Some(T0),
+    };
+    assert!(l.set_run(&thread("t1"), run("r1")));
+    l.set_report_checked(&thread("t1"), 500);
+    assert!(!l.set_run(&thread("t1"), run("r1")));
+    assert_eq!(
+        l.entry_for_thread(&thread("t1"))
+            .unwrap()
+            .report_checked_seq,
+        500
+    );
+    assert!(l.set_run(&thread("t1"), run("r2")));
+    assert_eq!(
+        l.entry_for_thread(&thread("t1"))
+            .unwrap()
+            .report_checked_seq,
+        0
+    );
+}
+
+/// `n` filler lines on `thread`'s log (a long run).
+fn filler(host: &Host, thread: &ThreadId, n: usize) {
+    let lines = (0..n)
+        .map(|i| {
+            LogEvent::UserNotified(goat2_contracts::UserNotified {
+                run_id: None,
+                kind: goat2_contracts::NotifyKind::Ack,
+                text: format!("working {i}"),
+                source: None,
+            })
+        })
+        .collect();
+    host.append(thread, lines).unwrap();
+}
+
+fn started_line(host: &Host, thread: &ThreadId, run: &str) {
+    host.append(
+        thread,
+        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: Vec::new(),
+            generation: 1,
+            engine_ref: None,
+        })],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_coalesced_card_still_shows_the_runs_behind_it() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    // An untracked worker's whole run arrives as one idle card.
+    let (b, _, idle) = worker(&host, "Backfill");
+    whole_run(
+        &host,
+        &idle.id,
+        "run-a",
+        finished("run-a", RunOutcome::Interrupted, true),
+    );
+    watchdog::observe(&host, &host.store().card(&idle.id).unwrap(), now);
+    assert!(work_ledger::with(&host, |l| l
+        .stopped_until(&b, "backfill", now)
+        .is_some()));
+
+    // A tracked worker's next run hides the person's stop of the run before.
+    let (_, _, busy) = worker(&host, "Resync");
+    watchdog::observe(&host, &running_since_now(&busy, "run-1"), now);
+    tick_ms().await;
+    whole_run(
+        &host,
+        &busy.id,
+        "run-1",
+        finished("run-1", RunOutcome::Interrupted, true),
+    );
+    started_line(&host, &busy.id, "run-2");
+    let next = running_since_now(&busy, "run-2");
+    assert!(
+        watchdog::observe(&host, &next, now + 1),
+        "STOPPED_AGAIN advisory"
+    );
+    work_ledger::with(&host, |l| {
+        assert!(l.stopped_until(&b, "resync", now + 1).is_some());
+        let e = l
+            .entry_for_thread(&busy.id)
+            .expect("the new run is tracked");
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+    });
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn catch_up_replays_every_run_end_and_pages_back_to_a_long_runs_start() {
+    use crate::api::OriginReportStatus::Completed;
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    // A registered worker: the person stopped one run, then a long run died unreported.
+    let (b, bot_thread, reg) = worker(&host, "Long job");
+    whole_run(
+        &host,
+        &reg.id,
+        "run-a",
+        finished("run-a", RunOutcome::Interrupted, true),
+    );
+    started_line(&host, &reg.id, "run-b");
+    filler(&host, &reg.id, 450);
+    host.append(
+        &reg.id,
+        vec![LogEvent::RunFinished(finished(
+            "run-b",
+            RunOutcome::Failed,
+            false,
+        ))],
+    )
+    .unwrap();
+    // A launched worker: run 1 reported, then a long run 2 ended without a report of its own.
+    let (_, launched_card) = launched(&host, "Long launch");
+    let l_id = launched_card.id.clone();
+    started_line(&host, &l_id, "run-1");
+    child_report(&host, &bot_thread, &l_id, Completed, None).await;
+    host.append(
+        &l_id,
+        vec![LogEvent::RunFinished(finished(
+            "run-1",
+            RunOutcome::Completed,
+            false,
+        ))],
+    )
+    .unwrap();
+    tick_ms().await;
+    started_line(&host, &l_id, "run-2");
+    filler(&host, &l_id, 450);
+    host.append(
+        &l_id,
+        vec![LogEvent::RunFinished(finished(
+            "run-2",
+            RunOutcome::Completed,
+            false,
+        ))],
+    )
+    .unwrap();
+
+    watchdog::reconcile(&host, now + 1);
+    work_ledger::with(&host, |l| {
+        assert!(
+            l.stopped_until(&b, "long job", now + 1).is_some(),
+            "the earlier stop"
+        );
+        assert!(!l.catch_up_retry);
+        for t in [&reg.id, &l_id] {
+            let e = l.entry_for_thread(t).expect("unreported run tracked");
+            assert_eq!(e.state, WorkState::Ended);
+            assert!(
+                e.run.as_ref().is_some_and(|r| r.started_at_ms.is_some()),
+                "start found"
+            );
+        }
+    });
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    assert_eq!(
+        alerts
+            .iter()
+            .filter(|a| matches!(a, WatchdogAlert::SilentDeath { .. }))
+            .count(),
+        2,
+        "{alerts:?}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_cursor_waits_for_the_retry_and_a_reset_reconciles() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let head = work_ledger::with(&host, |l| l.card_cursor).unwrap();
+    // A failed catch-up holds the cursor until a reconcile succeeds.
+    work_ledger::with(&host, |l| l.catch_up_retry = true);
+    watchdog::seen(&host, head + 50, now);
+    assert_eq!(work_ledger::with(&host, |l| l.card_cursor), Some(head));
+    watchdog::tick(&host, now + 1);
+    work_ledger::with(&host, |l| {
+        assert!(!l.catch_up_retry);
+        assert!(l.card_cursor.is_some());
+    });
+
+    // A Reset from the cards forwarder makes the live supervisor reconcile. Only a reconcile
+    // clears catch_up_retry (seen() never does; the tick is 30 s away), so the flag shows it.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let reconciled = |host: &Host| work_ledger::with(host, |l| !l.catch_up_retry);
+    work_ledger::with(&host, |l| l.catch_up_retry = true);
+    watchdog::start_supervisor(&host);
+    while !reconciled(&host) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "start-up reconcile ran"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    work_ledger::with(&host, |l| l.catch_up_retry = true);
+    let _ = host.inner.cards_tx.send(crate::api::CardUpdate::Reset(
+        goat2_contracts::ResetReason::EpochChanged,
+    ));
+    while !reconciled(&host) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the reset reconciled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    host.shutdown().await;
+}

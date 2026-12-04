@@ -485,7 +485,42 @@ fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
 }
 
 /// Apply one card of a bot's worker to the ledger. Returns whether a notice was queued.
+///
+/// A card can stand for more than one change: the cards forwarder coalesces a thread's cards
+/// when it falls behind, so a whole run may arrive as one idle card, or a new run's card may
+/// hide the end of the one before. So a worker the ledger does not track, or a tracked one
+/// whose run changed, is caught up from its log first ([catch_up]).
 pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
+    if worker_bot(host, card).is_none() {
+        return false;
+    }
+    let (entry, cursor_at) = work_ledger::with(host, |l| {
+        let entry = l.entry_for_thread(&card.id).map(|e| {
+            let run = e.run.as_ref().map(|r| r.run_id.clone());
+            let since = e
+                .run
+                .as_ref()
+                .and_then(|r| r.started_at_ms)
+                .unwrap_or(e.last_progress_at_ms);
+            (run, since)
+        });
+        (entry, l.card_cursor_at_ms)
+    });
+    let since = match (&entry, &card.active_run_id) {
+        (None, _) => cursor_at,
+        (Some((Some(run), since)), Some(now_run)) if run != &now_run.to_string() => Some(*since),
+        _ => None,
+    };
+    if let Some(since) = since
+        && !catch_up(host, card, since, now_ms)
+    {
+        work_ledger::with(host, |l| l.catch_up_retry = true);
+    }
+    observe_seen(host, card, now_ms)
+}
+
+/// [observe] without the catch-up (the caller did it).
+fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     let Some((bot, parent)) = worker_bot(host, card) else {
         return false;
     };
@@ -619,78 +654,148 @@ fn persist(host: &Host, now: bool) {
 /// (a card can be published a little after its `run.finished` line).
 pub const CATCH_UP_SLACK_MS: i64 = 10 * 60_000;
 
-/// The supervisor saw cards up to `card_seq` (written with the next tick).
+/// The supervisor saw cards up to `card_seq` (written with the next tick). Held back while a
+/// catch-up failed ([WorkLedger::catch_up_retry]): the next tick reconciles from the old cursor.
 pub fn seen(host: &Host, card_seq: u64, now_ms: i64) {
-    if work_ledger::with(host, |l| l.advance_cursor(card_seq, now_ms)) {
+    let moved = work_ledger::with(host, |l| {
+        !l.catch_up_retry && l.advance_cursor(card_seq, now_ms)
+    });
+    if moved {
         persist(host, false);
     }
 }
 
-/// A worker's last finished run, from the tail of its log.
-struct LastRun {
+/// One finished run of a worker, from its log.
+struct RunEnd {
     run_id: String,
     at_ms: i64,
     started_at_ms: Option<i64>,
     by_person: bool,
 }
 
-fn last_run(host: &Host, thread: &ThreadId) -> Option<LastRun> {
-    let before = host.store().last_seq(thread)? + 1;
-    let (lines, _) = host.store().read_page(thread, before, REPORT_PAGE).ok()?;
-    let (at, finished) = lines.iter().rev().find_map(|line| match &line.event {
-        LogEvent::RunFinished(f) => Some((line.at.clone(), f)),
-        _ => None,
-    })?;
-    let started_at_ms = lines.iter().find_map(|line| match &line.event {
-        LogEvent::RunStarted(s) if s.run_id == finished.run_id => rfc3339_ms(&line.at),
-        _ => None,
-    });
-    Some(LastRun {
-        run_id: finished.run_id.to_string(),
-        at_ms: rfc3339_ms(&at)?,
-        started_at_ms,
-        by_person: finished.stopped_by == Some(goat2_contracts::StoppedBy::Person),
-    })
+/// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
+/// `run.started` time: the log is read newest first, page by page, until it is past
+/// `since_ms` and every run end found has its start (or the log begins). Err when a page
+/// cannot be read.
+fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<RunEnd>, String> {
+    let Some(last) = host.store().last_seq(thread) else {
+        return Ok(Vec::new());
+    };
+    let mut before = last + 1;
+    let mut ends: Vec<RunEnd> = Vec::new();
+    let mut starts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    loop {
+        let (lines, older) = host
+            .store()
+            .read_page(thread, before, REPORT_PAGE)
+            .map_err(|e| e.to_string())?;
+        let Some(first) = lines.first() else {
+            break;
+        };
+        before = first.seq;
+        let mut past_window = false;
+        for line in lines.iter().rev() {
+            let at = rfc3339_ms(&line.at);
+            match &line.event {
+                LogEvent::RunFinished(f) => match at {
+                    Some(at) if at >= since_ms => ends.push(RunEnd {
+                        run_id: f.run_id.to_string(),
+                        at_ms: at,
+                        started_at_ms: None,
+                        by_person: f.stopped_by == Some(goat2_contracts::StoppedBy::Person),
+                    }),
+                    _ => past_window = true,
+                },
+                LogEvent::RunStarted(s) => {
+                    if let Some(at) = at {
+                        starts.insert(s.run_id.to_string(), at);
+                    }
+                }
+                _ => {}
+            }
+            if at.is_some_and(|a| a < since_ms) {
+                past_window = true;
+            }
+        }
+        let all_started = ends.iter().all(|e| starts.contains_key(&e.run_id));
+        if !older || (past_window && all_started) {
+            break;
+        }
+    }
+    for e in &mut ends {
+        e.started_at_ms = starts.get(&e.run_id).copied();
+    }
+    ends.reverse();
+    Ok(ends)
 }
 
-/// A worker run that began and ended while the supervisor did not see its cards (the stream
-/// lagged): a person's stop still blocks the work, a missing report still becomes a silent
-/// death. Only a run that ended after `since_ms` (minus [CATCH_UP_SLACK_MS]) and was not
-/// handled yet counts.
-fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) {
+/// Runs of a worker the supervisor did not see end (the cards stream lagged, was reset, or
+/// coalesced a whole run into one card): every person stop among them still blocks the work,
+/// and the latest, when the worker is not running again, is checked for its report (silent
+/// death). Run ends already handled are skipped ([WorkLedger::ended_runs]). Only runs that
+/// ended at or after `since_ms - CATCH_UP_SLACK_MS` count. Returns false when the log could not
+/// be read (the caller keeps its cursor and tries again).
+fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool {
     let Some((bot, parent)) = worker_bot(host, card) else {
-        return;
+        return true;
     };
-    let Some(run) = last_run(host, &card.id) else {
-        return;
+    let ends = match run_ends_since(host, &card.id, since_ms - CATCH_UP_SLACK_MS) {
+        Ok(ends) => ends,
+        Err(err) => {
+            tracing::warn!(thread = %card.id, %err, "worker log unreadable; catch-up retried");
+            return false;
+        }
     };
-    if run.at_ms < since_ms - CATCH_UP_SLACK_MS
-        || work_ledger::with(host, |l| l.run_end_seen(&card.id, &run.run_id))
-    {
-        return;
+    let latest_id = ends.last().map(|e| e.run_id.clone());
+    let fresh: Vec<RunEnd> = work_ledger::with(host, |l| {
+        ends.into_iter()
+            .filter(|e| !l.run_end_seen(&card.id, &e.run_id))
+            .collect()
+    });
+    if fresh.is_empty() {
+        return true;
     }
-    let watch = work_ledger::RunWatch {
-        run_id: run.run_id.clone(),
-        started_at_ms: run.started_at_ms,
-    };
-    let report = (!run.by_person).then(|| report_seen(host, &parent, card, Some(&watch), 0));
+    // The latest run, unless the worker runs again or it was a person stop: did its result
+    // reach the bot? (Without its start time a report cannot be tied to it: not judged.)
+    let unreported = fresh
+        .last()
+        .filter(|e| {
+            Some(&e.run_id) == latest_id.as_ref()
+                && !e.by_person
+                && card.active_run_id.is_none()
+                && e.started_at_ms.is_some()
+        })
+        .and_then(|e| {
+            let watch = work_ledger::RunWatch {
+                run_id: e.run_id.clone(),
+                started_at_ms: e.started_at_ms,
+            };
+            let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
+            (!reported).then_some((watch, scanned))
+        });
     work_ledger::with(host, |l| {
-        l.remember_run_end(&card.id, &run.run_id);
-        if run.by_person {
-            for p in l.stop_by_person(&bot, &card.title, Some(&card.id), now_ms) {
-                enqueue_promotion(l, p, now_ms);
+        for e in &fresh {
+            l.remember_run_end(&card.id, &e.run_id);
+            if e.by_person {
+                for p in l.stop_by_person(&bot, &card.title, Some(&card.id), e.at_ms) {
+                    enqueue_promotion(l, p, now_ms);
+                }
             }
-        } else if let Some((false, scanned)) = report {
+        }
+        if let Some((watch, scanned)) = unreported {
             l.record_ended(&bot, &card.title, &card.id, watch, now_ms);
             l.set_report_checked(&card.id, scanned);
         }
     });
+    persist(host, true);
+    true
 }
 
-/// Bring the ledger in line with every card (host start, or after the stream lagged): tracked
-/// and running workers are observed (a card version already seen is not progress), and a
-/// worker card that changed since the supervisor's last look is caught up ([catch_up]). On the
-/// very first start there is no last look: the cursor is set and history is left alone.
+/// Bring the ledger in line with every card (host start, a lagged or reset cards stream, or a
+/// catch-up to retry): tracked and running workers are observed (a card version already seen
+/// is not progress) and every worker card that changed since the supervisor's last look is
+/// caught up ([catch_up]). The cursor moves only when every catch-up could read its log. On
+/// the very first start there is no last look: the cursor is set and history is left alone.
 pub fn reconcile(host: &Host, now_ms: i64) {
     let head = host.store().card_head();
     let cards = host.store().cards();
@@ -707,21 +812,25 @@ pub fn reconcile(host: &Host, now_ms: i64) {
             removed(host, &thread, now_ms);
         }
     }
+    let mut complete = true;
+    if let (Some(cursor), Some(since)) = (cursor, cursor_at) {
+        for card in cards.iter().filter(|c| c.card_seq > cursor) {
+            complete &= catch_up(host, card, since, now_ms);
+        }
+    }
     for card in cards
         .iter()
         .filter(|c| c.active_run_id.is_some() || tracked_thread(host, &c.id))
     {
-        observe(host, card, now_ms);
-    }
-    if let (Some(cursor), Some(since)) = (cursor, cursor_at) {
-        for card in cards.iter().filter(|c| {
-            c.card_seq > cursor && c.active_run_id.is_none() && !tracked_thread(host, &c.id)
-        }) {
-            catch_up(host, card, since, now_ms);
-        }
+        observe_seen(host, card, now_ms);
     }
     let max_seq = cards.iter().map(|c| c.card_seq).max().unwrap_or(0);
-    work_ledger::with(host, |l| l.advance_cursor(head.max(max_seq), now_ms));
+    work_ledger::with(host, |l| {
+        l.catch_up_retry = !complete;
+        if complete {
+            l.advance_cursor(head.max(max_seq), now_ms);
+        }
+    });
     persist(host, true);
 }
 
@@ -732,6 +841,9 @@ fn tracked_thread(host: &Host, thread: &ThreadId) -> bool {
 /// One watchdog round at `now_ms`: settle reports that arrived, scan, queue the alerts and
 /// write the ledger. Delivery is [flush].
 pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
+    if work_ledger::with(host, |l| l.catch_up_retry) {
+        reconcile(host, now_ms);
+    }
     type Pending = (ThreadId, Option<work_ledger::RunWatch>, u64);
     let ended: Vec<Pending> = work_ledger::with(host, |l| {
         l.entries
@@ -924,10 +1036,12 @@ pub(crate) fn start_supervisor(host: &Host) {
                         })
                         .await;
                     }
-                    Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => {
+                    // The broadcast dropped cards, or the store's forwarder lost its place
+                    // across a reset: look at every card again.
+                    Err(RecvError::Lagged(_)) | Ok(CardUpdate::Reset(_)) => {
                         blocking(&h, |h| reconcile(h, now_ms())).await;
                     }
+                    Ok(_) => {}
                     Err(RecvError::Closed) => break,
                 },
                 _ = every.tick() => {
