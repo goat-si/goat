@@ -89,6 +89,8 @@ PR writes use the request's admitted credential, are dispatched independently, a
 retried by the helper. `result_unknown` means a mutation may have been applied: it is returned
 when an in-flight write is cancelled, loses transport, or cannot return a trustworthy result.
 The supervisor must also report an unknown outcome when a helper dies or times out after dispatch.
+The later host wiring maps `ForgeHost::is_pull_request_write_outcome_unknown` to the
+non-retryable `unknown_outcome` command reason.
 The host must check current provider capabilities and viewer permissions before every write;
 the private helper protocol itself is not an authorization boundary. Input fields and limits are
 adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:838-969`.

@@ -465,6 +465,12 @@ async fn unknown_write_invalidates_and_is_never_retried() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("may have been applied"));
+    assert!(super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+    assert!(
+        !super::super::ForgeHost::is_pull_request_write_outcome_unknown(&ForgeHostError::Failed(
+            "another error".into()
+        ))
+    );
     assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
     assert_eq!(changes.try_recv().unwrap().repository, "org/repo");
 }

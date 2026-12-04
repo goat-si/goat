@@ -15,6 +15,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
+const WRITE_OUTCOME_UNKNOWN: &str =
+    "The pull request write may have been applied; refresh before trying again.";
+
 struct WriteCredentialGuard {
     state: Arc<Mutex<State>>,
     identity: Option<CredentialIdentity>,
@@ -155,6 +158,11 @@ impl Drop for InvalidateAfterDispatch<'_> {
 }
 
 impl ForgeHost {
+    /// The wiring layer maps this distinct failure to a non-retryable unknown-outcome code.
+    pub fn is_pull_request_write_outcome_unknown(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
+    }
+
     pub async fn pull_request_capabilities(
         &self,
         cwd: PathBuf,
@@ -392,13 +400,20 @@ impl ForgeHost {
             host: self,
             request: &request,
         });
-        let result = service.dispatch_pr_write(&request, &snapshot, method, &input).await.map_err(|error| if mutation {
-            ForgeHostError::Failed("The pull request write may have been applied; refresh before trying again.".into())
-        } else { error.into() })?;
+        let result = service
+            .dispatch_pr_write(&request, &snapshot, method, &input)
+            .await
+            .map_err(|error| {
+                if mutation {
+                    ForgeHostError::Failed(WRITE_OUTCOME_UNKNOWN.into())
+                } else {
+                    error.into()
+                }
+            })?;
         if !valid_response(method, &result, &request) {
             return Err(ForgeHostError::Failed(
                 if mutation {
-                    "The pull request write may have been applied; refresh before trying again."
+                    WRITE_OUTCOME_UNKNOWN
                 } else {
                     "Invalid forge response."
                 }
