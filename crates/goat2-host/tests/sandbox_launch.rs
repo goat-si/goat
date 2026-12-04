@@ -231,3 +231,69 @@ fn a_concurrent_child_does_not_inherit_the_policy() {
     let fds = String::from_utf8_lossy(&listing.stdout);
     assert!(!fds.contains("goat2-payload"), "{fds}");
 }
+
+/// The descriptor numbers `/bin/ls /dev/fd` sees in a child the host starts on another thread.
+#[cfg(target_os = "macos")]
+fn concurrent_child_fds() -> String {
+    let out = std::thread::spawn(|| {
+        std::process::Command::new("/bin/ls")
+            .arg("/dev/fd")
+            .output()
+            .unwrap()
+    })
+    .join()
+    .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// macOS form of `a_concurrent_child_does_not_inherit_the_policy`: macOS pipes have no name to
+/// read back, so a child started on another thread while the launch is in flight must hold the
+/// same descriptors as one started before it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_concurrent_child_holds_no_launch_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ready, go) = (dir.path().join("ready"), dir.path().join("go"));
+    let launcher = fake_launcher(
+        dir.path(),
+        "waiting",
+        &format!(
+            ": > '{r}'\ni=0\nwhile [ ! -e '{g}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\n\
+             printf 'exec\\n' >&4\n",
+            r = ready.display(),
+            g = go.display()
+        ),
+    );
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(dir.path(), &[], &[], &cfg).unwrap();
+    let baseline = concurrent_child_fds();
+    let mut prepared = prepare_sandboxed_std_command(
+        Path::new("/bin/true"),
+        Vec::<String>::new(),
+        dir.path(),
+        &[],
+        &policy,
+        Some(&launcher),
+    )
+    .unwrap();
+    let mut child = prepared.command_mut().spawn().unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "fake launcher never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let during = concurrent_child_fds();
+    std::fs::write(&go, "").unwrap();
+    prepared
+        .into_launch_status()
+        .wait(Duration::from_secs(10))
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(during, baseline);
+}
