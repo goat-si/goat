@@ -11,7 +11,9 @@ impl LaunchStatus {
     }
 
     /// Block until the launcher has exec'd the program (`Ok`) or stopped before it: its error text,
-    /// or a note that it exited (or did not answer within `timeout`) without saying `exec`.
+    /// or a note that it exited (or did not answer within `timeout`) without saying `exec`. The
+    /// answer is the first line: a stray holder of the write end (a child that inherited it, e.g. on
+    /// macOS in the gap before std marks a new pipe CLOEXEC) can keep EOF from coming, never the line.
     pub fn wait(self, timeout: std::time::Duration) -> Result<(), String> {
         use std::io::Read;
         use std::os::fd::AsRawFd;
@@ -43,14 +45,21 @@ impl LaunchStatus {
             }
             match reader.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) if said.len() < 64 * 1024 => said.extend_from_slice(&chunk[..n]),
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Ok(n) => said.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(format!("reading the sandbox launcher status: {e}")),
+            }
+            if let Some(end) = said.iter().position(|&b| b == b'\n') {
+                return match &said[..end] {
+                    b"exec" => Ok(()),
+                    line => Err(String::from_utf8_lossy(line).trim().to_owned()),
+                };
+            }
+            if said.len() > 64 * 1024 {
+                break;
             }
         }
         match said.as_slice() {
-            b"exec\n" => Ok(()),
             b"" => Err("the sandbox launcher exited before starting the program".into()),
             text => Err(String::from_utf8_lossy(text).trim().to_owned()),
         }

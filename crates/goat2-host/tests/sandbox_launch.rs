@@ -297,3 +297,39 @@ fn a_concurrent_child_holds_no_launch_descriptor() {
     assert!(child.wait().unwrap().success());
     assert_eq!(during, baseline);
 }
+
+/// A stray holder of the status pipe's write end (here a background child of the launcher; on
+/// macOS any child spawned in the gap before std marks a new pipe CLOEXEC) does not turn a started
+/// program into a failed start: the host stops at the launcher's "exec" line, not at EOF.
+#[cfg(unix)]
+#[test]
+fn a_stray_holder_of_the_status_pipe_does_not_fail_a_started_launch() {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(dir.path(), &[], &[], &cfg).unwrap();
+    let launcher = fake_launcher(
+        dir.path(),
+        "straying",
+        "sleep 5 &\nprintf 'exec\\n' >&4\nwait\n",
+    );
+    let mut prepared = prepare_sandboxed_std_command(
+        Path::new("/bin/true"),
+        Vec::<String>::new(),
+        dir.path(),
+        &[],
+        &policy,
+        Some(&launcher),
+    )
+    .unwrap();
+    prepared.command_mut().process_group(0);
+    let mut child = prepared.command_mut().spawn().unwrap();
+    let started = prepared.into_launch_status().wait(Duration::from_secs(2));
+    // SAFETY: ends the fake launcher's group (it and its background sleep), then reaps it.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = child.wait();
+    started.unwrap();
+}
