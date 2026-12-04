@@ -207,11 +207,10 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-/// A file holding `payload` that never has a name and that nobody can change, to hand to one child
-/// as its stdin through spawn file actions (the descriptor is CLOEXEC; goat2-host `sandbox.rs`).
+/// A file holding `payload`, close-on-exec from the moment it exists and with no name left, to
+/// hand to one child as its stdin through spawn file actions (goat2-host `sandbox.rs`).
 /// Linux: a memfd at offset 0, sealed against writes, resizing and further seals, so even a reopen
-/// through `/proc/<pid>/fd` cannot write. Elsewhere: the read end of a pipe whose write end only this
-/// process holds (CLOEXEC, closed once the payload is written).
+/// through `/proc/<pid>/fd` cannot write. Elsewhere: [private_payload_file].
 #[cfg(unix)]
 pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
@@ -249,28 +248,59 @@ pub fn sealed_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        pipe_payload(payload)
+        private_payload_file(payload)
     }
 }
 
-/// [sealed_payload_file] off Linux: the read end of a pipe holding `payload`. Up to 16 KiB (the
-/// smallest pipe buffer, macOS) is written here; a larger payload is written by a thread that ends
-/// when the reader has taken it all or is gone (EPIPE).
+/// [sealed_payload_file] off Linux (macOS has no memfd, and a pipe would exist for a moment
+/// without CLOEXEC, since std sets it in a second call there). A file created with
+/// O_CREAT|O_EXCL|O_CLOEXEC (CLOEXEC from the start) and mode 0 (nobody may open it, the owner
+/// included; only root) inside a fresh 0700 directory with a random name, both unlinked at once,
+/// then written through the creating descriptor. It is checked (owner, no links left, mode 0, size)
+/// before it is handed over, and refused if anything changed. Residual: a process of the same user
+/// that finds the random directory, chmods the file and opens it within the microseconds before the
+/// unlink could keep a copy; the mode and link checks catch it unless it also restores the mode.
+/// The child gets the creating (read-write) descriptor: it is the trusted launcher, nobody else.
 #[cfg(all(unix, any(not(target_os = "linux"), test)))]
-fn pipe_payload(payload: &[u8]) -> std::io::Result<std::fs::File> {
-    use std::io::Write;
-    let (reader, mut writer) = std::io::pipe()?;
-    if payload.len() <= 16 * 1024 {
-        writer.write_all(payload)?;
-    } else {
-        let payload = payload.to_vec();
-        std::thread::Builder::new()
-            .name("goat2-payload".into())
-            .spawn(move || {
-                let _ = writer.write_all(&payload);
-            })?;
+fn private_payload_file(payload: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::{Read, Seek, Write};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let mut random = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join(format!(".goat2-payload-{name}"));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let path = dir.join("p");
+    let created = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o000)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    let mut file = created?;
+    // SAFETY: plain syscall without arguments.
+    let uid = unsafe { libc::geteuid() };
+    let untouched = |file: &std::fs::File, size: u64| {
+        file.metadata().is_ok_and(|m| {
+            m.uid() == uid && m.nlink() == 0 && m.mode() & 0o7777 == 0 && m.len() == size
+        })
+    };
+    if !untouched(&file, 0) {
+        return Err(std::io::Error::other(
+            "the payload file changed before it was written",
+        ));
     }
-    Ok(std::fs::File::from(std::os::fd::OwnedFd::from(reader)))
+    file.write_all(payload)?;
+    file.rewind()?;
+    if !untouched(&file, payload.len() as u64) {
+        return Err(std::io::Error::other(
+            "the payload file changed while it was written",
+        ));
+    }
+    Ok(file)
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
@@ -326,8 +356,11 @@ mod tests {
         // SAFETY: reads the flags of a live descriptor.
         let flags = unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) };
         assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
-        assert!(copy.write(b"x").is_err());
-        assert!(copy.set_len(0).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(copy.write(b"x").is_err());
+            assert!(copy.set_len(0).is_err());
+        }
         #[cfg(target_os = "linux")]
         if let Ok(mut reopened) = std::fs::OpenOptions::new()
             .write(true)
@@ -340,22 +373,42 @@ mod tests {
         assert_eq!(text, "{\"policy\":1}");
     }
 
-    /// The pipe form (macOS): small and large payloads arrive whole and the reader holds no name or
-    /// write access.
+    /// The macOS form: small and large payloads arrive whole, from a CLOEXEC file with no name left,
+    /// mode 0, no directory left behind.
     #[cfg(unix)]
     #[test]
-    fn pipe_payload_delivers_whole_payloads_read_only() {
-        use std::io::{Read, Write};
-        use std::os::unix::fs::FileTypeExt;
-        for size in [10, 16 * 1024, 200 * 1024] {
+    fn private_payload_file_delivers_whole_payloads_without_a_name() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let leftovers = || {
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".goat2-payload-")
+                })
+                .count()
+        };
+        let before = leftovers();
+        for size in [10, 16 * 1024, 300 * 1024] {
             let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let mut file = pipe_payload(&payload).unwrap();
-            assert!(file.metadata().unwrap().file_type().is_fifo());
-            assert!(file.write(b"x").is_err());
+            let mut file = private_payload_file(&payload).unwrap();
+            // SAFETY: reads the flags of a live descriptor.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+            let meta = file.metadata().unwrap();
+            assert_eq!((meta.nlink(), meta.mode() & 0o7777), (0, 0));
             let mut read = Vec::new();
             file.read_to_end(&mut read).unwrap();
             assert_eq!(read, payload);
         }
+        assert!(
+            leftovers() <= before,
+            "a payload directory was left in the temp dir"
+        );
     }
 
     #[test]

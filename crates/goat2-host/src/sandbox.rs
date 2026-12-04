@@ -679,7 +679,7 @@ fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSand
             actual: payload.len(),
         }));
     }
-    // A sealed memfd (Linux) or a pipe (elsewhere): no name and no writer anyone else can reach.
+    // A sealed memfd (Linux) or a mode-0 unlinked file (elsewhere), CLOEXEC from the start.
     Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
@@ -707,7 +707,7 @@ where
         let launcher = resolve_launcher_binary(launcher_bin)?;
         let payload = serde_json::to_vec(policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
-        // The policy (a sealed memfd or a pipe, CLOEXEC) goes in as stdin and the status pipe's
+        // The policy (sealed_payload_file, CLOEXEC) goes in as stdin and the status pipe's
         // write end (CLOEXEC) as stdout: std places both with posix_spawn file actions, so they
         // reach this child only, and /bin/sh moves them onto 3 and 4, puts /dev/null on 0 and 1
         // and execs the launcher in the same process. A pre_exec dup2 would make std fork, which
