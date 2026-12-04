@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::VcsStatusUpdateKind;
@@ -8,8 +9,12 @@ use notify::event::{CreateKind, DataChange, ModifyKind, RenameMode};
 use notify::{Event, EventKind};
 use tokio::sync::watch;
 
-use super::{VcsStatusBroadcaster, VcsStatusSubscription, VcsStatusUpdate};
+use super::{
+    BranchSnapshotState, BroadcasterConfig, VcsBranchUpdate, VcsStatusBroadcaster,
+    VcsStatusSubscription, VcsStatusUpdate, commit_initial_branch,
+};
 use crate::forge::git_actions::isolated_fetch::UpstreamFetchCoordinator;
+use crate::forge::vcs_noisy_policy::{NoisyDirMap, NoisyDirPolicy};
 use crate::forge::vcs_watcher::{RepoPaths, WatchEventClass, classify_status_event};
 use crate::worktree::git::Git;
 
@@ -58,20 +63,31 @@ async fn recv_until(
 }
 
 #[test]
-fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
+fn classify_status_event_ignores_git_objects_logs_and_respects_git_aware_noisy_policies() {
     let root = Path::new("/repo");
     let repo = RepoPaths {
         worktree_root: root.to_path_buf(),
         git_dir: root.join(".git"),
         git_common_dir: root.join(".git"),
     };
+    let mut policies: NoisyDirMap = HashMap::new();
+    policies.insert(PathBuf::from("target"), NoisyDirPolicy::IgnoreAll);
+    policies.insert(PathBuf::from("dist"), NoisyDirPolicy::WatchAll);
+    policies.insert(
+        PathBuf::from("build"),
+        NoisyDirPolicy::TrackedOnly {
+            tracked_files: HashSet::from([PathBuf::from("build/keep.txt")]),
+            tracked_ancestors: HashSet::from([PathBuf::from("build")]),
+        },
+    );
+
     let make = |kind: EventKind, p: &str| Event {
         kind,
         paths: vec![root.join(p)],
         attrs: Default::default(),
     };
 
-    // Ignored: .git/objects (including isolated_fetch quarantine), logs, FETCH_HEAD, target, node_modules.
+    // Ignored: .git/objects (including isolated_fetch quarantine), logs, FETCH_HEAD, git-ignored target.
     assert_eq!(
         classify_status_event(
             &make(
@@ -80,7 +96,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Ignore
     );
     assert_eq!(
@@ -91,7 +109,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Ignore
     );
     assert_eq!(
@@ -102,7 +122,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Ignore
     );
     assert_eq!(
@@ -110,19 +132,92 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             &make(EventKind::Create(CreateKind::File), "target/debug/bin"),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Ignore
+    );
+
+    // Git-aware noisy policies: unignored dist -> Local; tracked file inside ignored build -> Local;
+    // untracked build noise -> Ignore; uncached node_modules -> queued for policy resolution.
+    assert_eq!(
+        classify_status_event(
+            &make(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "dist/config.json"
+            ),
+            root,
+            Some(&repo),
+            &policies,
+        )
+        .class,
+        WatchEventClass::Local
     );
     assert_eq!(
         classify_status_event(
             &make(
-                EventKind::Create(CreateKind::File),
-                "node_modules/pkg/index.js"
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "build/keep.txt"
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
+        WatchEventClass::Local
+    );
+    assert_eq!(
+        classify_status_event(
+            &make(EventKind::Create(CreateKind::File), "build/noise.o"),
+            root,
+            Some(&repo),
+            &policies,
+        )
+        .class,
         WatchEventClass::Ignore
+    );
+    let uncached = classify_status_event(
+        &make(
+            EventKind::Create(CreateKind::File),
+            "node_modules/pkg/index.js",
+        ),
+        root,
+        Some(&repo),
+        &policies,
+    );
+    assert_eq!(uncached.class, WatchEventClass::Ignore);
+    assert_eq!(
+        uncached.unknown_noisy,
+        vec![(
+            PathBuf::from("node_modules"),
+            PathBuf::from("node_modules/pkg/index.js")
+        )]
+    );
+
+    // .gitignore and .git/index invalidate the noisy policy cache.
+    assert!(
+        classify_status_event(
+            &make(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                ".gitignore"
+            ),
+            root,
+            Some(&repo),
+            &policies,
+        )
+        .invalidate_noisy_cache
+    );
+    assert!(
+        classify_status_event(
+            &make(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+                ".git/index.lock"
+            ),
+            root,
+            Some(&repo),
+            &policies,
+        )
+        .invalidate_noisy_cache
     );
 
     // Remote ref updates classify as RemoteRef (so unchanged reads don't spuriously emit).
@@ -134,7 +229,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::RemoteRef
     );
 
@@ -147,7 +244,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Local
     );
     assert_eq!(
@@ -158,7 +257,9 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Local
     );
     assert_eq!(
@@ -169,8 +270,45 @@ fn classify_status_event_ignores_git_objects_logs_and_build_dirs() {
             ),
             root,
             Some(&repo),
-        ),
+            &policies,
+        )
+        .class,
         WatchEventClass::Local
+    );
+}
+
+#[test]
+fn load_initial_branch_does_not_overwrite_newer_debouncer_update() {
+    let snapshot = Mutex::new(BranchSnapshotState::default());
+    let start_gen = snapshot.lock().unwrap().generation;
+
+    // Simulate run_branch_debouncer observing a checkout while load_initial_branch was reading.
+    {
+        let mut snap = snapshot.lock().unwrap();
+        snap.generation = snap.generation.saturating_add(1).max(1);
+        snap.last_branch = Some(VcsBranchUpdate {
+            ref_name: Some("feat/new".to_owned()),
+            is_repo: true,
+        });
+    }
+
+    let returned = commit_initial_branch(
+        &snapshot,
+        start_gen,
+        VcsBranchUpdate {
+            ref_name: Some("main".to_owned()),
+            is_repo: true,
+        },
+    );
+    assert_eq!(returned.ref_name.as_deref(), Some("feat/new"));
+    assert_eq!(
+        snapshot
+            .lock()
+            .unwrap()
+            .last_branch
+            .as_ref()
+            .and_then(|b| b.ref_name.as_deref()),
+        Some("feat/new")
     );
 }
 
@@ -254,6 +392,290 @@ async fn subdir_edit_same_line_count_edit_and_new_subdir_push_live_revisions() {
     assert!(nested_edit.status.has_working_tree_changes);
 
     drop(sub);
+    assert_eq!(broadcaster.active_status_count(), 0);
+}
+
+#[tokio::test]
+async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_build_dirs_stay_quiet()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    std::fs::write(dir.path().join(".gitignore"), "target/\nbuild/\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("dist")).unwrap();
+    std::fs::write(dir.path().join("dist/config.json"), "{\"v\":1}\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("build/nested")).unwrap();
+    std::fs::write(dir.path().join("build/nested/force_tracked.txt"), "v1\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+    run_git(dir.path(), &["add", ".gitignore", "dist/config.json"]);
+    run_git(dir.path(), &["add", "-f", "build/nested/force_tracked.txt"]);
+    run_git(dir.path(), &["commit", "-m", "add tracked dist and build"]);
+
+    let (_interval_tx, interval_rx) = watch::channel(0u32);
+    let broadcaster = VcsStatusBroadcaster::new(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        interval_rx,
+    );
+
+    let mut sub = broadcaster
+        .subscribe_status(dir.path(), false)
+        .await
+        .expect("subscribe_status");
+    let initial = sub.take_initial().expect("initial snapshot");
+    assert!(!initial.status.has_working_tree_changes);
+
+    // 1. Writes inside git-ignored build outputs produce zero spurious refreshes.
+    std::fs::write(dir.path().join("target/debug/noise.bin"), "ignored").unwrap();
+    std::fs::write(dir.path().join("build/nested/ignored.o"), "ignored").unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(350), sub.recv())
+            .await
+            .is_err(),
+        "git-ignored build output should not trigger spurious VcsStatusChanged updates"
+    );
+
+    // 2. Editing a tracked file inside unignored `dist/` refreshes live.
+    std::fs::write(dir.path().join("dist/config.json"), "{\"v\":2}\n").unwrap();
+    let dist_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.revision > initial.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path == "dist/config.json")
+    })
+    .await;
+    assert_eq!(dist_edit.kind, VcsStatusUpdateKind::Local);
+
+    // 3. Editing a force-tracked file inside `.gitignore`d `build/` refreshes live.
+    std::fs::write(dir.path().join("build/nested/force_tracked.txt"), "v2\n").unwrap();
+    let build_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.revision > dist_edit.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path == "build/nested/force_tracked.txt")
+    })
+    .await;
+    assert_eq!(build_edit.kind, VcsStatusUpdateKind::Local);
+
+    // 4. Creating an unignored `node_modules/` fixture after subscribe dynamically resolves WatchAll.
+    std::fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+    std::fs::write(dir.path().join("node_modules/fixture.json"), "{}\n").unwrap();
+    let nm_edit = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.revision > build_edit.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("node_modules/"))
+    })
+    .await;
+    assert!(nm_edit.status.has_working_tree_changes);
+
+    drop(sub);
+    assert_eq!(broadcaster.active_status_count(), 0);
+}
+
+#[tokio::test]
+async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+
+    let (_interval_tx, interval_rx) = watch::channel(0u32);
+    let broadcaster = VcsStatusBroadcaster::with_config(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        interval_rx,
+        BroadcasterConfig {
+            max_linux_dir_watches: 512,
+            degraded_resync_interval: Duration::from_millis(120),
+            force_watcher_init_failure: true,
+        },
+    );
+
+    let mut status_sub = broadcaster
+        .subscribe_status(dir.path(), false)
+        .await
+        .expect("subscribe_status");
+    let initial = status_sub.take_initial().expect("initial status");
+    assert!(broadcaster.status_fallback_resync_active(dir.path()));
+
+    let mut branch_sub = broadcaster
+        .subscribe_branch(dir.path())
+        .await
+        .expect("subscribe_branch");
+    let initial_branch = branch_sub.take_initial().expect("initial branch");
+    assert_eq!(initial_branch.ref_name.as_deref(), Some("main"));
+    assert!(broadcaster.branch_fallback_resync_active(dir.path()));
+
+    // No spurious status frames while idle under periodic fallback resync.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(350), status_sub.recv())
+            .await
+            .is_err(),
+        "fallback resync must not emit spurious frames when nothing changed"
+    );
+
+    // Edit tracked file -> detected by fallback resync.
+    std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
+    let dirty = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+        u.revision > initial.revision && u.status.has_working_tree_changes
+    })
+    .await;
+    assert_eq!(dirty.kind, VcsStatusUpdateKind::Local);
+
+    // Same-line-count edit -> detected via dirty-file fingerprint even without OS watcher.
+    std::fs::write(dir.path().join("src/nested/file.txt"), "ccc\n").unwrap();
+    let same_lines = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+        u.revision > dirty.revision
+    })
+    .await;
+    assert_eq!(same_lines.kind, VcsStatusUpdateKind::Local);
+
+    // Branch checkout -> detected by branch fallback resync.
+    run_git(dir.path(), &["checkout", "-b", "feat/fallback-branch"]);
+    let switched = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let b = branch_sub.recv().await.expect("branch stream open");
+            if b.ref_name.as_deref() == Some("feat/fallback-branch") {
+                return b;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for fallback branch update");
+    assert!(switched.is_repo);
+
+    drop(status_sub);
+    drop(branch_sub);
+    assert_eq!(broadcaster.active_status_count(), 0);
+    assert_eq!(broadcaster.active_branch_count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_watches() {
+    // Part 1: Directory churn exceeding cap prunes deleted dirs and keeps instant inotify healthy.
+    let churn_dir = tempfile::tempdir().unwrap();
+    init_repo(churn_dir.path());
+    let (_interval_tx, interval_rx) = watch::channel(0u32);
+    let broadcaster = VcsStatusBroadcaster::with_config(
+        Git::default(),
+        Arc::new(UpstreamFetchCoordinator::new()),
+        interval_rx,
+        BroadcasterConfig {
+            max_linux_dir_watches: 8,
+            degraded_resync_interval: Duration::from_millis(120),
+            force_watcher_init_failure: false,
+        },
+    );
+
+    let mut sub = broadcaster
+        .subscribe_status(churn_dir.path(), false)
+        .await
+        .expect("subscribe_status");
+    let _ = sub.take_initial().unwrap();
+    assert!(!broadcaster.status_fallback_resync_active(churn_dir.path()));
+
+    for i in 0..12 {
+        let ephemeral = churn_dir.path().join(format!("churn_{i}"));
+        std::fs::create_dir_all(&ephemeral).unwrap();
+        std::fs::write(ephemeral.join("tmp.txt"), "x\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        std::fs::remove_dir_all(&ephemeral).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let final_dir = churn_dir.path().join("final_after_churn");
+    std::fs::create_dir_all(&final_dir).unwrap();
+    std::fs::write(final_dir.join("kept.txt"), "v1\n").unwrap();
+    let seen_final = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.status
+            .working_tree
+            .files
+            .iter()
+            .any(|f| f.path.starts_with("final_after_churn/"))
+    })
+    .await;
+    assert!(broadcaster.status_watched_dir_count(churn_dir.path()) <= 8);
+    assert!(
+        !broadcaster.status_fallback_resync_active(churn_dir.path()),
+        "directory churn should prune deleted watches instead of exhausting quota"
+    );
+
+    run_git(churn_dir.path(), &["add", "final_after_churn/kept.txt"]);
+    let staged = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.revision > seen_final.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path == "final_after_churn/kept.txt")
+    })
+    .await;
+    std::fs::write(final_dir.join("kept.txt"), "v1\nv2\n").unwrap();
+    let _ = recv_until(&mut sub, Duration::from_secs(5), |u| {
+        u.revision > staged.revision && u.status.working_tree.insertions >= 2
+    })
+    .await;
+    drop(sub);
+
+    // Part 2: Simultaneous live directories exceeding cap activate periodic local fallback resync.
+    let large_dir = tempfile::tempdir().unwrap();
+    init_repo(large_dir.path());
+    for i in 0..16 {
+        let sub_dir = large_dir.path().join(format!("pkg_{i:02}"));
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(sub_dir.join("mod.rs"), "const V: u32 = 1;\n").unwrap();
+    }
+    run_git(large_dir.path(), &["add", "."]);
+    run_git(large_dir.path(), &["commit", "-m", "add 16 packages"]);
+
+    let mut large_sub = broadcaster
+        .subscribe_status(large_dir.path(), false)
+        .await
+        .expect("subscribe_status");
+    let initial_large = large_sub.take_initial().unwrap();
+    assert!(
+        broadcaster.status_fallback_resync_active(large_dir.path()),
+        "exceeding max_linux_dir_watches must activate periodic fallback resync"
+    );
+
+    // Deterministically choose a directory beyond the watch cap that has no inotify watch.
+    let unwatched_dir = (0..16)
+        .map(|i| large_dir.path().join(format!("pkg_{i:02}")))
+        .find(|d| !broadcaster.status_is_dir_watched(large_dir.path(), d))
+        .expect("at least one directory beyond the cap is unwatched");
+    let unwatched_rel = unwatched_dir
+        .strip_prefix(large_dir.path())
+        .unwrap()
+        .join("mod.rs")
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    std::fs::write(unwatched_dir.join("mod.rs"), "const V: u32 = 2;\n").unwrap();
+    let overflow_edit = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+        u.revision > initial_large.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path == unwatched_rel)
+    })
+    .await;
+    assert_eq!(overflow_edit.kind, VcsStatusUpdateKind::Local);
+
+    // Same-line-count edit in the unwatched directory still bumps revision via fallback resync.
+    std::fs::write(unwatched_dir.join("mod.rs"), "const V: u32 = 3;\n").unwrap();
+    let overflow_same_lines = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+        u.revision > overflow_edit.revision
+    })
+    .await;
+    assert_eq!(overflow_same_lines.kind, VcsStatusUpdateKind::Local);
+
+    drop(large_sub);
     assert_eq!(broadcaster.active_status_count(), 0);
 }
 

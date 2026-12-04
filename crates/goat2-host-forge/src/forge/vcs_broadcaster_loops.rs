@@ -1,5 +1,6 @@
 //! Background debouncer and lifecycle-bound upstream poller tasks for [`super::vcs_broadcaster`].
 
+use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
@@ -20,19 +21,33 @@ use crate::worktree::git::Git;
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
 use super::vcs_broadcaster::{BranchEntry, StatusEntry, VcsStatusUpdate};
+use super::vcs_noisy_policy::{
+    DirtyFileFingerprint, compute_dirty_fingerprint, refresh_cached_noisy_policies,
+    resolve_initial_noisy_policies, resolve_pending_noisy_checks,
+};
+#[cfg(target_os = "linux")]
+use super::vcs_noisy_policy::{NoisyDirPolicy, first_noisy_dir_prefix, resolve_noisy_dir_policy};
 use super::vcs_watcher::{
     WatchEventClass, WatcherBundle, classify_branch_event, classify_status_event,
     install_branch_watches, install_status_watches, read_current_branch, resolve_repo_paths,
     watch_git_metadata,
 };
 #[cfg(target_os = "linux")]
-use super::vcs_watcher::{is_ignored_worktree_component, watch_linux_worktree_dirs};
+use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
 
 const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
 const INDEX_LOCK_RETRY_BASE: Duration = Duration::from_millis(200);
 const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
 const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_PENDING_NOISY_PREFIXES: usize = 64;
+const MAX_PENDING_RELS_PER_PREFIX: usize = 16;
+
+#[derive(Debug, Clone)]
+pub(super) enum LinuxDirEvent {
+    Created(PathBuf),
+    Removed(PathBuf),
+}
 
 pub(super) async fn wait_ready(ready_rx: &watch::Receiver<bool>) {
     let mut rx = ready_rx.clone();
@@ -54,6 +69,7 @@ pub(super) async fn wait_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
 pub(super) fn publish_status_update(
     entry: &StatusEntry,
     status: GitStatusResult,
+    dirty_fingerprint: Vec<DirtyFileFingerprint>,
     included_branch_changes: bool,
     kind: VcsStatusUpdateKind,
     force_emit: bool,
@@ -61,12 +77,14 @@ pub(super) fn publish_status_update(
     let update = {
         let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
         let changed = snap.last_status.as_ref() != Some(&status)
+            || snap.last_dirty_fingerprint != dirty_fingerprint
             || (included_branch_changes && !snap.included_branch_changes);
         if !force_emit && !changed {
             return;
         }
         snap.revision = snap.revision.saturating_add(1).max(1);
         snap.last_status = Some(status.clone());
+        snap.last_dirty_fingerprint = dirty_fingerprint;
         snap.included_branch_changes = included_branch_changes;
         VcsStatusUpdate {
             revision: snap.revision,
@@ -111,27 +129,78 @@ pub(super) async fn read_status_with_lock_retry(
     }
 }
 
+fn queue_unknown_noisy_paths(
+    pending: &std::sync::Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
+    unknown: Vec<(PathBuf, PathBuf)>,
+    pending_local: &std::sync::atomic::AtomicBool,
+) -> bool {
+    if unknown.is_empty() {
+        return false;
+    }
+    let mut map = pending.lock().unwrap_or_else(|p| p.into_inner());
+    let mut woke = false;
+    for (prefix, rel) in unknown {
+        if !map.contains_key(&prefix) && map.len() >= MAX_PENDING_NOISY_PREFIXES {
+            // Bounded overflow fails open: trigger one local check rather than silently dropping.
+            pending_local.store(true, Ordering::Release);
+            return true;
+        }
+        let rels = map.entry(prefix).or_default();
+        if rels.len() < MAX_PENDING_RELS_PER_PREFIX && !rels.contains(&rel) {
+            rels.push(rel);
+            woke = true;
+        }
+    }
+    woke
+}
+
 pub(super) async fn run_status_debouncer(
     entry: Arc<StatusEntry>,
     git: Git,
     ready_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
-    new_dir_tx: mpsc::Sender<PathBuf>,
-    mut new_dir_rx: mpsc::Receiver<PathBuf>,
+    linux_dir_tx: mpsc::Sender<LinuxDirEvent>,
+    mut linux_dir_rx: mpsc::Receiver<LinuxDirEvent>,
 ) {
     let initial_repo = resolve_repo_paths(&git, &entry.canonical_cwd).await;
     *entry.repo_paths.lock().unwrap_or_else(|p| p.into_inner()) = initial_repo.clone();
 
+    let initial_policies = if let Some(repo) = &initial_repo {
+        resolve_initial_noisy_policies(
+            &git,
+            &repo.worktree_root,
+            entry.config.max_linux_dir_watches,
+        )
+        .await
+    } else {
+        HashMap::new()
+    };
+    *entry
+        .noisy_dir_policies
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = initial_policies.clone();
+
     let canonical_for_cb = entry.canonical_cwd.clone();
     let repo_for_cb = Arc::clone(&entry.repo_paths);
+    let policies_for_cb = Arc::clone(&entry.noisy_dir_policies);
     let pending_local = Arc::clone(&entry.pending_local);
     let pending_remote_ref = Arc::clone(&entry.pending_remote_ref);
+    let invalidate_noisy = Arc::clone(&entry.invalidate_noisy_cache);
+    let pending_noisy = Arc::clone(&entry.pending_noisy_checks);
     let wake = Arc::clone(&entry.wake);
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
+    let max_linux_dirs = entry.config.max_linux_dir_watches;
+    #[cfg(test)]
+    let force_fail = entry.config.force_watcher_init_failure;
+    #[cfg(not(test))]
+    let force_fail = false;
 
-    let _ = tokio::task::spawn_blocking(move || {
+    let degraded = tokio::task::spawn_blocking(move || {
+        if force_fail {
+            return true;
+        }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             let Ok(event) = res else {
                 pending_local.store(true, Ordering::Release);
@@ -139,97 +208,172 @@ pub(super) async fn run_status_debouncer(
                 return;
             };
             let repo_guard = repo_for_cb.lock().unwrap_or_else(|p| p.into_inner());
-            let class = classify_status_event(&event, &canonical_for_cb, repo_guard.as_ref());
-            if cfg!(target_os = "linux")
-                && matches!(
-                    event.kind,
-                    EventKind::Create(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-                )
-            {
-                for p in &event.paths {
-                    let _ = new_dir_tx.try_send(p.clone());
+            let policies_guard = policies_for_cb.lock().unwrap_or_else(|p| p.into_inner());
+            let decision = classify_status_event(
+                &event,
+                &canonical_for_cb,
+                repo_guard.as_ref(),
+                &policies_guard,
+            );
+            drop(policies_guard);
+            drop(repo_guard);
+
+            if cfg!(target_os = "linux") {
+                match &event.kind {
+                    EventKind::Create(_) => {
+                        for p in &event.paths {
+                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
+                        }
+                    }
+                    EventKind::Remove(_) => {
+                        for p in &event.paths {
+                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
+                        }
+                    }
+                    EventKind::Modify(notify::event::ModifyKind::Name(_)) => {
+                        for p in &event.paths {
+                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Removed(p.clone()));
+                            let _ = linux_dir_tx.try_send(LinuxDirEvent::Created(p.clone()));
+                        }
+                    }
+                    _ => {}
                 }
             }
-            drop(repo_guard);
-            match class {
+
+            let mut should_wake = false;
+            if decision.invalidate_noisy_cache {
+                invalidate_noisy.store(true, Ordering::Release);
+                should_wake = true;
+            }
+            if queue_unknown_noisy_paths(&pending_noisy, decision.unknown_noisy, &pending_local) {
+                should_wake = true;
+            }
+            match decision.class {
                 WatchEventClass::Local => {
                     pending_local.store(true, Ordering::Release);
-                    wake.notify_one();
+                    should_wake = true;
                 }
                 WatchEventClass::RemoteRef => {
                     pending_remote_ref.store(true, Ordering::Release);
-                    wake.notify_one();
+                    should_wake = true;
                 }
                 WatchEventClass::Ignore => {}
             }
-        })
-        .ok();
-        if let Some(watcher) = watcher {
-            let mut bundle = WatcherBundle {
-                watcher,
-                #[cfg(target_os = "linux")]
-                watched_dirs: HashSet::new(),
-                watching_repo: false,
-                watching_refs_heads: false,
-                watching_refs_remotes: false,
-                watching_reftable: false,
-            };
-            install_status_watches(&mut bundle, &canonical_for_setup, repo_for_setup.as_ref());
-            *watcher_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bundle);
-        }
+            if should_wake {
+                wake.notify_one();
+            }
+        });
+        let Ok(watcher) = watcher else {
+            return true;
+        };
+        let mut bundle = WatcherBundle {
+            watcher,
+            #[cfg(target_os = "linux")]
+            watched_dirs: HashSet::new(),
+            #[cfg(target_os = "linux")]
+            linux_cap_hit: false,
+            watching_repo: false,
+            watching_refs_heads: false,
+            watching_refs_remotes: false,
+            watching_reftable: false,
+        };
+        let health = install_status_watches(
+            &mut bundle,
+            &canonical_for_setup,
+            repo_for_setup.as_ref(),
+            &initial_policies,
+            max_linux_dirs,
+        );
+        *watcher_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bundle);
+        health.degraded
     })
-    .await;
+    .await
+    .unwrap_or(true);
+
+    entry
+        .fallback_resync_needed
+        .store(degraded, Ordering::Release);
     let _ = ready_tx.send(true);
 
-    let mut windows_resync = if cfg!(windows) {
-        Some(tokio::time::interval(WINDOWS_RESYNC_INTERVAL))
-    } else {
-        None
-    };
-    if let Some(interval) = &mut windows_resync {
-        interval.tick().await;
-    }
+    let mut active_resync_period: Option<Duration> = None;
+    let mut resync_interval: Option<tokio::time::Interval> = None;
 
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        if !entry.pending_local.load(Ordering::Acquire)
-            && !entry.pending_remote_ref.load(Ordering::Acquire)
-        {
+
+        let desired_period = if entry.fallback_resync_needed.load(Ordering::Acquire) {
+            Some(entry.config.degraded_resync_interval)
+        } else if cfg!(windows) {
+            Some(WINDOWS_RESYNC_INTERVAL)
+        } else {
+            None
+        };
+        if desired_period != active_resync_period {
+            active_resync_period = desired_period;
+            resync_interval = desired_period.map(|period| {
+                let mut interval = tokio::time::interval(period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                interval
+            });
+            if let Some(interval) = &mut resync_interval {
+                // Consume the immediate first tick so initial snapshot is not duplicated.
+                interval.tick().await;
+            }
+        }
+
+        let mut pending_fallback_resync = false;
+        let has_work = entry.pending_local.load(Ordering::Acquire)
+            || entry.pending_remote_ref.load(Ordering::Acquire)
+            || entry.invalidate_noisy_cache.load(Ordering::Acquire)
+            || !entry
+                .pending_noisy_checks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+
+        if !has_work {
             tokio::select! {
                 _ = entry.wake.notified() => {}
-                Some(candidate) = new_dir_rx.recv() => {
-                    maybe_watch_new_dirs(&entry, candidate).await;
+                Some(dir_event) = linux_dir_rx.recv() => {
+                    handle_linux_dir_event(&entry, &git, dir_event).await;
                     continue;
                 }
                 _ = async {
-                    match &mut windows_resync {
+                    match &mut resync_interval {
                         Some(interval) => { interval.tick().await; }
                         None => std::future::pending::<()>().await,
                     }
                 } => {
-                    entry.pending_remote_ref.store(true, Ordering::Release);
+                    pending_fallback_resync = true;
                 }
                 _ = wait_shutdown(&mut shutdown_rx) => break,
             }
         }
 
-        let debounce = tokio::time::sleep(LOCAL_DEBOUNCE);
-        tokio::pin!(debounce);
-        loop {
-            tokio::select! {
-                _ = &mut debounce => break,
-                Some(candidate) = new_dir_rx.recv() => {
-                    maybe_watch_new_dirs(&entry, candidate).await;
+        if !pending_fallback_resync {
+            let debounce = tokio::time::sleep(LOCAL_DEBOUNCE);
+            tokio::pin!(debounce);
+            loop {
+                tokio::select! {
+                    _ = &mut debounce => break,
+                    Some(dir_event) = linux_dir_rx.recv() => {
+                        handle_linux_dir_event(&entry, &git, dir_event).await;
+                    }
+                    _ = wait_shutdown(&mut shutdown_rx) => return,
                 }
-                _ = wait_shutdown(&mut shutdown_rx) => return,
             }
         }
 
+        if entry.invalidate_noisy_cache.swap(false, Ordering::AcqRel) {
+            refresh_cached_noisy_policies(&entry, &git).await;
+        }
+        resolve_pending_noisy_checks(&entry, &git).await;
+
         let is_local = entry.pending_local.swap(false, Ordering::AcqRel);
         let is_remote_ref = entry.pending_remote_ref.swap(false, Ordering::AcqRel);
-        if !is_local && !is_remote_ref {
+        if !is_local && !is_remote_ref && !pending_fallback_resync {
             continue;
         }
 
@@ -245,18 +389,37 @@ pub(super) async fn run_status_debouncer(
             maybe_upgrade_status_watches(&entry, &git, status.has_primary_remote).await;
         }
 
+        let root = entry
+            .repo_paths
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|r| r.worktree_root.clone());
+        let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+
         if is_local {
             publish_status_update(
                 &entry,
                 status,
+                dirty_fp,
                 want_branch,
                 VcsStatusUpdateKind::Local,
                 true,
+            );
+        } else if pending_fallback_resync {
+            publish_status_update(
+                &entry,
+                status,
+                dirty_fp,
+                want_branch,
+                VcsStatusUpdateKind::Local,
+                false,
             );
         } else {
             publish_status_update(
                 &entry,
                 status,
+                dirty_fp,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 false,
@@ -265,48 +428,115 @@ pub(super) async fn run_status_debouncer(
     }
 }
 
-async fn maybe_watch_new_dirs(entry: &StatusEntry, candidate: PathBuf) {
+async fn handle_linux_dir_event(entry: &StatusEntry, git: &Git, dir_event: LinuxDirEvent) {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (entry, candidate);
+        let _ = (entry, git, dir_event);
     }
     #[cfg(target_os = "linux")]
     {
-        let watcher_slot = Arc::clone(&entry.watcher);
         let repo_paths = entry
             .repo_paths
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let installed_any = tokio::task::spawn_blocking(move || {
-            let Some(repo) = repo_paths else {
-                return false;
-            };
-            let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(bundle) = guard.as_mut() else {
-                return false;
-            };
-            if candidate.starts_with(&repo.git_common_dir) {
-                watch_git_metadata(bundle, &repo);
-                return false;
+        match dir_event {
+            LinuxDirEvent::Removed(removed) => {
+                let watcher_slot = Arc::clone(&entry.watcher);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(bundle) = guard.as_mut() {
+                        remove_linux_watches_under(bundle, &removed);
+                    }
+                })
+                .await;
             }
-            let Ok(rel) = candidate.strip_prefix(&repo.worktree_root) else {
-                return false;
-            };
-            if rel.components().any(|c| {
-                matches!(c, Component::Normal(s) if s.to_str().is_some_and(is_ignored_worktree_component))
-            }) {
-                return false;
+            LinuxDirEvent::Created(candidate) => {
+                let Some(repo) = repo_paths else {
+                    return;
+                };
+                if candidate.starts_with(&repo.git_common_dir) {
+                    let watcher_slot = Arc::clone(&entry.watcher);
+                    let degraded = tokio::task::spawn_blocking(move || {
+                        let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                        guard
+                            .as_mut()
+                            .is_some_and(|bundle| watch_git_metadata(bundle, &repo))
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if degraded {
+                        entry.fallback_resync_needed.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                let Ok(rel) = candidate.strip_prefix(&repo.worktree_root) else {
+                    return;
+                };
+                if rel
+                    .components()
+                    .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+                {
+                    return;
+                }
+                if let Some(prefix) = first_noisy_dir_prefix(rel) {
+                    let existing = entry
+                        .noisy_dir_policies
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&prefix)
+                        .cloned();
+                    let policy = match existing {
+                        Some(p) => p,
+                        None => {
+                            let resolved =
+                                resolve_noisy_dir_policy(git, &repo.worktree_root, &prefix).await;
+                            entry
+                                .noisy_dir_policies
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .insert(prefix, resolved.clone());
+                            resolved
+                        }
+                    };
+                    if policy == NoisyDirPolicy::IgnoreAll {
+                        return;
+                    }
+                }
+
+                let policies_snapshot = entry
+                    .noisy_dir_policies
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let watcher_slot = Arc::clone(&entry.watcher);
+                let max_dirs = entry.config.max_linux_dir_watches;
+                let (installed_any, degraded) = tokio::task::spawn_blocking(move || {
+                    let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(bundle) = guard.as_mut() else {
+                        return (false, false);
+                    };
+                    let before = bundle.watched_dirs.len();
+                    let health = watch_linux_worktree_dirs(
+                        bundle,
+                        &repo.worktree_root,
+                        &candidate,
+                        &policies_snapshot,
+                        max_dirs,
+                    );
+                    (bundle.watched_dirs.len() > before, health.degraded)
+                })
+                .await
+                .unwrap_or((false, false));
+                if degraded {
+                    entry.fallback_resync_needed.store(true, Ordering::Release);
+                    entry.wake.notify_one();
+                }
+                if installed_any {
+                    entry.pending_local.store(true, Ordering::Release);
+                    entry.wake.notify_one();
+                }
             }
-            let before = bundle.watched_dirs.len();
-            watch_linux_worktree_dirs(bundle, &candidate);
-            bundle.watched_dirs.len() > before
-        })
-        .await
-        .unwrap_or(false);
-        if installed_any {
-            entry.pending_local.store(true, Ordering::Release);
-            entry.wake.notify_one();
         }
     }
 }
@@ -327,20 +557,36 @@ async fn maybe_upgrade_status_watches(entry: &StatusEntry, git: &Git, has_primar
         return;
     };
     *entry.repo_paths.lock().unwrap_or_else(|p| p.into_inner()) = Some(repo.clone());
+    let policies = resolve_initial_noisy_policies(
+        git,
+        &repo.worktree_root,
+        entry.config.max_linux_dir_watches,
+    )
+    .await;
+    *entry
+        .noisy_dir_policies
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = policies.clone();
+
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical = entry.canonical_cwd.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    let max_dirs = entry.config.max_linux_dir_watches;
+    let degraded = tokio::task::spawn_blocking(move || {
         let mut guard = watcher_slot.lock().unwrap_or_else(|p| p.into_inner());
         let Some(bundle) = guard.as_mut() else {
-            return;
+            return false;
         };
         if !bundle.watching_repo {
-            install_status_watches(bundle, &canonical, Some(&repo));
+            install_status_watches(bundle, &canonical, Some(&repo), &policies, max_dirs).degraded
         } else {
-            watch_git_metadata(bundle, &repo);
+            watch_git_metadata(bundle, &repo)
         }
     })
-    .await;
+    .await
+    .unwrap_or(false);
+    if degraded {
+        entry.fallback_resync_needed.store(true, Ordering::Release);
+    }
 }
 
 pub(super) async fn run_upstream_poller(
@@ -412,9 +658,17 @@ pub(super) async fn run_upstream_poller(
             )
             .await
             {
+                let root = entry
+                    .repo_paths
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_ref()
+                    .map(|r| r.worktree_root.clone());
+                let dirty_fp = compute_dirty_fingerprint(root, &status).await;
                 publish_status_update(
                     &entry,
                     status,
+                    dirty_fp,
                     want_branch,
                     VcsStatusUpdateKind::Remote,
                     true,
@@ -440,8 +694,15 @@ pub(super) async fn run_branch_debouncer(
     let watcher_slot = Arc::clone(&entry.watcher);
     let canonical_for_setup = entry.canonical_cwd.clone();
     let repo_for_setup = initial_repo.clone();
+    #[cfg(test)]
+    let force_fail = entry.config.force_watcher_init_failure;
+    #[cfg(not(test))]
+    let force_fail = false;
 
-    let _ = tokio::task::spawn_blocking(move || {
+    let degraded = tokio::task::spawn_blocking(move || {
+        if force_fail {
+            return true;
+        }
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             let Ok(event) = res else {
                 pending.store(true, Ordering::Release);
@@ -455,42 +716,86 @@ pub(super) async fn run_branch_debouncer(
                 pending.store(true, Ordering::Release);
                 wake.notify_one();
             }
-        })
-        .ok();
-        if let Some(watcher) = watcher {
-            let mut bundle = WatcherBundle {
-                watcher,
-                #[cfg(target_os = "linux")]
-                watched_dirs: HashSet::new(),
-                watching_repo: false,
-                watching_refs_heads: false,
-                watching_refs_remotes: false,
-                watching_reftable: false,
-            };
+        });
+        let Ok(watcher) = watcher else {
+            return true;
+        };
+        let mut bundle = WatcherBundle {
+            watcher,
+            #[cfg(target_os = "linux")]
+            watched_dirs: HashSet::new(),
+            #[cfg(target_os = "linux")]
+            linux_cap_hit: false,
+            watching_repo: false,
+            watching_refs_heads: false,
+            watching_refs_remotes: false,
+            watching_reftable: false,
+        };
+        let degraded =
             install_branch_watches(&mut bundle, &canonical_for_setup, repo_for_setup.as_ref());
-            *watcher_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bundle);
-        }
+        *watcher_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bundle);
+        degraded
     })
-    .await;
+    .await
+    .unwrap_or(true);
+
+    entry
+        .fallback_resync_needed
+        .store(degraded, Ordering::Release);
     let _ = ready_tx.send(true);
+
+    let mut active_resync_period: Option<Duration> = None;
+    let mut resync_interval: Option<tokio::time::Interval> = None;
 
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
+
+        let desired_period = if entry.fallback_resync_needed.load(Ordering::Acquire) {
+            Some(entry.config.degraded_resync_interval)
+        } else {
+            None
+        };
+        if desired_period != active_resync_period {
+            active_resync_period = desired_period;
+            resync_interval = desired_period.map(|period| {
+                let mut interval = tokio::time::interval(period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                interval
+            });
+            if let Some(interval) = &mut resync_interval {
+                interval.tick().await;
+            }
+        }
+
+        let mut polled = false;
         if !entry.pending.load(Ordering::Acquire) {
             tokio::select! {
                 _ = entry.wake.notified() => {}
+                _ = async {
+                    match &mut resync_interval {
+                        Some(interval) => { interval.tick().await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    polled = true;
+                }
                 _ = wait_shutdown(&mut shutdown_rx) => break,
             }
         }
-        tokio::select! {
-            _ = tokio::time::sleep(LOCAL_DEBOUNCE) => {}
-            _ = wait_shutdown(&mut shutdown_rx) => break,
+        if !polled {
+            tokio::select! {
+                _ = tokio::time::sleep(LOCAL_DEBOUNCE) => {}
+                _ = wait_shutdown(&mut shutdown_rx) => break,
+            }
+            if !entry.pending.swap(false, Ordering::AcqRel) {
+                continue;
+            }
+        } else {
+            entry.pending.store(false, Ordering::Release);
         }
-        if !entry.pending.swap(false, Ordering::AcqRel) {
-            continue;
-        }
+
         let Ok(branch) = read_current_branch(&git, &entry.canonical_cwd).await else {
             continue;
         };
@@ -507,22 +812,27 @@ pub(super) async fn run_branch_debouncer(
                 *entry.repo_paths.lock().unwrap_or_else(|p| p.into_inner()) = Some(repo.clone());
                 let watcher_slot = Arc::clone(&entry.watcher);
                 let canonical = entry.canonical_cwd.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(bundle) = watcher_slot
+                let upgrade_degraded = tokio::task::spawn_blocking(move || {
+                    watcher_slot
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .as_mut()
-                    {
-                        install_branch_watches(bundle, &canonical, Some(&repo));
-                    }
+                        .is_some_and(|bundle| {
+                            install_branch_watches(bundle, &canonical, Some(&repo))
+                        })
                 })
-                .await;
+                .await
+                .unwrap_or(false);
+                if upgrade_degraded {
+                    entry.fallback_resync_needed.store(true, Ordering::Release);
+                }
             }
         }
         let changed = {
-            let mut last = entry.last_branch.lock().unwrap_or_else(|p| p.into_inner());
-            if last.as_ref() != Some(&branch) {
-                *last = Some(branch.clone());
+            let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+            if snap.last_branch.as_ref() != Some(&branch) {
+                snap.generation = snap.generation.saturating_add(1).max(1);
+                snap.last_branch = Some(branch.clone());
                 true
             } else {
                 false

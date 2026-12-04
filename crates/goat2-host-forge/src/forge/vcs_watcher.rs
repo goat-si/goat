@@ -1,7 +1,7 @@
 //! OS filesystem watcher helpers and event path classification for [`super::vcs_broadcaster`].
 //!
-//! Separated from broadcaster coordination so every module stays focused and well under the
-//! workspace file-size budget.
+//! Separated from broadcaster coordination and noisy-directory policy so every module stays
+//! focused and well under the workspace file-size budget.
 
 #[cfg(target_os = "linux")]
 use std::collections::{HashSet, VecDeque};
@@ -15,24 +15,12 @@ use crate::worktree::git::{Git, GitOptions};
 
 use super::git_actions::GitActionError;
 use super::vcs_broadcaster::VcsBranchUpdate;
-
+use super::vcs_noisy_policy::{NoisyDirMap, first_noisy_dir_prefix, policy_allows_worktree_path};
 #[cfg(target_os = "linux")]
-const MAX_LINUX_DIR_WATCHES: usize = 512;
-const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
+use super::vcs_noisy_policy::{NoisyDirPolicy, is_candidate_noisy_dir_name};
 
-const IGNORED_WORKTREE_DIRS: &[&str] = &[
-    ".git",
-    "target",
-    "node_modules",
-    ".next",
-    "dist",
-    ".turbo",
-    ".cache",
-    ".venv",
-    "__pycache__",
-    ".gradle",
-    "DerivedData",
-];
+pub(super) const DEFAULT_MAX_LINUX_DIR_WATCHES: usize = 512;
+const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RepoPaths {
@@ -48,10 +36,25 @@ pub(super) enum WatchEventClass {
     Local = 2,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WatchEventDecision {
+    pub(super) class: WatchEventClass,
+    pub(super) unknown_noisy: Vec<(PathBuf, PathBuf)>,
+    pub(super) invalidate_noisy_cache: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct WatchInstallHealth {
+    pub(super) degraded: bool,
+    pub(super) linux_cap_hit: bool,
+}
+
 pub(super) struct WatcherBundle {
     pub(super) watcher: RecommendedWatcher,
     #[cfg(target_os = "linux")]
     pub(super) watched_dirs: HashSet<PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub(super) linux_cap_hit: bool,
     pub(super) watching_repo: bool,
     pub(super) watching_refs_heads: bool,
     pub(super) watching_refs_remotes: bool,
@@ -174,26 +177,33 @@ pub async fn read_current_branch(git: &Git, cwd: &Path) -> Result<VcsBranchUpdat
     })
 }
 
-pub(super) fn is_ignored_worktree_component(name: &str) -> bool {
-    IGNORED_WORKTREE_DIRS.contains(&name)
-}
-
-fn classify_git_rel_path(rel: &Path, kind: &EventKind) -> WatchEventClass {
+fn classify_git_rel_path(rel: &Path, kind: &EventKind) -> (WatchEventClass, bool) {
     let mut comps = rel.components();
     let Some(Component::Normal(first)) = comps.next() else {
-        return WatchEventClass::Ignore;
+        return (WatchEventClass::Ignore, false);
     };
     let Some(first_str) = first.to_str() else {
-        return WatchEventClass::Ignore;
+        return (WatchEventClass::Ignore, false);
     };
     match first_str {
-        // Never wake on objects (including `tmp_objdir-goat-*`), reflogs, hooks, or info.
-        "objects" | "logs" | "hooks" | "info" | "modules" | "FETCH_HEAD" | "COMMIT_EDITMSG" => {
-            WatchEventClass::Ignore
+        "info" => {
+            let is_exclude = matches!(
+                comps.next(),
+                Some(Component::Normal(s)) if s == "exclude"
+            );
+            if is_exclude {
+                (WatchEventClass::Local, true)
+            } else {
+                (WatchEventClass::Ignore, false)
+            }
+        }
+        // Never wake on objects (including `tmp_objdir-goat-*`), reflogs, hooks, or modules.
+        "objects" | "logs" | "hooks" | "modules" | "FETCH_HEAD" | "COMMIT_EDITMSG" => {
+            (WatchEventClass::Ignore, false)
         }
         "refs" => {
             let Some(Component::Normal(second)) = comps.next() else {
-                return WatchEventClass::Ignore;
+                return (WatchEventClass::Ignore, false);
             };
             let is_lock_write = rel
                 .file_name()
@@ -204,12 +214,12 @@ fn classify_git_rel_path(rel: &Path, kind: &EventKind) -> WatchEventClass {
                     EventKind::Modify(notify::event::ModifyKind::Name(_)) | EventKind::Remove(_)
                 );
             if is_lock_write {
-                return WatchEventClass::Ignore;
+                return (WatchEventClass::Ignore, false);
             }
             match second.to_str() {
-                Some("remotes") => WatchEventClass::RemoteRef,
-                Some("heads" | "tags" | "stash") => WatchEventClass::Local,
-                _ => WatchEventClass::Ignore,
+                Some("remotes") => (WatchEventClass::RemoteRef, false),
+                Some("heads" | "tags" | "stash") => (WatchEventClass::Local, false),
+                _ => (WatchEventClass::Ignore, false),
             }
         }
         "reftable" | "rebase-merge" | "rebase-apply" => {
@@ -222,35 +232,36 @@ fn classify_git_rel_path(rel: &Path, kind: &EventKind) -> WatchEventClass {
                     EventKind::Modify(notify::event::ModifyKind::Name(_)) | EventKind::Remove(_)
                 );
             if is_lock_write {
-                WatchEventClass::Ignore
+                (WatchEventClass::Ignore, false)
             } else {
-                WatchEventClass::Local
+                (WatchEventClass::Local, false)
             }
         }
-        "HEAD" | "index" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD"
-        | "ORIG_HEAD" | "shallow" | "config" => WatchEventClass::Local,
+        "HEAD" | "index" => (WatchEventClass::Local, true),
+        "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "ORIG_HEAD"
+        | "shallow" | "config" => (WatchEventClass::Local, false),
         "HEAD.lock" | "index.lock" => {
             if matches!(
                 kind,
                 EventKind::Modify(notify::event::ModifyKind::Name(_)) | EventKind::Remove(_)
             ) {
-                WatchEventClass::Local
+                (WatchEventClass::Local, true)
             } else {
-                WatchEventClass::Ignore
+                (WatchEventClass::Ignore, false)
             }
         }
-        "packed-refs" => WatchEventClass::RemoteRef,
+        "packed-refs" => (WatchEventClass::RemoteRef, false),
         "packed-refs.lock" => {
             if matches!(
                 kind,
                 EventKind::Modify(notify::event::ModifyKind::Name(_)) | EventKind::Remove(_)
             ) {
-                WatchEventClass::RemoteRef
+                (WatchEventClass::RemoteRef, false)
             } else {
-                WatchEventClass::Ignore
+                (WatchEventClass::Ignore, false)
             }
         }
-        _ => WatchEventClass::Ignore,
+        _ => (WatchEventClass::Ignore, false),
     }
 }
 
@@ -258,17 +269,29 @@ pub(super) fn classify_status_event(
     event: &Event,
     canonical_cwd: &Path,
     repo: Option<&RepoPaths>,
-) -> WatchEventClass {
+    noisy_policies: &NoisyDirMap,
+) -> WatchEventDecision {
     use notify::event::{Flag, ModifyKind};
     if event.flag() == Some(Flag::Rescan) {
-        return WatchEventClass::Local;
+        return WatchEventDecision {
+            class: WatchEventClass::Local,
+            unknown_noisy: Vec::new(),
+            invalidate_noisy_cache: true,
+        };
     }
     if matches!(event.kind, EventKind::Access(_)) {
-        return WatchEventClass::Ignore;
+        return WatchEventDecision {
+            class: WatchEventClass::Ignore,
+            unknown_noisy: Vec::new(),
+            invalidate_noisy_cache: false,
+        };
     }
     let metadata_only = matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(_)));
 
     let mut best = WatchEventClass::Ignore;
+    let mut unknown_noisy = Vec::new();
+    let mut invalidate_noisy_cache = false;
+
     for path in &event.paths {
         let class = match repo {
             Some(repo) => {
@@ -276,22 +299,45 @@ pub(super) fn classify_status_event(
                     if metadata_only {
                         WatchEventClass::Ignore
                     } else {
-                        classify_git_rel_path(rel, &event.kind)
+                        let (c, inv) = classify_git_rel_path(rel, &event.kind);
+                        invalidate_noisy_cache |= inv;
+                        c
                     }
                 } else if let Ok(rel) = path.strip_prefix(&repo.git_common_dir) {
                     if metadata_only {
                         WatchEventClass::Ignore
                     } else {
-                        classify_git_rel_path(rel, &event.kind)
+                        let (c, inv) = classify_git_rel_path(rel, &event.kind);
+                        invalidate_noisy_cache |= inv;
+                        c
                     }
                 } else if let Ok(rel) = path.strip_prefix(&repo.worktree_root) {
-                    let ignored = rel.as_os_str().is_empty()
-                        || rel.components().any(|c| {
-                            matches!(c, Component::Normal(s) if s.to_str().is_some_and(is_ignored_worktree_component))
-                        })
-                        || (metadata_only && path.file_name().is_none_or(|n| n != ".gitignore"));
-                    if ignored {
+                    let has_git_component = rel
+                        .components()
+                        .any(|c| matches!(c, Component::Normal(s) if s == ".git"));
+                    let is_gitignore = path.file_name().is_some_and(|n| n == ".gitignore");
+                    if is_gitignore && !metadata_only {
+                        invalidate_noisy_cache = true;
+                    }
+                    if rel.as_os_str().is_empty()
+                        || has_git_component
+                        || (metadata_only && !is_gitignore)
+                    {
                         WatchEventClass::Ignore
+                    } else if let Some(prefix) = first_noisy_dir_prefix(rel) {
+                        match noisy_policies.get(&prefix) {
+                            Some(policy) => {
+                                if policy_allows_worktree_path(policy, rel, &event.kind) {
+                                    WatchEventClass::Local
+                                } else {
+                                    WatchEventClass::Ignore
+                                }
+                            }
+                            None => {
+                                unknown_noisy.push((prefix, rel.to_path_buf()));
+                                WatchEventClass::Ignore
+                            }
+                        }
                     } else {
                         WatchEventClass::Local
                     }
@@ -311,7 +357,12 @@ pub(super) fn classify_status_event(
             best = class;
         }
     }
-    best
+
+    WatchEventDecision {
+        class: best,
+        unknown_noisy,
+        invalidate_noisy_cache,
+    }
 }
 
 pub(super) fn classify_branch_event(
@@ -369,61 +420,133 @@ pub(super) fn classify_branch_event(
     false
 }
 
-pub(super) fn watch_git_metadata(bundle: &mut WatcherBundle, repo: &RepoPaths) {
-    let _ = bundle
+/// Install watches on `.git` metadata directories. Returns `true` if any watch installation failed.
+pub(super) fn watch_git_metadata(bundle: &mut WatcherBundle, repo: &RepoPaths) -> bool {
+    let mut degraded = false;
+    if bundle
         .watcher
-        .watch(&repo.git_dir, RecursiveMode::NonRecursive);
-    if repo.git_common_dir != repo.git_dir {
-        let _ = bundle
+        .watch(&repo.git_dir, RecursiveMode::NonRecursive)
+        .is_err()
+    {
+        degraded = true;
+    }
+    if repo.git_common_dir != repo.git_dir
+        && bundle
             .watcher
-            .watch(&repo.git_common_dir, RecursiveMode::NonRecursive);
+            .watch(&repo.git_common_dir, RecursiveMode::NonRecursive)
+            .is_err()
+    {
+        degraded = true;
     }
     let refs_dir = repo.git_common_dir.join("refs");
-    if refs_dir.is_dir() {
-        let _ = bundle.watcher.watch(&refs_dir, RecursiveMode::NonRecursive);
+    if refs_dir.is_dir()
+        && bundle
+            .watcher
+            .watch(&refs_dir, RecursiveMode::NonRecursive)
+            .is_err()
+    {
+        degraded = true;
     }
     let refs_heads = refs_dir.join("heads");
-    if refs_heads.is_dir()
-        && !bundle.watching_refs_heads
-        && bundle
+    if refs_heads.is_dir() && !bundle.watching_refs_heads {
+        if bundle
             .watcher
             .watch(&refs_heads, RecursiveMode::Recursive)
             .is_ok()
-    {
-        bundle.watching_refs_heads = true;
+        {
+            bundle.watching_refs_heads = true;
+        } else {
+            degraded = true;
+        }
     }
     let refs_remotes = refs_dir.join("remotes");
-    if refs_remotes.is_dir()
-        && !bundle.watching_refs_remotes
-        && bundle
+    if refs_remotes.is_dir() && !bundle.watching_refs_remotes {
+        if bundle
             .watcher
             .watch(&refs_remotes, RecursiveMode::Recursive)
             .is_ok()
-    {
-        bundle.watching_refs_remotes = true;
+        {
+            bundle.watching_refs_remotes = true;
+        } else {
+            degraded = true;
+        }
     }
     let reftable = repo.git_common_dir.join("reftable");
-    if reftable.is_dir()
-        && !bundle.watching_reftable
-        && bundle
+    if reftable.is_dir() && !bundle.watching_reftable {
+        if bundle
             .watcher
             .watch(&reftable, RecursiveMode::NonRecursive)
             .is_ok()
-    {
-        bundle.watching_reftable = true;
+        {
+            bundle.watching_reftable = true;
+        } else {
+            degraded = true;
+        }
     }
+    degraded
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn watch_linux_worktree_dirs(bundle: &mut WatcherBundle, start_dir: &Path) {
-    let mut queue = VecDeque::new();
-    queue.push_back(start_dir.to_path_buf());
-    while let Some(dir) = queue.pop_front() {
-        if bundle.watched_dirs.len() >= MAX_LINUX_DIR_WATCHES {
-            break;
+pub(super) fn prune_missing_linux_watches(bundle: &mut WatcherBundle) -> usize {
+    let stale: Vec<PathBuf> = bundle
+        .watched_dirs
+        .iter()
+        .filter(|dir| !dir.is_dir())
+        .cloned()
+        .collect();
+    for dir in &stale {
+        let _ = bundle.watcher.unwatch(dir);
+        bundle.watched_dirs.remove(dir);
+    }
+    stale.len()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn remove_linux_watches_under(bundle: &mut WatcherBundle, removed: &Path) -> usize {
+    let matching: Vec<PathBuf> = bundle
+        .watched_dirs
+        .iter()
+        .filter(|dir| *dir == removed || dir.starts_with(removed) || !dir.is_dir())
+        .cloned()
+        .collect();
+    for dir in &matching {
+        let _ = bundle.watcher.unwatch(dir);
+        bundle.watched_dirs.remove(dir);
+    }
+    matching.len()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn watch_linux_tracked_ancestors(
+    bundle: &mut WatcherBundle,
+    worktree_root: &Path,
+    tracked_files: &HashSet<PathBuf>,
+    max_dir_watches: usize,
+) -> WatchInstallHealth {
+    let mut health = WatchInstallHealth::default();
+    let mut dirs_to_watch = HashSet::new();
+    for rel_file in tracked_files {
+        let mut cur = rel_file.parent();
+        while let Some(parent) = cur {
+            if parent.as_os_str().is_empty() {
+                break;
+            }
+            dirs_to_watch.insert(worktree_root.join(parent));
+            cur = parent.parent();
         }
+    }
+    for dir in dirs_to_watch {
         if bundle.watched_dirs.contains(&dir) {
             continue;
+        }
+        if bundle.watched_dirs.len() >= max_dir_watches {
+            prune_missing_linux_watches(bundle);
+        }
+        if bundle.watched_dirs.len() >= max_dir_watches {
+            bundle.linux_cap_hit = true;
+            health.degraded = true;
+            health.linux_cap_hit = true;
+            break;
         }
         let Ok(meta) = std::fs::symlink_metadata(&dir) else {
             continue;
@@ -436,91 +559,199 @@ pub(super) fn watch_linux_worktree_dirs(bundle: &mut WatcherBundle, start_dir: &
             .watch(&dir, RecursiveMode::NonRecursive)
             .is_ok()
         {
-            bundle.watched_dirs.insert(dir.clone());
+            bundle.watched_dirs.insert(dir);
         } else {
-            continue;
+            health.degraded = true;
         }
+    }
+    health
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn watch_linux_worktree_dirs(
+    bundle: &mut WatcherBundle,
+    worktree_root: &Path,
+    start_dir: &Path,
+    noisy_policies: &NoisyDirMap,
+    max_dir_watches: usize,
+) -> WatchInstallHealth {
+    let mut health = WatchInstallHealth::default();
+    let mut queue = VecDeque::new();
+    queue.push_back(start_dir.to_path_buf());
+
+    while let Some(dir) = queue.pop_front() {
+        let already_watched = bundle.watched_dirs.contains(&dir);
+        if !already_watched {
+            if bundle.watched_dirs.len() >= max_dir_watches {
+                prune_missing_linux_watches(bundle);
+            }
+            if bundle.watched_dirs.len() >= max_dir_watches {
+                bundle.linux_cap_hit = true;
+                health.degraded = true;
+                health.linux_cap_hit = true;
+                break;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            if bundle
+                .watcher
+                .watch(&dir, RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                bundle.watched_dirs.insert(dir.clone());
+            } else {
+                health.degraded = true;
+                continue;
+            }
+        }
+
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if name.to_str().is_some_and(is_ignored_worktree_component) {
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str == ".git" {
                 continue;
             }
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
             // Never follow symlinks when walking worktree directories.
-            if ft.is_dir() && !ft.is_symlink() {
-                queue.push_back(entry.path());
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
             }
+            let child_path = entry.path();
+            if is_candidate_noisy_dir_name(name_str)
+                && let Ok(rel) = child_path.strip_prefix(worktree_root)
+            {
+                match noisy_policies.get(rel) {
+                    Some(NoisyDirPolicy::IgnoreAll) => continue,
+                    Some(NoisyDirPolicy::TrackedOnly { tracked_files, .. }) => {
+                        let sub = watch_linux_tracked_ancestors(
+                            bundle,
+                            worktree_root,
+                            tracked_files,
+                            max_dir_watches,
+                        );
+                        health.degraded |= sub.degraded;
+                        health.linux_cap_hit |= sub.linux_cap_hit;
+                        continue;
+                    }
+                    Some(NoisyDirPolicy::WatchAll) | None => {}
+                }
+            }
+            queue.push_back(child_path);
         }
     }
+    health
 }
 
 pub(super) fn install_status_watches(
     bundle: &mut WatcherBundle,
     canonical_cwd: &Path,
     repo: Option<&RepoPaths>,
-) {
+    #[allow(unused_variables)] noisy_policies: &NoisyDirMap,
+    #[allow(unused_variables)] max_linux_dir_watches: usize,
+) -> WatchInstallHealth {
+    let mut health = WatchInstallHealth::default();
     match repo {
         Some(repo) => {
-            watch_git_metadata(bundle, repo);
+            health.degraded |= watch_git_metadata(bundle, repo);
             #[cfg(any(target_os = "macos", windows))]
             {
-                let _ = bundle
+                if bundle
                     .watcher
-                    .watch(&repo.worktree_root, RecursiveMode::Recursive);
+                    .watch(&repo.worktree_root, RecursiveMode::Recursive)
+                    .is_err()
+                {
+                    health.degraded = true;
+                }
             }
             #[cfg(target_os = "linux")]
             {
-                watch_linux_worktree_dirs(bundle, &repo.worktree_root);
+                let sub = watch_linux_worktree_dirs(
+                    bundle,
+                    &repo.worktree_root,
+                    &repo.worktree_root,
+                    noisy_policies,
+                    max_linux_dir_watches,
+                );
+                health.degraded |= sub.degraded;
+                health.linux_cap_hit |= sub.linux_cap_hit;
             }
             #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             {
-                let _ = bundle
+                if bundle
                     .watcher
-                    .watch(&repo.worktree_root, RecursiveMode::Recursive);
+                    .watch(&repo.worktree_root, RecursiveMode::Recursive)
+                    .is_err()
+                {
+                    health.degraded = true;
+                }
             }
             bundle.watching_repo = true;
         }
         None => {
-            let _ = bundle
+            if bundle
                 .watcher
-                .watch(canonical_cwd, RecursiveMode::NonRecursive);
+                .watch(canonical_cwd, RecursiveMode::NonRecursive)
+                .is_err()
+            {
+                health.degraded = true;
+            }
             bundle.watching_repo = false;
         }
     }
+    health
 }
 
+/// Install `.git/HEAD` watches for branch subscriptions. Returns `true` if degraded.
 pub(super) fn install_branch_watches(
     bundle: &mut WatcherBundle,
     canonical_cwd: &Path,
     repo: Option<&RepoPaths>,
-) {
+) -> bool {
+    let mut degraded = false;
     match repo {
         Some(repo) => {
-            let _ = bundle
+            if bundle
                 .watcher
-                .watch(&repo.git_dir, RecursiveMode::NonRecursive);
+                .watch(&repo.git_dir, RecursiveMode::NonRecursive)
+                .is_err()
+            {
+                degraded = true;
+            }
             let reftable = repo.git_common_dir.join("reftable");
-            if reftable.is_dir()
-                && !bundle.watching_reftable
-                && bundle
+            if reftable.is_dir() && !bundle.watching_reftable {
+                if bundle
                     .watcher
                     .watch(&reftable, RecursiveMode::NonRecursive)
                     .is_ok()
-            {
-                bundle.watching_reftable = true;
+                {
+                    bundle.watching_reftable = true;
+                } else {
+                    degraded = true;
+                }
             }
             bundle.watching_repo = true;
         }
         None => {
-            let _ = bundle
+            if bundle
                 .watcher
-                .watch(canonical_cwd, RecursiveMode::NonRecursive);
+                .watch(canonical_cwd, RecursiveMode::NonRecursive)
+                .is_err()
+            {
+                degraded = true;
+            }
             bundle.watching_repo = false;
         }
     }
+    degraded
 }

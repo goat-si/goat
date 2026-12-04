@@ -28,6 +28,7 @@ pub mod host;
 pub mod protocol;
 pub mod vcs_broadcaster;
 mod vcs_broadcaster_loops;
+mod vcs_noisy_policy;
 mod vcs_watcher;
 
 use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};

@@ -11,6 +11,12 @@
 //! - `.git/objects` (including `tmp_objdir-goat-*` created by `isolated_fetch`) and `.git/logs`
 //!   are never watched and are filtered out of recursive worktree events, so unchanged background
 //!   upstream polls trigger zero watcher churn or spurious `VcsStatusChanged` frames.
+//! - Candidate build/cache directories (`target`, `node_modules`, `dist`, `build`, etc.) are
+//!   evaluated via Git (`git check-ignore` + `git ls-files`), so tracked or unignored files inside
+//!   them still live-refresh on every OS while ignored build outputs emit zero churn.
+//! - Watcher initialization/install failures or Linux inotify directory-cap overflow activate a
+//!   bounded periodic local fallback resync (with dirty-file fingerprinting) so live status and
+//!   branch streams never silently go stale.
 //! - Real local `.git/` or worktree edits always increment the monotonic `revision` (even on
 //!   same-line-count edits) so diff panels reload patches reliably.
 //! - The `notify` event callback never acquires any lock held across `Watcher::watch`/`unwatch`
@@ -22,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goat2_contracts::{GitStatusResult, VcsStatusUpdateKind};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -32,15 +39,19 @@ use crate::worktree::git::Git;
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
 use super::vcs_broadcaster_loops::{
-    publish_status_update, read_status_with_lock_retry, run_branch_debouncer, run_status_debouncer,
-    run_upstream_poller, wait_ready,
+    LinuxDirEvent, publish_status_update, read_status_with_lock_retry, run_branch_debouncer,
+    run_status_debouncer, run_upstream_poller, wait_ready,
 };
+use super::vcs_noisy_policy::{DirtyFileFingerprint, NoisyDirMap, compute_dirty_fingerprint};
 pub use super::vcs_watcher::read_current_branch;
-use super::vcs_watcher::{RepoPaths, WatcherBundle, drop_watcher_async};
+use super::vcs_watcher::{
+    DEFAULT_MAX_LINUX_DIR_WATCHES, RepoPaths, WatcherBundle, drop_watcher_async,
+};
 
 const STATUS_CHANNEL_CAP: usize = 64;
 const BRANCH_CHANNEL_CAP: usize = 32;
-const NEW_DIR_QUEUE_CAP: usize = 64;
+const LINUX_DIR_EVENT_QUEUE_CAP: usize = 128;
+const DEFAULT_DEGRADED_LOCAL_RESYNC_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Live status payload emitted to `subscribe_vcs_status` subscribers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,11 +68,37 @@ pub struct VcsBranchUpdate {
     pub is_repo: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BroadcasterConfig {
+    pub(super) max_linux_dir_watches: usize,
+    pub(super) degraded_resync_interval: Duration,
+    #[cfg(test)]
+    pub(super) force_watcher_init_failure: bool,
+}
+
+impl Default for BroadcasterConfig {
+    fn default() -> Self {
+        Self {
+            max_linux_dir_watches: DEFAULT_MAX_LINUX_DIR_WATCHES,
+            degraded_resync_interval: DEFAULT_DEGRADED_LOCAL_RESYNC_INTERVAL,
+            #[cfg(test)]
+            force_watcher_init_failure: false,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct StatusSnapshotState {
     pub(super) revision: u64,
     pub(super) last_status: Option<GitStatusResult>,
+    pub(super) last_dirty_fingerprint: Vec<DirtyFileFingerprint>,
     pub(super) included_branch_changes: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct BranchSnapshotState {
+    pub(super) generation: u64,
+    pub(super) last_branch: Option<VcsBranchUpdate>,
 }
 
 pub(super) struct StatusEntry {
@@ -70,11 +107,16 @@ pub(super) struct StatusEntry {
     pub(super) branch_changes_demand: AtomicUsize,
     pub(super) pending_local: Arc<AtomicBool>,
     pub(super) pending_remote_ref: Arc<AtomicBool>,
+    pub(super) invalidate_noisy_cache: Arc<AtomicBool>,
+    pub(super) pending_noisy_checks: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
+    pub(super) fallback_resync_needed: Arc<AtomicBool>,
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsStatusUpdate>,
     pub(super) snapshot: Mutex<StatusSnapshotState>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
+    pub(super) noisy_dir_policies: Arc<Mutex<NoisyDirMap>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
+    pub(super) config: BroadcasterConfig,
     pub(super) ready_rx: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -84,11 +126,13 @@ pub(super) struct BranchEntry {
     pub(super) canonical_cwd: PathBuf,
     subscribers: AtomicUsize,
     pub(super) pending: Arc<AtomicBool>,
+    pub(super) fallback_resync_needed: Arc<AtomicBool>,
     pub(super) wake: Arc<Notify>,
     pub(super) updates: broadcast::Sender<VcsBranchUpdate>,
-    pub(super) last_branch: Mutex<Option<VcsBranchUpdate>>,
+    pub(super) snapshot: Mutex<BranchSnapshotState>,
     pub(super) repo_paths: Arc<Mutex<Option<RepoPaths>>>,
     pub(super) watcher: Arc<Mutex<Option<WatcherBundle>>>,
+    pub(super) config: BroadcasterConfig,
     ready_rx: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -176,6 +220,7 @@ pub struct VcsStatusBroadcaster {
     git: Git,
     upstream_fetcher: Arc<UpstreamFetchCoordinator>,
     auto_fetch_interval_rx: watch::Receiver<u32>,
+    config: BroadcasterConfig,
     status_entries: Mutex<HashMap<PathBuf, Arc<StatusEntry>>>,
     branch_entries: Mutex<HashMap<PathBuf, Arc<BranchEntry>>>,
     #[cfg(test)]
@@ -188,10 +233,25 @@ impl VcsStatusBroadcaster {
         upstream_fetcher: Arc<UpstreamFetchCoordinator>,
         auto_fetch_interval_rx: watch::Receiver<u32>,
     ) -> Arc<Self> {
+        Self::with_config(
+            git,
+            upstream_fetcher,
+            auto_fetch_interval_rx,
+            BroadcasterConfig::default(),
+        )
+    }
+
+    pub(super) fn with_config(
+        git: Git,
+        upstream_fetcher: Arc<UpstreamFetchCoordinator>,
+        auto_fetch_interval_rx: watch::Receiver<u32>,
+        config: BroadcasterConfig,
+    ) -> Arc<Self> {
         Arc::new(Self {
             git,
             upstream_fetcher,
             auto_fetch_interval_rx,
+            config,
             status_entries: Mutex::new(HashMap::new()),
             branch_entries: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -320,9 +380,17 @@ impl VcsStatusBroadcaster {
         .await?;
 
         if let Some(entry) = active_entry {
+            let root = entry
+                .repo_paths
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|r| r.worktree_root.clone());
+            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
             publish_status_update(
                 &entry,
                 status.clone(),
+                dirty_fp,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 outcome == UpstreamRefreshOutcome::Updated,
@@ -362,9 +430,17 @@ impl VcsStatusBroadcaster {
         )
         .await
         {
+            let root = entry
+                .repo_paths
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|r| r.worktree_root.clone());
+            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
             publish_status_update(
                 &entry,
                 status,
+                dirty_fp,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 true,
@@ -393,6 +469,67 @@ impl VcsStatusBroadcaster {
         self.auto_fetch_ticks.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn status_fallback_resync_active(&self, cwd: &Path) -> bool {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .is_some_and(|e| e.fallback_resync_needed.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn branch_fallback_resync_active(&self, cwd: &Path) -> bool {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.branch_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .is_some_and(|e| e.fallback_resync_needed.load(Ordering::Acquire))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn status_watched_dir_count(&self, cwd: &Path) -> usize {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let Some(entry) = self
+            .status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .cloned()
+        else {
+            return 0;
+        };
+        entry
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or(0, |b| b.watched_dirs.len())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn status_is_dir_watched(&self, cwd: &Path, dir: &Path) -> bool {
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let target = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let Some(entry) = self
+            .status_entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&canonical)
+            .cloned()
+        else {
+            return false;
+        };
+        entry
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|b| b.watched_dirs.contains(&target))
+    }
+
     fn latest_status(&self, key: &Path) -> Option<VcsStatusUpdate> {
         let entry = self
             .status_entries
@@ -416,9 +553,10 @@ impl VcsStatusBroadcaster {
             .get(key)
             .cloned()?;
         entry
-            .last_branch
+            .snapshot
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .last_branch
             .clone()
     }
 
@@ -444,7 +582,8 @@ impl VcsStatusBroadcaster {
         let (updates, _) = broadcast::channel(STATUS_CHANNEL_CAP);
         let (ready_tx, ready_rx) = watch::channel(false);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (new_dir_tx, new_dir_rx) = mpsc::channel(NEW_DIR_QUEUE_CAP);
+        let (linux_dir_tx, linux_dir_rx) =
+            mpsc::channel::<LinuxDirEvent>(LINUX_DIR_EVENT_QUEUE_CAP);
 
         let entry = Arc::new(StatusEntry {
             canonical_cwd: canonical.clone(),
@@ -452,11 +591,16 @@ impl VcsStatusBroadcaster {
             branch_changes_demand: AtomicUsize::new(usize::from(include_branch_changes)),
             pending_local: Arc::new(AtomicBool::new(false)),
             pending_remote_ref: Arc::new(AtomicBool::new(false)),
+            invalidate_noisy_cache: Arc::new(AtomicBool::new(false)),
+            pending_noisy_checks: Arc::new(Mutex::new(HashMap::new())),
+            fallback_resync_needed: Arc::new(AtomicBool::new(false)),
             wake: Arc::new(Notify::new()),
             updates,
             snapshot: Mutex::new(StatusSnapshotState::default()),
             repo_paths: Arc::new(Mutex::new(None)),
+            noisy_dir_policies: Arc::new(Mutex::new(NoisyDirMap::new())),
             watcher: Arc::new(Mutex::new(None)),
+            config: self.config,
             ready_rx,
             shutdown_tx,
             tasks: Mutex::new(Vec::new()),
@@ -467,8 +611,8 @@ impl VcsStatusBroadcaster {
             self.git.clone(),
             ready_tx,
             shutdown_rx.clone(),
-            new_dir_tx,
-            new_dir_rx,
+            linux_dir_tx,
+            linux_dir_rx,
         ));
         let poller_handle = tokio::spawn(run_upstream_poller(
             Arc::clone(&entry),
@@ -535,11 +679,13 @@ impl VcsStatusBroadcaster {
             canonical_cwd: canonical.clone(),
             subscribers: AtomicUsize::new(1),
             pending: Arc::new(AtomicBool::new(false)),
+            fallback_resync_needed: Arc::new(AtomicBool::new(false)),
             wake: Arc::new(Notify::new()),
             updates,
-            last_branch: Mutex::new(None),
+            snapshot: Mutex::new(BranchSnapshotState::default()),
             repo_paths: Arc::new(Mutex::new(None)),
             watcher: Arc::new(Mutex::new(None)),
+            config: self.config,
             ready_rx,
             shutdown_tx,
             tasks: Mutex::new(Vec::new()),
@@ -591,46 +737,80 @@ impl VcsStatusBroadcaster {
         entry: &StatusEntry,
         include_branch_changes: bool,
     ) -> Result<VcsStatusUpdate, GitActionError> {
-        let start_rev = {
-            let snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(status) = &snap.last_status
-                && (!include_branch_changes || snap.included_branch_changes)
-            {
-                return Ok(VcsStatusUpdate {
-                    revision: snap.revision,
-                    kind: VcsStatusUpdateKind::Snapshot,
-                    status: status.clone(),
-                });
+        for _ in 0..3 {
+            let start_rev = {
+                let snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(status) = &snap.last_status
+                    && (!include_branch_changes || snap.included_branch_changes)
+                {
+                    return Ok(VcsStatusUpdate {
+                        revision: snap.revision,
+                        kind: VcsStatusUpdateKind::Snapshot,
+                        status: status.clone(),
+                    });
+                }
+                snap.revision
+            };
+            let want_branch =
+                include_branch_changes || entry.branch_changes_demand.load(Ordering::Acquire) > 0;
+            let status = read_status_with_lock_retry(
+                &self.git,
+                &entry.canonical_cwd,
+                want_branch,
+                &mut entry.shutdown_tx.subscribe(),
+            )
+            .await?;
+            let root = entry
+                .repo_paths
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|r| r.worktree_root.clone());
+            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+
+            let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+            if snap.revision > start_rev {
+                if let Some(newer) = &snap.last_status
+                    && (!include_branch_changes || snap.included_branch_changes)
+                {
+                    return Ok(VcsStatusUpdate {
+                        revision: snap.revision,
+                        kind: VcsStatusUpdateKind::Snapshot,
+                        status: newer.clone(),
+                    });
+                }
+                // A newer snapshot without branchChanges arrived concurrently; retry rather than
+                // overwriting newer state with our older read.
+                continue;
             }
-            snap.revision
-        };
-        let want_branch =
-            include_branch_changes || entry.branch_changes_demand.load(Ordering::Acquire) > 0;
+            if snap.revision == 0 {
+                snap.revision = 1;
+            }
+            let revision = snap.revision;
+            snap.last_status = Some(status.clone());
+            snap.last_dirty_fingerprint = dirty_fp;
+            snap.included_branch_changes = want_branch;
+            return Ok(VcsStatusUpdate {
+                revision,
+                kind: VcsStatusUpdateKind::Snapshot,
+                status,
+            });
+        }
+
+        // After retries under heavy churn, read once and return without clobbering a newer cache.
         let status = read_status_with_lock_retry(
             &self.git,
             &entry.canonical_cwd,
-            want_branch,
+            include_branch_changes,
             &mut entry.shutdown_tx.subscribe(),
         )
         .await?;
-
-        let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
-        if snap.revision > start_rev
-            && let Some(newer) = &snap.last_status
-            && (!include_branch_changes || snap.included_branch_changes)
-        {
-            return Ok(VcsStatusUpdate {
-                revision: snap.revision,
-                kind: VcsStatusUpdateKind::Snapshot,
-                status: newer.clone(),
-            });
-        }
-        if snap.revision == 0 {
-            snap.revision = 1;
-        }
-        let revision = snap.revision;
-        snap.last_status = Some(status.clone());
-        snap.included_branch_changes = want_branch;
+        let revision = entry
+            .snapshot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revision
+            .max(1);
         Ok(VcsStatusUpdate {
             revision,
             kind: VcsStatusUpdateKind::Snapshot,
@@ -642,16 +822,32 @@ impl VcsStatusBroadcaster {
         &self,
         entry: &BranchEntry,
     ) -> Result<VcsBranchUpdate, GitActionError> {
-        {
-            let cached = entry.last_branch.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(branch) = cached.clone() {
-                return Ok(branch);
+        let start_gen = {
+            let snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(branch) = &snap.last_branch {
+                return Ok(branch.clone());
             }
-        }
+            snap.generation
+        };
         let branch = read_current_branch(&self.git, &entry.canonical_cwd).await?;
-        *entry.last_branch.lock().unwrap_or_else(|p| p.into_inner()) = Some(branch.clone());
-        Ok(branch)
+        Ok(commit_initial_branch(&entry.snapshot, start_gen, branch))
     }
+}
+
+pub(super) fn commit_initial_branch(
+    snapshot: &Mutex<BranchSnapshotState>,
+    start_gen: u64,
+    branch: VcsBranchUpdate,
+) -> VcsBranchUpdate {
+    let mut snap = snapshot.lock().unwrap_or_else(|p| p.into_inner());
+    if snap.generation > start_gen
+        && let Some(newer) = &snap.last_branch
+    {
+        return newer.clone();
+    }
+    snap.generation = snap.generation.max(1);
+    snap.last_branch = Some(branch.clone());
+    branch
 }
 
 struct StatusAcquireGuard {
