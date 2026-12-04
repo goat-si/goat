@@ -3323,6 +3323,15 @@ impl Inner {
             .map(|input| input.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
+        // Claude runs `/goal` only when it opens the prompt, so a goal stays one block with
+        // its mentions inline and no trailing skill command (v1 ClaudeUserMessage.ts:21-35).
+        let dispatch = match dispatch {
+            Some((leading, _)) if goat2_engine_api::codex_goal_command(&text).is_some() => {
+                Some((Some(leading.unwrap_or_else(|| text.clone())), None))
+            }
+            Some((leading, command)) => Some((leading, Some(command))),
+            None => None,
+        };
         let prompt_effort = self.state.lock().ok().and_then(|s| s.prompt_effort.clone());
         if prompt_effort.is_some() {
             text = crate::catalog::apply_prompt_effort(&text, prompt_effort.as_deref());
@@ -3423,7 +3432,7 @@ impl Inner {
                 "data": util::base64(&bytes),
             }}));
         }
-        if let Some((_, command)) = dispatch {
+        if let Some((_, Some(command))) = dispatch {
             blocks.push(json!({"type":"text", "text":command}));
         }
         Ok(Value::Array(blocks))

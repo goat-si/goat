@@ -380,3 +380,64 @@ async fn native_skill_preserves_prompt_effort_on_wire() {
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, expected);
 }
+
+#[tokio::test]
+async fn goal_with_a_skill_mention_stays_one_leading_block() {
+    // v1 ClaudeUserMessage.ts:21-35: Claude runs /goal only when it opens the prompt, so the
+    // mention is rewritten inline and no trailing /review command block follows.
+    let mut run = Run::new("wire/ask_user_question.ndjson");
+    let private = run.dir.join("private");
+    let skill = private.join("skills/review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nReview.\n").unwrap();
+    let authored = "/goal investigate with $review";
+    let expected = json!([{"type":"text","text":"/goal investigate with /review"}]);
+    let original = std::fs::read_to_string(&run.script).unwrap();
+    let script = original
+        .lines()
+        .map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+            if value["label"] == "prompt.offer:1" {
+                value["frame"]["message"]["message"]["content"] = expected.clone();
+            }
+            serde_json::to_string(&value).unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    run.script = run.dir.join("goal.ndjson");
+    std::fs::write(&run.script, script).unwrap();
+    let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
+    spec.instance.as_mut().unwrap().home = Some(private);
+    let mut handle = run.factory().start(spec).await.unwrap();
+    let snapshot = handle.session.native_skill_snapshot().await.unwrap();
+    let result = handle
+        .session
+        .start_turn(
+            vec![EngineInput {
+                input_id: "one".into(),
+                text: authored.into(),
+                authored_text: Some(authored.into()),
+                authored_range: Some(0..authored.len()),
+                source_range: None,
+                native_skills: snapshot,
+                attachments: vec![],
+            }],
+            &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(matches!(result, TurnStartResult::Accepted { .. }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let received = loop {
+        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
+            break frame["message"]["content"].clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fake did not receive the user frame"
+        );
+        tokio::task::yield_now().await;
+    };
+    handle.session.shutdown().await;
+    while handle.events.try_recv().is_ok() {}
+    assert_eq!(received, expected);
+}

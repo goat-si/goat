@@ -185,6 +185,8 @@ struct Shared {
     supports_plan_mode: bool,
     /// How long a probe takes.
     probe_delay: Duration,
+    /// When set, a session's native skill list never answers (a stalled discovery).
+    stall_native_skills: bool,
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
     /// ([FakeEngine::hold_probes]).
     probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
@@ -508,6 +510,11 @@ impl FakeEngine {
             .expect("fake")
             .probe_for
             .insert(instance_id.to_owned(), probe);
+    }
+
+    /// Make every session's native skill list hang (a discovery stuck on a slow folder).
+    pub fn stall_native_skill_discovery(&self) {
+        self.shared.lock().expect("fake").stall_native_skills = true;
     }
 
     /// Make every probe take `delay`.
@@ -1256,6 +1263,14 @@ fn ids(inputs: &[EngineInput]) -> Vec<String> {
 
 #[async_trait]
 impl EngineSession for FakeSession {
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        if self.engine.shared.lock().expect("fake").stall_native_skills {
+            std::future::pending::<()>().await;
+        }
+        Ok(None)
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
