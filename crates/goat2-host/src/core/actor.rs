@@ -3433,32 +3433,15 @@ impl Actor {
 
     fn on_prepared(
         &mut self,
-        mut result: Result<
+        result: Result<
             crate::worktree::prepare::Prepared,
             crate::worktree::prepare::PreparationFailure,
         >,
     ) {
-        if self.preparation_cancel.take().is_some_and(|c| *c.borrow()) && result.is_ok() {
-            let workspace = &result.as_ref().unwrap().workspace;
-            let created = workspace
-                .worktree_path
-                .as_ref()
-                .zip(workspace.branch.as_ref())
-                .map(|(path, branch)| {
-                    Box::new(crate::worktree::prepare::CreatedCheckout {
-                        path: path.clone(),
-                        branch: branch.clone(),
-                    })
-                });
-            result = Err(crate::worktree::prepare::PreparationFailure {
-                error: "Workspace preparation stopped.".into(),
-                can_retry: true,
-                reason: goat2_contracts::PreparationFailureReason::SetupScript,
-                log: None,
-                created,
-                setup_script_approval: None,
-            });
-        }
+        // A successful preparation may already have handed off an async setup script. A late
+        // Stop holds the queued input, but must not turn that success into a retryable failure:
+        // retrying it could launch another copy while the first script is still running.
+        self.preparation_cancel.take();
         self.preparing = false;
         self.host
             .inner
@@ -8576,6 +8559,102 @@ mod preparation_generation_tests {
         PreparationFailureReason, ThreadCreated, ThreadKind, WorktreePreparation,
     };
     use std::sync::Arc;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stop_after_async_setup_handoff_keeps_workspace_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let id = ThreadId::new("preparation-handoff");
+        let fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "preparation".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: fixture.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            store.clone(),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&id).unwrap();
+        let strategy = serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main"
+        }))
+        .unwrap();
+        let mut workspace = crate::worktree::prepare::initial_workspace(dir.path(), &strategy);
+        let mut ready = workspace.clone();
+        ready.preparation = Some(WorktreePreparation::Ready);
+        ready.worktree_path = Some("/checkout".into());
+        ready.branch = Some("branch".into());
+        let (setup_tx, setup_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                workspace.preparation = Some(WorktreePreparation::Preparing);
+                actor
+                    .append(vec![crate::worktree::wiring::workspace_changed(workspace)])
+                    .unwrap();
+                actor.preparing = true;
+                actor.preparation_gen = 1;
+                actor.preparation_cancel = Some(tokio::sync::watch::channel(false).0);
+                setup_tx.send(()).unwrap();
+            })))
+            .unwrap();
+        setup_rx.await.unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        actor
+            .send(Msg::Stop {
+                hold: true,
+                reply: Some(stop_tx),
+            })
+            .unwrap();
+        stop_rx.await.unwrap().unwrap();
+        actor
+            .send(Msg::Prepared(1, Ok(Prepared { workspace: ready })))
+            .unwrap();
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let workspace = actor
+                    .host
+                    .inner
+                    .store
+                    .card(&actor.id)
+                    .unwrap()
+                    .workspace
+                    .unwrap();
+                done_tx
+                    .send((workspace.preparation, actor.preparing))
+                    .unwrap();
+            })))
+            .unwrap();
+        assert_eq!(
+            done_rx.await.unwrap(),
+            (Some(WorktreePreparation::Ready), false)
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_attempt_cannot_overwrite_retry() {

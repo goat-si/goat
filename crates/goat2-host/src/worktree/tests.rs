@@ -148,14 +148,15 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
     assert!(failure.can_retry);
     let checkout = *failure.created.expect("created checkout must be retained");
     assert_eq!(checkout.branch, branch);
-    let events = events.lock().unwrap();
-    assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
-    );
-    drop(events);
+    {
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+        );
+    }
     assert!(Path::new(&checkout.path).join("README.md").exists());
     let records = list_worktrees(&git, "t", &root).await.unwrap();
     let record = records
@@ -165,6 +166,76 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
     assert!(
         record.locked.is_none(),
         "checkout must be unlocked after cancellation"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
+async fn stop_during_gated_submodule_update_keeps_recorded_checkout() {
+    use super::prepare::{PrepareExtras, PrepareProgress, PrepareRequest, prepare_cancellable};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "submodule-fence");
+    std::fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"dummy\"]\n path = dummy\n url = dummy\n",
+    )
+    .unwrap();
+    sh(&root, &["add", ".gitmodules"]);
+    sh(&root, &["commit", "-q", "-m", "submodule config"]);
+    let ready = dir.path().join("submodule-ready");
+    let wrapper = dir.path().join("git-wrapper");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nif [ \"$1\" = submodule ] && [ \"$2\" = update ]; then\n touch '{}'\n exec sleep 300\nfi\nexec git \"$@\"\n", ready.display())).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = PrepareRequest {
+        project_title: "submodule-fence".into(), project_root: root.clone(),
+        strategy: serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main", "branch": "submodule-fence", "startFromOrigin": false
+        })).unwrap(),
+        default_dir: dir.path().join("worktrees"), worktrees_directory: String::new(),
+        home: None, shell: super::setup_script::default_shell(), extras: PrepareExtras::default(),
+        resume: None, planned_branch: None,
+    };
+    let events = Mutex::new(Vec::new());
+    let progress = |event| {
+        events.lock().unwrap().push(event);
+        Ok(())
+    };
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let git = Git::new(wrapper);
+    let preparation = prepare_cancellable(&git, &request, &progress, receiver);
+    tokio::pin!(preparation);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                result = &mut preparation => panic!("preparation ended before submodule update: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(25)) => if ready.exists() { break; },
+            }
+        }
+    }).await.expect("submodule update did not start");
+    cancel.send_replace(true);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    let failure = tokio::time::timeout(Duration::from_secs(10), &mut preparation)
+        .await
+        .expect("stopped preparation did not settle")
+        .unwrap_err();
+    let checkout = *failure.created.expect("created checkout must be retained");
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+    );
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.branch.as_deref() == Some("submodule-fence") && r.locked.is_none())
     );
 }
 
@@ -1130,7 +1201,11 @@ mod review_round_1 {
         assert!(pack.join("keep.pack").exists());
         let noop = |_: &str| {};
         let opts = submodule_update_options(&noop);
-        assert!(opts.unbounded && opts.stall.is_none() && opts.timeout.is_none());
+        assert!(
+            !opts.unbounded
+                && opts.stall.is_none()
+                && opts.timeout == Some(Duration::from_secs(120))
+        );
     }
 }
 

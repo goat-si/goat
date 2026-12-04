@@ -1368,8 +1368,8 @@ pub async fn create_worktree(
 }
 
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
-/// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
-/// reported, not fatal.
+/// project's skills, tools or source. A failure is reported, not fatal. Bound the update so a
+/// stopped preparation cannot wait forever behind the checkout creation fence.
 async fn update_submodules(
     git: &Git,
     worktree: &Path,
@@ -1413,7 +1413,7 @@ async fn update_submodules(
 pub(crate) fn submodule_update_options(log: LineSink<'_>) -> GitOptions<'_> {
     GitOptions {
         env: vec![("LANGUAGE".into(), "C".into())],
-        unbounded: true,
+        timeout: Some(Duration::from_secs(120)),
         on_line: Some(log),
         fallback_detail: Some("git submodule update failed"),
         ..Default::default()

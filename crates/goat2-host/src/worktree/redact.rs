@@ -608,13 +608,32 @@ pub fn redact_log_text(text: &str) -> String {
 
 /// A bounded preview of untrusted setup script text, using the same fail-closed state as logs.
 pub fn redact_preview(text: &str) -> String {
+    // Setup names are untrusted and reach both the approval payload and preparation log.
+    // Apply the shared secret-name vocabulary to decoded names as well as AUTH-style
+    // assignments; the log's narrower credential list alone misses e.g. REDIS_AUTH.
+    static GITLAB_TOKEN: LazyLock<Regex> = LazyLock::new(|| re(r"\bglpat-[A-Za-z0-9_-]{10,}"));
     let mut state = LineState::default();
     let mut preview = String::new();
     for (index, line) in text.split('\n').enumerate() {
         if index != 0 {
             preview.push('\n');
         }
-        preview.push_str(&redact_log_line(line, &mut state));
+        if line.len() > MAX_SCANNED {
+            state.hidden = true;
+            preview.push_str(MASK);
+        } else {
+            let visible = INVISIBLE
+                .replace_all(&ESCAPE_SEQUENCE.replace_all(line, ""), "")
+                .into_owned();
+            let form = detection_form(&visible);
+            if goat2_secret_redaction::is_secret_name(&form) || form.contains("auth") {
+                state.hidden = true;
+                preview.push_str(MASK);
+            } else {
+                let masked = GITLAB_TOKEN.replace_all(&visible, MASK);
+                preview.push_str(&redact_log_line(&masked, &mut state));
+            }
+        }
         if preview.len() > MAX_STRING {
             preview.truncate(floor_boundary(&preview, MAX_STRING));
             preview.push_str("…[cut]");
@@ -914,6 +933,36 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
 #[cfg(test)]
 mod shared_ruleset_tests {
     use super::*;
+
+    #[test]
+    fn preview_masks_secret_names_in_refusal_and_log() {
+        let cases = [
+            ("REDIS_AUTH=synthetic-redis-value", "synthetic-redis-value"),
+            (
+                "Setup glpat-abcdefghijklmnopqrst",
+                "glpat-abcdefghijklmnopqrst",
+            ),
+            (
+                "CREDENTIALS=synthetic-credential-value",
+                "synthetic-credential-value",
+            ),
+            ("SESSION=synthetic-session-value", "synthetic-session-value"),
+        ];
+        for (name, secret) in cases {
+            let safe_name = redact_preview(name);
+            let approval = goat2_contracts::SetupScriptApproval {
+                name: safe_name.clone(),
+                command: setup_command_preview("arbitrary command").to_string(),
+                digest: "digest".into(),
+            };
+            let refusal = serde_json::to_string(&approval).unwrap();
+            let mut log = super::super::prep_log::PreparationLog::new();
+            log.append(&format!("Running setup script \"{safe_name}\": ***"));
+            assert!(!refusal.contains(secret));
+            assert!(!log.render().unwrap().contains(secret));
+        }
+        assert_eq!(redact_preview("Setup Worktree"), "Setup Worktree");
+    }
 
     #[test]
     fn preview_keeps_safe_lines_and_hides_credentials_and_following_lines() {

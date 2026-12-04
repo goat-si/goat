@@ -943,6 +943,14 @@ async fn run_setup(
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));
     if script.is_async() {
+        if cancel.as_ref().is_some_and(|c| *c.borrow()) {
+            return Err(fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                "Workspace preparation stopped.".into(),
+            ));
+        }
         let (shell, script, root, wt, home, scratch_dir) = (
             req.shell.clone(),
             script.clone(),
