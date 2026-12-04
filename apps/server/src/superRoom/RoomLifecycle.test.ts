@@ -314,3 +314,106 @@ it.effect("a stale attempt cannot prepare or replace the retry's prompt", () =>
     assert.equal((yield* store.pending).find((j) => j.handle === "b")!.prompt, current);
   }).pipe(Effect.provide(db)),
 );
+
+it.effect.each(["confirmed", "unconfirmed", "removed"] as const)(
+  "waits for a running stop to settle before handling B's handoff to C (%s)",
+  (outcome) =>
+    Effect.gen(function* () {
+      const { store, a, b } = yield* fixture;
+      const stop = {
+        kind: "stopHandoff",
+        seq: a.seq,
+        handle: a.handle,
+        attempt: a.attempt,
+      } as const;
+      if (outcome === "removed") {
+        yield* store.change(
+          project,
+          { kind: "membership", handle: a.handle, active: false },
+          providers,
+        );
+        assert.isTrue(yield* Effect.isFailure(store.change(project, stop, providers)));
+      } else {
+        yield* store.change(project, stop, providers);
+      }
+      yield* store.finish(b, { text: "B delivered", targets: ["c"] }, null, providers);
+      assert.deepEqual(
+        (yield* store.pending).map((j) => j.handle),
+        ["a"],
+      );
+      const detail = "Could not confirm that run a stopped. It may still be running.";
+      if (outcome === "unconfirmed") yield* store.giveUpStop(a, detail);
+      else yield* store.recordInterrupted(a);
+      const jobs = yield* store.pending;
+      const deliveries = (yield* store.read(project))!.deliveries;
+      const stopped = deliveries.find((d) => d.handle === "a")!;
+      assert.equal(stopped.state, outcome === "unconfirmed" ? "failed" : "stopped");
+      assert.equal(stopped.detail, outcome === "unconfirmed" ? detail : null);
+      assert.isFalse(stopped.retryable);
+      if (outcome === "removed") {
+        assert.isEmpty(jobs);
+        assert.equal(
+          deliveries.find((d) => d.handle === "c")?.detail,
+          "Missing required results: @a (#" + a.seq + ").",
+        );
+      } else {
+        assert.deepEqual(
+          jobs.map((j) => j.handle),
+          ["c"],
+        );
+        assert.include(yield* store.prepare(jobs[0]!, handles), "B delivered");
+      }
+    }).pipe(Effect.provide(db)),
+);
+
+it.effect("advertises queued edits only while an editable draft exists", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const canEdit = () => store.read(project).pipe(Effect.map((room) => room?.canEditQueued));
+    assert.isFalse(yield* canEdit());
+    yield* store.change(
+      project,
+      { kind: "post", ordered: true, requestId: "work", text: "@a work", mode: "auto" },
+      providers,
+    );
+    assert.isTrue(yield* canEdit());
+    yield* store.change(project, { kind: "settings", enabled: false, limit: 2 }, providers);
+    assert.isFalse(yield* canEdit());
+    assert.isTrue(
+      yield* Effect.isFailure(
+        store.change(
+          project,
+          {
+            kind: "editQueued",
+            requestId: "work",
+            previousText: "@a work",
+            text: "@a revised",
+            mode: "auto",
+          },
+          providers,
+        ),
+      ),
+    );
+    yield* store.change(
+      project,
+      { kind: "post", ordered: true, requestId: "note", text: "first", mode: "note" },
+      providers,
+    );
+    assert.isTrue(yield* canEdit());
+    yield* store.change(
+      project,
+      {
+        kind: "editQueued",
+        requestId: "note",
+        previousText: "first",
+        text: "second",
+        mode: "note",
+      },
+      providers,
+    );
+    yield* store.change(project, { kind: "removeQueued", requestId: "note" }, providers);
+    assert.isFalse(yield* canEdit());
+    yield* store.change(project, { kind: "settings", enabled: true, limit: 2 }, providers);
+    assert.isTrue(yield* canEdit());
+  }).pipe(Effect.provide(db)),
+);

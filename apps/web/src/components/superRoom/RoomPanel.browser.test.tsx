@@ -741,3 +741,43 @@ it("restores a queued draft to the composer with its audience and queue position
     text: "New question",
   });
 });
+
+it("edits only the queued note while dispatch is paused", async () => {
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: false,
+      limit: 2,
+      members: [],
+      providers: [],
+      messages: [],
+      deliveries: [],
+      defaultHandle: null,
+      canEditQueued: true,
+      outbox: [
+        { requestId: "work", text: "Review work", mode: "auto" },
+        { requestId: "note", text: "My note", mode: "note" },
+      ],
+    },
+  });
+  change.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("paused-queue")}
+      projectId={ProjectId.make("demo")}
+    />,
+  );
+  const rows = screen.getByRole("listitem");
+  await expect
+    .element(rows.filter({ hasText: "Review work" }).getByRole("button", { name: "Edit" }))
+    .toBeDisabled();
+  await rows.filter({ hasText: "My note" }).getByRole("button", { name: "Edit" }).click();
+  await screen.getByRole("textbox").fill("Revised note");
+  await userEvent.keyboard("{Enter}");
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    kind: "editQueued",
+    requestId: "note",
+    text: "Revised note",
+    mode: "note",
+  });
+});

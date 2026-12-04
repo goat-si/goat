@@ -166,6 +166,26 @@ export const makeRoomStore = Effect.gen(function* () {
           ORDER BY d.seq,d.handle
         `
       : [];
+    const outbox = yield* Effect.forEach(
+      yield* sql<{
+        requestId: string;
+        revision: number;
+        text: string;
+        mode: "auto" | "all" | "note" | null;
+        reference: string | null;
+      }>`SELECT substr(request,8) AS requestId, revision,body AS text,reply_mode AS mode,reference
+        FROM super_room_outbox WHERE project=${p} ORDER BY position,id`,
+      (row) =>
+        Effect.gen(function* () {
+          return {
+            requestId: row.requestId,
+            revision: row.revision,
+            text: row.text,
+            ...(row.mode ? { mode: row.mode } : {}),
+            ...(row.reference ? { reference: yield* decodeReference(row.reference) } : {}),
+          };
+        }),
+    );
     return {
       defaultHandle: defaultMember(room, roster),
       enabled: !!room.enabled,
@@ -177,28 +197,9 @@ export const makeRoomStore = Effect.gen(function* () {
           modelSelection,
         })),
       ),
-      canEditQueued: true,
+      canEditQueued: outbox.some((item) => room.enabled || item.mode === "note"),
       turnActive: (yield* activeTurn(p)).length > 0,
-      outbox: yield* Effect.forEach(
-        yield* sql<{
-          requestId: string;
-          revision: number;
-          text: string;
-          mode: "auto" | "all" | "note" | null;
-          reference: string | null;
-        }>`SELECT substr(request,8) AS requestId, revision,body AS text,reply_mode AS mode,reference
-        FROM super_room_outbox WHERE project=${p} ORDER BY position,id`,
-        (row) =>
-          Effect.gen(function* () {
-            return {
-              requestId: row.requestId,
-              revision: row.revision,
-              text: row.text,
-              ...(row.mode ? { mode: row.mode } : {}),
-              ...(row.reference ? { reference: yield* decodeReference(row.reference) } : {}),
-            };
-          }),
-      ),
+      outbox,
       messages: [...messages].reverse(),
       answers,
       deliveries: yield* Effect.forEach(deliveries, ({ canRetry, modelJson, ...d }) =>
@@ -311,9 +312,9 @@ export const makeRoomStore = Effect.gen(function* () {
       return;
     }
     if (input.kind === "stopHandoff") {
-      const updated = yield* sql`UPDATE super_room_deliveries SET stopping=1
+      const updated = yield* sql`UPDATE super_room_deliveries SET stopping=1,waived=1
         WHERE seq=${input.seq} AND handle=${input.handle} AND attempt=${input.attempt}
-        AND state='running' AND run IS NOT NULL AND seq IN (SELECT seq FROM super_room_messages WHERE project=${p})
+        AND state='running' AND run IS NOT NULL AND (stopping=0 OR waived=1) AND seq IN (SELECT seq FROM super_room_messages WHERE project=${p})
         RETURNING seq`;
       if (!updated.length) return yield* refused("This handoff is no longer running.");
       return;
@@ -535,7 +536,7 @@ export const makeRoomStore = Effect.gen(function* () {
     WHERE d.state IN ('queued','running')
     AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
       SELECT 1 FROM super_room_deliveries peer WHERE peer.root=d.root AND peer.wave<d.wave
-        AND (peer.state IN ('queued','running','failed') OR (peer.state='stopped' AND peer.waived=0))))
+        AND (peer.state IN ('queued','running') OR (peer.waived=0 AND peer.state IN ('stopped','failed')))))
     AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
       SELECT 1 FROM super_room_deliveries prev JOIN super_room_messages pm ON pm.seq=prev.seq
       WHERE prev.handle=d.handle AND prev.state IN ('queued','running') AND pm.project=m.project AND (prev.root,prev.seq)<(d.root,d.seq)))
@@ -554,7 +555,7 @@ export const makeRoomStore = Effect.gen(function* () {
       LEFT JOIN super_room_members member ON member.project=room.project AND member.handle=d.handle
       -- Match the super_room_work partial index before narrowing to queued handoffs.
       WHERE job.state IN ('queued','running') AND job.state='queued' AND job.stopping=0 AND job.wave>0
-        AND ((d.state='stopped' AND d.waived=0) OR (d.state='failed' AND NOT COALESCE((${retryableFailure}),0)))
+        AND d.waived=0 AND (d.state='stopped' OR (d.state='failed' AND NOT COALESCE((${retryableFailure}),0)))
       GROUP BY job.seq,job.handle
     ) missing WHERE target.seq=missing.seq AND target.handle=missing.handle`;
   // Publish one turn per room once all deliveries (including handoffs) have settled.

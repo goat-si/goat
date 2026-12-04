@@ -16,7 +16,7 @@ export function RoomOutbox({
 }: {
   outbox: Outbox;
   disabled: boolean;
-  canEdit: boolean;
+  canEdit: (item: Outbox[number]) => boolean;
   onEdit: (item: Outbox[number]) => void;
   submit: (
     change: Extract<SuperRoomChange, { kind: "moveQueued" | "removeQueued" }>,
@@ -98,9 +98,10 @@ export function RoomOutbox({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
-              render={<Button size="icon-xs" variant="ghost" />}
+              render={
+                <Button size="icon-xs" variant="ghost" disabled={disabled || !canEdit(item)} />
+              }
               aria-label={gt("Edit")}
-              disabled={disabled || !canEdit}
               onClick={() => onEdit(item)}
             >
               <PencilIcon className="size-3.5" />

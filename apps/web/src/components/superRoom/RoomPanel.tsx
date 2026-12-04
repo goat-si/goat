@@ -705,7 +705,13 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
             <RoomOutbox
               outbox={outbox}
               disabled={disabled}
-              canEdit={!!data.canEditQueued && !text && !reference && !editing}
+              canEdit={(item) =>
+                !!data.canEditQueued &&
+                !text &&
+                !reference &&
+                !editing &&
+                (data.enabled || item.mode === "note")
+              }
               format={addresses.format}
               submit={submit}
               onEdit={(item) => {
