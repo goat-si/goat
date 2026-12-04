@@ -1787,8 +1787,9 @@ async fn locate_limits_inflight_requests_and_aborts_them_on_disconnect() {
         (started.load(Ordering::SeqCst) == 8).then_some(())
     })
     .await;
-    send(&mut ws, json!({"type":"locate_thread","reqId":"busy","clientRequestId":"busy-key","threadId":"busy-thread"})).await;
-    let result = tokio::time::timeout(Duration::from_secs(2), command_result(&mut ws, "busy"))
+    let mut second = mesh.connect().await;
+    send(&mut second, json!({"type":"locate_thread","reqId":"busy","clientRequestId":"busy-key","threadId":"busy-thread"})).await;
+    let result = tokio::time::timeout(Duration::from_secs(2), command_result(&mut second, "busy"))
         .await
         .expect("busy refusal must arrive before peer timeouts");
     assert_eq!(active.load(Ordering::SeqCst), 8);
@@ -1803,5 +1804,6 @@ async fn locate_limits_inflight_requests_and_aborts_them_on_disconnect() {
     )
     .await
     .expect("disconnect must cancel before the three-second peer timeout");
+    drop(second);
     mesh.close().await;
 }
