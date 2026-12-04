@@ -31,6 +31,10 @@ use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV
 pub mod text_generation;
 #[cfg(test)]
 mod text_generation_tests;
+#[cfg_attr(not(test), expect(dead_code, reason = "context helpers are wired by the next implementation step"))]
+mod text_context;
+#[cfg(test)]
+mod text_context_tests;
 
 /// v1 `COMMIT_TIMEOUT_MS` / push network bound: generous timeout for hooks and network pushes.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);

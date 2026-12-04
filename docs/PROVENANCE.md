@@ -3942,3 +3942,5 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 ## Git text generation (lane goat2_git_sync_textgen)
 
 `crates/goat2-host-forge/src/forge/git_actions/text_generation.rs`: ported to Rust from GOAT 1 @ `064e2b2814d`, `packages/provider-core/src/server/textGenerationPrompts.ts:17-141,274-350`, `apps/server/src/git/commitMessage.ts:5-36,68-74`, `apps/server/src/git/promptContextLimits.ts:5-8`, `packages/shared/src/git.ts:28-98`, and `packages/shared/src/path.ts:115-155`. The Rust trait is a new consuming-crate port for the GOAT 2 engine boundary.
+
+`crates/goat2-host-forge/src/forge/git_actions/text_context.rs`: ported to Rust from GOAT 1 @ `064e2b2814d`, `apps/server/src/vcs/GitVcsDriverCore.ts:1937-2013,2517-2557`, `commitContextObjects.ts:26-62` and `gitGeneratedContextArgs.ts:1-35`. Generation uses a temporary index and object directory with the repository objects as alternates.

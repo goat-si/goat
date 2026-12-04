@@ -124,7 +124,7 @@ pub fn sanitize_feature_branch_name(raw: &str) -> String {
     }
     let result = result.trim_matches(|c| matches!(c, '.' | '/' | '_' | '-'));
     let result: String = result.chars().take(64).collect();
-    let result = result.trim_end_matches(|c| matches!(c, '.' | '/' | '_' | '-'));
+    let result = result.trim_end_matches(['.', '/', '_', '-']);
     let result = if result.is_empty() { "update" } else { result };
     if result.contains('/') {
         result.to_owned()
