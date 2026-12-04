@@ -4,6 +4,7 @@
 //! `subscribe_fleet`).
 
 pub mod admission;
+pub mod auto_update;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;

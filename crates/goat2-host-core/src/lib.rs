@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod appearance;
+pub mod auto_update;
 
 pub mod assets;
 pub mod bot;

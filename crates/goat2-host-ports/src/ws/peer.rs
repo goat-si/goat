@@ -92,5 +92,6 @@ pub fn build_peer_host_status_with_telemetry(
         providers,
         relay_telemetry: relay_telemetry.map(Box::new),
         drain_state,
+        auto_update: host.auto_update_state(),
     }
 }

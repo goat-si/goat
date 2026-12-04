@@ -53,6 +53,33 @@ struct State {
     /// New runs whose turn the engine has not accepted yet, whatever the level they were
     /// admitted at. While critical, a new run is admitted only when this is 0.
     starting: usize,
+    /// Live [AdmissionHold]s: while any is held no new run is admitted (automatic updates close
+    /// admission before they replace a runtime or the server, as GOAT 1's drain does before a
+    /// replacement, sshRuntimeAutoUpdate.ts:669-685 @ origin/dev). Runs already admitted, and
+    /// runs taking their slot back after a child wait, are running work and go on.
+    held: usize,
+}
+
+/// Holds admission of new runs until dropped ([Scheduler::hold_new_runs]).
+pub struct AdmissionHold {
+    sched: Arc<Scheduler>,
+}
+
+impl Drop for AdmissionHold {
+    fn drop(&mut self) {
+        {
+            let mut state = self.sched.state.lock().expect("sched");
+            state.held = state.held.saturating_sub(1);
+            self.sched.admit(&mut state);
+        }
+        self.sched.changed();
+    }
+}
+
+impl std::fmt::Debug for AdmissionHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AdmissionHold")
+    }
 }
 
 pub struct Scheduler {
@@ -371,6 +398,7 @@ impl Scheduler {
                 waiters: Vec::new(),
                 level: Level::Ok,
                 starting: 0,
+                held: 0,
             }),
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
@@ -403,6 +431,9 @@ impl Scheduler {
     /// person's run waiting.
     fn admissible(&self, state: &State, resume: bool, priority: Priority) -> bool {
         if self.max_runs.is_some_and(|max| state.running >= max) {
+            return false;
+        }
+        if !resume && state.held > 0 {
             return false;
         }
         if resume || state.level != Level::Critical {
@@ -466,6 +497,16 @@ impl Scheduler {
 
     pub fn waiting(&self) -> usize {
         self.state.lock().expect("sched").waiters.len()
+    }
+
+    /// Close admission of new runs until the returned hold drops; they queue and start then, in
+    /// their usual order. Running work is not touched.
+    pub fn hold_new_runs(self: &Arc<Self>) -> AdmissionHold {
+        self.state.lock().expect("sched").held += 1;
+        self.changed();
+        AdmissionHold {
+            sched: Arc::clone(self),
+        }
     }
 
     /// Set the host's pressure level; waiting runs start once it falls below critical.
@@ -622,6 +663,34 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_hold_queues_new_runs_and_releases_them_in_order_when_dropped() {
+        let sched = Scheduler::new(None, 2);
+        let running = sched
+            .acquire(Priority::Human)
+            .await
+            .expect("first run admitted");
+        let hold = sched.hold_new_runs();
+        assert!(!sched.admits_new_run(Priority::Human));
+        let mut queued = sched.acquire(Priority::Human);
+        assert!(
+            queued.try_recv().is_err(),
+            "a new run waits while admission is held"
+        );
+        assert_eq!(sched.running(), 1, "running work goes on");
+        drop(running);
+        assert!(
+            queued.try_recv().is_err(),
+            "a freed slot does not lift the hold"
+        );
+        drop(hold);
+        assert!(
+            queued.try_recv().is_ok(),
+            "the queued run starts when the hold drops"
+        );
+    }
+
     use super::*;
 
     #[tokio::test]

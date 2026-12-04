@@ -4211,6 +4211,88 @@
       ],
       "type": "string"
     },
+    "FleetAutoUpdateOutcome": {
+      "description": "What a machine's automatic updates did last (GOAT 1 kept a last-replacement record per\nruntime, apps/server/src/cli/sshHelper.ts `SSH_REPLACEMENT_RECORD_FILE` @ origin/dev).",
+      "oneOf": [
+        {
+          "enum": [
+            "updated",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Both switches are off.",
+          "type": "string"
+        },
+        {
+          "const": "up_to_date",
+          "description": "Nothing to update.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "An update is due but waits (running threads, backoff, or its Home).",
+          "type": "string"
+        },
+        {
+          "const": "updating",
+          "description": "This machine's GOAT 2 server replacement was started and is not confirmed yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "FleetAutoUpdateState": {
+      "description": "One machine's automatic updates: its switches and its last result.",
+      "properties": {
+        "at": {
+          "description": "When the outcome was recorded (RFC 3339).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "description": "What happened, in words people read (`Codex 0.172.0 → 0.174.0`, `2 threads running`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "followsHome": {
+          "description": "The OpenCodex Home whose switches this Child follows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextAttemptAt": {
+          "description": "When the next attempt may run (RFC 3339), while waiting or backing off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/FleetAutoUpdateOutcome"
+        },
+        "runtimes": {
+          "description": "Provider CLIs and OpenCodex update on their own.",
+          "type": "boolean"
+        },
+        "servers": {
+          "description": "The GOAT 2 server updates on its own, on this build's release channel.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runtimes",
+        "servers",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "FleetHostError": {
       "description": "Per-host error observed while probing the fleet.",
       "properties": {
@@ -4255,6 +4337,22 @@
       },
       "required": [
         "status"
+      ],
+      "type": "object"
+    },
+    "FleetMachineAutoUpdate": {
+      "description": "[FleetAutoUpdateState] of one fleet machine, keyed like the check's rows (`host`).",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/FleetAutoUpdateState"
+        }
+      },
+      "required": [
+        "host",
+        "state"
       ],
       "type": "object"
     },
@@ -4567,6 +4665,13 @@
         "appAndServers": {
           "items": {
             "$ref": "#/$defs/FleetServerUpdateEntry"
+          },
+          "type": "array"
+        },
+        "autoUpdate": {
+          "description": "Each machine's automatic updates as its host last published them (this machine as\n`local`); omitted by hosts before automatic updates.",
+          "items": {
+            "$ref": "#/$defs/FleetMachineAutoUpdate"
           },
           "type": "array"
         },
@@ -5839,6 +5944,16 @@
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
+          "type": "boolean"
+        },
+        "automaticRuntimeUpdates": {
+          "default": true,
+          "description": "Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1\nupdated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default\non). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written\nbefore reads true; an older build that rewrites the file drops it and it reads back true.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "default": true,
+          "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
         },
         "computerUseEnabled": {

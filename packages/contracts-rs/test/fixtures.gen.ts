@@ -6002,6 +6002,8 @@ export const host_frame__settings = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6544,6 +6546,8 @@ export const host_settings_file__example = {
   "settings": {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
@@ -6613,6 +6617,8 @@ export const host_settings_file__future_values = {
   "settings": {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
+    "automaticRuntimeUpdates": true,
+    "automaticServerUpdates": true,
     "computerUseEnabled": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,

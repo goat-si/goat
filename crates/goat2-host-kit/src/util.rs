@@ -5,6 +5,14 @@ pub fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// `ms` since the Unix epoch as RFC 3339 (UTC, milliseconds); the epoch for an out-of-range value.
+pub fn rfc3339_from_ms(ms: u64) -> String {
+    let ms = i64::try_from(ms).unwrap_or(0);
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// A new random id with a readable prefix, such as `run_1f0c...`.
 pub fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())

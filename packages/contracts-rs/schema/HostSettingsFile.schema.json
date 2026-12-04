@@ -52,6 +52,16 @@
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
         },
+        "automaticRuntimeUpdates": {
+          "default": true,
+          "description": "Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1\nupdated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default\non). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written\nbefore reads true; an older build that rewrites the file drops it and it reads back true.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "default": true,
+          "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
+          "type": "boolean"
+        },
         "computerUseEnabled": {
           "default": true,
           "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",

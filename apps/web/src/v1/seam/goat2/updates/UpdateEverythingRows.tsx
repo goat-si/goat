@@ -14,6 +14,7 @@ import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
+import { AutoUpdateLine } from "./AutoUpdateParts.tsx";
 import {
   describeFleetRowNote,
   formatMachineDisplayName,
@@ -447,6 +448,7 @@ export function RuntimeMachineSection({
                 })}
               </p>
             ) : null}
+            {group.autoUpdate ? <AutoUpdateLine state={group.autoUpdate} /> : null}
             {group.status !== null || group.offline ? (
               <p
                 role={unreachable ? "alert" : undefined}

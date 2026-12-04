@@ -106,6 +106,19 @@ autoResumeLimitedThreads: boolean,
  */
 keepAwakeWhileAgentsWork: boolean,
 /**
+ * Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
+ * updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
+ * on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
+ * before reads true; an older build that rewrites the file drops it and it reads back true.
+ */
+automaticRuntimeUpdates?: boolean,
+/**
+ * This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;
+ * v1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates
+ * itself. An OpenCodex Child follows its Home's switch.
+ */
+automaticServerUpdates?: boolean,
+/**
  * Whether computer use is enabled on this host (default true; persisted in settings.json).
  * When false, computer use requests fail closed without launching or touching desktop apps.
  * Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay

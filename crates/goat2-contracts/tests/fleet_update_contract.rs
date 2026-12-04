@@ -1,8 +1,9 @@
 use goat2_contracts::{
-    ClientFrame, CommandValue, FleetApplyItemResult, FleetApplyItemStatus, FleetRuntimeKind,
-    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
-    FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
-    ProviderCliDiagnosis, SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
+    ClientFrame, CommandValue, FleetApplyItemResult, FleetApplyItemStatus, FleetAutoUpdateOutcome,
+    FleetAutoUpdateState, FleetMachineAutoUpdate, FleetRuntimeKind, FleetRuntimeUpdateEntry,
+    FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult, FleetUpdateCheckResult,
+    OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult, ProviderCliDiagnosis,
+    SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
 };
 use serde_json::{Value, json};
 
@@ -133,6 +134,18 @@ fn command_value_payloads_have_exact_wire_shapes() {
         ],
         timed_out_hosts: vec![],
         errors: vec![],
+        auto_update: vec![FleetMachineAutoUpdate {
+            host: "local".into(),
+            state: FleetAutoUpdateState {
+                runtimes: true,
+                servers: false,
+                follows_home: Some("mac-studio".into()),
+                outcome: FleetAutoUpdateOutcome::Updated,
+                detail: Some("Codex 0.42.0 → 0.43.1".into()),
+                at: Some("2026-12-04T13:00:00Z".into()),
+                next_attempt_at: None,
+            },
+        }],
     };
     let apply = FleetUpdateApplyResult {
         open_codex_order_enforced: true,

@@ -21,6 +21,7 @@ mod mcp_terminal;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
+pub mod production;
 pub mod provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
@@ -226,6 +227,10 @@ pub struct HostOptions {
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
     /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
     pub memory_auto_download: bool,
+    /// Automatic runtime and server updates (S2/S3): None (tests and `HostOptions::new`) runs no
+    /// loop; Some(service) runs it on a production host, `service` = it runs as the background
+    /// service and may replace its own server ([production::apply_production_options]).
+    pub auto_update_service: Option<bool>,
     /// Optional explicit override for the GOAT 2 (Dev) source data directory (used in tests;
     /// `None` uses `GOAT2_DEV_DATA_DIR` or `~/.goat2-dev`).
     pub dev_data_dir: Option<PathBuf>,
@@ -345,6 +350,7 @@ impl HostOptions {
             schedule_clock: None,
             browser_helper: None,
             memory_auto_download: false,
+            auto_update_service: None,
             dev_data_dir: None,
         }
     }
@@ -615,6 +621,11 @@ pub struct Inner {
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
+    /// Automatic runtime and server updates for this machine (S2/S3); set when the production
+    /// server starts its loop, or on first read of its state.
+    pub auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
+    /// The automatic-update loop, aborted at shutdown.
+    pub auto_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
     pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub stall: StallRecorder,
@@ -1223,6 +1234,8 @@ impl Host {
                 ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
+                auto_update: OnceLock::new(),
+                auto_update_task: Mutex::new(None),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
                 opts,
@@ -1739,6 +1752,9 @@ impl Host {
         self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
+        if let Some(service) = self.inner.opts.auto_update_service {
+            crate::auto_update::start(self, service);
+        }
         pr_watch::start(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
@@ -1987,6 +2003,16 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        // A round may be mid-update; each step is bounded by its own deadline.
+        if let Some(task) = self
+            .inner
+            .auto_update_task
+            .lock()
+            .expect("auto_update")
+            .take()
+        {
+            task.abort();
+        }
         self.inner.project_clones.shutdown();
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
@@ -2406,9 +2432,9 @@ impl Host {
         tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
-    /// Re-send a thread's card with its UI fields served again (\`unread\` after \`mark_read\`),
+    /// Re-send a thread's card with its UI fields served again (`unread` after `mark_read`),
     /// under the thread's publish lock and read from the store inside it: a thread deleted
-    /// meanwhile publishes nothing, so a refresh never follows its \`CardRemoved\` (lane E).
+    /// meanwhile publishes nothing, so a refresh never follows its `CardRemoved` (lane E).
     pub(crate) fn publish_refreshed(&self, id: &ThreadId) -> bool {
         // Warm the unread cache first: serve() reads the log only when the thread's newest-news
         // seq is not cached, and that read must not happen under the publish lock.

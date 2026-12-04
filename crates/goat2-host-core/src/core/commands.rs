@@ -4005,13 +4005,14 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
             ..
         } => {
             let updater = host.fleet_updater();
-            let result = updater
+            let mut result = updater
                 .check_with_force(
                     include_runtimes.unwrap_or(true),
                     hosts,
                     force.unwrap_or(false),
                 )
                 .await;
+            result.auto_update = crate::auto_update::fleet_states(host, &result);
             Ok(CommandValue {
                 fleet_update_check: Some(Box::new(result)),
                 ..CommandValue::default()
@@ -6294,6 +6295,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            automatic_runtime_updates,
+            automatic_server_updates,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -6367,6 +6370,13 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
+                    }
+                    // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
+                    if let Some(on) = automatic_runtime_updates {
+                        s.automatic_runtime_updates = on;
+                    }
+                    if let Some(on) = automatic_server_updates {
+                        s.automatic_server_updates = on;
                     }
                     // Computer Use master toggle (default true; persisted in settings.json).
                     if let Some(on) = computer_use_enabled {
@@ -8077,6 +8087,12 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        self.inner
+            .auto_update
+            .get()
+            .and_then(|runner| runner.state())
+    }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);
     }
