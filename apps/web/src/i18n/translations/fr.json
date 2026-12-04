@@ -4719,5 +4719,8 @@
   "a1aee3b26ff0f288": "Indiqué par le client connecté",
   "a69d7c7f0f528570": "Valeur par défaut de la connexion",
   "26fd1ef72803c6e1": "Choisissez un modèle disponible.",
-  "a50d6faeaf566289": "Choisissez une option prise en charge par le modèle."
+  "a50d6faeaf566289": "Choisissez une option prise en charge par le modèle.",
+  "ce44eed0e2ca3c4a": "Résultats requis manquants : {results}.",
+  "8da25e87ce068614": "Impossible de confirmer l’arrêt de l’exécution {runId}. Elle est peut-être toujours en cours.",
+  "27e9ceec51fe80de": "Impossible de confirmer l’arrêt de l’exécution du membre. Elle est peut-être toujours en cours."
 }

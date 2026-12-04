@@ -70,6 +70,8 @@ export const makeRoomStore = Effect.gen(function* () {
     sql<Header>`SELECT default_handle,enabled,handoff_limit,generation FROM super_rooms WHERE project=${p}`;
   const members = (p: string) =>
     sql<Member>`SELECT handle,thread,model,cursor,pinned FROM super_room_members WHERE project=${p} AND active=1 ORDER BY rowid`;
+  const retryableFailure = sql`d.state='failed' AND d.stopping=0 AND room.enabled=1
+    AND d.generation=room.generation AND member.active=1 AND member.cursor<=d.seq`;
   const activeTurn = (p: string) => sql`SELECT 1 FROM super_room_deliveries d
     JOIN super_room_messages m ON m.seq=d.seq
     WHERE m.project=${p} AND d.state IN ('running','queued') LIMIT 1`;
@@ -145,18 +147,19 @@ export const makeRoomStore = Effect.gen(function* () {
     const deliveries = messages.length
       ? yield* sql<
           Omit<SuperRoomView["deliveries"][number], "retryable"> & {
-            generation: number;
+            canRetry: number;
             modelJson: string | null;
             previewRun: string | null;
           }
         >`
-          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,d.generation,d.model AS modelJson,
+          SELECT d.seq,d.handle,d.state,d.detail,d.tokens,(${retryableFailure}) AS canRetry,d.model AS modelJson,
             CASE WHEN d.state='running' THEN d.run END AS previewRun,
             d.root AS rootSeq,reply.seq AS resultSeq,member.thread AS threadId,
             CASE WHEN d.state='queued' AND d.checked=0 THEN d.attempt END AS cancellableAttempt,
-            CASE WHEN d.state='running' AND d.run IS NOT NULL THEN d.attempt END AS runningAttempt
+            CASE WHEN d.state='running' AND d.run IS NOT NULL AND d.stopping=0 THEN d.attempt END AS runningAttempt
           FROM super_room_deliveries d
           JOIN super_room_messages m ON m.seq=d.seq
+          JOIN super_rooms room ON room.project=m.project
           LEFT JOIN super_room_members member ON member.project=m.project AND member.handle=d.handle
           LEFT JOIN super_room_messages reply ON reply.project=m.project AND reply.request='reply:' || d.seq || ':' || d.handle
           WHERE m.project=${p} AND d.seq BETWEEN ${messages.at(-1)?.seq ?? 0} AND ${messages[0]?.seq ?? 0}
@@ -196,16 +199,12 @@ export const makeRoomStore = Effect.gen(function* () {
       ),
       messages: [...messages].reverse(),
       answers,
-      deliveries: yield* Effect.forEach(deliveries, ({ generation, modelJson, ...d }) =>
+      deliveries: yield* Effect.forEach(deliveries, ({ canRetry, modelJson, ...d }) =>
         Effect.gen(function* () {
           return {
             ...(modelJson ? { modelSelection: yield* decodeModel(modelJson) } : {}),
             ...d,
-            retryable:
-              Boolean(room.enabled) &&
-              d.state === "failed" &&
-              generation === room.generation &&
-              roster.some((m) => m.handle === d.handle && m.cursor <= d.seq),
+            retryable: Boolean(canRetry),
           };
         }),
       ),
@@ -243,7 +242,7 @@ export const makeRoomStore = Effect.gen(function* () {
   });
   const change = Effect.fn("SuperRoom.change")(function* (
     project: ProjectId,
-    input: Exclude<SuperRoomChange, { kind: "stopHandoff" }>,
+    input: SuperRoomChange,
     providers: readonly RoomProvider[],
     roomId?: string,
   ) {
@@ -309,6 +308,14 @@ export const makeRoomStore = Effect.gen(function* () {
       }
       return;
     }
+    if (input.kind === "stopHandoff") {
+      const updated = yield* sql`UPDATE super_room_deliveries SET stopping=1
+        WHERE seq=${input.seq} AND handle=${input.handle} AND attempt=${input.attempt}
+        AND state='running' AND run IS NOT NULL AND seq IN (SELECT seq FROM super_room_messages WHERE project=${p})
+        RETURNING seq`;
+      if (!updated.length) return yield* refused("This handoff is no longer running.");
+      return;
+    }
     if (!roomId && input.kind !== "retry" && input.kind !== "cancelHandoff")
       yield* sql`INSERT INTO super_rooms(project,enabled,handoff_limit) VALUES (${p},1,2) ON CONFLICT(project) DO NOTHING`;
     const [room] = yield* header(p);
@@ -365,7 +372,7 @@ export const makeRoomStore = Effect.gen(function* () {
           stopping=1,
           attempt=attempt+CASE WHEN state='failed' OR (state='queued' AND checked=0) THEN 1 ELSE 0 END,
           state=CASE WHEN state='running' OR (state='queued' AND checked!=0) THEN state ELSE 'stopped' END
-        WHERE handle=${input.handle} AND state IN ('queued','running','failed') AND seq IN
+        WHERE handle=${input.handle} AND (state IN ('queued','running') OR (state='failed' AND stopping=0)) AND seq IN
         (SELECT seq FROM super_room_messages WHERE project=${p})`;
       return;
     }
@@ -399,15 +406,12 @@ export const makeRoomStore = Effect.gen(function* () {
     if (input.kind === "retry") {
       if (!room.enabled) return yield* refused("Resume Super mode first.");
       const updated = yield* sql`
-          UPDATE super_room_deliveries
+          UPDATE super_room_deliveries AS d
           SET state='queued', run=NULL, detail=NULL, checked=CASE WHEN run IS NULL THEN checked ELSE 0 END, attempt=attempt+CASE WHEN run IS NULL THEN 0 ELSE 1 END
-          WHERE seq=${input.seq} AND handle=${input.handle} AND generation=${room.generation} AND state='failed'
-          AND seq IN (SELECT seq
-          FROM super_room_messages
-          WHERE project=${p})
-          AND NOT EXISTS (SELECT 1
-          FROM super_room_members
-          WHERE project=${p} AND handle=${input.handle} AND cursor>${input.seq})
+          FROM super_room_messages source JOIN super_rooms room ON room.project=source.project
+          JOIN super_room_members member ON member.project=room.project AND member.handle=${input.handle}
+          WHERE source.project=${p} AND source.seq=d.seq AND d.seq=${input.seq} AND d.handle=member.handle
+          AND ${retryableFailure}
           RETURNING seq
         `;
       if (!updated.length)
@@ -522,20 +526,6 @@ export const makeRoomStore = Effect.gen(function* () {
       `;
     }
   });
-  const runningHandoff = Effect.fn("SuperRoom.runningHandoff")(function* (
-    project: ProjectId,
-    input: Extract<SuperRoomChange, { kind: "stopHandoff" }>,
-    roomId?: string,
-  ) {
-    const [target] = yield* sql<{ thread: string; run: string }>`SELECT member.thread,d.run
-      FROM super_room_deliveries d JOIN super_room_messages m ON d.seq=m.seq
-      JOIN super_room_members member ON member.project=m.project AND member.handle=d.handle
-      WHERE m.project=${keyFor(project, roomId)}
-      AND d.seq=${input.seq} AND d.handle=${input.handle} AND d.attempt=${input.attempt}
-      AND d.state='running' AND d.run IS NOT NULL`;
-    if (!target) return yield* refused("This handoff is no longer running.");
-    return target;
-  });
   const runnable = sql<RoomWork>`SELECT COALESCE(room.owner,m.project) AS project,m.project AS roomKey,d.seq,d.handle,d.root,d.generation,d.wave,d.stopping,d.attempt,d.run,d.prompt,r.thread,COALESCE(d.model,r.model) AS model,r.cursor,s.thread AS sender
     FROM super_room_deliveries d JOIN super_room_messages m USING(seq)
     JOIN super_rooms room ON room.project=m.project
@@ -548,9 +538,27 @@ export const makeRoomStore = Effect.gen(function* () {
       SELECT 1 FROM super_room_deliveries prev JOIN super_room_messages pm ON pm.seq=prev.seq
       WHERE prev.handle=d.handle AND prev.state IN ('queued','running') AND pm.project=m.project AND (prev.root,prev.seq)<(d.root,d.seq)))
     ORDER BY d.checked,d.seq,d.handle LIMIT 16`;
+  // A dependent must never dispatch without the previous waves' results. Settle it
+  // before promoting the outbox, including queues left behind by an older server.
+  const skipMissingResults = sql`
+    UPDATE super_room_deliveries AS target SET state='stopped', prompt=NULL, attempt=attempt+1,
+      detail='Missing required results: ' || missing.results || '.'
+    FROM (
+      SELECT job.seq,job.handle,group_concat('@' || d.handle || ' (#' || d.seq || ')', ', ' ORDER BY d.wave,d.seq,d.handle) AS results
+      FROM super_room_deliveries job
+      JOIN super_room_deliveries d ON d.root=job.root AND d.wave<job.wave
+      JOIN super_room_messages source ON source.seq=d.seq
+      JOIN super_rooms room ON room.project=source.project
+      LEFT JOIN super_room_members member ON member.project=room.project AND member.handle=d.handle
+      -- Match the super_room_work partial index before narrowing to queued handoffs.
+      WHERE job.state IN ('queued','running') AND job.state='queued' AND job.stopping=0 AND job.wave>0
+        AND (d.state='stopped' OR (d.state='failed' AND NOT COALESCE((${retryableFailure}),0)))
+      GROUP BY job.seq,job.handle
+    ) missing WHERE target.seq=missing.seq AND target.handle=missing.handle`;
   // Publish one turn per room once all deliveries (including handoffs) have settled.
   const pending = sql.withTransaction(
     Effect.gen(function* () {
+      yield* skipMissingResults;
       const ready = yield* sql<{ id: number; project: string }>`SELECT q.id,q.project
       FROM super_room_outbox q JOIN super_rooms r ON r.project=q.project
       WHERE r.enabled=1 AND NOT EXISTS (SELECT 1 FROM super_room_deliveries d
@@ -721,16 +729,19 @@ export const makeRoomStore = Effect.gen(function* () {
       sql.withTransaction(read(keyFor(p, roomId), before)),
     change: (
       p: ProjectId,
-      c: Exclude<SuperRoomChange, { kind: "stopHandoff" }>,
+      c: SuperRoomChange,
       providers: readonly RoomProvider[],
       roomId?: string,
     ) => sql.withTransaction(change(p, c, providers, roomId)),
-    runningHandoff,
     dispatchedRun: (j: RoomWork, messageId: string) =>
       sql<{ run_id: string }>`SELECT run_id FROM orchestration_v2_projection_messages
         WHERE thread_id=${j.thread} AND message_id=${messageId} AND run_id IS NOT NULL`.pipe(
         Effect.map((rows) => rows[0]?.run_id ?? null),
       ),
+    // Retain the stop fence: rejoining cannot retry an unconfirmed run or publish its late reply.
+    giveUpStop: (j: RoomWork, detail: string) =>
+      sql`UPDATE super_room_deliveries SET state='failed',detail=${detail},prompt=NULL
+        WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND stopping=1 AND state IN ('queued','running')`,
     recordInterrupted: (j: RoomWork) =>
       sql`UPDATE super_room_deliveries SET state='stopped',prompt=NULL
         WHERE seq=${j.seq} AND handle=${j.handle} AND attempt=${j.attempt} AND ((run=${j.run} AND state='running') OR (stopping=1 AND run IS NULL AND state='queued'))`,

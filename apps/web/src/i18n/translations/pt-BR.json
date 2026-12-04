@@ -4719,5 +4719,8 @@
   "a1aee3b26ff0f288": "Informado pelo cliente conectado",
   "a69d7c7f0f528570": "Padrão da conexão",
   "26fd1ef72803c6e1": "Escolha um modelo disponível.",
-  "a50d6faeaf566289": "Escolha uma opção compatível com o modelo."
+  "a50d6faeaf566289": "Escolha uma opção compatível com o modelo.",
+  "ce44eed0e2ca3c4a": "Faltam os resultados necessários: {results}.",
+  "8da25e87ce068614": "Não foi possível confirmar se a execução {runId} foi interrompida. Ela pode ainda estar em andamento.",
+  "27e9ceec51fe80de": "Não foi possível confirmar se a execução do membro foi interrompida. Ela pode ainda estar em andamento."
 }

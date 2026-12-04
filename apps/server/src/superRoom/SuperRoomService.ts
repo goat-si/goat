@@ -9,6 +9,8 @@ import {
   type SuperRoomChange,
   type SuperRoomView,
 } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -221,6 +223,62 @@ export const layer = Layer.effect(
       }
       yield* store.finish(j, reply, tokens, providers);
     });
+    // The single room worker revisits stopping deliveries once per tick. Count even
+    // acknowledged interrupts: providers may accept a request without terminating.
+    const maxStopAttempts = 5;
+    const stopAttempts = new Map<string, { interrupting: boolean; attempts: number }>();
+    const reconcileStop = Effect.fn("SuperRoom.reconcileStop")(function* (j: RoomWork) {
+      const id = deliveryId(j);
+      const progress = stopAttempts.get(id) ?? { interrupting: false, attempts: 0 };
+      let run = j.run;
+      const check = yield* Effect.gen(function* () {
+        if (!run) {
+          run = yield* store.dispatchedRun(j, id);
+          if (!run) return false;
+          yield* store.sent(j, run);
+        }
+        const runId = RunId.make(run);
+        const { runs } = yield* threads.getThreadRecords(j.thread, ["runs"], { runIds: [runId] });
+        const current = runs.find((entry) => entry.id === runId);
+        if (!current) return false;
+        if (isTerminalRunStatus(current.status)) return true;
+        // A run discovered on the last lookup still gets its own interrupt budget.
+        if (!progress.interrupting) {
+          progress.interrupting = true;
+          progress.attempts = 0;
+        }
+        if (progress.attempts >= maxStopAttempts) return false;
+        const response = yield* threads.interruptThread({
+          projectId: j.project,
+          threadId: j.thread,
+          runId,
+          commandId: stopCommandId(run),
+          cancelIfQueued: true,
+        });
+        return response.type === "already_terminal";
+      }).pipe(Effect.timeout("30 seconds"), Effect.exit);
+      if (Exit.isFailure(check) && Cause.hasInterruptsOnly(check.cause))
+        return yield* Effect.failCause(check.cause);
+      if (Exit.isSuccess(check) && check.value) {
+        yield* store.recordInterrupted({ ...j, run });
+      } else if (progress.attempts >= maxStopAttempts) {
+        const detail = run
+          ? "Could not confirm that run " + run + " stopped. It may still be running."
+          : "Could not confirm whether the member run stopped. It may still be running.";
+        yield* store.giveUpStop(j, detail);
+        yield* Effect.logError("Super room stop could not be confirmed", {
+          deliveryId: id,
+          run,
+          attempts: progress.attempts,
+          ...(Exit.isFailure(check) ? { error: Cause.pretty(check.cause) } : {}),
+        });
+      } else {
+        progress.attempts++;
+        stopAttempts.set(id, progress);
+        return;
+      }
+      stopAttempts.delete(id);
+    });
     const tick = Effect.gen(function* () {
       yield* automation.awaitRelease;
       const jobs = yield* store.pending;
@@ -234,31 +292,8 @@ export const layer = Layer.effect(
         (j) =>
           Effect.gen(function* () {
             yield* store.checked(j);
-            if (j.stopping) {
-              let run = j.run;
-              if (!run) {
-                run = yield* store.dispatchedRun(j, deliveryId(j));
-                if (run) yield* store.sent(j, run);
-              }
-              if (run) {
-                const runId = RunId.make(run);
-                const records = yield* threads.getThreadRecords(j.thread, ["runs"], {
-                  runIds: [runId],
-                });
-                const current = records.runs.find((r) => r.id === runId);
-                if (current && !isTerminalRunStatus(current.status)) {
-                  yield* threads.interruptThread({
-                    projectId: j.project,
-                    threadId: j.thread,
-                    runId,
-                    commandId: stopCommandId(run),
-                    cancelIfQueued: true,
-                  });
-                  return;
-                }
-              }
-              yield* store.recordInterrupted({ ...j, run });
-            } else if (j.run) yield* observe(j, RunId.make(j.run));
+            if (j.stopping) yield* reconcileStop(j);
+            else if (j.run) yield* observe(j, RunId.make(j.run));
             else yield* start(j).pipe(Effect.catch((e) => store.fail(j, describe(e))));
           }).pipe(
             Effect.catchCause((c) =>
@@ -338,24 +373,7 @@ export const layer = Layer.effect(
       }, Effect.mapError(storageError)),
       change: Effect.fn("SuperRoomService.change")((p, c, roomId) =>
         directory(p).pipe(
-          Effect.flatMap((providers) =>
-            c.kind === "stopHandoff"
-              ? store.runningHandoff(p, c, roomId).pipe(
-                  Effect.flatMap(({ thread, run }) =>
-                    threads
-                      .interruptThread({
-                        projectId: p,
-                        threadId: ThreadId.make(thread),
-                        runId: RunId.make(run),
-                        commandId: stopCommandId(run),
-                        cancelIfQueued: true,
-                      })
-                      .pipe(Effect.mapError((e) => new SuperRoomError({ message: describe(e) }))),
-                  ),
-                  Effect.asVoid,
-                )
-              : store.change(p, c, providers, roomId),
-          ),
+          Effect.flatMap((providers) => store.change(p, c, providers, roomId)),
           Effect.tap(() => SubscriptionRef.update(roomChanges, (version) => version + 1)),
           Effect.tap(() => Queue.offer(wake, undefined)),
           Effect.mapError(storageError),

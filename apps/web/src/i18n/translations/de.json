@@ -4719,5 +4719,8 @@
   "a1aee3b26ff0f288": "Vom verbundenen Client gemeldet",
   "a69d7c7f0f528570": "Verbindungsstandard",
   "26fd1ef72803c6e1": "Wähle ein verfügbares Modell.",
-  "a50d6faeaf566289": "Wähle eine verfügbare Modelloption."
+  "a50d6faeaf566289": "Wähle eine verfügbare Modelloption.",
+  "ce44eed0e2ca3c4a": "Erforderliche Ergebnisse fehlen: {results}.",
+  "8da25e87ce068614": "Es konnte nicht bestätigt werden, dass der Lauf {runId} beendet wurde. Er läuft möglicherweise noch.",
+  "27e9ceec51fe80de": "Es konnte nicht bestätigt werden, dass der Lauf des Mitglieds beendet wurde. Er läuft möglicherweise noch."
 }

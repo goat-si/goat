@@ -762,19 +762,6 @@ it.effect("fences running handoff stops by room, attempt, and run even after pub
     yield* store.sent(start!, "implementation");
     const initialRoom = (yield* store.read(project, undefined, roomId))!;
     assert.equal(initialRoom.deliveries[0]?.runningAttempt, start!.attempt);
-    assert.deepEqual(
-      yield* store.runningHandoff(
-        project,
-        {
-          kind: "stopHandoff",
-          seq: start!.seq,
-          handle: start!.handle,
-          attempt: start!.attempt,
-        },
-        roomId,
-      ),
-      { thread: start!.thread, run: "implementation" },
-    );
     yield* store.finish(
       { ...start!, run: "implementation" },
       { text: "Ready to review", targets: ["tester", "reviewer"] },
@@ -790,19 +777,15 @@ it.effect("fences running handoff stops by room, attempt, and run even after pub
       seq: review.seq,
       attempt: review.attempt,
     } as const;
-    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, roomId)));
+    assert.isTrue(yield* Effect.isFailure(store.change(project, stop, roster, roomId)));
     yield* store.sent(review, "old-review");
     const old = { ...review, run: "old-review" };
-    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, "different-room")));
+    assert.isTrue(yield* Effect.isFailure(store.change(project, stop, roster, "different-room")));
     assert.isTrue(
       yield* Effect.isFailure(
-        store.runningHandoff(project, { ...stop, attempt: stop.attempt + 1 }, roomId),
+        store.change(project, { ...stop, attempt: stop.attempt + 1 }, roster, roomId),
       ),
     );
-    assert.deepEqual(yield* store.runningHandoff(project, stop, roomId), {
-      thread: review.thread,
-      run: old.run,
-    });
     yield* store.fail(old, "Provider unavailable");
     yield* store.change(
       project,
@@ -813,18 +796,29 @@ it.effect("fences running handoff stops by room, attempt, and run even after pub
     const retry = (yield* store.pending).find((j) => j.handle === review.handle)!;
     yield* store.sent(retry, "new-review");
     const current = { ...retry, run: "new-review" };
-    assert.isTrue(yield* Effect.isFailure(store.runningHandoff(project, stop, roomId)));
+    assert.isTrue(yield* Effect.isFailure(store.change(project, stop, roster, roomId)));
     yield* store.recordInterrupted(old);
     yield* store.recordInterrupted({ ...current, run: old.run });
-    assert.deepEqual(
-      yield* store.runningHandoff(project, { ...stop, attempt: current.attempt }, roomId),
-      { thread: current.thread, run: current.run },
-    );
     yield* store.finish(current, { text: "Accepted", targets: [] }, null, roster);
     yield* store.recordInterrupted(old);
     yield* store.recordInterrupted(current);
+    assert.isTrue(
+      yield* Effect.isFailure(
+        store.change(project, { ...stop, attempt: current.attempt }, roster, roomId),
+      ),
+    );
     yield* store.sent(test, "test");
-    yield* store.recordInterrupted({ ...test, run: "test" });
+    yield* store.change(
+      project,
+      { kind: "stopHandoff", seq: test.seq, handle: test.handle, attempt: test.attempt },
+      roster,
+      roomId,
+    );
+    const stopping = (yield* store.pending).find((row) => row.handle === test.handle)!;
+    assert.equal(stopping.thread, test.thread);
+    assert.equal(stopping.run, "test");
+    assert.equal(stopping.stopping, 1);
+    yield* store.recordInterrupted(stopping);
     yield* store.finish(
       { ...test, run: "test" },
       { text: "Interrupted", targets: [] },

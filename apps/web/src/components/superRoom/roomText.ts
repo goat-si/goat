@@ -18,7 +18,7 @@ export function roomDisplayName(
 }
 
 // Older servers and persisted delivery records carry English diagnostic messages.
-export function roomErrorText(gt: Translate, raw: string) {
+export function roomErrorText(gt: Translate, raw: string, memberName?: (handle: string) => string) {
   const message = raw.replace(/^(?:SuperRoomError|Error): /, "");
   switch (message) {
     case "Choose an available model.":
@@ -69,6 +69,8 @@ export function roomErrorText(gt: Translate, raw: string) {
       return gt("Project no longer exists.");
     case "Open the member thread and restore Supervised mode before retrying.":
       return gt("Open the member thread and restore Supervised mode before retrying.");
+    case "Could not confirm whether the member run stopped. It may still be running.":
+      return gt("Could not confirm whether the member run stopped. It may still be running.");
     case "Member run is missing.":
       return gt("Member run is missing.");
     case "Invalid room history cursor":
@@ -86,16 +88,30 @@ export function roomErrorText(gt: Translate, raw: string) {
     case "The member finished without publishing a ROOM_REPLY.":
       return gt("The member finished without publishing a reply.");
   }
+  const missing = /^Missing required results: (.+)\.$/.exec(message);
+  if (missing?.[1]) {
+    const results = missing[1].replace(/@([\w-]+)(?= \(#\d+\))/g, (mention, handle: string) =>
+      memberName ? "@" + memberName(handle) : mention,
+    );
+    return gt("Missing required results: {results}.", { results });
+  }
+  const unconfirmed = /^Could not confirm that run (.+) stopped\. It may still be running\.$/.exec(
+    message,
+  );
+  if (unconfirmed?.[1])
+    return gt("Could not confirm that run {runId} stopped. It may still be running.", {
+      runId: unconfirmed[1],
+    });
   const run = /^Run (\S+) is not currently interruptible\.$/.exec(message);
-  if (run) return gt("Run {runId} cannot be stopped right now.", { runId: run[1]! });
+  if (run?.[1]) return gt("Run {runId} cannot be stopped right now.", { runId: run[1] });
   const mention =
     /^Unknown or unavailable provider @(.+)\. Choose an address from the room suggestions\.$/.exec(
       message,
     );
-  if (mention)
+  if (mention?.[1])
     return gt(
       "Unknown or unavailable provider @{handle}. Choose an address from the room suggestions.",
-      { handle: mention[1]! },
+      { handle: mention[1] },
     );
   return raw;
 }

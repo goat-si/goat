@@ -155,3 +155,61 @@ it.effect("holds the reviewer while a peer needs retry and delivers only the ret
     assert.include(prompt, "Accepted B retry");
   }).pipe(Effect.provide(db)),
 );
+
+it.effect(
+  "releases the outbox and identifies the missing peer when its original delivery cannot retry",
+  () =>
+    Effect.gen(function* () {
+      const { store, a, b } = yield* fixture;
+      const post = (requestId: string, text: string) =>
+        store.change(
+          project,
+          { kind: "post", requestId, text, ordered: true, mode: "auto" },
+          providers,
+        );
+      yield* store.fail(a, "A failed");
+      yield* store.fail(b, "B failed");
+      yield* post("new-b", "@b unrelated assignment");
+      const [later] = yield* store.pending;
+      yield* store.sent(later!, "later-b");
+      yield* store.finish(
+        { ...later!, run: "later-b" },
+        { text: "Different B result", targets: [] },
+        null,
+        providers,
+      );
+      yield* store.change(project, { kind: "retry", handle: "a", seq: a.seq }, providers);
+      const [retry] = yield* store.pending;
+      yield* store.sent(retry!, "retried-a");
+      yield* store.finish(
+        { ...retry!, run: "retried-a" },
+        { text: "A result", targets: ["c"] },
+        null,
+        providers,
+      );
+      yield* post("next", "@a next assignment");
+      assert.lengthOf((yield* store.read(project))!.outbox, 1);
+
+      const next = yield* store.pending;
+      assert.deepEqual(
+        next.map((j) => j.handle),
+        ["a"],
+      );
+      const room = (yield* store.read(project))!;
+      assert.isEmpty(room.outbox);
+      const c = room.deliveries.find((d) => d.handle === "c")!;
+      assert.equal(c.state, "stopped");
+      assert.equal(c.detail, "Missing required results: @b (#" + b.seq + ").");
+      assert.isFalse(c.retryable);
+      assert.isFalse(room.deliveries.find((d) => d.handle === "b" && d.seq === b.seq)!.retryable);
+      assert.isTrue(
+        yield* Effect.isFailure(
+          store.change(project, { kind: "retry", handle: "b", seq: b.seq }, providers),
+        ),
+      );
+      assert.deepEqual(
+        (yield* store.pending).map((j) => j.seq),
+        next.map((j) => j.seq),
+      );
+    }).pipe(Effect.provide(db)),
+);

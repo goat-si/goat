@@ -124,5 +124,19 @@ it("follows original and result links and offers actions for the exact receiving
   );
   await dialog.getByRole("button", { name: "View result" }).click();
   expect(onJump).toHaveBeenCalledWith(20);
+  await screen.rerender(
+    view({
+      ...queued,
+      state: "stopped",
+      detail: "Missing required results: @b (#11).",
+      cancellableAttempt: null,
+    }),
+  );
+  await expect
+    .element(screen.getByText("Missing required results: @b (#11).", { exact: true }))
+    .toBeVisible();
+  await open.click();
+  await expect.element(dialog.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  await dialog.getByRole("button", { name: "Close" }).click();
   await expect.element(screen.getByRole("link")).not.toBeInTheDocument();
 });

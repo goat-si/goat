@@ -15,6 +15,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { ThreadApprovalCard } from "../chat/ChildThreadApprovals";
 import { useGT } from "gt-react";
 import { Button } from "../ui/button";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 
 type Delivery = SuperRoomView["deliveries"][number];
 type Props = {
@@ -44,7 +45,7 @@ export function PendingApprovalNotice({
   if (action)
     return (
       <div className="flex min-h-7 items-center gap-2 text-xs">
-        <ShieldAlertIcon aria-hidden="true" className="size-4 shrink-0 text-amber-500" />
+        <ShieldAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning-foreground" />
         <span className="min-w-0 flex-1 truncate">
           {action.member} · {label}
         </span>
@@ -123,7 +124,7 @@ function ExecutionDetails({
   const { handle, state, rootSeq, resultSeq, cancellableAttempt, runningAttempt } = delivery;
   const threadId =
     delivery.threadId ?? members.find((member) => member.handle === handle)?.threadId;
-  const reason = delivery.detail && roomErrorText(gt, delivery.detail);
+  const reason = delivery.detail && roomErrorText(gt, delivery.detail, name);
   const owner = name(handle);
   const label = sender
     ? gt("{sender} → {owner} · {status}", { sender, owner, status: status[state] })
@@ -142,17 +143,21 @@ function ExecutionDetails({
       {state === "running" && threadId && (
         <PendingApprovalNotice thread={scopeThreadRef(environmentId, threadId)} />
       )}
-      {state === "failed" && reason && (
-        <span title={reason} className="line-clamp-2 min-w-0 break-words text-destructive">
-          {reason}
-        </span>
+      {(state === "failed" || state === "stopped") && reason && (
+        <Tooltip>
+          <TooltipTrigger
+            render={<span className="line-clamp-2 min-w-0 break-words text-destructive" />}
+          >
+            {reason}
+          </TooltipTrigger>
+          <TooltipPopup>{reason}</TooltipPopup>
+        </Tooltip>
       )}
       <Button
         ref={trigger}
         variant="link"
         size="xs"
         aria-expanded={open}
-        className="underline decoration-muted-foreground/60"
         onClick={() => (open ? close() : panel.select(key))}
       >
         {gt("View execution details")}
