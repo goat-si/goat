@@ -1887,8 +1887,7 @@ fn script(dir: &std::path::Path, steps: &[Value]) -> std::path::PathBuf {
     path
 }
 
-#[tokio::test]
-async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
+async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
     use goat2_engine_acp::agents::grok::Grok;
     use goat2_engine_api::{LaunchSpec, ProviderTarget};
     use serde_json::json;
@@ -1953,6 +1952,12 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
     })
     .await
     .expect("wake continuation requested");
+    (dir, handle, key)
+}
+
+#[tokio::test]
+async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
+    let (_dir, mut handle, key) = held_grok_wake().await;
     let turn_id = match handle
         .session
         .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
@@ -1978,6 +1983,67 @@ async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
             .iter()
             .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
     );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn grok_held_wake_is_withdrawn_when_agent_exits() {
+    let (_dir, mut handle, key) = held_grok_wake().await;
+    handle.session.shutdown().await;
+    loop {
+        match next(&mut handle).await {
+            EngineEvent::ContinuationWithdrawn { key: withdrawn } => {
+                assert_eq!(withdrawn, key);
+                break;
+            }
+            EngineEvent::Exited { .. } => panic!("exited without withdrawing wake"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn grok_user_turn_preserves_a_queued_wake() {
+    use serde_json::json;
+    let (dir, mut handle, key) = held_grok_wake().await;
+    // v1 adapter.ts:7306-7308: a user turn starting first leaves the wake buffer intact.
+    script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "user answer"}}}),
+        ],
+    );
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("next"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ContinuationWithdrawn { .. }))
+    );
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer");
     handle.session.shutdown().await;
 }
 

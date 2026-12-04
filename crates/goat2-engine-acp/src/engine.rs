@@ -3452,6 +3452,9 @@ impl Shared {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
+            if let Some(wake) = state.wake.take() {
+                out.push(EngineEvent::ContinuationWithdrawn { key: wake.key });
+            }
             state.subagents.exited(&mut out);
             if let Some(mut turn) = state.turn.take() {
                 if let Some(abort) = turn.prompt_abort.take() {
