@@ -371,8 +371,8 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
-    // 12 agent-writable keys (matches crates/goat2-host/src/control/settings.rs)
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 27] = [
+    // 14 agent-writable keys (matches crates/goat2-host-ports/src/control/settings.rs)
     SettingSchemaSpec {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -476,6 +476,24 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
         key: "autoResumeLimitedThreads",
         value_type: "boolean",
         description: "Automatically resume threads that hit a provider usage limit once the limit resets.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sidebarAutoSettleOnMerge",
+        value_type: "boolean",
+        description: "Automatically settle a thread once its linked pull request merges.",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "sidebarAutoSettleKeepPullRequests",
+        value_type: "boolean",
+        description: "Keep threads with open pull requests from auto-settling due to inactivity.",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,
