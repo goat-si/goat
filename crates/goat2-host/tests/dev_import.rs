@@ -1469,3 +1469,65 @@ async fn an_import_that_turns_memory_off_is_refused_when_its_revocation_cannot_b
     );
     running.stop().await;
 }
+
+/// P0-01.8 (light check P1): the Dev import runs on a live host, so an import that turns memory
+/// off holds the memory send fence like the settings change: while a provider write that
+/// carries memory is admitted it waits, and when the write outlasts the bound it is refused with
+/// nothing imported and memory still on.
+#[tokio::test]
+async fn an_import_that_turns_memory_off_waits_for_admitted_memory_writes_or_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let dev_dir = root.path().join(".goat2-dev");
+    let nightly_dir = root.path().join(".goat2");
+    std::fs::create_dir_all(&dev_dir).unwrap();
+    std::fs::create_dir_all(&nightly_dir).unwrap();
+    std::fs::write(
+        dev_dir.join("settings.json"),
+        serde_json::to_vec(&HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings: HostSettings {
+                memory_enabled: false,
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&running.url)
+        .await
+        .unwrap();
+    // A provider write that carries memory is admitted and does not finish.
+    let admitted = running.host.memory().send_fence_read().await;
+    ws.send(Message::Text(
+        json!({"type": "import_from_dev", "reqId": "fenced-1", "clientRequestId": "cid-fenced-1"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if v.get("type").and_then(Value::as_str) == Some("command_result") {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("the import answered");
+    assert_eq!(
+        reply["ok"], false,
+        "imported under an admitted memory write: {reply}"
+    );
+    assert!(running.host.memory().is_enabled(), "memory stays on");
+    assert!(
+        !nightly_dir.join("settings.json").exists(),
+        "nothing imported"
+    );
+    drop(admitted);
+    running.stop().await;
+}
