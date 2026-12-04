@@ -631,8 +631,11 @@ fn lower_thread_priority() {
         libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
     }
     #[cfg(target_os = "linux")]
-    // SAFETY: plain syscall on the calling thread (its tid).
+    // SAFETY: plain syscalls on the calling thread (its tid). The tid comes from the raw gettid syscall:
+    // glibc's gettid() wrapper exists only from 2.30, and the Linux release links at the glibc 2.28 floor
+    // (goat2-release.yml zigbuild), where a libc::gettid() call is an undefined symbol (release run 47367001889).
     unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19);
+        let tid = libc::syscall(libc::SYS_gettid);
+        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 19);
     }
 }
