@@ -134,3 +134,68 @@ export function findThreadCard<C extends { readonly id: string; readonly machine
   }
   return null;
 }
+
+/**
+ * The store key a thread id opens as, seen from the thread (or machine) it was opened from: a link in a message, a
+ * child row in an agents panel, a turn's card. GOAT 1 resolves a link on the source's own environment first, then on
+ * the one other environment holding that id, and names none when two do (v1 packages/shared/src/threadLinks.ts:171-192
+ * resolveThreadLinkRef; MarkdownThreadLink.tsx:20-41 opens the matched thread's environment). GOAT 2 holds a remote
+ * machine's cards only while it is linked (and only its hot cards), so from a thread on another machine an id always
+ * resolves on that machine: a thread there starts its children and reports its tasks there (owner bug 2026-12-04,
+ * depth 2+). From this machine, a held local card wins, else the one other machine holding the id.
+ * A scoped key passes through. `contextNodeId` null: the source is this machine.
+ *
+ * Returns the key and whether a held card backs it; `ambiguous` when two other machines hold the id (fail closed).
+ */
+export function resolveThreadOpenKey<C extends { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
+  cards: Readonly<Record<string, C | undefined>>,
+  threadId: string,
+  contextNodeId: string | null,
+): { readonly key: string; readonly held: boolean; readonly ambiguous: boolean } {
+  if (threadKeyParts(threadId) !== null) return { key: threadId, held: cards[threadId] !== undefined, ambiguous: false };
+  const own = contextNodeId === null ? threadId : threadKey(threadId, { nodeId: contextNodeId });
+  if (cards[own] !== undefined) return { key: own, held: true, ambiguous: false };
+  // From a thread on another machine the id stays on that machine even before its card arrives: this app holds only
+  // part of that machine's cards, so a same-id card elsewhere is never proof the thread is not there (fail closed).
+  if (contextNodeId !== null) return { key: own, held: false, ambiguous: false };
+  let match: string | null = null;
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card || card.id !== threadId) continue;
+    const cardKey = threadKey(card.id, card.machine);
+    if (cardKey === own) continue;
+    if (match !== null && match !== cardKey) return { key: own, held: false, ambiguous: true };
+    match = cardKey;
+  }
+  if (match !== null) return { key: match, held: true, ambiguous: false };
+  return { key: own, held: false, ambiguous: false };
+}
+
+/** Shown when two other machines hold the id a link or child row names: neither opens. */
+export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
+
+/** The machine node id a store key names (null: this machine). */
+export function threadKeyNodeId(key: string | null | undefined): string | null {
+  return key ? (threadKeyParts(key)?.nodeId ?? null) : null;
+}
+
+/** The machine a node id names, with the name a held card of that machine gives it (else the node id). */
+export function machineForNode<C extends { readonly machine?: MachineRef | null | undefined }>(
+  cards: Readonly<Record<string, C | undefined>>,
+  nodeId: string,
+): MachineRef {
+  for (const key in cards) {
+    const machine = cards[key]?.machine;
+    if (machine && machine.nodeId === nodeId) return machine;
+  }
+  return { nodeId, name: nodeId };
+}
+
+/** The machine a machine-scoped store key names (null for a key of this machine). */
+export function keyMachine<C extends { readonly machine?: MachineRef | null | undefined }>(
+  cards: Readonly<Record<string, C | undefined>>,
+  key: string,
+): MachineRef | null {
+  const nodeId = threadKeyNodeId(key);
+  return nodeId === null ? null : machineForNode(cards, nodeId);
+}

@@ -175,6 +175,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn host_status(&self) -> Option<HostStatusValue> {
         None
     }
+    /// This machine's automatic updates (S2/S3), published to peers in host status so an OpenCodex
+    /// Child can follow its Home's switches and the Home's Update dialog shows each machine's
+    /// last result. None = this host runs no automatic updates.
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        None
+    }
     /// Dev-to-Nightly/Release import availability and one-time prompt state; served on owner
     /// sessions (local UI and owner-paired Pen sockets).
     fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {

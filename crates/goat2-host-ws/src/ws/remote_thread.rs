@@ -42,6 +42,14 @@ pub(super) async fn forward(
         } => (None, Some(req_id.clone()), thread_id.to_string()),
         _ => return,
     };
+    if let Some(cards) = host.remote_cards() {
+        let thread_id = match &frame {
+            ClientFrame::SubscribeThread { thread_id, .. }
+            | ClientFrame::ReadPage { thread_id, .. } => thread_id,
+            _ => unreachable!(),
+        };
+        cards.pin_thread(&machine.node_id, thread_id.clone());
+    }
     let fail = |code: &str, message: String| {
         error(&tx.unbounded(), sub.clone(), req.clone(), code, message)
     };

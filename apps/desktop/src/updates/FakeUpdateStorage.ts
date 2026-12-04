@@ -11,4 +11,5 @@ export class FakeUpdateStorage implements UpdateStoragePort {
   async readNotAppliedInstallVersion() { return this.notApplied; }
   async writeInstallRecord(targetVersion: string) { this.installTarget = targetVersion; }
   async removeInstallRecord() { this.installTarget = null; }
+  async confirmWorkspaceMounted() { return false; }
 }

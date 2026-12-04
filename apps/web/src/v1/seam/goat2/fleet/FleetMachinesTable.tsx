@@ -15,11 +15,13 @@ import {
 } from "./fleetHelpers";
 import { HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
 import { FleetVirtualList } from "./FleetVirtualList";
+import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
+const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
 const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box",
@@ -68,9 +70,56 @@ function Bar({ value, dim }: { readonly value: number | null; readonly dim: bool
   );
 }
 
+const line: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+
+/** "GOAT <v>" and, once the update check answered, whether a newer GOAT is out (v1 versionSkew.ts:47-75). */
+function VersionCell({ versions }: { readonly versions: FleetMachineVersions | undefined }) {
+  const webT = useWebT();
+  const goat = versions?.goat ?? null;
+  const latest = versions?.goatState === "behind" ? versions.goatLatest : null;
+  return (
+    <div role="cell" data-fleet-version="" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", minWidth: 0 }}>
+      <div style={{ ...text(12, 16, INK), ...line }}>{goat === null ? "—" : webT("fleet.table.goatVersion", { version: formatGoatVersion(goat) })}</div>
+      {latest !== null ? (
+        <div style={{ ...text(12, 16, NEEDS_YOU), ...line }}>{webT("fleet.table.versionAvailable", { version: formatGoatVersion(latest) })}</div>
+      ) : versions?.goatState === "current" ? (
+        <div style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.upToDate")}</div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Installed provider runtimes and how many are behind their latest release (v1 provider behind_latest). */
+function ProvidersCell({ versions }: { readonly versions: FleetMachineVersions | undefined }) {
+  const webT = useWebT();
+  const providers = versions?.providers ?? [];
+  if (providers.length === 0) {
+    return <div role="cell" data-fleet-providers="" style={text(12, 16, FAINT)}>—</div>;
+  }
+  const behind = providers.filter((p) => p.latest !== null).length;
+  return (
+    <div role="cell" data-fleet-providers="" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", minWidth: 0 }}>
+      {/* Behind runtimes first, each with the version it can update to, so a narrow column still shows them. */}
+      <div style={{ ...text(12, 16, INK), ...line }}>
+        {[...providers]
+          .sort((a, b) => Number(b.latest !== null) - Number(a.latest !== null))
+          .map((p) => (p.latest === null ? `${p.label} ${p.current}` : `${p.label} ${p.current} → ${p.latest}`))
+          .join(" · ")}
+      </div>
+      <div style={{ ...text(12, 16, behind > 0 ? NEEDS_YOU : FAINT), ...line }}>
+        {behind > 0
+          ? webT(behind === 1 ? "fleet.table.providerUpdates.one" : "fleet.table.providerUpdates.other", { count: behind })
+          : webT("fleet.table.upToDate")}
+      </div>
+    </div>
+  );
+}
+
 export interface FleetMachinesTableProps {
   readonly view: Goat2FleetView;
   readonly live: boolean;
+  /** Each machine's GOAT and provider versions (fleetVersions.ts), or null before the fleet view exists. */
+  readonly versions?: ReadonlyMap<string, FleetMachineVersions> | null | undefined;
   readonly selected: string | null;
   readonly hostControls: FleetHostControlState;
   readonly statusNotice: string | null;
@@ -101,6 +150,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
 
   const renderRow = (machine: FleetMachine) => {
     const sample = view.samples.get(machine.id);
+    const versions = props.versions?.get(machine.id);
     const answering = machine.answering && live;
     const isHome = view.homeMachineId !== null && machine.id === view.homeMachineId;
     const relayBytes = view.relayBytesByMachine.get(machine.id);
@@ -185,6 +235,9 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             </div>
           </>
         )}
+
+        <VersionCell versions={versions} />
+        <ProvidersCell versions={versions} />
 
         <div
           role="cell"
@@ -303,6 +356,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colLoad")}</div>
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colMemory")}</div>
             <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colDisk")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colVersion")}</div>
+            <div role="columnheader" style={text(12, 16, FAINT)}>{webT("fleet.table.colProviders")}</div>
             <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>{webT("fleet.table.colRelay")}</div>
             <div role="columnheader" aria-label={webT("fleet.table.colActionsAria")} />
           </div>

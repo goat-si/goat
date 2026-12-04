@@ -84,6 +84,18 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             // A run settled now is reported even if the child has queued follow-ups; otherwise
             // a busy child reports after its next run.
             let settled_now = restarted.contains(child_id);
+            // A child whose preparation failed holds its task until Retry: it stays running for
+            // the parent, which is told of the failure once (P1-01.7).
+            if !settled_now
+                && child_fold.active_run_id.is_none()
+                && !child_fold.queued_inputs.is_empty()
+                && child.workspace.as_ref().is_some_and(|w| {
+                    w.preparation == Some(goat2_contracts::WorktreePreparation::Failed)
+                })
+            {
+                super::child_preparation::resend_if_missing(host, &parent.id, child_id);
+                continue;
+            }
             if !settled_now
                 && (child_fold.active_run_id.is_some() || !child_fold.queued_inputs.is_empty())
             {

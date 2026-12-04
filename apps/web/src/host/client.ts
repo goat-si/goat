@@ -17,7 +17,7 @@ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -407,6 +407,7 @@ export class HostClient {
     "git_checkout_branch",
     "git_delete_branch",
     "git_init",
+    "publish_repository",
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
@@ -431,6 +432,8 @@ export class HostClient {
   private remoteAssetsSupported: boolean | null = null;
   /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
   private remoteSkillsSupported: boolean | null = null;
+  /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
+  private checkpointRevertMarkersSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -538,7 +541,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -560,6 +563,7 @@ export class HostClient {
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
       this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
+      this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1985,6 +1989,11 @@ export class HostClient {
     return this.remoteSkillsSupported;
   }
 
+  /** Whether this host marks checkpoint-reverted turns in vcs_diff (host_status checkpointRevertMarkers); null before a status. */
+  checkpointRevertMarkers(): boolean | null {
+    return this.checkpointRevertMarkersSupported;
+  }
+
   /**
    * The connected host's `host_status.softDeleteReceipts`: false when its delete is permanent (the delete dialog says
    * so), true for the 7-day Recently deleted list, null while no status has arrived or from a host before the field.
@@ -2211,6 +2220,17 @@ export class HostClient {
     });
     if (result.ok && result.value?.searchThreads) return { ok: true, value: result.value.searchThreads };
     return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered search_threads without results.", retryable: false } };
+  }
+
+  /**
+   * Which machine holds a thread id this app has no card for (`locate_thread`): the host answers from its own store and
+   * the cards it relays, else asks its linked machines (bounded, cached; only machines that let this one read their
+   * threads answer). An older host refuses the frame; callers treat any failure as "cannot look it up".
+   */
+  async locateThread(threadId: string): Promise<{ ok: true; value: ThreadLocation } | { ok: false; error: CommandError }> {
+    const result = await this.command({ type: "locate_thread", threadId });
+    if (result.ok && result.value?.threadLocation) return { ok: true, value: result.value.threadLocation };
+    return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered locate_thread without a location.", retryable: false } };
   }
 
   async terminalClose(terminalId: string, scope?: WorkspaceFileScope) {
@@ -3524,6 +3544,11 @@ export class HostClient {
   gitInit(input: Omit<CommandBody<"git_init">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "git_init", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+
+  publishRepository(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "publish_repository", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   /** Delete a local Git branch (safe delete by default, force when requested). */

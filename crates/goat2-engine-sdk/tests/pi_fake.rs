@@ -26,6 +26,7 @@ fn factory(profile: PiProfile) -> PiFactory {
 }
 fn settings() -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: model(),
         runtime_mode: RuntimeMode::FullAccess,
@@ -1518,6 +1519,7 @@ async fn runtime_mode_reaches_pi_and_omo_with_unknown_as_most_restrictive() {
             moded.engine.runtime_mode = mode.clone();
             let mut h = factory(profile).start(moded).await.expect("fake starts");
             let settings = TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 model_selection: model(),
                 runtime_mode: mode.clone(),
                 run_id: None,

@@ -104,13 +104,15 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 ### 5. Lane end = worktree and target removed
 
 - When a lane's last merge is pushed (or the owner closes the lane), the lane runs
-  `scripts/sweep-lane.sh ~/Developer/goat2_<lane>` (dry run: shows what it would remove and why it
+  `scripts/sweep-lane.sh <its worktree>` (`~/Developer/goat2_<lane>`, or the GOAT-managed
+  `~/.goat2/worktrees/<project>/goat2_<lane>-<id>` when GOAT's `worktree.remove` refuses it because the repository
+  is not a registered project on that host) (dry run: shows what it would remove and why it
   would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
   commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review` or `goat2_devbuild`. It removes the
-  worktree with `git worktree remove` (that takes the `target/` and `node_modules/` inside it along),
+  worktree with `git worktree remove` through its own repository (that takes the `target/` and `node_modules/` inside it along),
   deletes the lane's scratch folder, and tells kache the target is gone.
 - The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every
-  `goat2_*` worktree with its target size, last commit age and whether its branch is merged.
+  `goat2_*` lane worktree (both places) with its target size, last commit age and whether its branch is merged.
 
 ### 6. Budget per machine
 
@@ -146,8 +148,12 @@ kache (and CI, `CI` set) builds normally, only slower.
   | `auto_clean_unused_units_days` | `3` (owner 2026-11-30, every machine) |
   | `auto_clean_orphaned_targets` | `true` |
 
+- **cargo runs rustc through kache, never incrementally**: `rustc-wrapper = "kache"` under `[build]` in
+  `~/.cargo/config.toml` (or `RUSTC_WRAPPER=kache`), and no `CARGO_INCREMENTAL=1` or `incremental = true` in cargo
+  config (root `[profile.dev]` sets `incremental = false`). Without the wrapper a healthy daemon caches 0 B: the cloud lane VMs
+  ran that way until 2026-12-04, with 14-40 GB of `target/debug/incremental` per checkout.
 - `scripts/dev-machine-check.sh` checks all of this and prints what is missing with the commands to
-  fix it. `scripts/disk-preflight.sh` runs it, so every heavy build, merge gate and Dev app build
+  fix it (`scripts/test-dev-machine-check.sh` is its harness). `scripts/disk-preflight.sh` runs it, so every heavy build, merge gate and Dev app build
   (`scripts/build-dev-app.sh`, on its build host) stops on a machine that is not ready.
 
 Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`

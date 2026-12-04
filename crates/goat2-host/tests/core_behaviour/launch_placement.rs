@@ -40,6 +40,7 @@ fn launch(
         generate_title: None,
         model_selection: None,
         runtime_mode: None,
+        interaction_mode: None,
         workspace_strategy: None,
         message: None,
         notify_on_completion: None,

@@ -1592,6 +1592,22 @@
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     },
+    "PublishProtocol": {
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    },
+    "PublishVisibility": {
+      "description": "Repository created by a publish operation.",
+      "enum": [
+        "private",
+        "public"
+      ],
+      "type": "string"
+    },
     "PullRequestInvolvement": {
       "enum": [
         "all",
@@ -3010,6 +3026,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "Locate a thread on this host or its bound peers.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "locate_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.",
       "properties": {
         "clientRequestId": {
@@ -3962,6 +4008,14 @@
         },
         "autoResumeLimitedThreads": {
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
+        "automaticRuntimeUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
         "clientRequestId": {
@@ -6155,6 +6209,79 @@
         "clientRequestId",
         "cwd",
         "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Publish a local Git repository to a source control provider.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "expectedAccount": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "protocol": {
+          "$ref": "#/$defs/PublishProtocol"
+        },
+        "provider": {
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "remoteName": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repository": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "publish_repository",
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/PublishVisibility"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "provider",
+        "repository",
+        "expectedAccount",
+        "visibility",
+        "remoteName",
+        "protocol"
       ],
       "type": "object"
     },

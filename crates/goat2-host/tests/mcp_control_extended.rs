@@ -605,9 +605,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    assert_eq!(all["value"]["total"], 25);
+    assert_eq!(all["value"]["total"], 27);
     assert_eq!(all["value"]["agentWritableCount"], 12);
-    assert_eq!(all["value"]["personOnlyCount"], 13);
+    assert_eq!(all["value"]["personOnlyCount"], 15);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -659,9 +659,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 13);
+    assert_eq!(person_only["value"]["total"], 15);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 13);
+    assert_eq!(person_only["value"]["personOnlyCount"], 15);
 
     // Filter by explicit keys
     let subset = goat_call(

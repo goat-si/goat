@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+pub mod auto_update;
 pub mod env;
 pub mod fleet_latest;
 pub mod fleet_updater;

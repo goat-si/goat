@@ -1,0 +1,148 @@
+//! One process-wide lock for child spawns and for making pipes and socketpairs.
+//!
+//! macOS has no `pipe2`, `SOCK_CLOEXEC` or `MSG_CMSG_CLOEXEC`: std, tokio and mio make a pipe or
+//! socketpair and set close-on-exec in a second call. A child spawned on another thread in between
+//! inherits that end and keeps it for its life (docs/backlog/P1.md, "macOS: new pipes and socketpairs
+//! can leak into children spawned meanwhile"). std also makes a child's `Stdio::piped()` pipes inside
+//! `Command::spawn` that way, so two spawns at once can leak into each other.
+//!
+//! Every child spawn runs inside [spawn_locked] and every pipe or socketpair is made inside
+//! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. Both take the same lock
+//! exclusively. It protects only sites that use it: a spawn outside it can still inherit a descriptor
+//! made inside it, and the other way round, until every site goes through it (the
+//! `unlocked-spawns-and-pipes` ratchet in `scripts/lib/ratchet-source.ts` counts the rest).
+//!
+//! The lock is taken on every Unix, Linux included where std creates both atomically, so there is one
+//! code path and the same proof runs on both. On other systems it is still taken (std on Windows
+//! already serializes its own process creation, so this costs one uncontended mutex).
+//!
+//! Rules for callers: the closure runs synchronously and only spawns (or creates); never wait for the
+//! child, read its output or `.await` inside it, and never call these from a `pre_exec` hook or any
+//! other code that runs in a forked child. A nested call on the same thread panics: it would either
+//! deadlock or spawn while a descriptor of its own is not yet close-on-exec.
+
+use std::cell::Cell;
+use std::sync::{Mutex, PoisonError};
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks this thread as holding the lock; clears the mark when dropped, also during unwinding.
+struct HeldMark;
+
+impl HeldMark {
+    fn enter(what: &str) -> Self {
+        if HELD.with(|held| held.replace(true)) {
+            panic!(
+                "spawn_guard: nested {what} on a thread that already holds the spawn lock \
+                 (spawn and create in separate, unnested calls)"
+            );
+        }
+        HeldMark
+    }
+}
+
+impl Drop for HeldMark {
+    fn drop(&mut self) {
+        HELD.with(|held| held.set(false));
+    }
+}
+
+fn locked<T>(what: &str, run: impl FnOnce() -> T) -> T {
+    let _mark = HeldMark::enter(what);
+    // The lock guards no data, so a panic in an earlier holder leaves nothing to repair.
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run()
+}
+
+/// Runs `spawn` (one child spawn and nothing else) while no other thread spawns a child or makes a
+/// pipe or socketpair through this module.
+pub fn spawn_locked<T>(spawn: impl FnOnce() -> T) -> T {
+    locked("spawn_locked", spawn)
+}
+
+/// Runs `create` (making a pipe or socketpair, up to close-on-exec on every end) while no other
+/// thread spawns a child through this module.
+pub fn create_locked<T>(create: impl FnOnce() -> T) -> T {
+    locked("create_locked", create)
+}
+
+/// A connected Unix socket pair whose ends are both close-on-exec before any guarded spawn can run.
+#[cfg(unix)]
+pub fn unix_stream_pair() -> std::io::Result<(
+    std::os::unix::net::UnixStream,
+    std::os::unix::net::UnixStream,
+)> {
+    create_locked(std::os::unix::net::UnixStream::pair)
+}
+
+/// tokio's `Command::output()` with the spawn under the lock: stdout and stderr piped (overriding what
+/// the caller set, as tokio does), the child spawned now and the output collected by the returned future,
+/// outside the lock. A spawn error comes out of the future, as from tokio.
+pub fn tokio_output(
+    cmd: &mut tokio::process::Command,
+) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let child = spawn_locked(|| cmd.spawn());
+    async move { child?.wait_with_output().await }
+}
+
+/// tokio's `Command::status()` with the spawn under the lock: the stdio the caller set, the child
+/// spawned now; the returned future closes the child's stdio handles and waits, outside the lock.
+pub fn tokio_status(
+    cmd: &mut tokio::process::Command,
+) -> impl Future<Output = std::io::Result<std::process::ExitStatus>> + use<> {
+    let child = spawn_locked(|| cmd.spawn());
+    async move {
+        let mut child = child?;
+        // As tokio does: no deadlock on a pipe the child waits for while we wait for the child.
+        child.stdin.take();
+        child.stdout.take();
+        child.stderr.take();
+        child.wait().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{create_locked, spawn_locked, tokio_output, tokio_status};
+
+    #[test]
+    fn a_nested_call_panics_and_the_thread_can_lock_again() {
+        let nested = std::panic::catch_unwind(|| create_locked(|| spawn_locked(|| ())));
+        assert!(nested.is_err(), "a nested call must panic");
+        assert_eq!(spawn_locked(|| 7), 7, "the mark is cleared after the panic");
+    }
+
+    /// Same results as tokio's output()/status(): both streams captured even when the caller nulled
+    /// stderr, the exit status, and a spawn error delivered by the future.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tokio_output_and_status_match_tokio() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo out; echo err >&2; exit 3"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let out = tokio_output(&mut cmd).await.expect("output");
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+        assert_eq!(out.status.code(), Some(3));
+
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 4"])
+            .stdout(std::process::Stdio::piped());
+        assert_eq!(
+            tokio_status(&mut cmd).await.expect("status").code(),
+            Some(4)
+        );
+
+        let mut missing = tokio::process::Command::new("/nonexistent/goat2-spawn-guard");
+        let error = tokio_output(&mut missing).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(tokio_status(&mut missing).await.is_err());
+    }
+}

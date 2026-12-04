@@ -16,3 +16,6 @@ pub mod wiring;
 // permissions.
 #[cfg(all(test, unix))]
 mod host_tests;
+// GOAT 1 #3703: checkpoint restores against runs in overlapping folders.
+#[cfg(all(test, unix))]
+mod restore_overlap_tests;

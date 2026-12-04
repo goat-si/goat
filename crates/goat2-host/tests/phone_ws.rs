@@ -1821,6 +1821,10 @@ async fn narrowed_pairing_scopes_are_advertised_in_phone_hello_and_enforced_by_h
             json!({"type":"git_init", "reqId":"req-ro-git-init", "clientRequestId":"cid-ro-git-init", "cwd":"/tmp", "cwdOnlyIntent":"local_draft"}),
         ),
         (
+            "req-ro-publish",
+            json!({"type":"publish_repository", "expectedAccount":"owner", "reqId":"req-ro-publish", "clientRequestId":"cid-ro-publish", "cwd":"/tmp", "cwdOnlyIntent":"local_draft", "provider":"github", "repository":"owner/repo", "visibility":"private", "remoteName":"origin", "protocol":"ssh"}),
+        ),
+        (
             "req-ro-rescan",
             json!({
                 "type": "rescan_global_skills",

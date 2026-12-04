@@ -1,5 +1,10 @@
 package daemon
 
+import (
+	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
 // Phone slots (contract "Phone slots"): every kind 0x01 handshake from a key admitted by a list, and every
 // service-pair handshake, holds one slot from before message 2 until its session ends, so phones and pairings take at
 // most 8 of a relay's 32 active sessions.
@@ -8,6 +13,11 @@ const (
 	phoneSlotsPerNode  = 12
 	phoneSlotsPerKey   = 4
 )
+
+// errNoPhoneSlot refuses a handshake that finds every slot it could take held (contract "Phone slots", v1.6): 4429,
+// busy and retryable. It is never 4401, which says the key is not admitted: a phone takes that for "no longer paired"
+// and a path race ends on it, while slot pressure ends when another session of the same phone or relay closes.
+var errNoPhoneSlot = &relay.CloseError{Code: wire.CodeCaps}
 
 // phoneSlot is one held slot; released makes release idempotent. Both are guarded by serviceBook.mu.
 type phoneSlot struct {

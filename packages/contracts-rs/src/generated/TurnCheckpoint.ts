@@ -14,4 +14,11 @@ status: string, capturedAt: string,
 /**
  * The turn's files against the checkpoint before it (none for turn 0 or a failed capture).
  */
-files?: CheckpointFileTotals, };
+files?: CheckpointFileTotals,
+/**
+ * The turn was undone by a checkpoint file restore ("Revert files too") to an earlier turn, and
+ * no Undo has brought it back since. The host keeps these markers (backlog P1.md:318; GOAT 2
+ * kept them only in the browser). Sent only by a host with `checkpointRevertMarkers`; omitted
+ * when false.
+ */
+reverted?: boolean, };

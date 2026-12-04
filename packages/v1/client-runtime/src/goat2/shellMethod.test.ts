@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { beforeEach, describe, expect, it } from "@effect/vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { projectShellSnapshot } from "./shellProjection.ts";
 import { isThreadWoke } from "../state/threadListPriority.ts";
@@ -62,6 +62,10 @@ const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
 } });
 
 describe("GOAT 2 shell stream", () => {
+  // Each test is a fresh process: a subscribe resumes from whatever the default cursor store holds for its environment.
+  beforeEach(() => {
+    clearDefaultGoat2ShellCursorStoreForTests();
+  });
   it("exposes a remote card's request hint without inventing a request id", async () => {
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
     const host = makeHostDouble({ subscriptions: {
@@ -354,7 +358,6 @@ describe("GOAT 2 shell stream", () => {
           const p = yield* Queue.take(q);
           const t = yield* Queue.take(q);
           const s = yield* Queue.take(q);
-          // Unexpected transport drop marks disconnectedUnexpectedly = true
           host3.drop(4001, "network lost");
           const dropErr = yield* Fiber.join(fiber);
           return { p, t, s, dropErr };
@@ -365,10 +368,10 @@ describe("GOAT 2 shell stream", () => {
     expect(deltaItems.t).toMatchObject({ kind: "thread.updated", thread: { id: "two", projectId: "goat2-folder:/other" } });
     expect(deltaItems.s.kind).toBe("synchronized");
     expect(deltaItems.dropErr).toMatchObject({ code: 4001 });
-    expect(cursorStore.get("machine")?.disconnectedUnexpectedly).toBe(true);
 
-    // 4. Reconnect with afterSequence: undefined after unexpected drop -> STILL sends after: { epoch: "ep-1", cardSeq: 6 } over wire
-    //    and emits local snapshot (combining retained cards + wire delta) + synchronized!
+    // 4. Reconnect with afterSequence: undefined after the drop -> STILL sends after: { epoch: "ep-1", cardSeq: 6 } over wire
+    //    and emits local snapshot (combining retained cards + wire delta) + synchronized! (A clean close resumes
+    //    the same way: apps/mobile/src/connection/shell-reconnect.test.ts, PERF-P0-08.)
     const host4 = makeHostDouble({
       subscriptions: {
         subscribe_cards: (frame) => {
@@ -882,7 +885,9 @@ describe("GOAT 2 shell stream", () => {
       }
       expect(savedCursors.get("env-cold-shell")).toEqual({ epoch: "ep-cold", cardSeq: 3 });
 
-      // Mismatched cursor vs baseline safely falls back to after: null (full snapshot, never drops prior cards).
+      // Mismatched cursor vs baseline on a cold start safely falls back to after: null (full snapshot, never drops
+      // prior cards). A process that still holds its cards resumes from them instead (PERF-P0-08).
+      clearDefaultGoat2ShellCursorStoreForTests();
       savedCursors.set("env-cold-shell", { epoch: "ep-cold", cardSeq: 99 });
       const hostMismatch = makeDeltaHost(allCards, 3);
       const mismatchOut = await Effect.runPromise(
@@ -907,7 +912,8 @@ describe("GOAT 2 shell stream", () => {
         ]);
       }
 
-      // Missing baseline safely falls back to after: null.
+      // Missing baseline on a cold start safely falls back to after: null.
+      clearDefaultGoat2ShellCursorStoreForTests();
       savedBaselines.delete("env-cold-shell");
       const hostMissing = makeDeltaHost(allCards, 3);
       const missingOut = await Effect.runPromise(
