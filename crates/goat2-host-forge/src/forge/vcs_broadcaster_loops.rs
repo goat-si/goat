@@ -408,6 +408,7 @@ pub(super) async fn run_status_debouncer(
             next_bucket,
             initialized,
             prev_paths_digest,
+            entry.config.max_stat_baseline_buckets,
         )
         .await;
 
@@ -694,6 +695,7 @@ pub(super) async fn run_upstream_poller(
                     next_bucket,
                     initialized,
                     prev_paths_digest,
+                    entry.config.max_stat_baseline_buckets,
                 )
                 .await;
                 publish_status_update(

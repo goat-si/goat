@@ -43,7 +43,8 @@ use super::vcs_broadcaster_loops::{
     run_status_debouncer, run_upstream_poller, wait_ready,
 };
 use super::vcs_noisy_policy::{
-    DirtyFingerprintCache, NoisyDirMap, compute_dirty_fingerprint_batch,
+    DEFAULT_MAX_STAT_BASELINE_BUCKETS, DirtyFingerprintCache, NoisyDirMap,
+    compute_dirty_fingerprint_batch,
 };
 pub use super::vcs_watcher::read_current_branch;
 use super::vcs_watcher::{
@@ -74,6 +75,7 @@ pub struct VcsBranchUpdate {
 pub(super) struct BroadcasterConfig {
     pub(super) max_linux_dir_watches: usize,
     pub(super) degraded_resync_interval: Duration,
+    pub(super) max_stat_baseline_buckets: usize,
     #[cfg(test)]
     pub(super) force_watcher_init_failure: bool,
 }
@@ -83,6 +85,7 @@ impl Default for BroadcasterConfig {
         Self {
             max_linux_dir_watches: DEFAULT_MAX_LINUX_DIR_WATCHES,
             degraded_resync_interval: DEFAULT_DEGRADED_LOCAL_RESYNC_INTERVAL,
+            max_stat_baseline_buckets: DEFAULT_MAX_STAT_BASELINE_BUCKETS,
             #[cfg(test)]
             force_watcher_init_failure: false,
         }
@@ -147,6 +150,7 @@ pub struct VcsStatusSubscription {
     key: PathBuf,
     wants_branch_changes: bool,
     rx: broadcast::Receiver<VcsStatusUpdate>,
+    last_delivered_revision: u64,
     initial: Option<VcsStatusUpdate>,
 }
 
@@ -156,13 +160,23 @@ impl VcsStatusSubscription {
         self.initial.take()
     }
 
-    /// Waits for the next live status update (skipping lagged intermediate states).
+    /// Waits for the next live status update with strictly advancing revision (skipping stale
+    /// startup duplicates and lagged intermediate states).
     pub async fn recv(&mut self) -> Option<VcsStatusUpdate> {
         loop {
             match self.rx.recv().await {
-                Ok(update) => return Some(update),
+                Ok(update) => {
+                    if update.revision <= self.last_delivered_revision {
+                        continue;
+                    }
+                    self.last_delivered_revision = update.revision;
+                    return Some(update);
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if let Some(latest) = self.broadcaster.latest_status(&self.key) {
+                    if let Some(latest) = self.broadcaster.latest_status(&self.key)
+                        && latest.revision > self.last_delivered_revision
+                    {
+                        self.last_delivered_revision = latest.revision;
                         return Some(latest);
                     }
                 }
@@ -185,6 +199,7 @@ pub struct VcsBranchSubscription {
     broadcaster: Arc<VcsStatusBroadcaster>,
     key: PathBuf,
     rx: broadcast::Receiver<VcsBranchUpdate>,
+    last_delivered_branch: Option<VcsBranchUpdate>,
     initial: Option<VcsBranchUpdate>,
 }
 
@@ -198,9 +213,18 @@ impl VcsBranchSubscription {
     pub async fn recv(&mut self) -> Option<VcsBranchUpdate> {
         loop {
             match self.rx.recv().await {
-                Ok(update) => return Some(update),
+                Ok(update) => {
+                    if self.last_delivered_branch.as_ref() == Some(&update) {
+                        continue;
+                    }
+                    self.last_delivered_branch = Some(update.clone());
+                    return Some(update);
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if let Some(latest) = self.broadcaster.latest_branch(&self.key) {
+                    if let Some(latest) = self.broadcaster.latest_branch(&self.key)
+                        && self.last_delivered_branch.as_ref() != Some(&latest)
+                    {
+                        self.last_delivered_branch = Some(latest.clone());
                         return Some(latest);
                     }
                 }
@@ -287,11 +311,13 @@ impl VcsStatusBroadcaster {
             .await?;
 
         guard.armed = false;
+        let last_delivered_revision = initial.revision;
         Ok(VcsStatusSubscription {
             broadcaster: Arc::clone(self),
             key: canonical,
             wants_branch_changes: include_branch_changes,
             rx,
+            last_delivered_revision,
             initial: Some(initial),
         })
     }
@@ -315,10 +341,12 @@ impl VcsStatusBroadcaster {
         let initial = self.load_initial_branch(&entry).await?;
 
         guard.armed = false;
+        let last_delivered_branch = Some(initial.clone());
         Ok(VcsBranchSubscription {
             broadcaster: Arc::clone(self),
             key: canonical,
             rx,
+            last_delivered_branch,
             initial: Some(initial),
         })
     }
@@ -401,6 +429,7 @@ impl VcsStatusBroadcaster {
                 next_bucket,
                 initialized,
                 prev_paths_digest,
+                entry.config.max_stat_baseline_buckets,
             )
             .await;
             publish_status_update(
@@ -465,6 +494,7 @@ impl VcsStatusBroadcaster {
                 next_bucket,
                 initialized,
                 prev_paths_digest,
+                entry.config.max_stat_baseline_buckets,
             )
             .await;
             publish_status_update(
@@ -809,6 +839,7 @@ impl VcsStatusBroadcaster {
                 next_bucket,
                 initialized,
                 prev_paths_digest,
+                entry.config.max_stat_baseline_buckets,
             )
             .await;
 
@@ -943,3 +974,7 @@ async fn canonicalize_cwd(cwd: &Path) -> Result<PathBuf, GitActionError> {
 #[cfg(test)]
 #[path = "vcs_broadcaster_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "vcs_broadcaster_degraded_tests.rs"]
+mod degraded_tests;

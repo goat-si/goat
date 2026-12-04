@@ -30,7 +30,7 @@ use super::vcs_watcher::{watch_linux_tracked_ancestors, watch_linux_worktree_dir
 
 const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FINGERPRINT_BATCH: usize = 64;
-const MAX_STAT_BASELINE_BUCKETS: usize = 64; // 4,096 files fast stat-only baseline
+pub(super) const DEFAULT_MAX_STAT_BASELINE_BUCKETS: usize = 64; // 4,096 files fast stat-only baseline
 const MAX_COLLAPSED_PATHSPEC_ARGS: usize = 64;
 const MAX_FINGERPRINT_BYTES_PER_FILE: u64 = 64 * 1024;
 const MAX_INITIAL_NOISY_SCAN_DIRS: usize = 512;
@@ -69,9 +69,9 @@ pub(super) enum NoisyDirPolicy {
 pub(super) type NoisyDirMap = HashMap<PathBuf, NoisyDirPolicy>;
 
 /// Bounded per-bucket fingerprint state with a rotating cursor so every dirty file — including
-/// >64 dirty tracked files, >128 files inside a collapsed untracked directory, and >32 collapsed
-/// untracked directories — is swept with strictly bounded O(64) file reads per tick and O(N/64)
-/// memory.
+/// more than 64 dirty tracked files, more than 128 files inside a collapsed untracked directory,
+/// and more than 32 collapsed untracked directories — is swept with strictly bounded `O(64)` file
+/// reads per tick and `O(N/64)` memory.
 #[derive(Debug, Default)]
 pub(super) struct DirtyFingerprintCache {
     initialized: bool,
@@ -86,13 +86,13 @@ pub(super) struct DirtyFingerprintCache {
 
 #[derive(Debug, Default)]
 pub(super) struct DirtyFingerprintBatch {
-    all_paths_digest: u64,
-    total_paths: usize,
-    bucket_idx: usize,
-    num_buckets: usize,
-    content_digest: u64,
-    stat_digest: u64,
-    extra_stat_buckets: Vec<(usize, u64)>,
+    pub(super) all_paths_digest: u64,
+    pub(super) total_paths: usize,
+    pub(super) bucket_idx: usize,
+    pub(super) num_buckets: usize,
+    pub(super) content_digest: u64,
+    pub(super) stat_digest: u64,
+    pub(super) extra_stat_buckets: Vec<(usize, u64)>,
 }
 
 impl DirtyFingerprintCache {
@@ -150,16 +150,16 @@ impl DirtyFingerprintCache {
             return false;
         }
 
-        let mut changed = false;
-        if let Some(&prev_content) = self.content_buckets.get(&batch.bucket_idx) {
-            if prev_content != batch.content_digest {
-                changed = true;
-            }
-        } else if let Some(&prev_stat) = self.stat_buckets.get(&batch.bucket_idx)
-            && prev_stat != batch.stat_digest
-        {
-            changed = true;
-        }
+        let changed = if let Some(&prev_content) = self.content_buckets.get(&batch.bucket_idx) {
+            prev_content != batch.content_digest
+        } else if let Some(&prev_stat) = self.stat_buckets.get(&batch.bucket_idx) {
+            prev_stat != batch.stat_digest
+        } else {
+            // Bucket exceeded the initial/reset stat-baseline cap (> max_stat_baseline_buckets * 64
+            // files): we had no pre-edit baseline for it, so emit one conservative invalidation
+            // while recording `content_buckets[idx]` rather than silently absorbing an edit.
+            true
+        };
 
         self.content_buckets
             .insert(batch.bucket_idx, batch.content_digest);
@@ -457,6 +457,7 @@ pub(super) async fn compute_dirty_fingerprint_batch(
     next_bucket: usize,
     initialized: bool,
     prev_paths_digest: u64,
+    max_stat_baseline_buckets: usize,
 ) -> DirtyFingerprintBatch {
     if status.working_tree.files.is_empty() {
         return DirtyFingerprintBatch::default();
@@ -492,7 +493,7 @@ pub(super) async fn compute_dirty_fingerprint_batch(
 
         let mut extra_stat_buckets = Vec::new();
         if paths_reset && num_buckets > 1 {
-            let max_extra = num_buckets.min(MAX_STAT_BASELINE_BUCKETS);
+            let max_extra = num_buckets.min(max_stat_baseline_buckets.max(1));
             for b in 1..max_extra {
                 let s = b * MAX_FINGERPRINT_BATCH;
                 let e = (s + MAX_FINGERPRINT_BATCH).min(total_paths);
