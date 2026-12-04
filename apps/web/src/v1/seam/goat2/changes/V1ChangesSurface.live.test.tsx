@@ -550,6 +550,27 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       await act(async () => {
         enabledRestore?.click();
       });
+      // The dialog reads restoreSafety afresh and shows the warning only from that answer.
+      const freshReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn" && f !== diffReq);
+      expect(freshReq).toBeDefined();
+      if (freshReq?.type === "vcs_diff") {
+        await act(async () => {
+          h.emit({
+            type: "vcs_diff",
+            reqId: freshReq.reqId,
+            threadId,
+            diff: {
+              scope: "turn",
+              state: "ready",
+              files: FILES,
+              totals: { count: 2, additions: 19, deletions: 2 },
+              turns: [],
+              restoreSafety: { externalEditCount: 1, externalEditPaths: ["src/a.ts"], truncated: false },
+            },
+          });
+          await new Promise((r) => setTimeout(r, 25));
+        });
+      }
       const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
       expect(dialog).not.toBeNull();
       expect(dialog?.textContent).toContain("1 file edited outside GOAT will be overwritten · Show");

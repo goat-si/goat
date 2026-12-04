@@ -15,7 +15,6 @@ import {
 } from "../../../components/ui/alert-dialog";
 import { Button } from "../../../components/ui/button";
 import {
-  formatCheckpointTargetLabel,
   refreshThreadCheckpoints,
   type CheckpointRestoreSafety,
 } from "../../state/checkpointRollback.ts";
@@ -59,10 +58,12 @@ export function CheckpointRollbackDialog({
   const tr = useWebT();
   const client = useOptionalHostClient();
   const [expandedRequestKey, setExpandedRequestKey] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [freshCheck, setFreshCheck] = useState<{
-    readonly requestKey: string;
-    readonly checking: boolean;
-    readonly safety: CheckpointRestoreSafety | null | undefined;
+    readonly request: CheckpointRollbackDialogRequest;
+    readonly retry: number;
+    readonly status: "checking" | "error" | "ready";
+    readonly safety: CheckpointRestoreSafety | null;
   } | null>(null);
 
   const requestKey =
@@ -71,30 +72,29 @@ export function CheckpointRollbackDialog({
 
   // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
   useEffect(() => {
-    if (requestKey === null || requestThreadId === null || !client) {
-      setFreshCheck(null);
+    if (request === null || requestKey === null || requestThreadId === null) {
       return;
     }
-    if (client.getSnapshot().connection !== "open") {
-      setFreshCheck(null);
+    if (!client || client.getSnapshot().connection !== "open") {
+      setFreshCheck({ request, retry, status: "error", safety: null });
       return;
     }
     let cancelled = false;
-    setFreshCheck({ requestKey, checking: true, safety: undefined });
-    void refreshThreadCheckpoints({ client, threadId: requestThreadId }).then(
+    setFreshCheck({ request, retry, status: "checking", safety: null });
+    void refreshThreadCheckpoints({ client, threadId: requestThreadId, isCurrent: () => !cancelled }).then(
       (safety) => {
         if (cancelled) return;
-        setFreshCheck({ requestKey, checking: false, safety });
+        setFreshCheck({ request, retry, status: safety ? "ready" : "error", safety });
       },
       () => {
         if (cancelled) return;
-        setFreshCheck({ requestKey, checking: false, safety: undefined });
+        setFreshCheck({ request, retry, status: "error", safety: null });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [client, requestKey, requestThreadId]);
+  }, [client, request, requestKey, requestThreadId, retry]);
 
   if (request === null || requestKey === null) return null;
 
@@ -102,21 +102,18 @@ export function CheckpointRollbackDialog({
 
   const targetTitle =
     request.turn === 0
-      ? "Roll back workspace to thread start"
-      : `Roll back workspace to Turn ${request.turn}`;
+      ? tr("rollback.dialog.titleStart")
+      : tr("rollback.dialog.titleTurn", { turn: request.turn });
   const targetDetail =
     request.turn === 0
-      ? "Thread start (before Turn 1)"
-      : formatCheckpointTargetLabel(request.turn);
+      ? tr("rollback.dialog.targetStart")
+      : tr("rollback.dialog.targetTurn", { turn: request.turn });
   const isUserMessageEdit =
     request.source === "user-message" && request.messageText !== undefined;
 
-  const activeFreshCheck = freshCheck?.requestKey === requestKey ? freshCheck : null;
-  const checkingSafety = activeFreshCheck?.checking === true;
-  const safety =
-    activeFreshCheck && activeFreshCheck.safety !== undefined
-      ? activeFreshCheck.safety
-      : (request.restoreSafety ?? null);
+  const activeFreshCheck = freshCheck?.request === request && freshCheck.retry === retry ? freshCheck : null;
+  const checkingSafety = !activeFreshCheck || activeFreshCheck.status === "checking";
+  const safety = activeFreshCheck?.status === "ready" ? activeFreshCheck.safety : null;
   const externalCount = safety?.externalEditCount ?? 0;
   const externalPaths = safety?.externalEditPaths ?? [];
   const omittedExternalCount =
@@ -146,15 +143,14 @@ export function CheckpointRollbackDialog({
             {request.filesSummary && request.filesSummary.count > 0 ? (
               <span className="tabular-nums text-muted-foreground">
                 {request.filesSummary.count === 1
-                  ? "1 changed file"
-                  : `${request.filesSummary.count} changed files`}
+                  ? tr("rollback.dialog.fileSingular")
+                  : tr("rollback.dialog.filePlural", { count: request.filesSummary.count })}
                 {` (+${request.filesSummary.additions} -${request.filesSummary.deletions})`}
               </span>
             ) : null}
           </div>
           <AlertDialogDescription className="text-sm">
-            Restores workspace files to this checkpoint (conversation history is kept). A safety
-            snapshot of your current workspace will be saved so you can undo this rollback.
+            {tr("rollback.dialog.description")}
           </AlertDialogDescription>
           {checkingSafety && externalCount === 0 ? (
             <p
@@ -162,6 +158,11 @@ export function CheckpointRollbackDialog({
               className="text-xs text-muted-foreground"
             >
               {tr("rollback.externalEdits.checking")}
+            </p>
+          ) : null}
+          {activeFreshCheck?.status === "error" ? (
+            <p role="alert" className="text-xs text-muted-foreground">
+              {tr("rollback.dialog.checkFailed")} · <button type="button" data-checkpoint-safety-retry="" className="underline" onClick={() => setRetry((value) => value + 1)}>{tr("rollback.dialog.retry")}</button>
             </p>
           ) : null}
           {externalCount > 0 ? (
@@ -185,7 +186,7 @@ export function CheckpointRollbackDialog({
                 <ul
                   id={EXTERNAL_EDITS_LIST_ID}
                   data-checkpoint-external-edits-list=""
-                  className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-border/60 pt-1.5 font-mono text-[11px] text-muted-foreground"
+                  className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-border/60 pt-1.5 font-mono text-xs text-muted-foreground"
                 >
                   {externalPaths.map((filePath) => (
                     <li key={filePath} className="truncate">
@@ -193,7 +194,7 @@ export function CheckpointRollbackDialog({
                     </li>
                   ))}
                   {omittedExternalCount > 0 ? (
-                    <li className="font-sans text-[11px] text-muted-foreground">
+                    <li className="font-sans text-xs text-muted-foreground">
                       {tr("rollback.externalEdits.more", { count: omittedExternalCount })}
                     </li>
                   ) : null}
@@ -218,7 +219,7 @@ export function CheckpointRollbackDialog({
                 onClick={onInspectDiff}
                 className="cursor-pointer text-xs font-medium text-foreground underline underline-offset-2 hover:opacity-80"
               >
-                Inspect diff
+                {tr("rollback.dialog.inspectDiff")}
               </button>
             </div>
           ) : null}
@@ -231,7 +232,7 @@ export function CheckpointRollbackDialog({
             disabled={busy}
             onClick={onClose}
           >
-            Cancel
+            {tr("rollback.dialog.cancel")}
           </Button>
           {isUserMessageEdit && onCopyToComposerOnly ? (
             <Button
@@ -242,22 +243,22 @@ export function CheckpointRollbackDialog({
               data-checkpoint-copy-only=""
               onClick={onCopyToComposerOnly}
             >
-              Copy to composer only
+              {tr("rollback.dialog.copyOnly")}
             </Button>
           ) : null}
           <Button
             type="button"
             variant="default"
             size="sm"
-            disabled={isWorking || busy}
+            disabled={isWorking || busy || activeFreshCheck?.status !== "ready"}
             data-checkpoint-confirm-restore=""
             onClick={onConfirmRestore}
           >
             {busy
-              ? "Restoring…"
+              ? tr("rollback.dialog.restoring")
               : isUserMessageEdit
-                ? "Restore files & edit"
-                : "Roll back files"}
+                ? tr("rollback.dialog.restoreEdit")
+                : tr("rollback.dialog.restore")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

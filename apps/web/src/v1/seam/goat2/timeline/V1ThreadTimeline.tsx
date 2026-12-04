@@ -58,6 +58,7 @@ import {
 } from "./conversationLinks.ts";
 import {
   TimelineConversationLinkContext,
+  TimelineCheckpointPendingContext,
   TimelineCopyToComposerContext,
   TimelineIsGitRepoContext,
   TimelineProjectedItemsContext,
@@ -84,6 +85,7 @@ import {
   isUndoStateValidForThread,
   resolveCheckpointItemRollbackTarget,
   useCheckpointRollbackStore,
+  useCheckpointPending,
   useThreadCheckpoints,
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
@@ -485,6 +487,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const effectiveIsGitRepo = isGitRepoProp === false ? false : hostCheckpoints.isGitRepo;
   const checkpointLoadError = rollbackSurfaceEligible && isGitRepoProp !== false ? hostCheckpoints.error : null;
+  const { pending: checkpointPending, retry: retryCheckpoints } = useCheckpointPending(threadId, rollbackSurfaceEligible && isGitRepoProp !== false, hostCheckpoints.loaded, checkpointLoadError);
   const supportsConversationRollback =
     rollbackSurfaceEligible && effectiveIsGitRepo && checkpointLoadError === null;
   const isConfirmedNonGit =
@@ -656,11 +659,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         ? turnDiffSummaries.find((s) => s.checkpointTurnCount === targetTurnCount)
         : undefined;
     const hostTurn = hostCheckpoints.turns.find((t) => t.turn === targetTurnCount);
-    const completedRuns = projectedLines.runs.filter((run) => run.finishedAt !== null);
-    const resolvedRunId =
-      targetTurnCount >= 1
-        ? (summary?.runId ?? hostTurn?.runId ?? completedRuns[targetTurnCount - 1]?.runId ?? null)
-        : null;
+    const resolvedRunId = targetTurnCount >= 1 ? (summary?.runId ?? hostTurn?.runId ?? null) : null;
     const filesSummary =
       hostTurn?.files ??
       (summary?.filesTotal && summary.filesTotal.count > 0 && summary.filesTotal.additions !== undefined && summary.filesTotal.deletions !== undefined
@@ -691,13 +690,13 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const handleEditFromHereFork = () => {
     const runId = editFromHereMenu?.request.runId;
-    if (!editFromHereMenu || !editFromHereMenu.canFork || !runId) return;
+    if (!supportsConversationRollback || !editFromHereMenu || !editFromHereMenu.canFork || !runId) return;
     const req = editFromHereMenu.request;
     void executeFork(req.threadId, runId, undefined, req.messageText);
   };
 
   const handleEditFromHereRestore = () => {
-    if (!editFromHereMenu) return;
+    if (!supportsConversationRollback || !editFromHereMenu) return;
     const req = editFromHereMenu.request;
     setEditFromHereMenu(null);
     setRollbackDialog(req);
@@ -731,7 +730,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   };
 
   const handleConfirmRollbackRestore = () => {
-    if (!rollbackDialog || !client) return;
+    if (!rollbackDialog || rollbackDialog.threadId !== threadId || !client) return;
     const req = rollbackDialog;
     void executeCheckpointRollback({
       client,
@@ -811,8 +810,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
-        <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : rollbackSurfaceEligible ? false : null}>
-        <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
+        <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
+        <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
+        <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit || checkpointPending === "checking" || checkpointPending === "error" ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <SetupRefusalContext.Provider value={setupRefusal}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
@@ -892,7 +892,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             footer={
               footer || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
                 <>
-                  {checkpointLoadError !== null ? <span className="sr-only" role="status">Checkpoint rollback is unavailable.</span> : null}
+                  {checkpointLoadError !== null ? <div data-checkpoint-load-error="" role="status" className="text-xs text-muted-foreground">{tr("rollback.checkpoints.failed")} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
                   {visibleUndoState !== null ? (
                     <div
                       role="status"
@@ -956,24 +956,22 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
               onForkNewWorktree={() =>
                 void executeFork(forkMenu.sourceThreadId, forkMenu.runId, { includeUncommitted: true })
               }
-              onClose={() => {
-                if (!forking) setForkMenu(null);
-              }}
+              onClose={() => { if (!forking) setForkMenu(null); }}
             />
           ) : null}
-          {editFromHereMenu ? (
+          {editFromHereMenu?.request.threadId === threadId ? (
             <EditFromHereMenu
               state={editFromHereMenu}
               busy={forking}
               onForkAndEdit={handleEditFromHereFork}
               onRestoreFiles={handleEditFromHereRestore}
-              onClose={() => {
-                if (!forking) setEditFromHereMenu(null);
-              }}
+              checkpointPending={checkpointPending} onRetry={retryCheckpoints}
+              onCopyPrompt={() => { applyMessageToComposer(editFromHereMenu.request.messageText ?? ""); setEditFromHereMenu(null); }}
+              onClose={() => { if (!forking) setEditFromHereMenu(null); }}
             />
           ) : null}
           <CheckpointRollbackDialog
-            request={rollbackDialog}
+            request={rollbackDialog?.threadId === threadId ? rollbackDialog : null}
             isWorking={isWorking}
             busy={isRevertingCheckpoint}
             onClose={() => setRollbackDialog(null)}
@@ -994,6 +992,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         </TimelineProjectedItemsContext.Provider>
         </TimelineCopyToComposerContext.Provider>
         </TimelineIsGitRepoContext.Provider>
+        </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );

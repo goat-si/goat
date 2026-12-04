@@ -43,6 +43,7 @@ import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
 import { OutputLoadError } from "./OutputLoadError";
+import { CheckpointRollbackButton } from "./CheckpointRollbackButton";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -599,21 +600,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             {support.checkpoint?.status ?? item.status} ·{" "}
             {(item.filesTotal?.count ?? item.files.length).toLocaleString()} files
           </span>
-          {props.onRollbackCheckpoint && support.checkpoint?.status === "ready" ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                props.onRollbackCheckpoint?.({
-                  checkpointId: item.checkpointId,
-                  scopeId: item.scopeId,
-                })
-              }
-            >
-              <RotateCcwIcon className="size-3" />
-              Roll back
-            </Button>
-          ) : null}
+          {props.onRollbackCheckpoint ? <CheckpointRollbackButton ready={support.checkpoint?.status === "ready"} sourceThreadId={props.projectedItem.sourceThreadId} onRollback={() => props.onRollbackCheckpoint?.({ checkpointId: item.checkpointId, scopeId: item.scopeId })} /> : null}
         </div>
       ) : null}
 
