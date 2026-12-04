@@ -188,6 +188,7 @@ mod tests {
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::PromoteToSteer {
+            machine: None,
             req_id,
             client_request_id,
             thread_id,
@@ -195,6 +196,7 @@ mod tests {
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(!is_durable_receipt_command(&Command::StopAgents {
+            machine: None,
             req_id,
             client_request_id,
             thread_id,
@@ -202,6 +204,7 @@ mod tests {
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(!is_durable_receipt_command(&Command::GetTurnItem {
+            machine: None,
             req_id,
             client_request_id,
             thread_id,

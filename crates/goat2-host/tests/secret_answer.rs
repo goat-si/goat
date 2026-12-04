@@ -346,6 +346,7 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
     // AnswerSecretRequest never wrote anything into DedupeCache.
     h.host
         .command(ClientFrame::RenameThread {
+            machine: None,
             req_id: "ren-1".into(),
             client_request_id: "ans-key-1".into(),
             thread_id: thread_id.clone(),

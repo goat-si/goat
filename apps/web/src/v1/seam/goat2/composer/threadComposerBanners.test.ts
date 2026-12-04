@@ -115,6 +115,25 @@ describe("threadComposerBanners pure derivations", () => {
     ]);
   });
 
+  it("stops a remote parent's children on its machine, never a local child of a same-id local parent", () => {
+    const studio = { nodeId: "studio", name: "Mac Studio" };
+    const child = (id: string, machine?: typeof studio) => makeCard(id, {
+      parent: { threadId: "parent", byItemId: "i1" }, status: "running", activeRunId: `run-${id}`,
+      ...(machine ? { machine } : {}),
+    } as Partial<ThreadCard>);
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent"),
+      localChild: child("localChild"),
+      [`:remote:["studio","remoteChild"]`]: child("remoteChild", studio),
+    };
+    expect(deriveStopAgentsTargetsForChildren("parent", cards, studio)).toEqual([
+      { kind: "thread", threadId: "remoteChild", expectedRunId: "run-remoteChild" },
+    ]);
+    expect(deriveStopAgentsTargetsForChildren("parent", cards)).toEqual([
+      { kind: "thread", threadId: "localChild", expectedRunId: "run-localChild" },
+    ]);
+  });
+
   it("derives child input shells for approval vs question and handles remote cards", () => {
     const cards: Record<string, ThreadCard> = {
       parent: makeCard("parent"),

@@ -48,6 +48,7 @@ async fn emit_tools(t: &T, id: &ThreadId) {
 async fn read(t: &T, id: &ThreadId, item: &str, key: &str) -> goat2_contracts::TurnItem {
     t.host
         .command(ClientFrame::GetTurnItem {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),

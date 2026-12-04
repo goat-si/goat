@@ -88,7 +88,7 @@ function remoteCard(): ThreadCard {
   } as ThreadCard;
 }
 
-async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
+async function mountRemoteThread(setup: { readonly uploadHttpBase?: string; readonly remoteThreadCommands?: boolean; readonly localTwin?: boolean } = {}) {
   const transport = new ScriptedTransport();
   if (setup.uploadHttpBase) transport.uploadHttpBase = setup.uploadHttpBase;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -104,6 +104,21 @@ async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
   const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
   act(() => transport.emit({ type: "providers", subId: providersSub.subId, providers: withCodexModel(localModel) }));
+  if (setup.localTwin) {
+    // This Mac also has a thread with the same id (ids are per machine): a bare id resolves to it first.
+    const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
+    if (!cardsSub) throw new Error("Expected subscribe_cards frame");
+    const { machine: _machine, ...local } = remoteCard();
+    act(() => {
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...local, title: "Local thread", engine: { ...local.engine, runtimeMode: "approval-required" } } as ThreadCard });
+      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 2 } } as HostFrame);
+    });
+  }
+  if (setup.remoteThreadCommands) {
+    const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
+    if (!statusSub) throw new Error("Expected subscribe_host_status frame");
+    act(() => transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame));
+  }
   // The thread's machine answers with its own catalog.
   const options = transport.sent.find((f) => f.type === "get_machine_new_thread_options") as (ClientFrame & { reqId: string; machine: unknown }) | undefined;
   if (options) {
@@ -113,7 +128,17 @@ async function mountRemoteThread(setup: { uploadHttpBase?: string } = {}) {
     });
   }
   cleanup = () => { act(() => { port.dispose(); root.unmount(); }); host.remove(); client.close(); };
-  return { host, transport, options };
+  return { host, transport, options, client };
+}
+
+/** Picks a runtime mode in the composer's mode menu, as a person does. */
+async function pickRuntimeMode(host: HTMLElement, label: string) {
+  const trigger = host.querySelector<HTMLElement>('[aria-label="Runtime mode"]');
+  if (!trigger) throw new Error("Expected the runtime mode control");
+  await act(async () => { trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })); trigger.click(); await Promise.resolve(); });
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.includes(label));
+  if (!option) throw new Error(`Expected the ${label} option`);
+  await act(async () => { option.click(); await Promise.resolve(); });
 }
 
 it("a remote thread's model chip shows its own machine's model and effort, no Fast bolt from this Mac, and is read-only with the reason", async () => {
@@ -197,3 +222,36 @@ it("a remote thread's runtime mode shows its mode and cannot be changed from her
   expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
 });
 
+
+it("with a host that forwards thread commands, a remote thread's model chip and runtime mode work and reach its machine", async () => {
+  const { host, transport } = await mountRemoteThread({ remoteThreadCommands: true });
+  const trigger = host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]");
+  expect(trigger?.disabled).toBe(false);
+  expect(trigger?.title).toBe("");
+  const mode = host.querySelector<HTMLElement>('[data-resting-block="mode"]');
+  expect(mode?.hasAttribute("inert")).toBe(false);
+  expect(transport.sent.some((f) => f.type === "change_thread")).toBe(false);
+});
+
+it("with a local thread of the same id, changing the remote thread's mode changes the remote thread on its machine, never the local one", async () => {
+  const { host, transport, client } = await mountRemoteThread({ remoteThreadCommands: true, localTwin: true });
+  expect(client.getSnapshot().state.cards["t-remote"]?.machine).toBeUndefined();
+  await pickRuntimeMode(host, "Supervised");
+  const changes = transport.sent.filter((f) => f.type === "change_thread");
+  expect(changes).toEqual([expect.objectContaining({ threadId: "t-remote", machine: MACHINE })]);
+});
+
+it("a remote mode change whose answer was lost is retried with the same request key, so its machine applies it once", async () => {
+  const { host, transport } = await mountRemoteThread({ remoteThreadCommands: true });
+  await pickRuntimeMode(host, "Supervised");
+  const first = transport.sent.filter((f) => f.type === "change_thread").at(-1) as (ClientFrame & { reqId: string; clientRequestId: string }) | undefined;
+  if (!first) throw new Error("Expected change_thread");
+  await act(async () => {
+    transport.emit({ type: "command_result", reqId: first.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet; it may still apply.", retryable: false } } as unknown as HostFrame);
+    await Promise.resolve();
+  });
+  await pickRuntimeMode(host, "Supervised");
+  const retries = transport.sent.filter((f) => f.type === "change_thread") as unknown as { clientRequestId: string }[];
+  expect(retries).toHaveLength(2);
+  expect(retries[1]!.clientRequestId).toBe(first.clientRequestId);
+});

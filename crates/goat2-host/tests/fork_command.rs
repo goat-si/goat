@@ -1017,6 +1017,7 @@ async fn worktree_fork_retains_snapshot_across_restart() {
     restarted
         .host
         .command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r".into(),
@@ -1100,6 +1101,7 @@ async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
     restarted
         .host
         .command(ClientFrame::RetryThread {
+            machine: None,
             skip_setup: None,
             expected_run_id: None,
             req_id: "r".into(),

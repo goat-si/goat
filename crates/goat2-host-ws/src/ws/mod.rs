@@ -2438,6 +2438,7 @@ async fn host_status(
                         workspace_files_thread_scope: true,
                         remote_panels: true,
                         remote_mark_read: true,
+                        remote_thread_commands: true,
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         // v1 KeepAwake.ts:27: capability depends on the host platform.

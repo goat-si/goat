@@ -239,6 +239,7 @@ async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_
     assert_eq!(waits.now().unwrap().retry.unwrap().attempt, 3);
     // Retry (retry_thread) sends the run's message again, once, and a new run starts.
     let retry_frame = |key: &str| ClientFrame::RetryThread {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -439,6 +440,7 @@ async fn a_turn_that_completes_as_the_host_gives_up_completes_the_run_and_clears
     let refused = t
         .host
         .command(ClientFrame::RetryThread {
+            machine: None,
             req_id: "r-pw-race-retry".into(),
             client_request_id: "pw-race-retry".into(),
             thread_id: id.clone(),

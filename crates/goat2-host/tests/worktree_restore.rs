@@ -382,6 +382,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
     // Settle the idle thread so worktree_settled_after_days(0) removes its worktree.
     t.host
         .command(ClientFrame::SettleThread {
+            machine: None,
             req_id: "settle-1".into(),
             client_request_id: "settle-1".into(),
             thread_id: thread_id.clone(),
@@ -645,6 +646,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
     // Settle the idle thread so worktree_settled_after_days(0) removes its worktree.
     t.host
         .command(ClientFrame::SettleThread {
+            machine: None,
             req_id: "settle-2".into(),
             client_request_id: "settle-2".into(),
             thread_id: thread_id.clone(),

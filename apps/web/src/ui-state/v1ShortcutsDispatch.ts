@@ -35,6 +35,7 @@ import {
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
 import type { UiState } from "./uiState.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -96,7 +97,7 @@ export interface DailyShortcutStateSnapshot {
 
 export interface DailyShortcutDispatchDeps {
   readonly state: DailyShortcutStateSnapshot;
-  readonly client: Pick<HostClient, "command">;
+  readonly client: Pick<HostClient, "command"> & Partial<Pick<HostClient, "remoteThreadCommands">>;
   readonly setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => void;
   readonly toggleSidebar: () => void;
   readonly toggleSidebarActivity?: (() => void) | undefined;
@@ -289,7 +290,9 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       const unpinning = activeCard.pinnedAt != null;
-      if (activeCard.machine) {
+      // A remote card: forwarded with its machine-scoped key when the host has remoteThreadCommands, refused otherwise.
+      const cardThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
+      if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
         notifyError(remoteActionDetail(unpinning ? "Unpin thread" : "Pin thread", activeCard.machine));
         return true;
       }
@@ -302,7 +305,7 @@ export function dispatchDailyShortcut(
           confirm: deps.confirmDialog ?? confirmDialog,
           isDialogActive: () => deps.confirmDialogActive ?? isConfirmDialogActive(),
           onConfirmed: () => {
-            void deps.client.command({ type: "unpin_thread", threadId: activeCard.id }).then((result) => {
+            void deps.client.command({ type: "unpin_thread", threadId: cardThreadId }).then((result) => {
               if (!result.ok) {
                 notifyError("Failed to unpin thread", result.error?.message);
               }
@@ -314,8 +317,8 @@ export function dispatchDailyShortcut(
       const orderKey = topOfPinnedRunOrderKey(pinnedOrderKeysFromCards(cur.cards));
       const cmd =
         orderKey !== null
-          ? ({ type: "pin_thread", threadId: activeCard.id, orderKey } as const)
-          : ({ type: "pin_thread", threadId: activeCard.id } as const);
+          ? ({ type: "pin_thread", threadId: cardThreadId, orderKey } as const)
+          : ({ type: "pin_thread", threadId: cardThreadId } as const);
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
           notifyError("Failed to pin thread", result.error?.message);
@@ -330,13 +333,14 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       const settled = activeCard.settledOverride === "settled";
-      if (activeCard.machine) {
+      const settleThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
+      if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
         notifyError(remoteActionDetail(settled ? "Reopen" : "Mark done", activeCard.machine));
         return true;
       }
       const cmd = settled
-        ? ({ type: "unsettle_thread", threadId: activeCard.id } as const)
-        : ({ type: "settle_thread", threadId: activeCard.id } as const);
+        ? ({ type: "unsettle_thread", threadId: settleThreadId } as const)
+        : ({ type: "settle_thread", threadId: settleThreadId } as const);
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
           notifyError(

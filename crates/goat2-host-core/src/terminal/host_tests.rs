@@ -405,6 +405,7 @@ async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_comm
     tokio::time::timeout(
         Duration::from_secs(1),
         host.command(ClientFrame::RenameThread {
+            machine: None,
             req_id: "r-w-rename".into(),
             client_request_id: "c-w-rename".into(),
             thread_id: t_follow,

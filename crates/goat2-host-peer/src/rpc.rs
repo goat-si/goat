@@ -257,6 +257,76 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "answers",
             "optionId",
         ],
+        // ui_thread_control.commands/1 (crate::thread_commands): the sending host cleared `machine`.
+        Some("change_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "followUpMode",
+            "interactionMode",
+            "modelSelection",
+            "runtimeMode",
+        ],
+        Some("edit_queued") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "inputId",
+            "text",
+        ],
+        Some("cancel_queued") => &["type", "reqId", "clientRequestId", "threadId", "inputId"],
+        Some("reorder_queued") => &["type", "reqId", "clientRequestId", "threadId", "inputIds"],
+        Some("promote_to_steer") => &["type", "reqId", "clientRequestId", "threadId", "inputId"],
+        Some("resume_queue") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("retry_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+            "skipSetup",
+        ],
+        Some("stop_agents") => &["type", "reqId", "clientRequestId", "threadId", "targets"],
+        Some("rename_thread") => &["type", "reqId", "clientRequestId", "threadId", "title"],
+        Some("regenerate_thread_title") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("settle_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedLatestRunId",
+        ],
+        Some("unsettle_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("set_auto_settle") => &["type", "reqId", "clientRequestId", "threadId", "enabled"],
+        Some("snooze_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "snoozedUntil",
+        ],
+        Some("unsnooze_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
+        Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("get_turn_item") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "itemId",
+            "runId",
+        ],
+        Some("revert_checkpoint") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "restoreFiles",
+            "turn",
+            "undo",
+        ],
         _ => return Err(D::Error::custom("unsupported UI command")),
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -498,5 +568,43 @@ mod tests {
         let mut missing = chunk;
         missing["body"].as_object_mut().unwrap().remove("last");
         assert!(serde_json::from_value::<PeerRpcRequest>(missing).is_err());
+    }
+
+    #[test]
+    fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
+        // ui_thread_control.commands/1: the sending host cleared `machine`; each type keeps its own fields.
+        for frame in [
+            json!({"type":"change_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "runtimeMode":"full-access", "modelSelection": {"instanceId":"codex", "model":"m"}}),
+            json!({"type":"edit_queued", "reqId":"r", "clientRequestId":"c", "threadId":"t", "inputId":"i", "text":"x"}),
+            json!({"type":"rename_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "title":"x"}),
+            json!({"type":"settle_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"snooze_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "snoozedUntil":"2026-12-05T00:00:00Z"}),
+            json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+            json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
+            json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "{valid}"
+            );
+            for field in ["machine", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "{field} on {valid}"
+                );
+            }
+        }
+        // Still closed: fork and a secret answer are not forwarded by this surface (delete and archive
+        // are, under ui_thread_control.delete_archive/1).
+        for kind in ["fork_thread", "answer_secret_request"] {
+            let frame = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame":{"type": kind, "reqId":"r", "clientRequestId":"c", "threadId":"t"}}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(frame).is_err(),
+                "{kind}"
+            );
+        }
     }
 }

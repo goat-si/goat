@@ -100,7 +100,12 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "restore_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, mode: WorkspaceRestoreMode, } | { "type": "revert_checkpoint", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, turn?: number, restoreFiles: boolean, undo?: boolean, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
 /**
  * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
  * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
@@ -256,7 +261,12 @@ excludeSharedMemory?: boolean, } | { "type": "archive_bot", reqId: string, clien
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
  */
-machine?: MachineRef, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId,
+machine?: MachineRef, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, itemId: ItemId,
 /**
  * The run whose `item.completed` to return (C5-27). Item ids can repeat across runs in
  * older logs (ACP before P2-B's fix); pass `runId` to address one turn's item. Absent:
@@ -446,11 +456,26 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */
 optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef,
 /**
  * Skip project setup for this retry only.
  */
@@ -458,7 +483,42 @@ skipSetup?: boolean,
 /**
  * Run ID of the observed setup refusal; required by the host when skipping.
  */
-expectedRunId?: RunId, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId, expectedLatestRunId?: RunId, } | { "type": "unsettle_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "handoff_take_over", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, } | { "type": "snooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId, snoozedUntil: string, } | { "type": "unsnooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "set_auto_settle", reqId: string, clientRequestId: string, threadId: ThreadId, enabled: boolean, } | { "type": "pin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey?: string, } | { "type": "unpin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+expectedRunId?: RunId, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, expectedLatestRunId?: RunId, } | { "type": "unsettle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "handoff_take_over", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, } | { "type": "snooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, snoozedUntil: string, } | { "type": "unsnooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "set_auto_settle", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, enabled: boolean, } | { "type": "pin_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, orderKey?: string, } | { "type": "unpin_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "delete_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * Machine that owns the thread; omitted for this host.
  */
@@ -466,4 +526,39 @@ machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clien
 /**
  * Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s.
  */
-machine?: MachineRef, } | { "type": "regenerate_thread_title", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId, branch: GitRefName, baseRef?: GitRefName, startFromOrigin?: boolean, runSetupScript?: boolean, continuationPrompt?: string, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "subscribe_memory", subId: string, } | { "type": "memory_list_files", reqId: string, clientRequestId: string, prefix?: string, includeConflicts?: boolean, } | { "type": "memory_read_file", reqId: string, clientRequestId: string, path: string, includeHistory?: boolean, } | { "type": "memory_write_file", reqId: string, clientRequestId: string, path: string, content: string, baseRevision?: string, allowShrink?: boolean, } | { "type": "memory_search", reqId: string, clientRequestId: string, query: string, scope?: MemoryScope, projectKey?: string, threadId?: ThreadId, limit?: number, } | { "type": "memory_forget", reqId: string, clientRequestId: string, memoryId?: string, sentence?: string, sourceId?: string, path?: string, } | { "type": "memory_sync_now", reqId: string, clientRequestId: string, deviceId?: string, } | { "type": "memory_compact", reqId: string, clientRequestId: string, } | { "type": "memory_rebuild_index", reqId: string, clientRequestId: string, } | { "type": "memory_dream_now", reqId: string, clientRequestId: string, dryRun?: boolean, } | { "type": "memory_cancel_dream", reqId: string, clientRequestId: string, } | { "type": "memory_dream_pending", reqId: string, clientRequestId: string, } | { "type": "memory_dream_resolve", reqId: string, clientRequestId: string, approve: boolean, expectedRunId?: string, } | { "type": "memory_turn_receipt", reqId: string, clientRequestId: string, threadId: ThreadId, turnId: string, } | { "type": "memory_approve_pending_l1", reqId: string, clientRequestId: string, runId?: string, } | { "type": "memory_reject_pending_l1", reqId: string, clientRequestId: string, runId?: string, } | { "type": "memory_list_history_runs", reqId: string, clientRequestId: string, limit?: number, kind?: MemoryHistoryRunKind, } | { "type": "memory_revert_run", reqId: string, clientRequestId: string, runId: string, path?: string, } | { "type": "memory_remove_file", reqId: string, clientRequestId: string, path: string, baseRevision?: string, } | { "type": "memory_semantic_action", reqId: string, clientRequestId: string, action: string, } | { "type": "memory_effective_prompt", reqId: string, clientRequestId: string, botId?: string, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>, } | { "type": "opencodex_sync", reqId: string, clientRequestId: string, hosts?: Array<string>, } | { "type": "import_from_dev", reqId: string, clientRequestId: string, } | { "type": "dismiss_dev_import_offer", reqId: string, clientRequestId: string, };
+machine?: MachineRef, } | { "type": "regenerate_thread_title", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, interactionMode?: ProviderInteractionModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "change_thread_workspace", reqId: string, clientRequestId: string, threadId: ThreadId, workspaceStrategy: WorkspaceStrategy, expectedWorktreePath?: AbsoluteWorktreePath | null, expectedBranch?: GitRefName | null, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId, branch: GitRefName, baseRef?: GitRefName, startFromOrigin?: boolean, runSetupScript?: boolean, continuationPrompt?: string, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "subscribe_memory", subId: string, } | { "type": "memory_list_files", reqId: string, clientRequestId: string, prefix?: string, includeConflicts?: boolean, } | { "type": "memory_read_file", reqId: string, clientRequestId: string, path: string, includeHistory?: boolean, } | { "type": "memory_write_file", reqId: string, clientRequestId: string, path: string, content: string, baseRevision?: string, allowShrink?: boolean, } | { "type": "memory_search", reqId: string, clientRequestId: string, query: string, scope?: MemoryScope, projectKey?: string, threadId?: ThreadId, limit?: number, } | { "type": "memory_forget", reqId: string, clientRequestId: string, memoryId?: string, sentence?: string, sourceId?: string, path?: string, } | { "type": "memory_sync_now", reqId: string, clientRequestId: string, deviceId?: string, } | { "type": "memory_compact", reqId: string, clientRequestId: string, } | { "type": "memory_rebuild_index", reqId: string, clientRequestId: string, } | { "type": "memory_dream_now", reqId: string, clientRequestId: string, dryRun?: boolean, } | { "type": "memory_cancel_dream", reqId: string, clientRequestId: string, } | { "type": "memory_dream_pending", reqId: string, clientRequestId: string, } | { "type": "memory_dream_resolve", reqId: string, clientRequestId: string, approve: boolean, expectedRunId?: string, } | { "type": "memory_turn_receipt", reqId: string, clientRequestId: string, threadId: ThreadId, turnId: string, } | { "type": "memory_approve_pending_l1", reqId: string, clientRequestId: string, runId?: string, } | { "type": "memory_reject_pending_l1", reqId: string, clientRequestId: string, runId?: string, } | { "type": "memory_list_history_runs", reqId: string, clientRequestId: string, limit?: number, kind?: MemoryHistoryRunKind, } | { "type": "memory_revert_run", reqId: string, clientRequestId: string, runId: string, path?: string, } | { "type": "memory_remove_file", reqId: string, clientRequestId: string, path: string, baseRevision?: string, } | { "type": "memory_semantic_action", reqId: string, clientRequestId: string, action: string, } | { "type": "memory_effective_prompt", reqId: string, clientRequestId: string, botId?: string, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>, } | { "type": "opencodex_sync", reqId: string, clientRequestId: string, hosts?: Array<string>, } | { "type": "import_from_dev", reqId: string, clientRequestId: string, } | { "type": "dismiss_dev_import_offer", reqId: string, clientRequestId: string, };

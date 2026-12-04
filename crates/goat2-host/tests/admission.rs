@@ -376,6 +376,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        remote_thread_commands: false,
         sub_id: "s".into(),
         pressure: value.pressure,
         disk: value.disk,

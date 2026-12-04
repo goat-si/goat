@@ -96,6 +96,7 @@ async fn a_queued_start_needs_a_stop_hold_and_a_still_queued_input() {
     let (id, [a, _, _]) = stopped_with_three(&t, "qs-cancel").await;
     t.host
         .command(ClientFrame::CancelQueued {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "qs-cancel-x".into(),
             thread_id: id.clone(),
@@ -147,6 +148,7 @@ async fn a_fenced_thread_refuses_a_queued_start_first() {
 async fn cancel(t: &T, id: &ThreadId, input: &InputId, key: &str) {
     t.host
         .command(ClientFrame::CancelQueued {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),

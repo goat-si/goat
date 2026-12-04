@@ -720,6 +720,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // 1) Blank/whitespace edit rejected.
     assert_eq!(
         host.command(ClientFrame::EditQueued {
+            machine: None,
             req_id: "g1".into(),
             client_request_id: "b5-blank-edit".into(),
             thread_id: parent_id.clone(),
@@ -734,6 +735,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // 2) Child wake cannot be edited, cancelled, or promoted.
     assert_eq!(
         host.command(ClientFrame::EditQueued {
+            machine: None,
             req_id: "g2".into(),
             client_request_id: "b5-edit-child".into(),
             thread_id: parent_id.clone(),
@@ -747,6 +749,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     );
     assert_eq!(
         host.command(ClientFrame::CancelQueued {
+            machine: None,
             req_id: "g3".into(),
             client_request_id: "b5-cancel-child".into(),
             thread_id: parent_id.clone(),
@@ -759,6 +762,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     );
     assert_eq!(
         host.command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "g4".into(),
             client_request_id: "b5-promote-child".into(),
             thread_id: parent_id.clone(),
@@ -774,6 +778,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // [h1, h2, c1, c2] -> [h2, h1, c1, c2] succeed.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "g5".into(),
             client_request_id: "b5-reorder-swap-children".into(),
             thread_id: parent_id.clone(),
@@ -792,6 +797,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Moving child wakes earlier ([h1, h2, c1, c2] -> [c1, c2, h1, h2]) is refused.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "g5b".into(),
             client_request_id: "b5-reorder-child-earlier".into(),
             thread_id: parent_id.clone(),
@@ -810,6 +816,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Partial reorder that implicitly moves wake_1 ahead of human_1 is refused.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "g5c".into(),
             client_request_id: "b5-reorder-partial-moves-child".into(),
             thread_id: parent_id.clone(),
@@ -823,6 +830,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Queue currently has [human_1, human_2, wake_1, wake_2]; swapping human_2 and human_1 works
     // without moving wake_1 or wake_2.
     host.command(ClientFrame::ReorderQueued {
+        machine: None,
         req_id: "g6".into(),
         client_request_id: "b5-reorder-humans-before-child-ok".into(),
         thread_id: parent_id.clone(),
@@ -943,6 +951,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Moving human_3 ahead of wake_3 ([..., wake_3, human_3] -> [..., human_3, wake_3]) is refused.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "g9".into(),
             client_request_id: "b5-reorder-human-ahead-of-child".into(),
             thread_id: parent_id.clone(),
@@ -956,6 +965,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     // Swapping human_1 and human_3 across wake_3 (leaving wake_3 at index 1) is also refused.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
+            machine: None,
             req_id: "g10".into(),
             client_request_id: "b5-reorder-humans-across-child".into(),
             thread_id: parent_id.clone(),
@@ -1055,6 +1065,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
 
     let error = host
         .command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "r5".into(),
             client_request_id: "c2-promote-stopping".into(),
             thread_id: id.clone(),
@@ -1097,6 +1108,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
     .await;
     let idle_err = host
         .command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "r6".into(),
             client_request_id: "c2-promote-idle".into(),
             thread_id: id.clone(),
@@ -1153,6 +1165,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
         .unwrap();
     let nosteer_err = host
         .command(ClientFrame::PromoteToSteer {
+            machine: None,
             req_id: "r9".into(),
             client_request_id: "c2-promote-nosteer".into(),
             thread_id: id2.clone(),

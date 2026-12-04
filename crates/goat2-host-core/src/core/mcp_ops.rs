@@ -6729,12 +6729,14 @@ impl McpHost for Host {
                 let key = format!("mcp:{}:organize:{}", caller.thread_id, new_id("call"));
                 let frame = match other {
                     In::Pin { .. } => crate::api::Command::PinThread {
+                        machine: None,
                         req_id: key.clone(),
                         client_request_id: key,
                         thread_id: id.clone(),
                         order_key: None,
                     },
                     In::Unpin { .. } => crate::api::Command::UnpinThread {
+                        machine: None,
                         req_id: key.clone(),
                         client_request_id: key,
                         thread_id: id.clone(),

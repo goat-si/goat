@@ -828,6 +828,7 @@ fn race_write(host: &Host, id: &ThreadId, key: &str, done: &Worker, via_actor: b
             } else {
                 runtime
                     .block_on(host.command(ClientFrame::RenameThread {
+                        machine: None,
                         req_id: "r".into(),
                         client_request_id: key,
                         thread_id: id,
@@ -2137,6 +2138,7 @@ async fn a_wake_that_lost_a_race_is_decided_again_on_the_newer_card() {
     // A later broadcast of the thread (any write) changes nothing: it wakes at its own time.
     t.host
         .command(ClientFrame::RenameThread {
+            machine: None,
             req_id: "r-rename".into(),
             client_request_id: "rename-redecide".into(),
             thread_id: id.clone(),

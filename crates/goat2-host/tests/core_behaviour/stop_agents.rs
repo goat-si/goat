@@ -25,6 +25,7 @@ async fn stop_agents(
 ) -> Result<CommandValue, goat2_contracts::CommandError> {
     t.host
         .command(ClientFrame::StopAgents {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: parent.clone(),
@@ -151,6 +152,7 @@ async fn stop_agents_interrupts_the_fenced_child_run_and_holds_its_queue() {
     assert_eq!(again.deduped, None);
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: child.clone(),
@@ -338,6 +340,7 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     assert_eq!(turns(&t, &bot).len(), 1, "queue held");
     t.host
         .command(ClientFrame::ResumeQueue {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: bot.clone(),
