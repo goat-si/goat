@@ -335,9 +335,10 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
     };
     let default_dir = root.join("managed");
     std::fs::create_dir(&default_dir).unwrap();
-    let (branch, path, on_head) = checkout_worktree(&Git::default(), &root, &info, &default_dir)
-        .await
-        .unwrap();
+    let (branch, path, on_head) =
+        checkout_worktree(&Git::default(), &root, &info, &default_dir, &|_| true)
+            .await
+            .unwrap();
     assert_eq!(branch, "t3code/pr-7/pr-head");
     assert!(on_head);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), head);
@@ -346,24 +347,79 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
         "fork/pr-head"
     );
     assert_eq!(git(&root, &["rev-parse", "pr-head"]), original);
-    let (_, again, on_head) = checkout_worktree(&Git::default(), &root, &info, &default_dir)
-        .await
-        .unwrap();
+    let (_, again, on_head) =
+        checkout_worktree(&Git::default(), &root, &info, &default_dir, &|_| true)
+            .await
+            .unwrap();
     assert_eq!(path, again);
     assert!(on_head);
+    let error = checkout_worktree(&Git::default(), &root, &info, &default_dir, &|_| false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ForgeHostError::Precondition(_)),
+        "{error:?}"
+    );
     std::fs::write(path.join("tracked"), "local commit").unwrap();
     git(&path, &["commit", "-qam", "local"]);
     let local = git(&path, &["rev-parse", "HEAD"]);
-    let (_, again, on_head) = checkout_worktree(&Git::default(), &root, &info, &default_dir)
-        .await
-        .unwrap();
+    let (_, again, on_head) =
+        checkout_worktree(&Git::default(), &root, &info, &default_dir, &|_| true)
+            .await
+            .unwrap();
     assert_eq!(again, path);
     assert!(!on_head);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), local);
     git(&root, &["remote", "rename", "origin", "upstream"]);
-    let (_, again, on_head) = checkout_worktree(&Git::default(), &root, &info, &default_dir)
-        .await
-        .unwrap();
+    let (_, again, on_head) =
+        checkout_worktree(&Git::default(), &root, &info, &default_dir, &|_| true)
+            .await
+            .unwrap();
     assert_eq!(again, path);
     assert!(!on_head);
+}
+
+#[tokio::test]
+async fn checkout_refuses_a_worktree_outside_its_allocated_folder() {
+    let root = repo("review_checkout_unmanaged");
+    let bare = root.join("origin.git");
+    std::fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-q"]);
+    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&root, &["branch", "pr-head"]);
+    let outside = root.join("outside");
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            outside.to_str().unwrap(),
+            "pr-head",
+        ],
+    );
+    let before = git(&outside, &["rev-parse", "HEAD"]);
+    let info = CheckoutInfo {
+        number: NonZeroU32::new(7).unwrap(),
+        title: "Fix".into(),
+        url: "https://example.test/team/repo/pull/7".into(),
+        base_branch: "main".into(),
+        head_branch: "pr-head".into(),
+        head_sha: None,
+        head_repository_name_with_owner: None,
+        is_cross_repository: false,
+        head_ref: "refs/pull/7/head".into(),
+        head_repository_clone_url: None,
+    };
+    let err = checkout_worktree(
+        &Git::default(),
+        &root,
+        &info,
+        &root.join("managed"),
+        &|_| true,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ForgeHostError::Precondition(_)), "{err:?}");
+    assert_eq!(git(&outside, &["rev-parse", "HEAD"]), before);
 }

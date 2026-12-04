@@ -357,6 +357,7 @@ async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
 async fn host_status_advertises_remote_panels_capability() {
     let mesh = Mesh::new(false).await;
     let mut ws = mesh.connect().await;
+
     send_json(
         &mut ws,
         json!({"type": "subscribe_host_status", "subId": "hs"}),
@@ -903,23 +904,28 @@ async fn remote_terminal_open_stream_input_resize_clear_restart_close_and_owners
 #[tokio::test]
 async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     let mesh = Mesh::new(false).await;
-    let remote_repo = tempfile::tempdir().unwrap();
-    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    let remote_repo = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/pr_host_methods/review_remote_panel");
+    if remote_repo.exists() {
+        std::fs::remove_dir_all(&remote_repo).unwrap();
+    }
+    std::fs::create_dir_all(&remote_repo).unwrap();
+    git(remote_repo.as_path(), &["init", "-q", "-b", "main"]);
     // Host B's `git_run_action` commits inside this fixture without the test helper's `GIT_*` env
     // vars, so set repo-local identity for CI runners that have no global gitconfig or GECOS name.
-    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(remote_repo.as_path(), &["config", "user.name", "Test User"]);
     git(
-        remote_repo.path(),
+        remote_repo.as_path(),
         &["config", "user.email", "test@example.com"],
     );
-    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
-    git(remote_repo.path(), &["add", "."]);
-    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
-    let base_head = git(remote_repo.path(), &["rev-parse", "HEAD"]);
-    std::fs::write(remote_repo.path().join("README.md"), "modified-on-b\n").unwrap();
+    std::fs::write(remote_repo.as_path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.as_path(), &["add", "."]);
+    git(remote_repo.as_path(), &["commit", "-q", "-m", "initial"]);
+    let base_head = git(remote_repo.as_path(), &["rev-parse", "HEAD"]);
+    std::fs::write(remote_repo.as_path().join("README.md"), "modified-on-b\n").unwrap();
 
-    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
-    let remote_cwd = remote_repo.path().to_str().unwrap();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.as_path()).await;
+    let remote_cwd = remote_repo.as_path().to_str().unwrap();
 
     let mut ws = mesh.connect().await;
 
@@ -945,6 +951,14 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     assert_eq!(status["value"]["gitStatus"]["isRepo"], true);
     assert_eq!(status["value"]["gitStatus"]["refName"], "main");
     assert_eq!(status["value"]["gitStatus"]["hasWorkingTreeChanges"], true);
+
+    send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"remote-pr-worktree", "clientRequestId":"remote-pr-worktree", "cwd":remote_cwd, "threadId":remote_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()})).await;
+    let denied = read_until(&mut ws, |v| v["reqId"] == "remote-pr-worktree").await;
+    assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
+    assert_eq!(
+        git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
+        base_head
+    );
 
     // 2. list_refs on Host B
     send_json(
@@ -994,7 +1008,7 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     .await;
     assert_eq!(br["ok"], true, "{br}");
     assert_eq!(
-        git(remote_repo.path(), &["branch", "--show-current"]),
+        git(remote_repo.as_path(), &["branch", "--show-current"]),
         "feature/remote-test"
     );
 
@@ -1017,7 +1031,10 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
     })
     .await;
     assert_eq!(committed["ok"], true, "{committed}");
-    assert_ne!(git(remote_repo.path(), &["rev-parse", "HEAD"]), base_head);
+    assert_ne!(
+        git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
+        base_head
+    );
 
     // 4. vcs_diff on Host B (branch vs main)
     send_json(

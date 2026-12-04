@@ -253,6 +253,34 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     );
     assert_eq!(second["value"]["deduped"], true);
     assert_eq!(backend.checkout_calls.load(Ordering::SeqCst), 1);
+    run_git(&work, &["checkout", "main"]);
+    let mut create = json!({"type":"git_prepare_pull_request_thread", "reqId":"worktree-one", "clientRequestId":"worktree-one", "cwd":work, "threadId":tid, "reference":"#42", "mode":"worktree"});
+    send_json(&mut ws, create.clone()).await;
+    let created = recv_until(&mut ws, |v| v["reqId"] == "worktree-one").await;
+    assert_eq!(created["ok"], true, "{created}");
+    let target = PathBuf::from(
+        created["value"]["gitPreparePullRequestThread"]["worktreePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let other_tid = start_thread_keyed(&host, "start-other-pr-thread", &target).await;
+    let mut linked = sample_detail(PullRequestChecksState::Passing, "success").summary;
+    linked.head_branch = "feature".into();
+    host.forge()
+        .link_thread_pr(tid.as_str().into(), work.clone(), linked.clone());
+    host.forge()
+        .link_thread_pr(other_tid.as_str().into(), target.clone(), linked);
+    let before = run_git(&target, &["rev-parse", "HEAD"]);
+    create["reqId"] = "worktree-two".into();
+    create["clientRequestId"] = "worktree-two".into();
+    send_json(&mut ws, create).await;
+    let refused = recv_until(&mut ws, |v| v["reqId"] == "worktree-two").await;
+    assert_eq!(
+        refused["error"]["reason"], "failed_precondition",
+        "{refused}"
+    );
+    assert_eq!(run_git(&target, &["rev-parse", "HEAD"]), before);
+    let calls_after_worktrees = backend.checkout_calls.load(Ordering::SeqCst);
     frame["reqId"] = "outside".into();
     frame["clientRequestId"] = "outside".into();
     frame["cwd"] = json!(outside);
@@ -263,7 +291,10 @@ async fn pr_checkout_is_idempotent_and_confines_cwd() {
     send_json(&mut ws, frame).await;
     let denied_again = recv_until(&mut ws, |v| v["reqId"] == "outside-again").await;
     assert_eq!(denied_again["error"], denied["error"]);
-    assert_eq!(backend.checkout_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        backend.checkout_calls.load(Ordering::SeqCst),
+        calls_after_worktrees
+    );
     host.shutdown().await;
     server.abort();
 }

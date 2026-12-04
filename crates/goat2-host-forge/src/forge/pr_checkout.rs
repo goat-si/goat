@@ -20,6 +20,7 @@ impl ForgeHost {
         cwd: PathBuf,
         reference: GitPullRequestReference,
         mode: GitPreparePullRequestThreadMode,
+        allowed_worktree: &(dyn Fn(&Path) -> bool + Send + Sync),
     ) -> Result<GitPreparePullRequestThreadResult, ForgeHostError> {
         if !self.serves_forge() {
             return Err(ForgeHostError::Disabled(
@@ -124,9 +125,14 @@ impl ForgeHost {
                 (b, None, on)
             }
             GitPreparePullRequestThreadMode::Worktree => {
-                let (b, p, on) =
-                    checkout_worktree(&self.git, &cwd, &info, &self.data_dir.join("worktrees"))
-                        .await?;
+                let (b, p, on) = checkout_worktree(
+                    &self.git,
+                    &cwd,
+                    &info,
+                    &self.data_dir.join("worktrees"),
+                    allowed_worktree,
+                )
+                .await?;
                 (b, Some(p.to_string_lossy().into_owned()), on)
             }
         };
@@ -631,6 +637,7 @@ async fn checkout_worktree(
     cwd: &Path,
     info: &CheckoutInfo,
     default_dir: &Path,
+    allowed_worktree: &(dyn Fn(&Path) -> bool + Send + Sync),
 ) -> Result<(String, PathBuf, bool), ForgeHostError> {
     let head = &info.head_branch;
     validate_branch(git, cwd, head).await?;
@@ -657,6 +664,56 @@ async fn checkout_worktree(
             "The PR branch is already checked out in an unavailable worktree.".into(),
         ));
     }
+    let repo = crate::worktree::create::repository_paths(git, cwd)
+        .await
+        .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
+    let repo_name = repo.worktree_root.file_name().ok_or_else(|| {
+        ForgeHostError::Precondition("Cannot determine the worktree allocation.".into())
+    })?;
+    let expected_parent = default_dir.join(repo_name);
+    let expected_name = crate::worktree::names::generated_worktree_name(
+        &branch,
+        &repo.git_common_dir.to_string_lossy(),
+    );
+    let valid_target = |path: &Path| {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let suffix = name
+            .strip_prefix(&expected_name)
+            .and_then(|s| s.strip_prefix('-'));
+        let named = name == expected_name
+            || suffix.is_some_and(|s| {
+                !s.is_empty()
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && s.parse::<u64>().is_ok_and(|n| n >= 2)
+            });
+        named
+            && crate::worktree::directory::same_real_path(parent, &expected_parent)
+            && allowed_worktree(path)
+    };
+    if let Some(r) = record
+        && !valid_target(&r.path)
+    {
+        return Err(ForgeHostError::Precondition(
+            "The PR branch is checked out in another or unallocated worktree.".into(),
+        ));
+    }
+    let mut lease = if let Some(r) = record {
+        let lease = crate::worktree::lease::try_lease(&r.path)
+            .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
+        if !valid_target(&r.path) {
+            return Err(ForgeHostError::Precondition(
+                "The worktree became unavailable.".into(),
+            ));
+        }
+        Some(lease)
+    } else {
+        None
+    };
     let primary = primary_remote(git, cwd).await?;
     fetch(git, cwd, &primary, &info.head_ref).await?;
     let target = git
@@ -733,11 +790,40 @@ async fn checkout_worktree(
             .await
             .map_err(|e| ForgeHostError::Failed(e.to_string()))?;
         let path = created.path.clone();
+        if !valid_target(&path) {
+            release_worktree(git, cwd, &created).await;
+            return Err(ForgeHostError::Precondition(
+                "The created worktree is not an available allocation for this repository.".into(),
+            ));
+        }
+        let Some(created_lease) = crate::worktree::lease::try_lease(&path) else {
+            release_worktree(git, cwd, &created).await;
+            return Err(ForgeHostError::Precondition(
+                "The worktree is in use.".into(),
+            ));
+        };
+        lease = Some(created_lease);
+        if !valid_target(&path) {
+            release_worktree(git, cwd, &created).await;
+            return Err(ForgeHostError::Precondition(
+                "The worktree became unavailable.".into(),
+            ));
+        }
         release_worktree(git, cwd, &created).await;
         path
     };
-    let _lease = crate::worktree::lease::try_lease(&path)
-        .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?;
+    if lease.is_none() {
+        lease = Some(
+            crate::worktree::lease::try_lease(&path)
+                .ok_or_else(|| ForgeHostError::Precondition("The worktree is in use.".into()))?,
+        );
+    }
+    let _lease = lease;
+    if !valid_target(&path) {
+        return Err(ForgeHostError::Precondition(
+            "The worktree became unavailable.".into(),
+        ));
+    }
     let status = git
         .stdout(
             "prCheckout.trackedChanges",

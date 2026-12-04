@@ -6583,10 +6583,36 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             crate::forge::ws::validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref())
                 .await
                 .map_err(Refused::from)?;
+            let store = host.inner.store.clone();
+            let own_thread = thread_id.clone();
+            let available = move |target: &std::path::Path| {
+                store
+                    .cards()
+                    .iter()
+                    .filter(|card| {
+                        card.archived_at.is_none() && own_thread.as_ref() != Some(&card.id)
+                    })
+                    .all(|card| {
+                        let other = card
+                            .workspace
+                            .as_ref()
+                            .and_then(|workspace| workspace.worktree_path.as_deref())
+                            .filter(|path| !path.is_empty())
+                            .unwrap_or_else(|| card.resolved_cwd());
+                        if other.is_empty() {
+                            return true;
+                        }
+                        let other = std::fs::canonicalize(other)
+                            .unwrap_or_else(|_| std::path::PathBuf::from(other));
+                        let target =
+                            std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+                        !other.starts_with(&target)
+                    })
+            };
             match host
                 .inner
                 .forge
-                .git_prepare_pull_request_thread(cwd, reference, mode)
+                .git_prepare_pull_request_thread(cwd, reference, mode, &available)
                 .await
             {
                 Ok(result) => Ok(CommandValue {

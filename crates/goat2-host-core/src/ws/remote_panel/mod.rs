@@ -57,6 +57,19 @@ pub(crate) async fn execute_peer_panel_frame(
     mut frame: Box<ClientFrame>,
     allow: Option<crate::terminal::client::FrameGuard>,
 ) -> Result<Value, CommandError> {
+    if matches!(
+        &*frame,
+        ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) {
+        return Err(crate::forge::ws::map_forge_error(
+            crate::forge::host::ForgeHostError::Precondition(
+                "A remote peer can prepare a PR only in the thread's existing workspace.".into(),
+            ),
+        ));
+    }
     if panel_machine(&frame).is_some() {
         return Err(command_error(
             Reason::InvalidRequest,

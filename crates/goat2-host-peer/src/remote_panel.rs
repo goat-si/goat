@@ -27,6 +27,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "git_run_action",
     "git_create_branch",
     "git_checkout_branch",
+    "git_prepare_pull_request_thread",
     "git_delete_branch",
     "forge_providers",
     "pull_request_list",
