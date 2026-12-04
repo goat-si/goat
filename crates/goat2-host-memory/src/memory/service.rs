@@ -79,6 +79,23 @@ pub enum SyncTrigger {
     LocalWrite,
 }
 
+/// A memory policy change refused because a provider write that carries memory did not finish
+/// within [SEND_FENCE_PAUSE_BOUND] (P0-01.8); nothing was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendFenceBusy;
+
+impl std::fmt::Display for SendFenceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a provider write that carries memory is still in progress; try again")
+    }
+}
+
+impl std::error::Error for SendFenceBusy {}
+
+/// How long a memory-off change waits for provider writes that carry memory to finish
+/// ([MemoryService::send_fence_pause]).
+pub const SEND_FENCE_PAUSE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
 /// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
 /// consolidation, per-turn memory receipts, and unified bot-notes search.
@@ -103,6 +120,11 @@ pub struct MemoryService {
     /// stored. Memory gathered for a provider send under one generation is dropped from that
     /// send when the generation moved ([Self::policy_generation]).
     policy_generation: std::sync::atomic::AtomicU64,
+    /// P0-01.8 (v1 #3973): a provider write that carries memory holds this shared while it
+    /// writes ([Self::send_fence_read]); a memory-off change holds it exclusively around storing
+    /// the change and moving the generation ([Self::send_fence_pause]), so no write gathered
+    /// under the old policy starts after the change.
+    send_fence: Arc<tokio::sync::RwLock<()>>,
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
     dream_require_l1_approval: AtomicBool,
@@ -393,6 +415,7 @@ impl MemoryService {
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             policy_generation: std::sync::atomic::AtomicU64::new(0),
+            send_fence: Arc::new(tokio::sync::RwLock::new(())),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
             dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
@@ -1553,7 +1576,15 @@ impl MemoryService {
     }
 
     /// Records a server-captured explicit memory ceiling for a thread (e.g., child/scheduled).
-    pub fn set_thread_ceiling(&self, thread_id: ThreadId, ceiling: MemoryAccessCeiling) {
+    /// P0-01.8: under the send fence, so writes gathered under the old ceiling finish first and
+    /// none starts after; refused ([SendFenceBusy], nothing changed) when such a write does not
+    /// finish within [SEND_FENCE_PAUSE_BOUND].
+    pub async fn set_thread_ceiling(
+        &self,
+        thread_id: ThreadId,
+        ceiling: MemoryAccessCeiling,
+    ) -> Result<(), SendFenceBusy> {
+        let _fence = self.send_fence_pause().await.ok_or(SendFenceBusy)?;
         let previous = self
             .ceilings
             .lock()
@@ -1562,6 +1593,7 @@ impl MemoryService {
         if previous != Some(ceiling) {
             self.policy_generation.fetch_add(1, Ordering::SeqCst);
         }
+        Ok(())
     }
 
     /// The memory policy generation (P0-01.8): it moves when memory is turned off or a thread's
@@ -1569,6 +1601,25 @@ impl MemoryService {
     /// sends that memory only if it is unchanged right before the send.
     pub fn policy_generation(&self) -> u64 {
         self.policy_generation.load(Ordering::SeqCst)
+    }
+
+    /// P0-01.8: held shared across one provider write that carries memory, after its sender
+    /// checked the policy generation under it.
+    pub async fn send_fence_read(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.send_fence).read_owned().await
+    }
+
+    /// P0-01.8: held exclusively by a memory-off or ceiling change around storing it, so writes
+    /// gathered under the old policy finish first and none starts after. None = a write admitted
+    /// before did not finish within [SEND_FENCE_PAUSE_BOUND]: the caller must refuse the change
+    /// (a write that is admitted may still deliver, so going on unfenced would break the fence).
+    pub async fn send_fence_pause(&self) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        tokio::time::timeout(
+            SEND_FENCE_PAUSE_BOUND,
+            Arc::clone(&self.send_fence).write_owned(),
+        )
+        .await
+        .ok()
     }
 
     /// Returns the launch ceiling for `thread_id` (explicit if captured, else `KindDefault`).
@@ -2451,13 +2502,92 @@ mod tests {
         svc.update_settings(true, false);
         assert_eq!(svc.policy_generation(), g1b, "turned on");
         let g1 = g1b;
-        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None);
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+            .await
+            .unwrap();
         let g2 = svc.policy_generation();
         assert_ne!(g2, g1, "ceiling set");
-        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None);
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+            .await
+            .unwrap();
         assert_eq!(svc.policy_generation(), g2, "same ceiling");
-        svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read);
+        svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
         assert_ne!(svc.policy_generation(), g2, "ceiling changed");
+    }
+
+    /// P0-01.8: a memory-off change waits for a provider write that holds the send fence, holds
+    /// new writes until it is done, and never waits forever on a write that does not finish.
+    #[tokio::test(start_paused = true)]
+    async fn the_send_fence_orders_writes_and_pauses_with_a_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = Arc::new(
+            MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+                .expect("open service"),
+        );
+        // No write in flight: the pause takes the fence at once.
+        let pause = svc.send_fence_pause().await.expect("free fence");
+        // A write that starts now waits for the change to be stored.
+        let writer = tokio::spawn({
+            let svc = Arc::clone(&svc);
+            async move { svc.send_fence_read().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!writer.is_finished(), "a write started during the pause");
+        drop(pause);
+        let held = writer.await.expect("writer");
+        // A write that never finishes holds the pause only for the bound.
+        let started = tokio::time::Instant::now();
+        assert!(svc.send_fence_pause().await.is_none(), "the bound ran out");
+        assert_eq!(started.elapsed(), SEND_FENCE_PAUSE_BOUND);
+        drop(held);
+        assert!(svc.send_fence_pause().await.is_some());
+    }
+
+    /// P0-01.8: a ceiling change waits for an admitted write that carries memory, moves the
+    /// generation only after it, and is refused (nothing changed) when the write outlasts the bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_ceiling_change_waits_for_admitted_writes_or_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = Arc::new(
+            MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+                .expect("open service"),
+        );
+        let thread = ThreadId::new("ceiling-fence");
+        let g0 = svc.policy_generation();
+        let admitted = svc.send_fence_read().await;
+        let change = tokio::spawn({
+            let svc = Arc::clone(&svc);
+            let thread = thread.clone();
+            async move {
+                svc.set_thread_ceiling(thread, MemoryAccessCeiling::None)
+                    .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!change.is_finished(), "changed under an admitted write");
+        assert_eq!(svc.policy_generation(), g0);
+        drop(admitted);
+        change
+            .await
+            .expect("task")
+            .expect("changed after the write");
+        let g1 = svc.policy_generation();
+        assert_ne!(g1, g0);
+        // An admitted write that outlasts the bound: the change is refused and nothing moves.
+        let stuck = svc.send_fence_read().await;
+        assert_eq!(
+            svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+                .await,
+            Err(SendFenceBusy)
+        );
+        assert_eq!(svc.policy_generation(), g1);
+        assert_eq!(
+            svc.thread_ceiling(&thread),
+            LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::None)
+        );
+        drop(stuck);
     }
 
     #[tokio::test]

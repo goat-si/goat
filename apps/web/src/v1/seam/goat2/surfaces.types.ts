@@ -1809,6 +1809,8 @@ export interface UpdateEverythingDialogProps {
   ) => void;
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
+/** The rail's warning when a machine's memory, disk or CPU is critical (upstream t3code #44713); renders nothing otherwise. */
+export declare const RailHostPressureWarning: ComponentType<Record<string, never>>;
 export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;
 
 export type SidebarRowLayout = "auto" | "two-line" | "one-line";

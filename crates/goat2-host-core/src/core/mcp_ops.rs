@@ -573,6 +573,16 @@ impl Host {
                 "the calling run has ended, so nothing was written",
             )));
         }
+        // The Pool's main bot writes only under this machine's quorum-confirmed brain fence.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_allowed(self, &caller.thread_id).await
+        {
+            return Err(Box::new(err(
+                ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                why,
+            )));
+        }
         Ok(guard)
     }
 
@@ -2480,6 +2490,11 @@ impl McpHost for Host {
             Some(value) => value.trim().to_lowercase(),
             None => String::new(),
         };
+        let remote_target =
+            match crate::control::remote_settings::resolve_target(self, args.host.as_deref()) {
+                Ok(target) => target,
+                Err(res) => return res,
+            };
         let Some(card) = self.inner.store.card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
@@ -2487,16 +2502,24 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        let Some(providers) = self
-            .providers_ready(crate::providers::FIRST_LIST_WAIT)
-            .await
-        else {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "providers_unavailable",
-                "Provider checks are still running; call again in a minute",
-                true,
-            );
+        let (providers, remote_machine) = if let Some(remote) = remote_target {
+            match crate::control::remote_settings::fetch_remote_providers(self, &remote).await {
+                Ok((list, machine)) => (list, Some(machine)),
+                Err(res) => return res,
+            }
+        } else {
+            let Some(providers) = self
+                .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                .await
+            else {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "providers_unavailable",
+                    "Provider checks are still running; call again in a minute",
+                    true,
+                );
+            };
+            (providers, None)
         };
         // Stored provider secrets. Values of at least MIN_SECRET_CHARS are redacted as
         // substrings everywhere in the answer. Shorter ones (saved before saves refused them)
@@ -2607,10 +2630,18 @@ impl McpHost for Host {
                 row
             }).collect();
             let mut constraints = Vec::new();
-            if self.inner.providers.check_listed(provider.instance_id.as_str()).is_err() { constraints.push("Provider instance is not available."); }
+            if remote_machine.is_none()
+                && self.inner.providers.check_listed(provider.instance_id.as_str()).is_err()
+            {
+                constraints.push("Provider instance is not available.");
+            }
             if !provider.enabled { constraints.push("Provider instance is disabled."); }
             else {
-                if self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err() { constraints.push("Provider driver is unavailable."); }
+                if remote_machine.is_none()
+                    && self.inner.providers.factory_for_start(provider.instance_id.as_str()).is_err()
+                {
+                    constraints.push("Provider driver is unavailable.");
+                }
                 if !provider.probe.installed { constraints.push("Provider executable is not installed."); }
                 if provider.probe.status != ServerProviderState::Ready { constraints.push("Provider is not ready."); }
                 if provider.probe.auth.status == ServerProviderAuthStatus::Unauthenticated { constraints.push("Provider is not authenticated."); }
@@ -2661,6 +2692,9 @@ impl McpHost for Host {
                 "batchThreadCreation": false, "threadManagement": true, "incrementalThreadRead": false,
                 "scheduledTasks": false, "maxBatchThreads": 0, "taskForceStop": false}
         });
+        if let Some(machine) = remote_machine {
+            answer["machine"] = json!(machine);
+        }
         redact_provider_value(&mut answer, &secrets);
         SurfaceResult::ok(answer)
     }
@@ -3101,36 +3135,13 @@ impl McpHost for Host {
             Err(refusal) => return *refusal,
         };
         let git = crate::worktree::git::Git::default();
-        match crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await {
-            Ok(mut preview) => {
-                if !args.dry_run {
-                    let candidates = std::mem::take(&mut preview.removed);
-                    for mut candidate in candidates {
-                        let request = crate::worktree::remove_host::RemoveRequest {
-                            path: Some(candidate.path.clone()),
-                            cleanup: true,
-                            ..Default::default()
-                        };
-                        match crate::worktree::remove_host::host_remove_worktree(self, &request)
-                            .await
-                        {
-                            Ok(result) if result.recoverable_path.is_none() => {
-                                preview.removed.push(candidate)
-                            }
-                            Ok(result) => {
-                                candidate.reason = format!(
-                                    "folder retained at {}",
-                                    result.recoverable_path.unwrap().as_str()
-                                );
-                                preview.kept.push(candidate);
-                            }
-                            Err(error) => {
-                                candidate.reason = error.message().to_owned();
-                                preview.kept.push(candidate);
-                            }
-                        }
-                    }
-                }
+        let swept = if args.dry_run {
+            crate::worktree::inventory::cleanup_preview(&git, &ctx, repo).await
+        } else {
+            crate::worktree::remove_host::host_cleanup_sweep(self, &ctx, repo).await
+        };
+        match swept {
+            Ok(preview) => {
                 // Unconverted for the same reason as worktree_inventory.
                 SurfaceResult::ok(json!({
                     "dryRun": args.dry_run,
@@ -6608,6 +6619,12 @@ impl McpHost for Host {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        // Nothing awaits from here to the write: the brain confirmation must still be good now.
+        if caller.kind == ThreadKind::Bot
+            && let Err(why) = crate::bot::output_still_valid(self, &caller.thread_id)
+        {
+            return err(ErrorCode::FailedPrecondition, "brain_fenced", why);
+        }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
             // A bot run can carry several messages: one ack and one result per message.
@@ -8636,8 +8653,12 @@ impl McpHost for Host {
         crate::control::provider_diagnosis::diagnose(self, args).await
     }
 
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
-        crate::control::provider_diagnosis::addable_list(self).await
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderAddableListArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self, args).await
     }
 
     async fn provider_check(
@@ -11743,6 +11764,7 @@ mod paging_tests {
 
     fn card(id: &str, updated_at: &str) -> ThreadCard {
         ThreadCard {
+            goal: None,
             interaction_mode: Default::default(),
             id: ThreadId::from(id),
             kind: ThreadKind::Worker,

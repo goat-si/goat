@@ -4337,6 +4337,258 @@ fn goal_pause(rpc: u64, thread: &str) -> Vec<Entry> {
     ]
 }
 
+fn startup_goal_read(thread: &str, id: u64) -> Entry {
+    Entry::ExpectOutbound {
+        label: Some("startup-goal-read".into()),
+        frame: json!({"id":id, "method":"thread/goal/get", "params":{"threadId":thread}}),
+        wildcards: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn goal_start_read_publishes_an_existing_goal() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(emit(json!({"id":901,"result":{"goal":{"objective":"Start", "status":"paused", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    let mut h = start(
+        &synthetic("goal-start-read", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(EngineEvent::GoalUpdated { goal: Some(goal) }) if goal.objective == "Start" && goal.status == goat2_contracts::ProviderGoalStatus::Paused)
+    );
+    h.session.shutdown().await;
+    until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await;
+}
+
+#[tokio::test]
+async fn goal_resume_read_reconciles_present_and_absent_goals() {
+    for present in [true, false] {
+        let recording = load("codex-0.167.0/resume.json");
+        let thread = recorded_thread(&recording);
+        let mut entries = entries_until(
+            &recording,
+            |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+        );
+        entries.push(startup_goal_read(&thread, 901));
+        let goal = if present {
+            json!({"objective":"Restore", "status":"paused", "tokenBudget":null, "tokensUsed":4, "timeUsedSeconds":2})
+        } else {
+            Value::Null
+        };
+        entries.push(emit(json!({"id":901, "result":{"goal":goal}})));
+        let mut h = start(
+            &synthetic("goal-resume-reconcile", entries),
+            RuntimeMode::ApprovalRequired,
+            Some(&thread),
+            |_| {},
+        )
+        .await;
+        let events = until(&mut h, |event| {
+            matches!(event, EngineEvent::GoalUpdated { .. })
+        })
+        .await;
+        assert!(
+            matches!(events.last(), Some(EngineEvent::GoalUpdated { goal }) if goal.as_ref().map(|g| g.objective.as_str()) == present.then_some("Restore"))
+        );
+        h.session.shutdown().await;
+        until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await;
+    }
+}
+
+#[tokio::test]
+async fn goal_resume_notification_wins_over_stale_goal_read() {
+    let recording = load("codex-0.167.0/resume.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(goal_updated(&thread, "active"));
+    entries.push(emit(json!({"id":901, "result":{"goal":{"objective":"stale", "status":"paused", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    entries.push(expect(
+        json!({"id":902, "method":"thread/goal/get", "params":{"threadId":thread}}),
+    ));
+    entries.push(emit(json!({"id":902, "result":{"goal":{"objective":"keep going", "status":"active", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}}})));
+    let mut h = start(
+        &synthetic("goal-resume-race", entries),
+        RuntimeMode::ApprovalRequired,
+        Some(&thread),
+        |_| {},
+    )
+    .await;
+    let mut seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { .. })
+    })
+    .await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goal-barrier", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    seen.extend(until(&mut h, is_finished).await);
+    h.session.shutdown().await;
+    seen.extend(until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await);
+    let goals: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::GoalUpdated { goal: Some(goal) } => Some(goal),
+            _ => None,
+        })
+        .collect();
+    assert!(!goals.is_empty());
+    assert!(
+        goals.iter().all(|goal| goal.objective == "keep going"
+            && goal.status == goat2_contracts::ProviderGoalStatus::Active),
+        "{goals:?}"
+    );
+}
+
+#[tokio::test]
+async fn goal_resume_unsupported_read_does_not_clear_a_notification() {
+    let recording = load("codex-0.167.0/resume.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(
+        &recording,
+        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
+    );
+    entries.push(startup_goal_read(&thread, 901));
+    entries.push(emit(
+        json!({"id":901, "error":{"code":-32601,"message":"Method not found"}}),
+    ));
+    entries.push(goal_updated(&thread, "active"));
+    let mut h = start(
+        &synthetic("goal-resume-unsupported", entries),
+        RuntimeMode::ApprovalRequired,
+        Some(&thread),
+        |_| {},
+    )
+    .await;
+    let mut seen = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { goal: Some(_) })
+    })
+    .await;
+    h.session.shutdown().await;
+    seen.extend(until(&mut h, |event| matches!(event, EngineEvent::Exited { .. })).await);
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, EngineEvent::GoalUpdated { goal: None }))
+    );
+}
+
+#[tokio::test]
+async fn goal_notifications_map_deduplicate_and_clear() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(goal_updated(&thread, "usageLimited"));
+    entries.push(goal_updated(&thread, "usageLimited"));
+    entries.push(emit(
+        json!({"method":"thread/goal/cleared", "params":{"threadId":thread}}),
+    ));
+    entries.push(marker(1));
+    let mut h = start(
+        &synthetic("goal-project-notifications", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let events = until_marker(&mut h).await;
+    let goals: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::GoalUpdated { goal } => Some(goal.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(goals.len(), 2);
+    assert_eq!(
+        goals[0].as_ref().unwrap().status,
+        goat2_contracts::ProviderGoalStatus::UsageLimited
+    );
+    assert_eq!(goals[1], None);
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn failed_goal_acknowledgment_retries_and_success_deduplicates() {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(goal_updated(&thread, "paused"));
+    entries.push(marker(1));
+    for rpc in [3, 4] {
+        entries.push(expect(
+            json!({"id":rpc,"method":"thread/goal/get","params":{"threadId":thread}}),
+        ));
+        entries.push(emit(json!({"id":rpc,"result":{"goal":{"objective":"keep going","status":"paused","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0}}})));
+    }
+    let mut h = start(
+        &synthetic("goal-ack-retry", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let first = until_marker(&mut h).await;
+    let goal = first
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::GoalUpdated { goal } => Some(goal.clone()),
+            _ => None,
+        })
+        .expect("initial goal");
+    h.session.goal_recorded(goal.clone(), false);
+    accepted(
+        h.session
+            .start_turn(
+                input("retry-goal", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let retry = until(&mut h, is_finished).await;
+    assert!(
+        retry.iter().any(
+            |event| matches!(event, EngineEvent::GoalUpdated { goal: value } if value == &goal)
+        )
+    );
+    h.session.goal_recorded(goal, true);
+    accepted(
+        h.session
+            .start_turn(
+                input("same-goal", "/goal"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let unchanged = until(&mut h, is_finished).await;
+    assert!(
+        !unchanged
+            .iter()
+            .any(|event| matches!(event, EngineEvent::GoalUpdated { .. }))
+    );
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn goal_show_returns_a_completed_message_without_starting_a_native_turn() {
     for present in [false, true] {
@@ -4369,6 +4621,9 @@ async fn goal_show_returns_a_completed_message_without_starting_a_native_turn() 
                 .await,
         );
         let events = until(&mut h, is_finished).await;
+        assert!(events.iter().any(|event| matches!(event,
+            EngineEvent::GoalUpdated { goal: Some(goal) } if present && goal.objective == "keep going"
+        )) || !present, "a goal read must publish the provider goal");
         let messages: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -4612,7 +4867,7 @@ async fn goal_set_failure_after_clearing_old_goal_has_unknown_outcome() {
     entries.push(emit(
         json!({"id": 5, "error": {"code": -32603, "message": "set refused"}}),
     ));
-    let h = start(
+    let mut h = start(
         &synthetic("goal-clear-then-refuse", entries),
         RuntimeMode::ApprovalRequired,
         None,
@@ -4630,6 +4885,14 @@ async fn goal_set_failure_after_clearing_old_goal_has_unknown_outcome() {
         matches!(result, TurnStartResult::Unknown { .. }),
         "{result:?}"
     );
+    let events = until(&mut h, |event| {
+        matches!(event, EngineEvent::GoalUpdated { goal: None })
+    })
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::GoalUpdated { goal: None })
+    ));
     finish(h).await;
 }
 
@@ -5716,7 +5979,13 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
             .await,
     );
     assert_eq!(actual, turn);
-    until_marker(&mut h).await;
+    let before_activation = until_marker(&mut h).await;
+    assert!(
+        !before_activation
+            .iter()
+            .any(|e| matches!(e, EngineEvent::GoalUpdated { .. })),
+        "transient goal leaked: {before_activation:?}"
+    );
     assert!(matches!(
         h.session
             .steer(&turn, input("goal-check", "continue"))
@@ -5724,6 +5993,7 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
         SteerResult::Accepted
     ));
     let events = until(&mut h, is_finished).await;
+    assert!(events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(goal) } if goal.status == goat2_contracts::ProviderGoalStatus::Active)));
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "goal-continuation-message")), "{events:#?}");
     assert!(
         matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if turn_id == &turn)

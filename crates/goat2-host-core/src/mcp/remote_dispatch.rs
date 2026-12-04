@@ -52,8 +52,8 @@ use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS,
-    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
-    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -807,6 +807,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -954,6 +955,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_REMOTE_PANELS);
+    let supports_ui_remote_settings = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_REMOTE_SETTINGS);
     let supports_ui_mark_read = hello
         .hello
         .capabilities
@@ -1007,6 +1013,7 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_settings,
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -4040,6 +4047,39 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
     handle_peer_rpc_with_access(host, peer, req, None).await
 }
 
+#[inline(never)]
+async fn handle_peer_rpc_ui_settings(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
+        host, frame,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The settings result could not be encoded",
+            true,
+        ),
+    }
+}
+
 pub async fn handle_peer_rpc_with_access(
     host: &Host,
     peer: &Peer,
@@ -4306,7 +4346,7 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
-            let reply = WsHost::command(host, frame).await;
+            let reply = Box::pin(WsHost::command(host, frame)).await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
                 Err(_) => PeerRpcResponse::err(
@@ -4347,6 +4387,48 @@ pub async fn handle_peer_rpc_with_access(
                     ErrorCode::UnknownOutcome,
                     "unknown_outcome",
                     "The panel result could not be encoded",
+                    true,
+                ),
+            };
+        }
+        PeerRpcBody::UiSettings { frame } => {
+            return Box::pin(handle_peer_rpc_ui_settings(
+                host, peer, access, req_id, frame,
+            ))
+            .await;
+        }
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to manage settings on this machine",
+                    false,
+                );
+            }
+            let reply = Box::pin(
+                crate::ws::remote_settings::execute_peer_patch_provider_instance(
+                    host,
+                    client_request_id,
+                    instance_id,
+                    enabled,
+                    code_mode,
+                ),
+            )
+            .await;
+            return match serde_json::to_value(reply) {
+                Ok(value) => PeerRpcResponse::ok(req_id, value),
+                Err(_) => PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "The provider patch result could not be encoded",
                     true,
                 ),
             };
@@ -5318,6 +5400,160 @@ pub(crate) async fn ui_thread_panel(
             crate::api::command_error(
                 crate::api::Reason::Internal,
                 format!("{label} returned an invalid panel result"),
+            )
+        })?;
+    inner.map(|value| (value, actual_machine))
+}
+
+/// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
+/// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
+/// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
+pub(crate) async fn ui_remote_settings(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote settings request",
+        ));
+    }
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiSettings {
+            frame: Box::new(frame),
+        },
+        mutating,
+    )
+    .await
+}
+
+/// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
+/// peer so target-authoritative `driver`, `acpAgentId`, `displayName`, and secrets are preserved.
+pub(crate) async fn ui_remote_patch_provider_instance(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    instance_id: goat2_contracts::ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        },
+        true,
+    )
+    .await
+}
+
+async fn ui_remote_settings_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => {
+            let reason = if error.reason == "peer_unreachable" {
+                "remote_unreachable".to_owned()
+            } else {
+                error.reason
+            };
+            let message = if reason == "remote_unreachable" {
+                format!("{label} is offline or unreachable")
+            } else if reason == "remote_outdated" {
+                format!("{label} runs an older GOAT 2; update it to change its settings")
+            } else {
+                error.message
+            };
+            goat2_contracts::CommandError {
+                code: error.code,
+                reason,
+                message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+        }
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(surface_error)?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_remote_settings {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("{label} runs an older GOAT 2; update it to change its settings"),
+            retryable: false,
+            details: None,
+        });
+    }
+    let actual_machine = client.peer_machine.clone();
+    let (response, _, _) = Box::pin(send_peer_rpc(client, body))
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            if mutating {
+                let mut error = crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "The remote machine may have applied this command; retry with the same request key",
+                );
+                error.retryable = true;
+                error
+            } else {
+                goat2_contracts::CommandError {
+                    code: ErrorCode::Unavailable,
+                    reason: "remote_unreachable".into(),
+                    message: format!("{label} is offline or unreachable"),
+                    retryable: true,
+                    details: None,
+                }
+            }
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned no result"),
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned an invalid settings result"),
             )
         })?;
     inner.map(|value| (value, actual_machine))

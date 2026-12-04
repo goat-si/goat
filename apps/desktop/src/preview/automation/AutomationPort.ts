@@ -926,3 +926,16 @@ export class DispatchExpiredError extends Error {
  * clock in this process only (the renderer gets a separate stamp, see Manager.ts).
  */
 export const deadlineClock = (): number => performance.now();
+
+/**
+ * Relay request ids the host cancelled while this desktop served them (screen_tab_cancel, GOAT 1 #1303): the cell
+ * behind the request stopped waiting, so nothing more of it may reach the page. ScreenRelay adds an id when the
+ * cancel arrives and removes it when the request settles, so the set holds only requests still being served.
+ */
+const cancelledRelayRequests = new Set<string>();
+export const cancelRelayRequest = (requestId: string): void => void cancelledRelayRequests.add(requestId);
+export const settleRelayRequest = (requestId: string): void => void cancelledRelayRequests.delete(requestId);
+
+/** Whether a relay request may no longer act: its deadlineAt (on deadlineClock) passed, or the host cancelled it. */
+export const relayDeadlinePassed = (requestId: string, deadlineAt: number | undefined): boolean =>
+  cancelledRelayRequests.has(requestId) || (deadlineAt !== undefined && deadlineClock() >= deadlineAt);

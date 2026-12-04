@@ -9,6 +9,8 @@ use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMM
 use crate::log::Fold;
 use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
+pub use crate::goal::{ProviderGoal, ProviderGoalStatus};
+
 crate::open_enum! {
     pub enum TitleRegenerationOutcome {
         Renamed => "renamed",
@@ -471,6 +473,10 @@ pub struct HandoffPending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// The latest provider goal, absent after it is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub goal: Option<ProviderGoal>,
     /// Effective host-projected mode; not a durable thread setting.
     #[serde(
         default,
@@ -811,7 +817,8 @@ pub struct ThreadCard {
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is
 /// [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] (2) while the fold holds a pending handoff
-/// ([CardFile::version_for]; C5-24); the card index row stores the same document.
+/// ([CardFile::version_for]; C5-24). A card with a goal uses
+/// [crate::limits::CARD_FILE_GOAL_VERSION]; the card index row stores the same document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CardFile {
@@ -821,10 +828,10 @@ pub struct CardFile {
 }
 
 impl CardFile {
-    /// A card file at [CardFile::version_for] its fold.
+    /// A card file at [CardFile::version_for_card] its card and fold.
     pub fn new(card: ThreadCard, fold: Fold) -> Self {
         Self {
-            v: Self::version_for(&fold),
+            v: Self::version_for_card(&card, &fold),
             card,
             fold,
         }
@@ -837,6 +844,15 @@ impl CardFile {
             crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION
         } else {
             crate::limits::CARD_FILE_FORMAT_VERSION
+        }
+    }
+
+    /// Version a cached card and its fold, including the goal downgrade fence.
+    pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
+        if card.goal.is_some() {
+            crate::limits::CARD_FILE_GOAL_VERSION
+        } else {
+            Self::version_for(fold)
         }
     }
 }

@@ -466,3 +466,49 @@ func TestAnAccountDeletionInterruptedAfterTheRemoteDeleteHoldsAgainstTheReloaded
 	b.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_reach_remote_gone_02"})
 	eventually(t, 10*time.Second, "a sign-in after the restart did not bring the uplink back", func() bool { return rs.Online(b.d.NodeID()) })
 }
+
+// Only a sign-in on this node lifts a deletion's hold. A binding another member signs and pushes (here a binds the mesh
+// to the deleted account's login after b's deletion, as a stale or replayed peer bind would) reaches b's view but is no
+// sign-in on b: b keeps its hold and stays off the relay (coordinator P2 on 5fd32b943e).
+func TestABindingReplicatedFromAnotherMemberDoesNotLiftADeletionHold(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+	a := founder(t, ctx, rs, "a", nil)
+	b := gatedJoiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	eventually(t, 10*time.Second, "B never came online as a member", func() bool { return rs.Online(b.d.NodeID()) })
+	// a's bind needs every member to have announced its version (requireV11): wait for b's, while b is online.
+	eventually(t, 10*time.Second, "a never heard b's version", func() bool {
+		a.d.mu.Lock()
+		defer a.d.mu.Unlock()
+		return a.d.versions[noiseText(b.id)] != ""
+	})
+	b.d.SetLocalAccountState(&LocalAccountState{AccountID: testSub})
+	var del DeleteAccountResult
+	if err := Call(b.st, Request{Op: "account.delete", DeleteAccount: &DeleteAccountOptions{Confirm: true, ConfirmPhrase: DeleteAccountConfirmPhrase}}, &del); err != nil || !del.Completed {
+		t.Fatalf("account.delete: %+v %v", del, err)
+	}
+	eventually(t, 10*time.Second, "B stayed on the relay after its account was deleted", func() bool { return !rs.Online(b.d.NodeID()) })
+	bindTo(t, a, f, f.Key())
+	if a.d.view().Account == nil {
+		t.Fatal("setup: a's bind left its view unbound")
+	}
+	// b holds no uplink, so a cannot push to it; b's own push syncs with a and takes a's records, the bind included.
+	eventually(t, 20*time.Second, "b never took a's binding", func() bool {
+		var res map[string]any
+		_ = Call(b.st, Request{Op: "push"}, &res)
+		return b.d.view().Account != nil
+	})
+	waitRechecks(t, b, 3)
+	if rs.Online(b.d.NodeID()) {
+		t.Fatal("a binding replicated from another member reopened a deleted account's relay uplink")
+	}
+	if _, err := os.Stat(b.st.Path(accountDeletedHoldFile)); err != nil || !b.d.deletionHold.Load() {
+		t.Fatalf("a binding replicated from another member lifted the deletion hold (file: %v, in memory %v)", err, b.d.deletionHold.Load())
+	}
+	if b.d.signedIn() {
+		t.Fatal("a binding replicated from another member signed b in")
+	}
+}
