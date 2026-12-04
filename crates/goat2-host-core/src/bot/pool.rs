@@ -197,6 +197,31 @@ pub(crate) fn remember_role(data_dir: &Path, role: Option<PoolRole>) -> std::io:
     Ok(())
 }
 
+/// [`remember_role`] for the role in [`POOL_ROLE_ENV`] (host start).
+pub(crate) fn remember_role_from_env(host: &Host) {
+    let role = std::env::var(POOL_ROLE_ENV).ok();
+    if let Err(err) = remember_role(
+        &host.options().data_dir,
+        role.as_deref().and_then(parse_role),
+    ) {
+        tracing::warn!(%err, "pool role not remembered");
+    }
+}
+
+/// Why start must not create a local main bot on a machine that has none, if it must not.
+pub(crate) fn blocks_local_main(host: &Host) -> Option<&'static str> {
+    let data_dir = &host.options().data_dir;
+    if suppresses_local_main(data_dir) {
+        return Some("a Pool worker, or the Pool's main bot is on another machine");
+    }
+    // An archived former main bot still has the main bot's id: never written over.
+    data_dir
+        .join("bots")
+        .join("goat.json")
+        .exists()
+        .then_some("the main bot's id belongs to an archived bot")
+}
+
 /// Whether start must not create a local main bot: a worker, a machine whose Pool main is
 /// elsewhere, or a journal that cannot be read (it may say either, so no main bot is made until it
 /// is fixed, as an unreadable bot profile).

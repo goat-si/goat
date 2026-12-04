@@ -244,14 +244,10 @@ pub(crate) fn create_bot(
     } else {
         BotId::new(new_id("bot"))
     };
-    // The main bot's id is fixed: never write over a profile that has it (an archived former
-    // main bot after a Pool join keeps it, with its conversation).
+    // The main bot's id is fixed: never write over a profile with it (a Pool join's archive).
     if role == BotRole::Main && (host.bot(&bot_id).is_some() || bot_path(host, &bot_id).exists()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "a bot profile with the main bot's id exists",
-        )
-        .into());
+        let taken = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "main bot id taken");
+        return Err(taken.into());
     }
     let card = create_thread(
         host,
@@ -452,14 +448,7 @@ pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
 /// against its active thread card, and create the main bot GOAT on first start.
 pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     let dir = bots_dir(host);
-    let data_dir = host.options().data_dir.clone();
-    let role_env = std::env::var(super::pool::POOL_ROLE_ENV).ok();
-    if let Err(err) = super::pool::remember_role(
-        &data_dir,
-        role_env.as_deref().and_then(super::pool::parse_role),
-    ) {
-        tracing::warn!(%err, "pool role not remembered");
-    }
+    super::pool::remember_role_from_env(host);
     let mut bots = Vec::new();
     // Profiles that exist but cannot be read or parsed: never replaced (a damaged main bot's
     // profile would otherwise be overwritten by a new main bot, losing its thread).
@@ -563,14 +552,8 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
             unreadable = unreadable.len(),
             "no readable main bot profile, but some profiles cannot be read: no main bot is created until they are fixed"
         );
-    } else if !has_main && super::pool::suppresses_local_main(&data_dir) {
-        // A Pool worker, or a Pool whose main bot is on another machine: no local main bot.
-        tracing::info!("pool: this machine has no main bot of its own");
-    } else if !has_main && bot_path(host, &BotId::new("goat")).exists() {
-        // An archived former main bot (Pool join) still has the main bot's id: never write over it.
-        tracing::error!(
-            "the main bot's id belongs to an archived bot: no main bot is created over it"
-        );
+    } else if !has_main && let Some(why) = super::pool::blocks_local_main(host) {
+        tracing::warn!(why, "no main bot is created on this machine");
     } else if !has_main {
         let initial = initial_main_bot_selection(host);
         create_bot(
