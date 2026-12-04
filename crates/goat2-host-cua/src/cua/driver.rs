@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use cua_driver_contract::{ToolInput, ToolOutput};
+use goat2_engine_api::spawn_guard::spawn_locked;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
@@ -1762,7 +1763,7 @@ mod macos_spawn {
         let (stdin_r, stdin_w) = make_atomic_cloexec_pipe(cwd)?;
         let (stdout_r, stdout_w) = make_atomic_cloexec_pipe(cwd)?;
         let (stderr_r, stderr_w) = make_atomic_cloexec_pipe(cwd)?;
-        let (overlay_host, overlay_child_stream) = std::os::unix::net::UnixStream::pair()?;
+        let (overlay_host, overlay_child_stream) = super::overlay_channel_pair()?;
         overlay_host.set_nonblocking(true)?;
         // Child ends must be blocking (matching standard stdio pipes); parent ends keep O_NONBLOCK
         // for Tokio pipe registration. `FD_CLOEXEC` was set atomically at open() and is never cleared.
@@ -1817,9 +1818,11 @@ mod macos_spawn {
         }
 
         let mut child_pid: libc::pid_t = 0;
+        // `POSIX_SPAWN_CLOEXEC_DEFAULT` already keeps the helper from inheriting anything else; the
+        // spawn lock is taken anyway so every spawn in the host goes through it (spawn_guard).
         // SAFETY: all pointers (`exe_c`, `actions.0`, `attr.0`, `argv_ptrs`, `envp_ptrs`) are
         // valid and null-terminated for the duration of this synchronous `posix_spawn` call.
-        let rc = unsafe {
+        let rc = super::spawn_locked(|| unsafe {
             libc::posix_spawn(
                 &mut child_pid,
                 exe_c.as_ptr(),
@@ -1828,7 +1831,7 @@ mod macos_spawn {
                 argv_ptrs.as_ptr(),
                 envp_ptrs.as_ptr(),
             )
-        };
+        });
         // Close all child ends in the parent immediately (on both success and failure) so EOF
         // fires cleanly when the helper exits.
         drop(stdin_r);
@@ -1903,6 +1906,17 @@ fn spawn_stderr_reader(
             tracing::debug!(target: "goat2_host::cua::driver", "{line}");
         }
     });
+}
+
+/// The Computer Use overlay channel: the host keeps the first end, the helper gets the second on fd 3.
+/// Made under the spawn lock, so no guarded spawn on another thread inherits an end before both are
+/// close-on-exec (macOS sets it in a second call; docs/backlog/P1.md).
+#[cfg(unix)]
+fn overlay_channel_pair() -> std::io::Result<(
+    std::os::unix::net::UnixStream,
+    std::os::unix::net::UnixStream,
+)> {
+    goat2_engine_api::spawn_guard::unix_stream_pair()
 }
 
 #[cfg(unix)]
@@ -2366,9 +2380,8 @@ impl CuaDriver {
                 .envs(env)
                 .current_dir(&launch.state_dir)
                 .kill_on_drop(true);
-            let (transport, stderr) = TokioChildProcess::builder(command)
-                .stderr(Stdio::piped())
-                .spawn()
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let (transport, stderr) = spawn_locked(|| builder.spawn())
                 .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
             let pid = transport.id();
             if let Some(stderr) = stderr {
@@ -2413,7 +2426,7 @@ impl CuaDriver {
             #[cfg(unix)]
             if launch.helper.is_some() {
                 command.process_group(0);
-                let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
+                let (host_stream, child_stream) = overlay_channel_pair()
                     .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
                 host_stream
                     .set_nonblocking(true)
@@ -2447,9 +2460,8 @@ impl CuaDriver {
                 overlay_child = Some(child_stream);
             }
 
-            let spawned = TokioChildProcess::builder(command)
-                .stderr(Stdio::piped())
-                .spawn();
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let spawned = spawn_locked(|| builder.spawn());
             #[cfg(unix)]
             drop(overlay_child);
             let (transport, stderr) = spawned
@@ -3144,6 +3156,49 @@ mod tests {
     #[test]
     fn call_timeout_default_is_sixty_seconds() {
         assert_eq!(super::CALL_TIMEOUT, std::time::Duration::from_secs(60));
+    }
+
+    /// The overlay socketpair is made under the spawn lock: while another thread holds it, the pair
+    /// is not made, and it is made once the lock is released.
+    #[cfg(unix)]
+    #[test]
+    fn overlay_channel_pair_waits_for_the_descriptor_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (held_tx, held_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            goat2_engine_api::spawn_guard::create_locked(|| {
+                held_tx.send(()).expect("signal held");
+                release_rx
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the test releases the lock");
+            })
+        });
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the holder took the lock");
+        let (attempt_tx, attempt_rx) = mpsc::channel::<()>();
+        let (made_tx, made_rx) = mpsc::channel::<()>();
+        let maker = std::thread::spawn(move || {
+            attempt_tx.send(()).expect("signal attempt");
+            let pair = super::overlay_channel_pair();
+            let _ = made_tx.send(());
+            pair
+        });
+        attempt_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("inconclusive: the maker never started");
+        let made_while_held = made_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        release_tx.send(()).expect("release the holder");
+        holder.join().expect("holder thread");
+        let pair = maker.join().expect("maker thread");
+        assert!(
+            !made_while_held,
+            "the overlay socketpair was made while another thread held the descriptor lock"
+        );
+        pair.expect("overlay socketpair after the release");
     }
 
     #[test]
@@ -4576,10 +4631,18 @@ for raw in sys.stdin:
             let baseline = baseline_json.clone();
             probe_threads.push(std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let out = std::process::Command::new(&exe)
-                        .arg(&baseline)
-                        .output()
-                        .expect("spawn unrelated probe");
+                    // Production spawns take the spawn lock (spawn_guard); the overlay socket is
+                    // protected against those, so the probes take it too.
+                    let out = goat2_engine_api::spawn_guard::spawn_locked(|| {
+                        std::process::Command::new(&exe)
+                            .arg(&baseline)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::piped())
+                            .spawn()
+                    })
+                    .expect("spawn unrelated probe")
+                    .wait_with_output()
+                    .expect("wait for unrelated probe");
                     if !out.status.success() {
                         leaked.lock().unwrap().push(format!(
                             "status={:?} stderr={}",

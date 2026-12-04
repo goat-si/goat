@@ -72,6 +72,10 @@
     "production-pre-exec": {
       "max": 0,
       "description": "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)"
+    },
+    "unlocked-spawns-and-pipes": {
+      "max": 0,
+      "description": "Child spawns, pipes and socketpairs in production Rust outside goat2_engine_api::spawn_guard beyond SPAWN_GUARD_ALLOWLIST (macOS CLOEXEC leak)"
     }
   }
 }

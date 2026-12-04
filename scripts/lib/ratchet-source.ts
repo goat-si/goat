@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
+import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 
 export const MAX_FILE_LINES = 1000;
 
@@ -119,7 +120,62 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
   const hooks: RatchetFinding[] = [];
   addMatches(hooks, file, rustProductionMask(text), /\bpre_exec\s*\(/gu, "production-pre-exec");
   findings.push(...hooks.slice(PRE_EXEC_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
+  findings.push(...unlockedSpawnSites(file, rustProductionMask(text)).slice(SPAWN_GUARD_ALLOWLIST[normalizeRepoPath(file)]?.maxMatches ?? 0));
   return findings;
+}
+
+// Sites that spawn a child or make a pipe or socketpair. On macOS std/tokio/mio set close-on-exec in a
+// second call, so each must run inside goat2_engine_api::spawn_guard (docs/lanes/goat2_spawn_cloexec.md).
+// Calls, and paths to the creating functions (a function reference runs wherever it is called).
+const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
+// Spawn and wait in one call: never guarded, the lock would be held for the child's whole life.
+const SPAWN_AND_WAIT = /\.\s*output\s*\(\s*\)|\bCommand(?:Ext)?::(?:output|status)\s*\(/gu;
+// `.status()` is also an HTTP response's or a service's: it counts when its statement builds a Command
+// or its receiver is named like one (`cmd`, `command`). A Command under another name is left to review.
+const STATUS_CALL = /\.\s*status\s*\(\s*\)/gu;
+const COMMAND_STATEMENT = /\bCommand::new\s*\(|\.\s*(?:args?|envs?|env_clear|env_remove|current_dir|stdin|stdout|stderr|kill_on_drop|process_group)\s*\(|\b\w*(?:cmd|command)\s*$/iu;
+
+function statementBefore(code: string, index: number): string {
+  const start = Math.max(code.lastIndexOf(";", index - 1), code.lastIndexOf("{", index - 1), code.lastIndexOf("}", index - 1));
+  return code.slice(start + 1, index);
+}
+const GUARD_CALL = /\b(?:spawn_locked|create_locked)\s*$/u;
+// The guard's argument must be one synchronous closure that runs the site itself, or the creating
+// function's path alone (`create_locked(UnixStream::pair)`): an async block, a second closure head or a
+// nested `fn` item would run it after the lock is released.
+const GUARD_BODY = /^\s*(?:move\s+)?\|[^|]*\|(?<rest>[^]*)$/u;
+const PATH_PREFIX = /^\s*(?:[A-Za-z_]\w*\s*::\s*)*$/u;
+
+/** Whether the match at `index..end` runs directly inside a `spawn_locked(` / `create_locked(` call. */
+function insideSpawnGuard(code: string, index: number, end: number): boolean {
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    if (code[i] === ")") depth++;
+    else if (code[i] === "(") {
+      if (depth > 0) { depth--; continue; }
+      if (!GUARD_CALL.test(code.slice(Math.max(0, i - 64), i))) continue;
+      const before = code.slice(i + 1, index);
+      if (PATH_PREFIX.test(before) && /^\s*\)/u.test(code.slice(end))) return true;
+      const rest = GUARD_BODY.exec(before)?.groups?.rest;
+      return rest !== undefined && !rest.includes("|") && !/\basync\b|\.\s*await\b|\bfn\b/u.test(rest);
+    }
+  }
+  return false;
+}
+
+/** Production spawn, pipe and socketpair sites outside the spawn lock, in source order. */
+export function unlockedSpawnSites(file: string, code: string): RatchetFinding[] {
+  const sites: RatchetFinding[] = [];
+  addMatches(sites, file, code, SPAWN_AND_WAIT, "unlocked-spawns-and-pipes");
+  for (const m of code.matchAll(STATUS_CALL)) {
+    if (!COMMAND_STATEMENT.test(statementBefore(code, m.index ?? 0))) continue;
+    sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
+  }
+  for (const m of code.matchAll(SPAWN_OR_DESCRIPTOR)) {
+    if (insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
+    sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
+  }
+  return sites.sort((a, b) => a.line - b.line);
 }
 
 /**

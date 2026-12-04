@@ -31,3 +31,49 @@ test('pre_exec hooks count in production Rust outside the allowlist cap, never i
   assert.deepEqual(hooks('crates/a/src/lib.rs', 'std::os::unix::process::CommandExt::pre_exec(&mut c, f);\n'), [1]);
   assert.deepEqual(hooks('crates/a/src/lib.rs', '#[cfg(all(test, unix))]\nmod t { c.pre_exec(f); }\n#[cfg(all(unix, not(test)))]\nfn p() { c.pre_exec(f); }\n'), [4]);
 });
+test('spawns, pipes and socketpairs count outside one direct spawn_locked/create_locked closure', () => {
+  const sites = (file: string, text: string) =>
+    analyzeRustSource(file, text).filter(x => x.ratchet === 'unlocked-spawns-and-pipes').map(x => x.line);
+  const guarded = [
+    'let c = spawn_locked(|| cmd.spawn())?;',
+    'let c = goat2_engine_api::spawn_guard::spawn_locked(|| {\n    TokioChildProcess::builder(command)\n        .stderr(Stdio::piped())\n        .spawn()\n})?;',
+    'let rc = spawn_locked(|| unsafe { libc::posix_spawn(&mut pid, p, &a, &b, v, e) });',
+    'let (r, w) = create_locked(|| std::io::pipe())?;',
+    'let p = create_locked(move || UnixStream::pair());',
+    'let p = unix_stream_pair()?;',
+    'let p = create_locked(UnixStream::pair)?;',
+    'let p = create_locked(std::os::unix::net::UnixStream::pair)?;',
+    'let p = create_locked(std::io::pipe)?;',
+    'fn pipe(a: u8) -> u8 { a }',
+    '// cmd.spawn()\nlet s = "cmd.output()";',
+    '#[cfg(test)]\nmod tests { fn t() { cmd.spawn(); cmd.output(); UnixStream::pair(); } }',
+    'let s = response.status();\nif resp.status().is_success() {}\nreturn self.status();',
+  ];
+  for (const text of guarded) assert.deepEqual(sites('crates/a/src/lib.rs', text), [], text);
+  const unguarded: Array<[string, number[]]> = [
+    ['let c = cmd.spawn()?;', [1]],
+    ['let c = Command::spawn(&mut cmd)?;', [1]],
+    ['let o = cmd.output().await?;', [1]],
+    ['let o = spawn_locked(|| cmd.output())?;', [1]],
+    ['let s = spawn_locked(|| cmd.status())?;', [1]],
+    ['let s = cmd.status();', [1]],
+    ['let s = Command::new("git")\n    .arg("x")\n    .status()?;', [3]],
+    ['let s = std::process::Command::status(&mut c)?;', [1]],
+    ['let f = spawn_locked(|| async move { cmd.spawn() });', [1]],
+    ['let f = spawn_locked(|| || cmd.spawn());', [1]],
+    ['let f = spawn_locked(|| { let x = cmd.prepare().await; cmd.spawn() });', [1]],
+    ['let f = other_call(|| cmd.spawn());', [1]],
+    ['let (a, b) = UnixStream::pair()?;\nlet (c, d) = tokio::net::UnixStream::pair()?;', [1, 2]],
+    ['let (r, w) = pipe()?;\nlet rc = libc::pipe(fds.as_mut_ptr());\nlet rc = libc::socketpair(1, 1, 0, p);', [1, 2, 3]],
+    ['let rc = libc::posix_spawnp(&mut pid, p, &a, &b, v, e);', [1]],
+    ['let f = spawn_locked(|| { fn later() { Command::new("x").spawn(); } later });', [1]],
+    ['let make = UnixStream::pair;\nlet p = make()?;', [1]],
+    ['let make = std::io::pipe;\nlet f: fn() = libc::socketpair;', [1, 2]],
+    ['let p = create_locked(|| make)(UnixStream::pair);', [1]],
+  ];
+  for (const [text, lines] of unguarded) assert.deepEqual(sites('crates/a/src/lib.rs', text), lines, text);
+  assert.deepEqual(sites('crates/a/tests/spawn.rs', 'cmd.spawn();'), []);
+  // A listed file passes up to its cap and fails past it.
+  assert.deepEqual(sites('crates/goat2-engine-codex/src/process.rs', 'a.output();\nb.spawn();\n'), []);
+  assert.deepEqual(sites('crates/goat2-engine-codex/src/process.rs', 'a.output();\nb.spawn();\nc.spawn();\n'), [3]);
+});
