@@ -15,6 +15,7 @@ workspace = true
 layer = 3
 
 [dependencies]
+unicode-normalization.workspace = true
 goat2-contracts.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-worktree.workspace = true
