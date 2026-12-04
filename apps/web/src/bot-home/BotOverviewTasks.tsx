@@ -10,6 +10,7 @@ import { duration, shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import type { TaskListState } from "./taskListState.ts";
+import { VisibleSpin } from "./VisibleSpin.tsx";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 export const BOT_TASKS_DONE_LIMIT = 5;
@@ -75,9 +76,9 @@ function TaskStatusGlyph({ bucket }: { readonly bucket: BotTaskBucket }) {
   }
   if (bucket === "running") {
     return (
-      <span data-spin="" data-task-glyph="running" aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0 }}>
+      <VisibleSpin data-task-glyph="running">
         <P.TaskRunningIcon />
-      </span>
+      </VisibleSpin>
     );
   }
   return (

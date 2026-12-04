@@ -4,7 +4,7 @@ import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
@@ -52,7 +52,7 @@ import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
-import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
 import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
@@ -236,6 +236,8 @@ function useListProps(props: ThreadSidebarListProps): ShownProps {
 
 /** The list's props plus how it asks for pending cards now. */
 type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
+
+
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;
@@ -450,15 +452,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const finishPinDrag = useCallback((started: boolean) => {
     if (started) motion.current?.release();
   }, []);
-  const dndSensors = useSensors(
-    useSensor(SidebarPointerSensor, { distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }),
-  );
-  const pinnedSortable = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf);
-  const pinnedSortableSet = new Set(pinnedSortable);
+  // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
+  // activators, which re-rendered every row.
+  const pointerSensorOptions = useRef({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }).current;
+  const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
+  // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
+  // hand every row a new context value when either changes, which re-rendered every row on each card frame.
+  const pinnedSortableKeys = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
+  const pinnedSortable = useMemo(() => (pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n")), [pinnedSortableKeys]);
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
-  const pinnedCollision: CollisionDetection = (args) =>
-    closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
+  const pinnedCollision = useCallback<CollisionDetection>((args) => {
+    const pinnedSortableSet = new Set(pinnedSortable);
+    return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
+  }, [pinnedSortable]);
   // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
@@ -621,6 +628,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
 
+  const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
   const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => cardSnoozed(cardByKey.get(keyOf(child))!, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim"): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
@@ -640,9 +648,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
     return (
-      <SidebarThreadHoverPreview key={key} threadId={card.id} environmentId={thread.environmentId} threadKey={key} threadTitle={card.title} card={card}
-        isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={(id) => props.onOpenThread(threadKey(id, card.machine))}>
-        <SortableThreadRow
+      <SidebarRowItem key={key} hoverCard={card} hoverKey={key} hoverDragging={draggingPinKey !== null} onOpenHoverThread={props.onOpenThread}
           sortableId={key}
           sortableDisabled={!reorderablePin}
           contextDrag={false}
@@ -652,7 +658,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           dropPending={pinDrop !== null}
           openSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) ? openChildShell : null}
           childAttention={childAttentionOf(key)}
-          launchGroup={children === undefined ? undefined : <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={groups.toggle} onShowAll={groups.showAll} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />}
+          launchGroup={children === undefined ? undefined : launchGroupOf(key, children.map(keyOf), expanded, () => <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={toggleGroup} onShowAll={showAllGroup} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />)}
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
@@ -697,7 +703,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onUnpin={handleUnpin}
           onAcknowledgeWoke={ACK_WOKE}
         />
-      </SidebarThreadHoverPreview>
     );
   };
 

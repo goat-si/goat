@@ -340,6 +340,8 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     minmax(88px, 1fr)
     minmax(88px, 1fr)
     minmax(88px, 1fr)
+    minmax(120px, 1.1fr)
+    minmax(140px, 1.4fr)
     minmax(76px, 0.65fr)
     minmax(112px, auto);
   padding-inline: 14px;

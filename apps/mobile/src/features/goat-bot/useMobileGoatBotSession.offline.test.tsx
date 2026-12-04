@@ -13,6 +13,7 @@ import {
 } from "./useMobileGoatBotSession.testHarness";
 import { conversation } from "./useMobileGoatBotSession.fixtures";
 import * as botSessions from "./useMobileGoatBotSession";
+import { goatBotWorkListScope } from "./useKeptWhileOffline";
 
 beforeEach(setupSession);
 afterEach(unmountSession);
@@ -135,6 +136,40 @@ it("a task card the work list opens stays out of the chat while the computer is 
   expect(hasTaskCard()).toBe(true);
   await botSessions.disposeMobileGoatBotEnvironment(a);
   await botSessions.disposeMobileGoatBotEnvironment(b);
+});
+
+it("keeps the work list per computer and bot and hands that same list to Home, across a thread change just before a drop (S2f P2-a)", async () => {
+  const a = EnvironmentId.make("env");
+  harness.supportsTaskThreads = true;
+  harness.items = conversation({ environmentId: "env", threadId: "worker-1" });
+  harness.botRef = bot(a);
+  harness.environments = [environment("env")];
+  harness.lists = { "env/main": ["task-1"] };
+  await render();
+  const listed = () => view.session.keptWork?.list.rows.map((row) => (row as { task: { taskId: string } }).task.taskId);
+  expect(view.session.keptWork?.scope).toBe(goatBotWorkListScope("env", null));
+  expect(listed()).toEqual(["task-1"]);
+  // The bot's conversation moves to another thread in the render its computer drops.
+  harness.botRef = { ...bot(a), threadId: "bot-2" as never };
+  harness.environments = [environment("env", false)];
+  await render();
+  expect(view.session.homeListsWork).toBe(true);
+  expect(hasTaskCard()).toBe(false);
+  // Home gets the very list the chat leaves the card to.
+  expect(view.session.keptWork?.scope).toBe(goatBotWorkListScope("env", null));
+  expect(listed()).toEqual(["task-1"]);
+  // A member's chat keeps its own list, never the main bot's.
+  view.member = {
+    botId: "scout",
+    role: "member",
+    name: "Scout",
+    environmentId: a,
+    sessionThreadId: "thread-scout",
+    state: "active",
+  } as unknown as BotProfile;
+  await render();
+  expect(view.session.keptWork).toBe(null);
+  await botSessions.disposeMobileGoatBotEnvironment(a);
 });
 
 it("a task's own screen shows its card offline as it does online", async () => {

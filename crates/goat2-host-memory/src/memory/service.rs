@@ -97,6 +97,12 @@ pub struct MemoryService {
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     tombstone_ack_lock: Mutex<()>,
     enabled: AtomicBool,
+    /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
+    /// off: the host setting and this service are updated separately, so concurrent changes can
+    /// leave them apart) and whenever a thread's memory ceiling changes, after the change is
+    /// stored. Memory gathered for a provider send under one generation is dropped from that
+    /// send when the generation moved ([Self::policy_generation]).
+    policy_generation: std::sync::atomic::AtomicU64,
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
     dream_require_l1_approval: AtomicBool,
@@ -386,6 +392,7 @@ impl MemoryService {
             peer_access: Mutex::new(None),
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
+            policy_generation: std::sync::atomic::AtomicU64::new(0),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
             dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
@@ -1486,6 +1493,9 @@ impl MemoryService {
     /// Updates live settings from `HostSettings` changes and schedules a status broadcast.
     pub fn update_settings(&self, memory_enabled: bool, memory_sync_enabled: bool) {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
+        if !memory_enabled {
+            self.policy_generation.fetch_add(1, Ordering::SeqCst);
+        }
         let prev_sync = self
             .sync_enabled
             .swap(memory_sync_enabled, Ordering::SeqCst);
@@ -1544,10 +1554,21 @@ impl MemoryService {
 
     /// Records a server-captured explicit memory ceiling for a thread (e.g., child/scheduled).
     pub fn set_thread_ceiling(&self, thread_id: ThreadId, ceiling: MemoryAccessCeiling) {
-        self.ceilings
+        let previous = self
+            .ceilings
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(thread_id, ceiling);
+        if previous != Some(ceiling) {
+            self.policy_generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The memory policy generation (P0-01.8): it moves when memory is turned off or a thread's
+    /// ceiling changes. A caller captures it before it gathers memory for a provider send and
+    /// sends that memory only if it is unchanged right before the send.
+    pub fn policy_generation(&self) -> u64 {
+        self.policy_generation.load(Ordering::SeqCst)
     }
 
     /// Returns the launch ceiling for `thread_id` (explicit if captured, else `KindDefault`).
@@ -2406,6 +2427,37 @@ mod tests {
             process_generation: 1,
             kind: ThreadKind::User,
         }
+    }
+
+    /// P0-01.8: the policy generation moves on every turn-off of memory (also a repeated one:
+    /// review r1 P1, the host setting and the service can drift apart under concurrent updates)
+    /// and when a thread's ceiling changes, and only then (turning memory on or re-setting the
+    /// same ceiling withdraws nothing already gathered).
+    #[tokio::test]
+    async fn the_policy_generation_moves_only_when_memory_is_withdrawn_or_a_ceiling_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("open service");
+        let thread = ThreadId::new("ceiling-thread");
+        let g0 = svc.policy_generation();
+        svc.update_settings(true, true);
+        assert_eq!(svc.policy_generation(), g0, "on stays on");
+        svc.update_settings(false, false);
+        let g1 = svc.policy_generation();
+        assert_ne!(g1, g0, "turned off");
+        svc.update_settings(false, false);
+        let g1b = svc.policy_generation();
+        assert_ne!(g1b, g1, "turned off again while it reads off");
+        svc.update_settings(true, false);
+        assert_eq!(svc.policy_generation(), g1b, "turned on");
+        let g1 = g1b;
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None);
+        let g2 = svc.policy_generation();
+        assert_ne!(g2, g1, "ceiling set");
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None);
+        assert_eq!(svc.policy_generation(), g2, "same ceiling");
+        svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read);
+        assert_ne!(svc.policy_generation(), g2, "ceiling changed");
     }
 
     #[tokio::test]
