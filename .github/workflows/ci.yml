@@ -210,12 +210,58 @@ jobs:
         run: |
           echo "Rust lint: $LINT_RESULT; Rust test shards: $TESTS_RESULT"
           [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
+  # Pen runs like GOAT 1's test-pen (origin/dev goat-ci.yml:445-474, picked by path in goat-ci-scope.cjs:107-110 on a
+  # pull request): on a push or pull request that changes Pen's Go code, the phone's Go module that imports it, or this
+  # file; and in lane=full or lane=pen. The scope check stays off the lidge pool, as GOAT 1 kept its gate jobs hosted
+  # (goat-ci.yml:5-8). It reads only trees (blob:none): a pull request's merge commit against its first parent (the
+  # base tip), a push against the commit before it. An unknown range (a new branch, a force push) runs Pen.
+  pen-scope:
+    name: Pen scope
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pen: ${{ steps.scope.outputs.pen }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+
+      - name: Did Pen change?
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
+            git fetch -q --depth=1 --filter=blob:none origin "$BEFORE"; then
+            base="$BEFORE"
+          else
+            echo "pen=true" >> "$GITHUB_OUTPUT"
+            echo "No base to compare with: Pen runs."
+            exit 0
+          fi
+          changed="$(git diff --name-only "$base" HEAD -- pen apps/mobile/modules/goat-pen .github/workflows/ci.yml)"
+          if [ -n "$changed" ]; then
+            echo "pen=true" >> "$GITHUB_OUTPUT"
+            printf 'Pen runs for:\n%s\n' "$changed"
+          else
+            echo "pen=false" >> "$GITHUB_OUTPUT"
+            echo "No Pen change."
+          fi
+
   pen:
     name: Pen (Go)
-    # Full suite only (see the CI policy at the top).
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'pen') }}
+    needs: pen-scope
+    # pen-scope is skipped on a manual run, so the condition must not require it to succeed (!cancelled()).
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'pen')) || needs.pen-scope.outputs.pen == 'true') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 20 # -race: internal/mesh alone took 300 s of 309 s on lidge (2026-12-05)
     defaults:
       run:
         working-directory: pen
@@ -256,8 +302,22 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      # -race as GOAT 1 ran it (goat-ci.yml:462); it needs cgo, which the hosted image and the lidge box both have.
       - name: Run Go tests
-        run: go test -count=1 ./...
+        run: go test -race -count=1 ./...
+
+      # The phone's Go module (gomobile bind) imports pen through a replace directive, so a Pen change can break it.
+      - name: Phone Go module vet and tests
+        working-directory: apps/mobile/modules/goat-pen/go
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files in apps/mobile/modules/goat-pen/go:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test -race -count=1 ./...
 
   web-desktop:
     name: Web & Desktop
