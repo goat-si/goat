@@ -427,6 +427,14 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       GOAT_APPLE_TEAM_ID: U9ATA49N28
     steps:
+      # The mac-studio runner keeps its workspace between jobs (GOAT 1 checkouts with .repos/ included) and
+      # actions/checkout cannot always switch such a tree ("not uptodate; will not remove", dry run 47271483870); a
+      # release build must not package leftovers, so it starts from an empty workspace.
+      - name: Empty the runner workspace
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
       - name: Checkout tagged commit
         uses: actions/checkout@v4
         with:

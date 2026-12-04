@@ -30,6 +30,10 @@ import {
 } from "./release-types.ts";
 
 const DEFAULT_NOTARY_PROFILE = "goat-notary";
+// ditto stores extended attributes and resource forks (quarantine/provenance flags on the Electron files) as
+// AppleDouble ._ entries in a zip; the verifier rejects those (dry run 47271483870), and a signed app keeps everything
+// it needs (signatures, stapled ticket) in ordinary files.
+const DITTO_ZIP_ARGS = ["-c", "-k", "--norsrc", "--noextattr", "--noacl", "--keepParent"] as const;
 const SAFE_IDENTITY_RE = /^[A-Za-z0-9.,:_()/+\s@-]+$/u;
 const SAFE_PROFILE_RE = /^[A-Za-z0-9._-]+$/u;
 
@@ -317,7 +321,7 @@ export async function buildCliArchive(
     if (options.requireNotarization) {
       const profile = validateNotaryProfile(options.notaryProfile ?? DEFAULT_NOTARY_PROFILE);
       const notaryZip = join(tempParent, `${stem}-notary.zip`);
-      await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", stageDir, notaryZip]);
+      await requireCommand(runner, "ditto", [...DITTO_ZIP_ARGS, stageDir, notaryZip]);
       await notarizeArtifact(
         notaryZip,
         { profile, ...(options.keychain ? { keychain: options.keychain } : {}) },
@@ -379,7 +383,7 @@ export async function packageMacRelease(
   try {
     if (options.requireNotarization) {
       const appNotaryZip = join(workDir, "app-notary.zip");
-      await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", appPath, appNotaryZip]);
+      await requireCommand(runner, "ditto", [...DITTO_ZIP_ARGS, appPath, appNotaryZip]);
       await notarizeArtifact(
         appNotaryZip,
         {
@@ -394,7 +398,7 @@ export async function packageMacRelease(
 
     const zipPath = join(outputDir, macZipFileName(options.channel, version, shortSha));
     await rm(zipPath, { force: true });
-    await requireCommand(runner, "ditto", ["-c", "-k", "--keepParent", appPath, zipPath]);
+    await requireCommand(runner, "ditto", [...DITTO_ZIP_ARGS, appPath, zipPath]);
 
     const dmgPath = await createSignedDmg(
       {

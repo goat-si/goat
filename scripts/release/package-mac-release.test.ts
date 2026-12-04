@@ -336,6 +336,16 @@ describe("packageMacRelease", () => {
       );
       assert.equal(stapleCalls.length, 2);
 
+      // Every zip (both notary uploads and the shipped zip) leaves extended attributes and resource forks out: ditto
+      // stores them as AppleDouble ._ entries, which the verifier rejects (dry run 47271483870).
+      const zipCalls = calls.filter((c) => c.program === "ditto" && c.args[0] === "-c");
+      assert.equal(zipCalls.length, 3);
+      for (const call of zipCalls) {
+        for (const flag of ["--norsrc", "--noextattr", "--noacl", "--keepParent"]) {
+          assert.ok(call.args.includes(flag), `ditto ${call.args.join(" ")} lacks ${flag}`);
+        }
+      }
+
       // Verify COPYFILE_DISABLE=1 was passed to tar.
       const tarCall = calls.find((c) => c.program === "tar");
       assert.equal(tarCall?.env?.["COPYFILE_DISABLE"], "1");
