@@ -1359,7 +1359,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   };
   const queued = handoff.queued;
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
-  // thread's machine (crates/goat2-host/src/core/commands.rs is_remote_control): say so instead of sending them here.
+  // thread's machine (crates/goat2-host-core/src/core/commands.rs is_remote_control): say so instead of sending them here.
   const remoteQueueReason = card?.machine ? webT("thread.remoteQueueUnavailable", { machine: card.machine.name || card.machine.nodeId }, locale) : null;
   const queueRun: typeof run = remoteQueueReason === null ? run : async () => {
     setError(remoteQueueReason);

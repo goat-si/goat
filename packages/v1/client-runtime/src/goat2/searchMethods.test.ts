@@ -343,3 +343,34 @@ describe("GOAT 2 search methods", () => {
     expect(err.message).toBe("Index offline");
   });
 });
+
+describe("GOAT 2 search: hits from other machines", () => {
+  it("keeps a federated hit's machine in its thread id, so opening it reaches the owner", async () => {
+    const hit = (threadId: string, extra: Record<string, unknown> = {}) => ({ threadId, title: "Same", status: "idle", updatedAt: "2026-12-04T00:00:00.000Z", archived: false, source: "title", snippet: "Same", ...extra });
+    const host = makeHostDouble({
+      command: (frame) => frame.type !== "search_threads"
+        ? { type: "command_result", ok: true }
+        : { type: "command_result", ok: true, value: { searchThreads: { matches: [hit("t-1"), hit("t-1", { host: "mbp-hub", hostName: "jun's MacBook Pro" })], total: 2, hasMore: false, nextOffset: null, truncated: false, indexComplete: true } } },
+    });
+    const res = await run(scoped((_h, wire) => searchGoat2Threads(wire, { query: "same" }), host));
+    expect(res.matches.map((m) => m.threadId)).toEqual(["t-1", "goat2-remote:mbp-hub:t-1"]);
+  });
+});
+
+
+describe("GOAT 2 search: a remote hit's folder", () => {
+  it("never takes the folder of a local thread with the same id", async () => {
+    const hit = (extra: Record<string, unknown> = {}) => ({ threadId: "t-1", title: "Same", status: "idle", updatedAt: "2026-12-04T00:00:00.000Z", archived: false, source: "title", snippet: "Same", ...extra });
+    const host = makeHostDouble({
+      command: (frame) => frame.type !== "search_threads"
+        ? { type: "command_result", ok: true }
+        : { type: "command_result", ok: true, value: { searchThreads: { matches: [hit(), hit({ host: "mbp-hub", hostName: "jun's MacBook Pro" })], total: 2, hasMore: false, nextOffset: null, truncated: false, indexComplete: true } } },
+    });
+    const res = await run(scoped((_h, wire) => {
+      recordGoat2ThreadCardMeta(wire, { threadId: "t-1", appliedSeq: 1, cwd: "/local", projectId: null });
+      return searchGoat2Threads(wire, { query: "same", projectIds: [ProjectId.make("goat2-folder:/local")] });
+    }, host));
+    expect(res.matches.map((m) => m.threadId)).toEqual(["t-1"]);
+  });
+});
+

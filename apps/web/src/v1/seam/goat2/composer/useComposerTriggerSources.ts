@@ -430,6 +430,7 @@ export function buildBrowserTabMentionItems(
 }
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const NO_GLOBAL_SKILLS: ReadonlyArray<GlobalSkillEntry> = [];
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_CARDS = () => EMPTY_CARDS;
 
@@ -733,10 +734,16 @@ export function useComposerTriggerSources(
     computerUseTargetsOverride,
   ]);
 
+  // A thread on another machine (or a new thread aimed at one) runs that machine's skills. This host's own skill files
+  // (global and project catalog) may not exist there, so they are not offered; provider skills come from the thread
+  // machine's catalog (ThreadMode reads it) and GOAT's built-in skills ship with every host, so they stay. With nothing
+  // left, the skill trigger says why (a peer route for the owner's skill files is a host gap).
+  const remoteSkillsMachine = machine;
+  // Overrides are the caller's catalog for this thread (tests, a future owner-catalog route): taken as given.
   const effectiveCatalogSkills =
     composerSkillsOverride !== undefined
       ? composerSkillsOverride
-      : globalSkillsOverride !== undefined
+      : globalSkillsOverride !== undefined || remoteSkillsMachine !== null
         ? null
         : composerSkillsFeed.supported && composerSkillsFeed.skills.length > 0
           ? composerSkillsFeed.skills
@@ -749,7 +756,7 @@ export function useComposerTriggerSources(
         ? computerUseFeed.targets
         : null;
 
-  const effectiveGlobalSkills = globalSkillsOverride ?? globalSkillsFeed.skills;
+  const effectiveGlobalSkills = globalSkillsOverride ?? (remoteSkillsMachine !== null ? NO_GLOBAL_SKILLS : globalSkillsFeed.skills);
   const disabledGlobalSkills =
     disabledGlobalSkillsOverride ??
     globalSkillsFeed.disabledGlobalSkillsPatch ??
@@ -856,6 +863,7 @@ export function useComposerTriggerSources(
     currentPr.inFlight,
     currentPr.itemsQuery,
     mentionUsageSnapshot,
+    remoteSkillsMachine,
   ]);
 
   const skillsLoading =
@@ -890,6 +898,8 @@ export function useComposerTriggerSources(
         })
       : draftMachine && isPathTrigger
         ? remoteSurfaceMessage("File search", draftMachine)
+        : remoteSkillsMachine !== null && trigger?.kind === "skill" && items.length === 0
+          ? remoteSurfaceMessage("Skills", remoteSkillsMachine)
         : defaultEmptyMessage(
             trigger?.kind ?? null,
             trigger?.query ?? "",

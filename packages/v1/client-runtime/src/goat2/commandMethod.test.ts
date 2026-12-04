@@ -1343,3 +1343,25 @@ describe("GOAT 2 command methods", () => {
     }
   });
 });
+
+describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
+  it("sends a forwarded frame with the thread's own id and machine, whatever method built it", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.command({ type: "terminal_list", threadId: remoteId } as Parameters<typeof wire.command>[0]);
+      return host.sent;
+    })));
+    expect(sent.find((f) => f.type === "terminal_list")).toMatchObject({ threadId: "thread-1", machine: { nodeId: "peer-1" } });
+  });
+
+  it("refuses a secret answer for a remote thread before it reaches the paired host", async () => {
+    const remoteId = "goat2-remote:peer-1:thread-1";
+    const result = await run(scoped((host, wire) => Effect.gen(function* () {
+      const refused = yield* Effect.flip(wire.command({ type: "answer_secret_request", threadId: remoteId, requestId: "req-1" } as unknown as Parameters<typeof wire.command>[0]));
+      return { sent: host.sent, refused };
+    })));
+    expect(result.sent.some((f) => f.type === "answer_secret_request")).toBe(false);
+    expect(result.refused).toMatchObject({ reason: "remote_unsupported", message: "Answering a secret request of a thread on peer-1 isn't available from here yet." });
+  });
+});
+

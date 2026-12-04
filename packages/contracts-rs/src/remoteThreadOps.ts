@@ -1,0 +1,90 @@
+// What a client may do with a thread that runs on ANOTHER machine (ThreadCard.machine set on the desktop; a
+// 'goat2-remote:' id on the phone). The client talks to one host; that host forwards a thread-scoped frame to the
+// thread's machine only when the frame names the machine and the host routes that frame type:
+//  - control: send_input, stop_thread, resolve_request, mark_read (crates/goat2-host-core/src/core/commands.rs
+//    is_remote_control -> remote_dispatch.rs ui_thread_control),
+//  - thread view: subscribe_thread, read_page (ui_thread_view/1),
+//  - panels: workspace, terminal, git/VCS, pull requests (goat2-host-peer remote_panel.rs panel_thread_id ->
+//    remote_dispatch.rs ui_thread_panel).
+// Every other thread-scoped frame reaches the client's own host, which does not have the thread: it refuses
+// (thread_not_found) or, when a local thread has the same id, acts on the WRONG thread. So each thread-scoped frame type
+// declares its remote behaviour here, and the clients (web HostClient.command, client-runtime dispatchGoat2Command)
+// refuse an unsupported one with its reason before sending. A new thread-scoped ClientFrame without an entry fails the
+// typecheck (the mapped type below), and an "owner" entry for a frame without a machine field fails it too.
+import type { ClientFrame } from "./generated/ClientFrame.ts";
+
+type FrameTypeWithKey<K extends string> = ClientFrame extends infer F
+  ? F extends { readonly type: infer T } ? (K extends keyof F ? T : never) : never
+  : never;
+/** Every ClientFrame type that names a thread. */
+export type ThreadScopedFrameType = FrameTypeWithKey<"threadId">;
+/** Frame types that can carry the thread's machine (the host may forward them). */
+export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
+
+/** Forwarded to the thread's machine when the frame carries `machine`. */
+export interface RemoteOwnerOp { readonly remote: "owner" }
+/** Deliberately served by the connected host for any thread (say why). */
+export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
+/** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
+export interface RemoteUnsupportedOp { readonly remote: "unsupported"; readonly what: string }
+export type RemoteThreadOp = RemoteOwnerOp | RemoteLocalOp | RemoteUnsupportedOp;
+
+type OpFor<T> = T extends MachineScopedFrameType ? RemoteThreadOp : RemoteLocalOp | RemoteUnsupportedOp;
+
+const OWNER: RemoteOwnerOp = { remote: "owner" };
+const no = (what: string): RemoteUnsupportedOp => ({ remote: "unsupported", what });
+
+export const REMOTE_THREAD_OPS = {
+  // control and thread view
+  send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
+  // panels: files
+  // workspace_asset_url carries machine, but the forwarding layer refuses binary/media previews of another machine
+  // (crates/goat2-host-ws/src/ws/remote_panel/stream.rs WorkspaceAssetUrl): no authenticated byte proxy yet.
+  workspace_list_entries: OWNER, workspace_read_file: OWNER, workspace_write_file: OWNER, workspace_asset_url: no("Previewing images and binary files of"),
+  workspace_git_status: OWNER, workspace_search_entries: OWNER, workspace_search_contents: OWNER, subscribe_workspace: OWNER,
+  // panels: terminal
+  terminal_open: OWNER, terminal_open_tui: OWNER, terminal_list: OWNER, terminal_close: OWNER, terminal_clear: OWNER,
+  terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
+  // panels: git, VCS, pull requests
+  vcs_diff: OWNER, vcs_patch: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
+  git_checkout_branch: OWNER, git_delete_branch: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
+  thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
+  // composer and run
+  create_attachment_upload_url: no("Attaching files to"), change_thread: no("Changing the model or mode of"),
+  edit_queued: no("Editing queued messages of"), cancel_queued: no("Deleting queued messages of"),
+  reorder_queued: no("Reordering queued messages of"), promote_to_steer: no("Steering a queued message of"),
+  resume_queue: no("Resuming the queue of"), retry_thread: no("Retrying"), stop_agents: no("Stopping agents of"),
+  // timeline
+  create_asset_url: no("Opening images and files of"), get_turn_item: no("Loading item details of"),
+  answer_secret_request: no("Answering a secret request of"), mcp_app_request: no("Using app views of"),
+  revert_checkpoint: no("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
+  subscribe_preview_frames: no("Watching the browser preview of"),
+  // workspace and worktree
+  get_thread_workspace_status: no("Reading the workspace status of"), restore_thread_workspace: no("Restoring the workspace of"),
+  change_thread_workspace: no("Changing the workspace of"), handoff_worktree: no("Handing off the worktree of"),
+  remove_worktree: no("Removing the worktree of"), handoff_take_over: no("Taking over"),
+  // thread organization
+  fork_thread: no("Forking"), merge_back: no("Merging back"), rename_thread: no("Renaming"),
+  regenerate_thread_title: no("Regenerating the title of"), archive_thread: no("Archiving"), delete_thread: no("Deleting"),
+  settle_thread: no("Settling"), unsettle_thread: no("Unsettling"), set_auto_settle: no("Changing auto-settle of"),
+  snooze_thread: no("Snoozing"), unsnooze_thread: no("Unsnoozing"), pin_thread: no("Pinning"), unpin_thread: no("Unpinning"),
+  reorder_pinned_thread: no("Reordering pinned"),
+  // computer use, skills, memory
+  list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
+  revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: no("Rescanning skills of"),
+  memory_search: { remote: "local", why: "Memory is shared across machines (memory_sync/1); this host searches its copy." },
+} as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
+
+/** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = ["workspace_asset_url"];
+
+/** The declared remote behaviour of a frame type, or null when the type does not name a thread. */
+export function remoteThreadOp(type: string): RemoteThreadOp | null {
+  return Object.hasOwn(REMOTE_THREAD_OPS, type) ? REMOTE_THREAD_OPS[type as ThreadScopedFrameType] : null;
+}
+
+/** What the person reads when an unsupported action is refused for a thread on `machineName`. */
+export function remoteThreadOpRefusal(op: RemoteUnsupportedOp, machineName: string): string {
+  return `${op.what} a thread on ${machineName} isn't available from here yet.`;
+}
+

@@ -37,6 +37,7 @@ import type {
   StopAgentTarget,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
@@ -890,14 +891,20 @@ export function dispatchGoat2Command(
       return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
     }
     // Uploads live on the paired host and send_input forwards only their ids, which the thread's machine does not have
-    // (crates/goat2-host/src/mcp/remote_dispatch.rs ui_thread_control): refuse here so the files stay in the draft.
+    // (crates/goat2-host-core/src/mcp/remote_dispatch.rs ui_thread_control): refuse here so the files stay in the draft.
     if (input.type === "message.dispatch" && input.attachments.length > 0) {
       return Effect.fail(dispatchError(input, REMOTE_ATTACHMENTS_UNAVAILABLE, "unsupported"));
     }
     return buildCommandBody(wire, input).pipe(
       Effect.flatMap((body) => {
-        if (body.type !== "send_input" && body.type !== "stop_thread" && body.type !== "resolve_request") {
-          return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+        // Only frames the host forwards to the thread's machine leave here (REMOTE_THREAD_OPS, shared with web).
+        const op = remoteThreadOp(body.type);
+        if (op?.remote !== "owner") {
+          const target = wireThread(threadId, wire);
+          const message = op?.remote === "unsupported"
+            ? remoteThreadOpRefusal(op, target.machine?.name ?? remote.nodeId)
+            : "This action is unavailable on a remote thread.";
+          return Effect.fail(dispatchError(input, message, "unsupported"));
         }
         return wire.command({ ...body, ...wireThread(threadId, wire) }, { clientRequestId: input.commandId }).pipe(
           Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),

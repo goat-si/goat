@@ -24,7 +24,7 @@ const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image
 /**
  * A thread on another machine (machine set) takes no attachments yet: uploads go to this host, which does not know the
  * remote thread (create_attachment_upload_url answers thread_not_found) and does not forward upload bytes to the peer
- * with send_input (crates/goat2-host/src/mcp/remote_dispatch.rs ui_thread_control). The composer says so up front.
+ * with send_input (crates/goat2-host-core/src/mcp/remote_dispatch.rs ui_thread_control). The composer says so up front.
  */
 export const remoteAttachmentsUnavailable = (machine: MachineRef) => webT("composer.attachments.remoteUnavailable", { machine: machine.name || machine.nodeId });
 
