@@ -79,6 +79,10 @@ pub enum SyncTrigger {
     LocalWrite,
 }
 
+/// How long a memory-off change waits for provider writes that carry memory to finish
+/// ([MemoryService::send_fence_pause]).
+pub const SEND_FENCE_PAUSE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
 /// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
 /// consolidation, per-turn memory receipts, and unified bot-notes search.
@@ -103,6 +107,11 @@ pub struct MemoryService {
     /// stored. Memory gathered for a provider send under one generation is dropped from that
     /// send when the generation moved ([Self::policy_generation]).
     policy_generation: std::sync::atomic::AtomicU64,
+    /// P0-01.8 (v1 #3973): a provider write that carries memory holds this shared while it
+    /// writes ([Self::send_fence_read]); a memory-off change holds it exclusively around storing
+    /// the change and moving the generation ([Self::send_fence_pause]), so no write gathered
+    /// under the old policy starts after the change.
+    send_fence: Arc<tokio::sync::RwLock<()>>,
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
     dream_require_l1_approval: AtomicBool,
@@ -393,6 +402,7 @@ impl MemoryService {
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             policy_generation: std::sync::atomic::AtomicU64::new(0),
+            send_fence: Arc::new(tokio::sync::RwLock::new(())),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
             dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
@@ -1571,6 +1581,25 @@ impl MemoryService {
         self.policy_generation.load(Ordering::SeqCst)
     }
 
+    /// P0-01.8: held shared across one provider write that carries memory, after its sender
+    /// checked the policy generation under it.
+    pub async fn send_fence_read(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.send_fence).read_owned().await
+    }
+
+    /// P0-01.8: held exclusively by a memory-off or ceiling change around storing it, so writes
+    /// gathered under the old policy finish first and none starts after. Bounded by
+    /// [SEND_FENCE_PAUSE_BOUND]: a write that never finishes cannot stop the change, which then
+    /// goes on without the fence (that one write began before it). None = the bound ran out.
+    pub async fn send_fence_pause(&self) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        tokio::time::timeout(
+            SEND_FENCE_PAUSE_BOUND,
+            Arc::clone(&self.send_fence).write_owned(),
+        )
+        .await
+        .ok()
+    }
+
     /// Returns the launch ceiling for `thread_id` (explicit if captured, else `KindDefault`).
     pub fn thread_ceiling(&self, thread_id: &ThreadId) -> LaunchMemoryCeiling {
         match self
@@ -2458,6 +2487,34 @@ mod tests {
         assert_eq!(svc.policy_generation(), g2, "same ceiling");
         svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read);
         assert_ne!(svc.policy_generation(), g2, "ceiling changed");
+    }
+
+    /// P0-01.8: a memory-off change waits for a provider write that holds the send fence, holds
+    /// new writes until it is done, and never waits forever on a write that does not finish.
+    #[tokio::test(start_paused = true)]
+    async fn the_send_fence_orders_writes_and_pauses_with_a_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = Arc::new(
+            MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+                .expect("open service"),
+        );
+        // No write in flight: the pause takes the fence at once.
+        let pause = svc.send_fence_pause().await.expect("free fence");
+        // A write that starts now waits for the change to be stored.
+        let writer = tokio::spawn({
+            let svc = Arc::clone(&svc);
+            async move { svc.send_fence_read().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!writer.is_finished(), "a write started during the pause");
+        drop(pause);
+        let held = writer.await.expect("writer");
+        // A write that never finishes holds the pause only for the bound.
+        let started = tokio::time::Instant::now();
+        assert!(svc.send_fence_pause().await.is_none(), "the bound ran out");
+        assert_eq!(started.elapsed(), SEND_FENCE_PAUSE_BOUND);
+        drop(held);
+        assert!(svc.send_fence_pause().await.is_some());
     }
 
     #[tokio::test]
