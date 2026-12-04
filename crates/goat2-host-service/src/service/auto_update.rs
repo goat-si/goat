@@ -252,7 +252,7 @@ impl AutoUpdateRunner {
         let mut home_view = None;
         let mut home_switches = None;
         let mut home_label = None;
-        let mut children_busy = Some(0);
+        let mut children_busy: Option<u32> = Some(0);
         // Probing the whole fleet costs an SSH round trip per machine: a Child does it when an
         // update that must follow its Home is due (or hourly, to find its Home again); a Home does
         // it before it restarts OpenCodex, to see that every Child is idle.
