@@ -96,6 +96,58 @@ impl crate::gate_log::Selector for DeskEvents {
             _ => None,
         }
     }
+
+    /// The desk reads a finished run only through an app's Always allow and its revokes
+    /// (`always_allowed_in`, `always_allowed_apps_in`, the revoke's next attempt): per app key the
+    /// last Always allow (its request and resolution), the last revoke that took effect, and the
+    /// newest revoke request (whose attempt number the next revoke follows) stay; every other
+    /// request of a finished run decides only for that run.
+    fn witnesses(&self, thread: &ThreadId, events: &[LogEvent], retirable: &[bool]) -> Vec<bool> {
+        let mut asked: std::collections::HashMap<&RequestId, (usize, String)> = Default::default();
+        let mut revokes: std::collections::HashMap<&RequestId, (usize, String)> =
+            Default::default();
+        let mut last_allow: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        let mut last_revoke: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        let mut last_revoke_open: std::collections::HashMap<String, usize> = Default::default();
+        for (i, event) in events.iter().enumerate() {
+            match event {
+                LogEvent::RequestOpened(o)
+                    if o.origin == Some(RequestOrigin::Engine)
+                        && o.kind == RequestKind::Approval =>
+                {
+                    if o.code_cell_approval.is_none()
+                        && let Some(app) = approval_app(o, thread)
+                    {
+                        asked.insert(&o.request_id, (i, app));
+                    } else if let Some(app) = revoked_app(o, thread) {
+                        last_revoke_open.insert(app_key(&app), i);
+                        revokes.insert(&o.request_id, (i, app));
+                    }
+                }
+                LogEvent::RequestResolved(r) => {
+                    if let Some((at, app)) = asked.remove(&r.request_id)
+                        && r.outcome == RequestOutcome::AcceptForSession
+                    {
+                        last_allow.insert(app_key(&app), (at, i));
+                    } else if let Some((at, app)) = revokes.remove(&r.request_id)
+                        && r.outcome == RequestOutcome::Withdrawn
+                    {
+                        last_revoke.insert(app_key(&app), (at, i));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut keep: Vec<bool> = retirable.iter().map(|retirable| !*retirable).collect();
+        for (opened, resolved) in last_allow.values().chain(last_revoke.values()) {
+            keep[*opened] = true;
+            keep[*resolved] = true;
+        }
+        for opened in last_revoke_open.values() {
+            keep[*opened] = true;
+        }
+        keep
+    }
 }
 
 /// Why a revoke or a list could not be answered.
@@ -1307,6 +1359,210 @@ impl ApprovalDesk for HostDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person_input(id: &str) -> LogEvent {
+        LogEvent::InputAccepted(
+            serde_json::from_value(serde_json::json!({
+                "inputId": id, "from": InputSource::User, "mode": "followup", "text": "x", "clientRequestId": id,
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn run_started(run: &str, input: &str) -> LogEvent {
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![goat2_contracts::InputId::new(input)],
+            generation: 1,
+            engine_ref: None,
+        })
+    }
+
+    fn run_finished(run: &str) -> LogEvent {
+        LogEvent::RunFinished(goat2_contracts::RunFinished {
+            run_id: RunId::new(run),
+            outcome: goat2_contracts::RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+        })
+    }
+
+    /// One finished person run that asked for `app` and got `outcome`.
+    fn app_run(t: &ThreadId, n: usize, app: &str, outcome: RequestOutcome) -> Vec<LogEvent> {
+        let (run, input) = (format!("run_{n}"), format!("in_{n}"));
+        let ask = request_id(t, &RunId::new(run.as_str()), app);
+        vec![
+            person_input(&input),
+            run_started(&run, &input),
+            opened_app(ask.clone(), Some(run.as_str()), RequestOrigin::Engine, app),
+            resolved(ask, outcome),
+            run_finished(&run),
+        ]
+    }
+
+    const APPS: [&str; 4] = [
+        "com.apple.Keynote",
+        "com.apple.Pages",
+        "com.apple.Numbers",
+        "com.apple.Notes",
+    ];
+
+    /// P1-03.7 (c) review P2: thousands of finished runs asking for apps (with Always allow and
+    /// revokes among them) keep a bounded desk view (it used to keep every run start and request).
+    #[tokio::test]
+    async fn a_long_thread_keeps_the_desk_view_bounded() {
+        use crate::store::ThreadStore;
+        use crate::test_store::created;
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_bounded");
+        counting.create(&t, created()).unwrap();
+        for chunk in 0..12 {
+            let mut events = Vec::new();
+            for n in chunk * 250..(chunk + 1) * 250 {
+                let outcome = if n % 50 == 0 {
+                    RequestOutcome::AcceptForSession
+                } else {
+                    RequestOutcome::Accept
+                };
+                events.extend(app_run(&t, n, APPS[n % APPS.len()], outcome));
+            }
+            counting.append(&t, events).unwrap();
+            let app = APPS[chunk % APPS.len()];
+            if desk.always_allowed(&t, app).await {
+                desk.revoke(&t, app).unwrap();
+            }
+        }
+        let held = desk.views.retained(&t);
+        assert!(
+            held <= 2 * crate::gate_log::COMPACT_AT,
+            "the desk view holds {held} entries after 3,000 runs"
+        );
+    }
+
+    /// The compacted desk view answers as the whole log: the apps list, each app's Always allow,
+    /// the live run's answers and the next revoke's attempt number.
+    #[tokio::test]
+    async fn a_compacted_desk_view_decides_as_the_whole_log() {
+        use crate::store::ThreadStore;
+        use crate::test_store::created;
+        let dir = tempfile::tempdir().unwrap();
+        let (_host, counting, desk) = counted_desk(dir.path());
+        let t = ThreadId::new("thr_desk_same");
+        counting.create(&t, created()).unwrap();
+        let mut n = 0usize;
+        let mut runs = |count: usize, outcome: &dyn Fn(usize) -> (usize, RequestOutcome)| {
+            let mut events = Vec::new();
+            for _ in 0..count {
+                let (app, result) = outcome(n);
+                events.extend(app_run(&t, n, APPS[app], result));
+                n += 1;
+            }
+            events
+        };
+        // Keynote: allowed, revoked, allowed again; Pages: allowed; Numbers: allowed then revoked.
+        counting
+            .append(&t, runs(1, &|_| (0, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        counting
+            .append(&t, runs(1, &|_| (1, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        counting
+            .append(&t, runs(1, &|_| (2, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        desk.revoke(&t, APPS[0]).unwrap();
+        desk.revoke(&t, APPS[2]).unwrap();
+        for _ in 0..4 {
+            let events = runs(300, &|n| {
+                (
+                    n % APPS.len(),
+                    if n % 2 == 0 {
+                        RequestOutcome::Accept
+                    } else {
+                        RequestOutcome::Decline
+                    },
+                )
+            });
+            counting.append(&t, events).unwrap();
+            let _ = desk.always_allowed(&t, APPS[3]).await;
+        }
+        counting
+            .append(&t, runs(1, &|_| (0, RequestOutcome::AcceptForSession)))
+            .unwrap();
+        let live = RunId::new("run_live");
+        let denied = request_id(&t, &live, APPS[3]);
+        counting
+            .append(
+                &t,
+                vec![
+                    person_input("in_live"),
+                    run_started("run_live", "in_live"),
+                    opened_app(
+                        denied.clone(),
+                        Some("run_live"),
+                        RequestOrigin::Engine,
+                        APPS[3],
+                    ),
+                    resolved(denied, RequestOutcome::Decline),
+                ],
+            )
+            .unwrap();
+
+        let whole = counting.read_after(&t, 0).unwrap();
+        let events = || whole.iter().map(|l| &l.event);
+        assert_eq!(
+            desk.always_allowed_apps(&t).unwrap(),
+            always_allowed_apps_in(events(), &t)
+        );
+        assert_eq!(
+            always_allowed_apps_in(events(), &t),
+            vec![APPS[0].to_owned(), APPS[1].to_owned()]
+        );
+        for app in APPS {
+            assert_eq!(
+                desk.always_allowed(&t, app).await,
+                always_allowed_in(events(), &t, app),
+                "{app}"
+            );
+            let expected = match request_state_in(
+                events(),
+                &request_id(&t, &live, app),
+                Some(&revoke_request_base(&t, app)),
+                true,
+            ) {
+                RequestState::Decided(answer) => Some(answer),
+                _ => None,
+            };
+            assert_eq!(desk.answer(&t, &live, app).await, expected, "{app}");
+        }
+        assert_eq!(desk.answer(&t, &live, APPS[3]).await, Some(AppAnswer::Deny));
+        let held = desk.views.retained(&t);
+        assert!(
+            held < whole.len() / 4,
+            "the desk view holds {held} of {} lines",
+            whole.len()
+        );
+
+        // The next revoke follows the newest revoke attempt the whole log holds.
+        let base = revoke_request_base(&t, APPS[0]);
+        let next = events()
+            .filter_map(|e| match e {
+                LogEvent::RequestOpened(o) => attempt_number(&o.request_id, &base),
+                _ => None,
+            })
+            .max()
+            .map_or(0, |n| n + 1);
+        desk.revoke(&t, APPS[0]).unwrap();
+        let after = counting.read_after(&t, 0).unwrap();
+        let written = after.iter().rev().find_map(|l| match &l.event {
+            LogEvent::RequestOpened(o) if is_attempt_of(&o.request_id, &base) => {
+                Some(o.request_id.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(written, Some(attempt_id(&base, next)));
+    }
 
     /// A host with lane A's counting store and the desk attached.
     fn counted_desk(
