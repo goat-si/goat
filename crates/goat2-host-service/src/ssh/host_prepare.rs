@@ -1811,6 +1811,9 @@ fn format_exec_failure(label: &str, out: &SshExecOutput, join_code: Option<&str>
     }
 }
 
+#[path = "host_prepare_windows.rs"]
+mod windows;
+
 #[cfg(test)]
 mod tests {
     use super::*;
