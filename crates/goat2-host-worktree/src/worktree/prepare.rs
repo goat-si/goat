@@ -21,7 +21,7 @@ use goat2_contracts::{
 
 use super::attach::check_worktree_path;
 use super::create::{
-    CreateWorktreeInput, SubmoduleMode, create_worktree, fetch_worktree_base_commit,
+    CreateWorktreeInput, SubmoduleMode, create_worktree_cancellable, fetch_worktree_base_commit,
     inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
 };
 use super::directory::{managed_worktrees_directories, resolve_worktree_scratch_dir};
@@ -30,7 +30,7 @@ use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
-    resolve_setup_script_for_project, run_setup_script_with_options,
+    resolve_setup_script_for_project, run_setup_script_cancellable, run_setup_script_with_options,
     setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
@@ -271,7 +271,47 @@ pub async fn prepare_with_approval(
     approval: &SetupScriptApproval,
     on_progress: OnProgress<'_>,
 ) -> Result<Prepared, PreparationFailure> {
-    Box::pin(prepare_with_approval_inner(git, req, approval, on_progress)).await
+    Box::pin(prepare_with_approval_inner(
+        git,
+        req,
+        approval,
+        on_progress,
+        None,
+    ))
+    .await
+}
+
+/// [`prepare_with`] that a Stop can end (`cancel` set to true). Checkout creation is never cut
+/// short: a stop during `git worktree add` lets it finish, record the checkout and release its
+/// lock, and the attempt then fails with Retry carrying that checkout. A running setup script is
+/// killed with its process group. A stop after a successful setup (or after an async setup was
+/// handed off) leaves the preparation ready; the held input then waits for resume.
+pub async fn prepare_cancellable(
+    git: &Git,
+    req: &PrepareRequest,
+    on_progress: OnProgress<'_>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<Prepared, PreparationFailure> {
+    Box::pin(prepare_with_approval_inner(
+        git,
+        req,
+        &SetupScriptApproval::FromDataDir,
+        on_progress,
+        Some(cancel),
+    ))
+    .await
+}
+
+type Cancel = Option<tokio::sync::watch::Receiver<bool>>;
+
+fn stop_requested(cancel: &Cancel) -> bool {
+    cancel.as_ref().is_some_and(|c| *c.borrow())
+}
+
+const STOPPED: &str = "Workspace preparation stopped.";
+
+fn stopped(log: &Log, reason: PreparationFailureReason) -> PreparationFailure {
+    fail(log, reason, true, STOPPED.into())
 }
 
 async fn prepare_with_approval_inner(
@@ -279,6 +319,7 @@ async fn prepare_with_approval_inner(
     req: &PrepareRequest,
     approval: &SetupScriptApproval,
     on_progress: OnProgress<'_>,
+    cancel: Cancel,
 ) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
     if req.extras.carry_snapshot.is_some()
@@ -443,7 +484,7 @@ async fn prepare_with_approval_inner(
                         resume.path
                     ));
                     let path = PathBuf::from(&resume.path);
-                    run_setup(&path, req, None, approval, &log)
+                    run_setup(&path, req, None, approval, &log, cancel.clone())
                         .await
                         .map_err(|mut f| {
                             f.created = Some(Box::new(resume.clone()));
@@ -586,10 +627,15 @@ async fn prepare_with_approval_inner(
                     format!("Could not record the new worktree before making it: {e}"),
                 )
             })?;
-            let created = create_worktree(git, &input, &sink).await.map_err(|e| {
-                let (reason, can_retry) = git_reason(e.reason);
-                fail(&log, reason, can_retry, e.detail)
-            })?;
+            if stop_requested(&cancel) {
+                return Err(stopped(&log, PreparationFailureReason::Add));
+            }
+            let created = create_worktree_cancellable(git, &input, &sink, cancel.clone())
+                .await
+                .map_err(|e| {
+                    let (reason, can_retry) = git_reason(e.reason);
+                    fail(&log, reason, can_retry, e.detail)
+                })?;
             let checkout = CreatedCheckout {
                 path: created.path.to_string_lossy().into_owned(),
                 branch: branch.clone(),
@@ -609,6 +655,13 @@ async fn prepare_with_approval_inner(
                 );
                 f.created = Some(Box::new(checkout));
                 return Err(f);
+            }
+            // A stop during creation took effect only now, with the checkout recorded and
+            // unlocked: Retry continues in it.
+            if stop_requested(&cancel) {
+                let mut failure = stopped(&log, PreparationFailureReason::SetupScript);
+                failure.created = Some(Box::new(checkout));
+                return Err(failure);
             }
             if let (Some(reference), Some(oid)) =
                 (&req.extras.carry_snapshot, &created.carry_snapshot_oid)
@@ -649,6 +702,7 @@ async fn prepare_with_approval_inner(
                 created.scratch.as_deref(),
                 approval,
                 &log,
+                cancel.clone(),
             )
             .await
             .map_err(|mut f| {
@@ -755,7 +809,11 @@ async fn run_setup(
     scratch: Option<&Path>,
     approval: &SetupScriptApproval,
     log: &Log,
+    cancel: Cancel,
 ) -> Result<(), PreparationFailure> {
+    if stop_requested(&cancel) {
+        return Err(stopped(log, PreparationFailureReason::SetupScript));
+    }
     if req.extras.skip_setup {
         return Ok(());
     }
@@ -765,13 +823,9 @@ async fn run_setup(
         return Ok(());
     };
     let gate_err = |mut err| {
-        // Script names are untrusted too: do not let an arbitrary name carry a command
-        // or credential into the error, log, or persisted approval item.
-        let safe_name = if script.name == "Setup" {
-            "Setup"
-        } else {
-            "***"
-        };
+        // Script names are untrusted too: only a plain label reaches the error, log, or
+        // persisted approval item.
+        let safe_name = super::redact::setup_name_preview(&script.name);
         match &mut err {
             super::setup_script::ScriptDigestError::Unapproved { script_name, .. }
             | super::setup_script::ScriptDigestError::DigestMismatch { script_name, .. } => {
@@ -857,22 +911,14 @@ async fn run_setup(
     if let Some(digest) = verified_digest {
         log.note(&format!(
             "Running verified setup script \"{}\" (sha256:{}): {}",
-            if script.name == "Setup" {
-                "Setup"
-            } else {
-                "***"
-            },
+            super::redact::setup_name_preview(&script.name),
             &digest[..12],
             super::redact::setup_command_preview(&script.command)
         ));
     } else {
         log.note(&format!(
             "Running setup script \"{}\": {}",
-            if script.name == "Setup" {
-                "Setup"
-            } else {
-                "***"
-            },
+            super::redact::setup_name_preview(&script.name),
             super::redact::setup_command_preview(&script.command)
         ));
     }
@@ -880,6 +926,10 @@ async fn run_setup(
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));
     if script.is_async() {
+        // Last point a stop prevents it: once handed off, an async script runs on its own.
+        if stop_requested(&cancel) {
+            return Err(stopped(log, PreparationFailureReason::SetupScript));
+        }
         let (shell, script, root, wt, home, scratch_dir) = (
             req.shell.clone(),
             script.clone(),
@@ -914,13 +964,15 @@ async fn run_setup(
         scratch_dir: resolved_scratch.as_deref(),
         home: req.home.as_deref(),
     };
-    match run_setup_script_with_options(
+    let stop = cancel.clone();
+    match run_setup_script_cancellable(
         &req.shell,
         &script,
         &req.project_root,
         worktree,
         &env_opts,
         on_line,
+        cancel,
     )
     .await
     {
@@ -938,6 +990,9 @@ async fn run_setup(
                 true,
                 format!("Setup script exited with {code}."),
             ))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
+            Err(stopped(log, PreparationFailureReason::SetupScript))
         }
         Err(e) => Err(fail(
             log,
