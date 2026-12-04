@@ -652,6 +652,11 @@ export function subscribeGoat2Thread(
               driver: sub.driver,
               childThreadId: sub.childThreadId,
               runId: sub.runId,
+              active:
+                sub.status === "pending" ||
+                sub.status === "running" ||
+                sub.status === "waiting",
+              title: sub.title,
               ...(childCard !== undefined ? { childActiveRunId: childCard.activeRunId ?? null } : {}),
             });
           }

@@ -611,14 +611,16 @@ pub enum Msg {
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
-    /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
-    /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
-    /// `hold` the queue is held as a Stop holds it.
+    /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
+    /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
+    /// with `cascade` = false (MCP `thread.interrupt`), wait-mode children are released rather than
+    /// stopped; with `hold` the queue is held as a Stop holds it.
     Interrupt {
         run_id: Option<RunId>,
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
         reply: Reply<crate::api::InterruptOutcome>,
     },
     /// Like [`Msg::Interrupt`], enforcing `ceiling` against the target card's live `runtime_mode`
@@ -635,6 +637,11 @@ pub enum Msg {
     Stop {
         hold: bool,
         reply: Option<Reply<Option<RunId>>>,
+    },
+    /// Internal cascading stop from `stop_agents`: stops the thread and propagates `hold`
+    /// atomically to every nested wait-mode descendant without marking `StoppedBy::Person`.
+    StopCascade {
+        hold: bool,
     },
     /// `task.cancel`: cancels running, starting, slot-waiting, preparing, or unheld queued work,
     /// preserving wait-child cascade and recording `reason` on `run.finished`.
@@ -754,7 +761,7 @@ impl std::fmt::Debug for Msg {
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
-            Msg::Stop { .. } => "stop",
+            Msg::Stop { .. } | Msg::StopCascade { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
@@ -922,6 +929,8 @@ struct ActiveRun {
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
     no_cascade: bool,
+    /// When `no_cascade` is false, whether automatic wait-child cascade holds each child's queue.
+    cascade_hold: bool,
     /// Why and by whom it was interrupted ([Host::interrupt_thread], or a person's Stop, which
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
     /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
@@ -2177,9 +2186,12 @@ impl Actor {
                 hold,
                 reason,
                 stopped_by,
+                cascade,
                 reply,
             } => {
-                let outcome = self.interrupt(run_id, hold, reason, stopped_by).await;
+                let outcome = self
+                    .interrupt(run_id, hold, reason, stopped_by, cascade)
+                    .await;
                 let _ = reply.send(Ok(outcome));
             }
             Msg::InterruptWithCeiling {
@@ -2222,6 +2234,15 @@ impl Actor {
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
+                }
+            }
+            Msg::StopCascade { hold } => {
+                let _ = self.stop_inner(hold, false, hold).await;
+                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
+                if let Err(error) = self.cancel_watch_wakes(None) {
+                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
                 }
             }
             Msg::CancelTask { reason, reply } => {
@@ -6061,6 +6082,7 @@ impl Actor {
                     steered: Vec::new(),
                     stopping: false,
                     no_cascade: false,
+                    cascade_hold: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     digest_capture: Box::new(RunDigestCapture {
@@ -6199,6 +6221,7 @@ impl Actor {
                     steered: Vec::new(),
                     stopping: false,
                     no_cascade: false,
+                    cascade_hold: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     digest_capture: Box::default(),
@@ -7676,7 +7699,7 @@ impl Actor {
             outcome,
             RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::KnownUnknown
         ) {
-            self.stop_wait_children(&run.run_id);
+            self.stop_wait_children_with_hold(&run.run_id, run.cascade_hold);
         }
         self.host.forget_wait_mode(&run.run_id);
         let run_id = run.run_id.clone();
@@ -7925,20 +7948,29 @@ impl Actor {
     // ------------------------------------------------------------------ stop / requests / queue
 
     fn stop_wait_children(&mut self, run_id: &RunId) {
-        for child in self.host.wait_mode_children(run_id) {
-            if self.host.has_live_waiter(&child) {
-                let active_run = self.host.runtime_of(&child).and_then(|rt| rt.active_run);
+        self.stop_wait_children_with_hold(run_id, false);
+    }
+
+    fn stop_wait_children_with_hold(&mut self, run_id: &RunId, hold: bool) -> Vec<ThreadId> {
+        let children = self.host.wait_mode_children(run_id);
+        for child in &children {
+            if self.host.has_live_waiter(child) {
+                let active_run = self.host.runtime_of(child).and_then(|rt| rt.active_run);
                 self.stopped_wait_children.insert(child.clone(), active_run);
             }
-            self.host.send(
-                &child,
+            let msg = if hold {
+                Msg::StopCascade { hold: true }
+            } else {
                 Msg::Stop {
                     hold: false,
                     reply: None,
-                },
-            );
+                }
+            };
+            self.host.send(child, msg);
         }
         self.host.drop_waiters_of(run_id);
+        self.host.forget_wait_mode_children(run_id, &children);
+        children
     }
 
     async fn stop_screen(&self) {
@@ -7956,6 +7988,7 @@ impl Actor {
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
     ) -> crate::api::InterruptOutcome {
         use crate::api::{InterruptOutcome, InterruptStatus};
         let active = match &self.phase {
@@ -7981,7 +8014,8 @@ impl Actor {
             };
         }
         self.stop_screen().await;
-        self.interrupt_after_screen(hold, reason, stopped_by).await
+        self.interrupt_after_screen(hold, reason, stopped_by, cascade)
+            .await
     }
 
     /// The runtime mode of the turn running now, if any.
@@ -8054,7 +8088,9 @@ impl Actor {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
             self.host.inner.screen.cancel(self.id.as_str());
         }
-        Ok(self.interrupt_after_screen(hold, reason, stopped_by).await)
+        Ok(self
+            .interrupt_after_screen(hold, reason, stopped_by, false)
+            .await)
     }
 
     async fn interrupt_after_screen(
@@ -8062,6 +8098,7 @@ impl Actor {
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
     ) -> crate::api::InterruptOutcome {
         use crate::api::{InterruptOutcome, InterruptStatus};
         if hold {
@@ -8070,7 +8107,10 @@ impl Actor {
         let Phase::Running(run) = &mut self.phase else {
             unreachable!("matched a running run");
         };
-        run.no_cascade = true;
+        run.no_cascade = !cascade;
+        if cascade {
+            run.cascade_hold = hold;
+        }
         // The first interrupt's reason and stopper win.
         if run.interrupted_by.is_none() {
             run.interrupted_by = Some(Box::new(InterruptedBy {
@@ -8079,6 +8119,14 @@ impl Actor {
             }));
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+        let children_stopped = if cascade {
+            self.stop_wait_children_with_hold(&run_id, hold)
+        } else {
+            Vec::new()
+        };
+        let Phase::Running(run) = &mut self.phase else {
+            unreachable!("matched a running run");
+        };
         // A run a Stop or an earlier interrupt already reached is not interrupted again: a
         // second engine interrupt that fails would stop the whole session.
         let already = std::mem::replace(&mut run.stopping, true);
@@ -8091,12 +8139,21 @@ impl Actor {
         InterruptOutcome {
             status: InterruptStatus::Interrupted,
             run_id: Some(run_id),
-            stop_cascade: false,
-            children_stopped: Vec::new(),
+            stop_cascade: cascade,
+            children_stopped,
         }
     }
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
+        self.stop_inner(hold, hold, false).await
+    }
+
+    async fn stop_inner(
+        &mut self,
+        hold: bool,
+        mark_person: bool,
+        cascade_hold: bool,
+    ) -> Option<RunId> {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await;
         }
@@ -8149,14 +8206,17 @@ impl Actor {
                 // the cascade to wait children stop without it and are not marked. The first
                 // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
                 // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
-                if hold && !already_stopping && run.interrupted_by.is_none() {
+                if mark_person && !already_stopping && run.interrupted_by.is_none() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: None,
                         stopped_by: Some(goat2_contracts::StoppedBy::Person),
                     }));
                 }
+                if cascade_hold {
+                    run.cascade_hold = true;
+                }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-                self.stop_wait_children(&run_id);
+                self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;

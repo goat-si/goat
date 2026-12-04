@@ -170,7 +170,8 @@ describe("extended GOAT 2 command mappings", () => {
             origin: "app_owned",
             driver: "codex",
             childThreadId: "t-child",
-            runId: "run-5",
+            runId: "run-parent-5",
+            childActiveRunId: "run-5",
           });
 
           yield* dispatchGoat2Command(wire, {

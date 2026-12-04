@@ -232,10 +232,30 @@ function effectiveChildTimingAndStatus(
   readonly updatedAt: DateTime.Utc;
   readonly result: string | null;
 } {
+  const cardUpdatedAt = parseDate(card?.updatedAt);
   const cardStatus = card ? resolveChildCardSubagentStatus(card, draft.reportedStatus) : undefined;
+  const cardCompletionAt =
+    card !== undefined ? (parseDate(card.latestRunCompletedAt) ?? cardUpdatedAt) : null;
+  const cardOlderThanRestart =
+    !card?.fenced &&
+    draft.status === "running" &&
+    draft.startedAt !== null &&
+    cardCompletionAt !== null &&
+    DateTime.toEpochMillis(cardCompletionAt) < DateTime.toEpochMillis(draft.startedAt);
+
   let status: SubagentStatus = draft.status;
   if (cardStatus !== undefined) {
     if (cardStatus === "running" || cardStatus === "pending" || cardStatus === "waiting") {
+      status = cardStatus;
+    } else if (cardOlderThanRestart) {
+      // Child was restarted (new `child.started` after the cached card's last finished run):
+      // keep the new run active until a fresh card or wake arrives.
+      status = draft.status;
+    } else if (
+      (cardStatus === "failed" || cardStatus === "interrupted") &&
+      cardUpdatedAt !== null &&
+      DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
+    ) {
       status = cardStatus;
     } else if (draft.reportedStatus !== undefined) {
       status = mapChildSubagentStatus(draft.reportedStatus);
@@ -250,7 +270,6 @@ function effectiveChildTimingAndStatus(
   const completedAt = isTerminalSubagentStatus(status)
     ? (draft.completedAt ?? parseDate(card?.latestRunCompletedAt) ?? parseDate(card?.updatedAt))
     : null;
-  const cardUpdatedAt = parseDate(card?.updatedAt);
   const updatedAt =
     cardUpdatedAt !== null && DateTime.toEpochMillis(cardUpdatedAt) > DateTime.toEpochMillis(draft.updatedAt)
       ? cardUpdatedAt

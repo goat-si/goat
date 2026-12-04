@@ -342,12 +342,16 @@ export async function stopBackgroundWorkTargets<
   }) => Promise<TResult>;
   readonly isInterrupted: (result: TResult) => boolean;
   readonly formatFailure?: (result: TResult) => string;
+  readonly delegateChildStopToParent?: boolean | undefined;
 }): Promise<TResult & { readonly targetSummary?: string }> {
-  const targetIds = backgroundStopThreadIds(
-    input.parentThreadId,
-    input.tasks,
-    input.activeThreadBusy,
-  );
+  const targetIds =
+    input.delegateChildStopToParent === true
+      ? [input.parentThreadId]
+      : backgroundStopThreadIds(
+          input.parentThreadId,
+          input.tasks,
+          input.activeThreadBusy,
+        );
   const labelByThreadId = new Map<ThreadId, string>([[input.parentThreadId, "this thread"]]);
   for (const task of input.tasks) {
     if (task.kind === "subagent" && task.childThreadId !== undefined) {
@@ -374,6 +378,9 @@ export async function stopBackgroundWorkTargets<
     (entry) => entry.result._tag === "Failure" && !input.isInterrupted(entry.result),
   )?.result;
   if (failure !== undefined) {
+    if (input.delegateChildStopToParent === true) {
+      return failure;
+    }
     const targetSummary = formatBackgroundStopSummary({
       outcomes,
       isInterrupted: input.isInterrupted,

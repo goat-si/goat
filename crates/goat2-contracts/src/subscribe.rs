@@ -3585,10 +3585,12 @@ pub enum ClientFrame {
     ///   same hold `stop_thread` sets and released the same way: queued follow-ups stay queued
     ///   (not cancelled) until `resume_queue` or the next send that releases a `stop_thread` hold
     ///   (a person's input to the child, or the parent's `thread.send` to it). A stop never
-    ///   releases it. No cascade: if the interrupted child run was waiting on its own
-    ///   children, those waits end with the run, but the grandchildren keep running and are not
-    ///   reported as stopped; stop them with their own targets. A thread target that is not a
-    ///   child of `threadId` answers `failed` and stops nothing.
+    ///   releases it. Cascades to active descendants: when `expectedRunId` matches the child's
+    ///   active run, wait-mode children and active app-owned descendant threads under that child
+    ///   also receive a stop (`hold: true`), while the response still reports only the requested
+    ///   target thread; when `expectedRunId` does not match (`not_running`), neither the child nor
+    ///   any descendant is touched. A thread target that is not a child of `threadId` answers
+    ///   `failed` and stops nothing.
     /// - `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,
     ///   for a native target the subagent item's terminal status. The host waits at most 10 s per
     ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,

@@ -1,12 +1,14 @@
 //! `stop_agents` (lane C C5-12) on the real host: stop chosen agents of one thread, each fenced by
 //! the run the client saw. The frame's rules are on [goat2_contracts::ClientFrame::StopAgents].
 //!
-//! A thread target is an interrupt of that one child run ([Host::interrupt_thread] with
-//! `hold_queue`), never `Msg::Stop`: it holds the child's queue as `stop_thread` does and does not
-//! stop the child's own wait-mode children (their waits end with the run, the grandchildren keep
-//! running). `stopped` means the run's `run.finished` is written; the command waits for that at
-//! most [super::HostOptions::stop_agents_wait] (10 s), all targets at once, and answers `stopping` past it.
-//! A target that answers `not_running` (or `failed`) is left alone: its queue is not held.
+//! A thread target uses a fenced cascading interrupt on that one child run
+//! ([Host::interrupt_thread_cascading] with `hold_queue = true`): when the `expected_run_id`
+//! matches the child's active run, it holds the child's queue, stops wait-mode children with held
+//! queues, and walks active app-owned descendant threads under `child` (`Msg::Stop { hold: true }`).
+//! When the fence does not match (`not_running`) or the target is invalid (`failed`), neither the
+//! child nor any descendants are touched. `stopped` means the target's `run.finished` is written;
+//! the command waits for that at most [super::HostOptions::stop_agents_wait] (10 s), all targets at
+//! once, and answers `stopping` past it.
 //!
 //! A native target is fenced on the parent's active run; no driver can stop a single subagent yet
 //! (the planned `EngineSession::stop_subagent`), so a native target whose run is active answers
@@ -15,6 +17,9 @@
 //! from it may still be running and is not refused as `failed`.
 
 use futures_util::future::join_all;
+use std::collections::{HashSet, VecDeque};
+
+const MAX_DESCENDANT_DEPTH: usize = 16;
 use goat2_contracts::{
     LogEvent, RunId, StopAgentResult, StopAgentStatus, StopAgentTarget, ThreadId,
 };
@@ -68,8 +73,9 @@ pub(crate) async fn stop_agents(
     Ok(join_all(stops).await)
 }
 
-/// A child thread target: interrupt its run `expected` (and hold its queue), then wait for that
-/// run's `run.finished` until `deadline`.
+/// A child thread target: fenced cascading interrupt on `expected` (holding its queue and stopping
+/// active/wait-mode descendants with held queues), then wait for `child`'s `run.finished` until
+/// `deadline`.
 async fn stop_child(
     host: &Host,
     parent: &ThreadId,
@@ -96,13 +102,20 @@ async fn stop_child(
         stop_cascade: false,
         client_request_id: None,
     };
-    match host.interrupt_thread(args, true).await {
+    match host.interrupt_thread_cascading(args, true).await {
         Err(_) => (StopAgentStatus::Failed, None),
         Ok(outcome) if outcome.status != InterruptStatus::Interrupted => {
             (StopAgentStatus::NotRunning, None)
         }
-        Ok(_) => {
-            let status = if finished(host, child, expected, &mut live, deadline).await {
+        Ok(outcome) => {
+            let mut stopped: HashSet<ThreadId> = outcome.children_stopped.into_iter().collect();
+            stop_descendants(host, parent, child, &mut stopped);
+            let ended = finished(host, child, expected, &mut live, deadline).await;
+            if ended {
+                // Sweep once more after `run.finished` in case a descendant started during stopping.
+                stop_descendants(host, parent, child, &mut stopped);
+            }
+            let status = if ended {
                 StopAgentStatus::Stopped
             } else {
                 StopAgentStatus::Stopping
@@ -110,6 +123,71 @@ async fn stop_child(
             (status, Some(expected.clone()))
         }
     }
+}
+
+fn stop_descendants(
+    host: &Host,
+    parent: &ThreadId,
+    child: &ThreadId,
+    stopped: &mut HashSet<ThreadId>,
+) {
+    let cards = host.inner.store.cards();
+    let mut visited = HashSet::new();
+    visited.insert(parent.clone());
+    visited.insert(child.clone());
+    let mut queue = VecDeque::new();
+    queue.push_back((child.clone(), 0usize));
+
+    while let Some((current_id, depth)) = queue.pop_front() {
+        if depth >= MAX_DESCENDANT_DEPTH {
+            continue;
+        }
+        for card in &cards {
+            if card.archived_at.is_some() {
+                continue;
+            }
+            if card
+                .parent
+                .as_ref()
+                .is_none_or(|p| p.thread_id != current_id)
+            {
+                continue;
+            }
+            if !visited.insert(card.id.clone()) {
+                continue;
+            }
+            if descendant_needs_stop(host, card) && stopped.insert(card.id.clone()) {
+                host.send(&card.id, super::actor::Msg::StopCascade { hold: true });
+            }
+            queue.push_back((card.id.clone(), depth + 1));
+        }
+    }
+}
+
+fn descendant_needs_stop(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
+    if card.archived_at.is_some() {
+        return false;
+    }
+    if card.active_run_id.is_some()
+        || matches!(
+            card.status,
+            goat2_contracts::ThreadStatus::Running
+                | goat2_contracts::ThreadStatus::Queued
+                | goat2_contracts::ThreadStatus::NeedsYou
+        )
+    {
+        return true;
+    }
+    if host
+        .runtime_of(&card.id)
+        .is_some_and(|rt| rt.busy || rt.active_run.is_some())
+    {
+        return true;
+    }
+    host.inner
+        .store
+        .fold(&card.id)
+        .is_some_and(|fold| fold.active_run_id.is_some() || !fold.queued_inputs.is_empty())
 }
 
 /// True once run `expected` of `id` has ended (its run.finished line, or the fold no longer has

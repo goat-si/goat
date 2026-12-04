@@ -455,10 +455,12 @@ function ThreadDetailBody(
     props.selectedThreadDetailRef,
     props.environmentId,
   );
+  const backgroundWorkParentBusy =
+    props.activeThreadBusy && props.selectedThread.runtime?.status !== "waiting";
   const effectiveBackgroundTasks = collectPendingBackgroundTasks(
     props.selectedThread.pendingBackgroundTasks,
     props.selectedThread.pullRequests,
-    props.activeThreadBusy,
+    backgroundWorkParentBusy,
   );
   // A background Stop matters only while that work is still pending.
   const serverRunStop =
@@ -638,7 +640,10 @@ function ThreadDetailBody(
             environmentId: props.environmentId,
             parentThreadId: props.selectedThread.id,
             tasks: effectiveBackgroundTasks,
-            activeThreadBusy: props.activeThreadBusy,
+            activeThreadBusy: backgroundWorkParentBusy,
+            delegateChildStopToParent:
+              props.serverConfig?.environment.capabilities.threadStop === true &&
+              !isRemoteMachineThread(props.selectedThread),
             interruptThreadTurn,
             isInterrupted: isAtomCommandInterrupted,
             formatFailure: (entry) => {
@@ -830,7 +835,7 @@ function ThreadDetailBody(
       props.creationState?.kind === "failed",
     pendingBackgroundTasks: props.selectedThread.pendingBackgroundTasks,
     pullRequests: props.selectedThread.pullRequests,
-    activeThreadBusy: props.activeThreadBusy,
+    activeThreadBusy: backgroundWorkParentBusy,
     canOperateThread: props.canOperateThread,
     stopping: statusPending,
     availableWidth:
