@@ -1,4 +1,4 @@
-import { openSystemSettings } from "./permissions/systemSettings.ts";
+import { systemSettingsUrl } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 // GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
@@ -458,9 +458,7 @@ function reloadStaleWindows(key: string | null): void {
 
 const mainWindow = (): BrowserWindow | undefined => liveAppWindows()[0];
 
-type TrayRenderer = { isDestroyed(): boolean; send(channel: string, action: TrayAction): void };
-const trayMenus = new Map<TrayRenderer, NonNullable<ReturnType<typeof parseTrayMenuPayload>>>();
-const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_ACTION, fallback => desktopTray?.update((fallback && trayMenus.get(fallback)) || { needsYou: 0, running: 0, recentThreads: [] }));
+const trayPicks = createTrayPicks<TrayAction, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>(IPC_CHANNELS.TRAY_ACTION);
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
 ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
@@ -475,11 +473,9 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
       send: (_channel, action) => win.webContents.send(IPC_CHANNELS.TRAY_ACTION, action) };
     const registered = renderer;
     trayRenderers.set(event.sender, renderer);
-    const gone = () => { trayMenus.delete(registered); trayPicks.gone(registered); };
-    event.sender.on('did-start-loading', gone);
-    event.sender.once('destroyed', gone);
+    event.sender.on('did-start-loading', () => { trayPicks.gone(registered); });
+    event.sender.once('destroyed', () => { trayPicks.gone(registered); });
   }
-  trayMenus.set(renderer, menu);
   trayPicks.listening(renderer);
   desktopTray?.update(menu);
 });
@@ -1325,4 +1321,10 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     app.quit();
   });
 
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown) => openSystemSettings(event, pane, { trustedInvoke, platform: process.platform, openExternal: shell.openExternal }));
+ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, async (event, pane: unknown) => {
+  if (!trustedInvoke(event)) return false;
+  const url = systemSettingsUrl(pane);
+  if (process.platform !== "darwin" || url === null) return false;
+  await shell.openExternal(url);
+  return true;
+});

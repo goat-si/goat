@@ -33,47 +33,8 @@ fn main() {
         }
     }
     shell_environment::restore_home();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if std::env::var_os("GOAT2_SERVICE_UNIT").is_some()
-        && args.first().is_some_and(|arg| arg == "serve")
-    {
-        let result = goat2_host::service::env::startup_data_dir(
-            &args,
-            std::env::var_os("GOAT2_DATA_DIR"),
-            goat2_host::config::home_dir(),
-        )
-        .and_then(|dir| goat2_host::service::env::apply(&dir));
-        if let Err(err) = result {
-            eprintln!("goat2-host service: {err}");
-            std::process::exit(1);
-        }
-    }
-    let (cfg, wait) = match Command::from_env_and_args(args) {
+    let (cfg, wait) = match Command::from_env_and_args(std::env::args().skip(1)) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
-        Ok(Command::Service { command, data_dir }) => {
-            // install/restart/uninstall stay behind GOAT2_SERVICE_MUTATE=1 until S4c closes the
-            // S4b review r2 P1 (loaded ExecStartPre/Post/Stop not compared); status is live.
-            if !matches!(
-                command,
-                goat2_host::service::systemd::ServiceCommand::Status
-            ) && std::env::var("GOAT2_SERVICE_MUTATE").as_deref() != Ok("1")
-            {
-                eprintln!(
-                    "goat2-host service: install, restart and uninstall are not enabled in this build yet (status works)"
-                );
-                std::process::exit(2);
-            }
-            match goat2_host::service::systemd::dispatch(command, &data_dir, std::env::consts::OS) {
-                Ok(report) => {
-                    println!("{report}");
-                    return;
-                }
-                Err((code, err)) => {
-                    eprintln!("goat2-host service: {err}");
-                    std::process::exit(code);
-                }
-            }
-        }
         Ok(Command::Version) => {
             println!(
                 "{}",
@@ -102,7 +63,9 @@ fn main() {
         }
     };
     // Desktop prepares this environment; all changes here precede runtime threads.
-    if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
+    // Off by default until the probe's cleanup is bounded (S3 review r2 P1: a shell stuck in
+    // uninterruptible I/O after SIGKILL blocks the reap); GOAT2_SHELL_PROBE=1 turns it on.
+    if std::env::var("GOAT2_SHELL_PROBE").as_deref() == Ok("1")
         && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")
     {
         shell_environment::hydrate();

@@ -9,11 +9,9 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 |---|---|---|
 | `apps/desktop/src/permissions/systemSettings.ts`, `main.ts`, `preload.cts` | `apps/desktop/src/permissions/MacPermission.ts:1-19`, `ipc/methods/window.ts:330-346` @ `916b5ccc1b2` | Pane URLs adapted; notifications and automation URLs, allowlist validation and tests are new. |
 | `apps/web/src/settings/PermissionsPage.tsx`, `apps/web/src/host/computerUsePermissions.ts` | `apps/web/src/components/settings/CuaSetupDialog.logic.ts:113-122`, `CuaGrantSteps.tsx:27-80`, `NotificationSettings.tsx:49-76` @ `916b5ccc1b2` | Grant copy and visible polling adapted; settings page, capability gate, statuses and tests are new. |
-| `apps/web/src/v1/seam/goat2/ThreadHeaderBreadcrumb.tsx`, `timeline/V1ThreadTimeline.tsx` | `apps/web/src/components/chat/ChatHeader.tsx:373-420`, `MessagesTimeline.tsx:1119-1132` @ `916b5ccc1b2` | Adapt parent navigation to GOAT 2 cards and reuse the lifted divider. |
 | `apps/desktop/src/tray/trayMenuGate.ts`, `trayMenuGate.test.ts` | `apps/desktop/src/tray/trayMenuGate.ts:1-42`, `trayMenuGate.test.ts:1-50` @ `916b5ccc1b2` | Gate ported; tests adapted to node:test. |
 | `apps/desktop/src/tray/trayMenu.ts`, `trayMenuPayload.ts`, `trayPicks.ts`, `trayIcons.ts`, `trayResidency.ts` and tests | same paths @ `916b5ccc1b2` | Adapted menu and payload for GOAT 2; picks and close policy ported, bitmap drawing extracted, tests adapted to node:test. |
-| `apps/desktop/src/tray/DesktopTray.ts`, `apps/desktop/src/preload.trayAction.test.ts` | `apps/desktop/src/tray/DesktopTray.ts:32-160,180-262`, `apps/desktop/src/preload.trayAction.test.ts:1-67` @ `916b5ccc1b2` | Electron tray adapted to injected ports; preload action test adapted to node:test. |
-| `apps/desktop/resources/tray/*.png`, `apps/desktop/src/tray/trayAssets.ts`, `assets/goat2/tray-template.svg` | `assets/goat2/app-icon-universal.svg`, `assets/goat2/goat2-16.png`, `assets/goat2/goat2-32.png` @ `4c6fda6a567` | GOAT 2 head template and coloured icons; PNGs embedded by `scripts/embed-tray-assets.mjs`. |
+| `apps/desktop/src/tray/DesktopTray.ts`, `trayAssets.ts`, `apps/desktop/resources/tray/*.png`, `apps/desktop/src/preload.trayAction.test.ts` | `apps/desktop/src/tray/DesktopTray.ts:32-160,180-262`, `apps/desktop/resources/tray/*.png`, `apps/desktop/src/preload.trayAction.test.ts:1-67` @ `916b5ccc1b2` | Electron tray adapted to injected ports; original PNG assets embedded for packaged builds; preload action test adapted to node:test. |
 | `apps/web/src/desktop/trayMenuFeed.ts`, `trayMenuFeed.test.ts` | `apps/web/src/desktopTray.ts:27-78,106-154,168-202,225-239` @ `916b5ccc1b2` | Adapted scheduler, recent cards, and navigation to GOAT 2's host and badge; tests are new. |
 | `apps/desktop/src/app/DesktopSystemWake.ts`, `DesktopSystemWake.test.ts` | `apps/desktop/src/app/DesktopSystemWake.ts:1-80` @ `916b5ccc1b2` | Adapted power events and wall-clock dedupe; SSH tunnel revalidation omitted because GOAT 2 desktop has no SSH environment. Test is new. |
 | `crates/goat2-contracts/src/card.rs` `ThreadCard.active_run_id` | `apps/server/src/orchestration-v2/ProjectionAwareness.ts:6-15,27-33` @ `502ef3875c5028cdcdacfe1491b498f99cded29a` | GOAT 2-only card field; v1 derived per-thread run state from its projection. Store refresh is lane A's follow-up. |
@@ -22,13 +20,12 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 | `apps/mobile/src/features/threads/thread-list-v2-items.tsx` (card status slot) | same file @ `916b5ccc1b2`; status presentation from `apps/web/src/components/sidebar/SidebarThreadRow.tsx:1288-1345` @ `916b5ccc1b2` | deliberate v1 delta (docs/DECISIONS.md, Jun 2026-11-30 20:55): the status is icon-only like v1 desktop (spinner for working, the status icon otherwise); the visible label stays only for Approval and Input; the 'Working'/'Waiting' text and its live `ThreadListV2Duration` are dropped (the component stays, unused by the row); the row's accessibility label keeps the full status text; pin, queued and Woke unchanged |
 
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
-`git show origin/dev:<path>`. GOAT 2 is MIT-licensed and includes MIT-licensed code from T3 Code
-(see `NOTICE` and `LICENSES/T3-Code-MIT.txt`).
+`git show origin/dev:<path>`. GOAT is MIT, forked from T3 Code; see `LICENSE` / `NOTICE`.
 
 | GOAT 2 path | Source path (goat origin/dev) | How |
 |---|---|---|
-| LICENSE | — | MIT License (`Copyright (c) 2026 goat-si contributors`); T3 Code MIT text preserved in `LICENSES/T3-Code-MIT.txt`, `apps/web/src/v1/LICENSE`, and `packages/v1/LICENSE` |
-| NOTICE | NOTICE | Updated third-party notices: T3 Code scoped to `apps/web/src/v1/`, `packages/v1/`, and tracked lifted files |
+| LICENSE | LICENSE | verbatim |
+| NOTICE | NOTICE | verbatim |
 | .gitignore | .gitignore | verbatim |
 | tsconfig.base.json | tsconfig.base.json | compilerOptions verbatim; @effect/language-service plugin removed |
 | packages/contracts/src/baseSchemas.ts | packages/contracts/src/baseSchemas.ts | verbatim |
@@ -1305,16 +1302,6 @@ Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per 
 
 
 ## One server per machine (lane R-L, 2026-11-29)
-
-Service management (Linux; launchd and Task Scheduler management are future slices):
-
-| GOAT 2 | GOAT 1 source | Adaptation |
-|---|---|---|
-| `crates/goat2-host/src/service.rs` renderers and names | `apps/server/src/cloud/bootService.ts:95-205`; `apps/pen/internal/cli/service_task.go:27-79` @ 916b5ccc1b2 | Separate per-data-directory names and `serve --wait`; launchd and systemd restart settings, logging, and Windows interactive least-privilege task. Systemd user-manager operations use an injected runner with deadlines, verify the complete owned unit before mutation, and match systemd MainPID to the answering service-owned host. |
-| `crates/goat2-host/src/service/systemd.rs` user-manager prerequisite and operations | `apps/server/src/cloud/bootService.ts:615-683` @ 916b5ccc1b2 | Adapted: check the user manager and linger, request linger and recheck, refuse foreign units, and verify systemd PID against host identity. GOAT 2 adds per-data-directory names, bounded calls and keeps data on uninstall. |
-| `crates/goat2-host/src/service/env.rs` and `main.rs` service environment | `apps/server/src/serviceLauncher.ts:104-131` and `docs/user/background-service.md:65-87` @ 916b5ccc1b2 | Adapted: literal dotenv values are re-read on each unit start, with HOME and explicit GOAT2_ identity/management variables additionally protected; GOAT2_HOST_PORT and GOAT2_CODEX_BIN remain configurable; ignored names are logged without values. |
-| `crates/goat2-host/src/service.rs` systemd policy | `apps/server/src/cloud/bootService.ts:104-136` @ 916b5ccc1b2 | Start limits, OOMPolicy, CPUWeight, and MemoryLow copied for the user unit. WorkingDirectory, IOWeight and ManagedOOMPreference are included; `systemd-analyze --user verify` accepted these settings on this machine (their practical cgroup effect depends on delegation and ownership). |
-
 
 Source: GOAT v1 `~/Developer/goat` at `916b5ccc1b2` (`git show 916b5ccc1b2:<path>`).
 
@@ -3051,10 +3038,3 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 | `apps/desktop/src/updates/updateInstallRecord.ts`, `UpdateStoragePort.ts`, `FakeUpdateStorage.ts` | `apps/desktop/src/updates/updateInstallRecord.ts:1-49`, `updateTransfer.ts:55-145`, `updatesTestHarness.ts` @ `916b5ccc1b2` | Adapted install record and injected pending-update/file storage boundary; fake is for tests. |
 | `apps/desktop/src/updates/semver.ts` | `packages/shared/src/semver.ts:1-147` @ `916b5ccc1b2` | Adapted semver parsing and ordering excerpt. |
 | `apps/desktop/src/updates/updateInstallation.ts`, `updateInstallation.test.ts` | same paths @ `916b5ccc1b2` | Adapted installation classification, messages, and node:test cases; environment inspection remains for wiring. |
-
-## R-L2 S5: headless installers (@916b5ccc1b2)
-
-| GOAT 2 | GOAT 1 | Treatment |
-|---|---|---|
-| `scripts/install-goat2-server.sh` | `scripts/install-goat-server.sh:1-20,64-179`, `scripts/install.sh:197-368` | Adapted options, platform selection, verified release download, staged versions and launcher switch. GOAT 2 refuses unverified archives and preserves immutable version directories and running hosts. |
-| `scripts/install-goat2-server.ps1` | `scripts/install-goat-server.sh:1-20,64-179`, `scripts/install.sh:197-368` | Adapted the same flow for Windows; immutable executables and atomic command shims avoid live executable replacement. |

@@ -8,9 +8,8 @@ export interface TrayActionRenderer<A> {
  * Holds the latest tray action until a renderer that listens for it is known. A renderer counts
  * once it publishes a menu, which it does only after subscribing.
  */
-export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: string, onGone: (fallback: R | null) => void = () => {}) {
+export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: string) {
   let renderer: R | null = null;
-  const publishers = new Set<R>();
   let pending: A | null = null;
   const deliver = () => {
     if (pending === null || renderer === null || renderer.isDestroyed()) return;
@@ -27,17 +26,13 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
       if (renderer !== null && !renderer.isDestroyed()) renderer.send(channel, action);
     },
     listening: (next: R) => {
-      publishers.delete(next);
-      publishers.add(next);
       renderer = next;
       deliver();
     },
     /** Returns whether `gone` was the listening renderer. */
     gone: (gone: R) => {
-      publishers.delete(gone);
       if (renderer !== gone) return false;
-      renderer = [...publishers].at(-1) ?? null;
-      onGone(renderer);
+      renderer = null;
       return true;
     },
     isListening: (candidate: R) => renderer === candidate,
