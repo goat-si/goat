@@ -37,6 +37,7 @@ else if (args[0] === "config") {
   if (config.expired) { console.error("invalid_grant: synthetic provider output"); process.exitCode = 1; }
   else if (args[1] === "user") console.log(JSON.stringify({ username: "alice" }));
   else if (args[1] === "graphql") console.log(JSON.stringify({ data: { project: null } }));
+  else if (args[1].includes("/merge_requests/7/diffs?")) console.log(JSON.stringify([{ old_path: "src/a.ts", new_path: "src/a.ts", diff: "@@ -1 +1 @@\n-old\n+new\n" }]));
   else if (args[1].includes("/bridges")) console.log("[]");
   else if (!args[1].includes("merge_requests/")) console.log(JSON.stringify({ id: config.projectId ?? 123, merge_method: "merge", squash_option: "always" }));
   else {

@@ -39,7 +39,8 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 `busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
-`pr.get`, `pr.detail`, `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
+`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.timeline`, `pr.diff`, `pr.diff_file_contents`,
+`forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
 settles gets `busy` at once, so cancel reservations stay within the 64-call bound.
@@ -75,6 +76,9 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
 | `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
+| `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
+| `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
 
@@ -93,6 +97,17 @@ rebaseRequired may be absent but not null. Author requires string login and null
 avatarUrl, with optional boolean isBot. Counts are integers in `0..=4_294_967_295`. Unknown summary
 or author fields are rejected. Open enum values remain strings, allowing future values. The helper
 rejects a summary or detail whose summary host, repository or number differs from the request.
+
+PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
+v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is
+1–4096 UTF-16 code units, `revision` is `{baseSha, headSha}`, and `changeType` is `change`,
+`rename-pure`, `rename-changed`, `new`, or `deleted`; both file paths are trimmed nonempty strings.
+The helper verifies that a requested commit uniquely matches a commit in this PR and that file
+contents refer to a path pair in its diff. Multi-file diff pages that exceed the frame limit are
+split at file boundaries and resumed with a helper cursor; the helper rereads the provider page
+and refuses a continuation if the page or request scope changed. A single oversized file and
+other oversized results are refused with `payload_too_large`. All three reads support `cancel`
+and the same credential fence as `pr.list`.
 
 ### CredentialSnapshot
 

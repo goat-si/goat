@@ -1,0 +1,59 @@
+use goat2_contracts::{
+    PullRequestActivity, PullRequestDiffArgs, PullRequestDiffResult, PullRequestReaction,
+};
+use serde_json::json;
+
+#[test]
+fn activity_roundtrip_and_reject_empty_comment_id() {
+    let value = json!({"comments":[{"id":"c1","kind":"review","author":null,"body":"ok","createdAt":"2026-12-04T00:00:00Z","url":null,"path":null,"reviewState":"APPROVED"}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
+    let parsed: PullRequestActivity = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let mut invalid = value;
+    invalid["comments"][0]["id"] = json!("");
+    assert!(serde_json::from_value::<PullRequestActivity>(invalid).is_err());
+    let mut invalid_actor = value_with_actor();
+    invalid_actor["comments"][0]["author"] = json!({"login":""});
+    assert!(serde_json::from_value::<PullRequestActivity>(invalid_actor).is_err());
+}
+
+fn value_with_actor() -> serde_json::Value {
+    json!({"comments":[{"id":"c1","kind":"review","author":{"login":"alice","name":null,"avatarUrl":null},"body":"ok","createdAt":"date","url":null,"path":null,"reviewState":null}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]})
+}
+
+#[test]
+fn diff_args_reject_oversize_path() {
+    let valid = json!({"reference":{"host":"github.com","repository":"owner/repo","number":1},"path":"file"});
+    let parsed: PullRequestDiffArgs = serde_json::from_value(valid.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), valid);
+    let mut invalid = valid.clone();
+    invalid["path"] = json!("x".repeat(4097));
+    assert!(serde_json::from_value::<PullRequestDiffArgs>(invalid).is_err());
+    let mut invalid_cursor = valid;
+    invalid_cursor["cursor"] = json!("");
+    assert!(serde_json::from_value::<PullRequestDiffArgs>(invalid_cursor).is_err());
+    let schema = goat2_contracts::codegen::schema_value::<PullRequestDiffResult>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(!validator.is_valid(&json!({"patch":"","truncated":false,"nextCursor":""})));
+    assert!(
+        serde_json::from_value::<PullRequestDiffResult>(
+            json!({"patch":"","truncated":false,"nextCursor":""})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PullRequestReaction>(
+            json!({"content":"heart","count":1,"actors":[""],"viewerHasReacted":false})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn linked_threads_reject_empty_ids() {
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(
+            json!({"threads":[""]})
+        )
+        .is_err()
+    );
+}

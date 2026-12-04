@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "additions": {
+      "format": "double",
+      "type": "number"
+    },
+    "deletions": {
+      "format": "double",
+      "type": "number"
+    },
+    "path": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "additions",
+    "deletions"
+  ],
+  "title": "PullRequestOmittedFileStat",
+  "type": "object"
+}

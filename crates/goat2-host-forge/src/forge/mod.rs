@@ -59,10 +59,36 @@ pub struct PullRequestListRef {
     pub cursor: Option<goat2_contracts::PullRequestListCursor>,
 }
 
+/// All parameters that affect a PR read belong to its flight and cache key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PrReadParams {
+    Timeline,
+    Diff {
+        cursor: Option<String>,
+        commit: Option<String>,
+        path: Option<String>,
+        revision: Option<(String, String)>,
+    },
+    Contents {
+        commit: Option<String>,
+        change_type: String,
+        old_path: String,
+        new_path: String,
+    },
+}
+impl PrReadParams {
+    fn operation(&self) -> ForgeOperation {
+        // The existing enum is exhaustively matched by W2 host tests. PrReadParams is the
+        // operation discriminator in RequestKey until the host wiring can change that enum.
+        ForgeOperation::PullRequestActivity
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RequestKey {
     Single(PullRequestRef),
     List(PullRequestListRef),
+    PrRead(PullRequestRef, PrReadParams),
 }
 
 impl RequestKey {
@@ -70,6 +96,7 @@ impl RequestKey {
         match self {
             Self::Single(r) => &r.host,
             Self::List(r) => &r.host,
+            Self::PrRead(r, _) => &r.host,
         }
     }
 }
@@ -80,6 +107,13 @@ pub type ForgeBackendError = Box<dyn Error + Send + Sync + 'static>;
 /// `ScopedForgeBackend`, which is passed the admitted snapshot at dispatch.
 #[async_trait]
 pub trait ForgeBackend: Send + Sync + 'static {
+    async fn read_pr(
+        &self,
+        _request: &PullRequestRef,
+        _params: &PrReadParams,
+    ) -> Result<ForgeRead, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     async fn read_pull_request(
         &self,
         request: &PullRequestRef,
@@ -109,6 +143,17 @@ pub trait ForgeBackend: Send + Sync + 'static {
 /// any bytes leave the process. Rotation after that write is an in-flight request; the service
 /// fences its completion. Never reread ambient credentials or substitute another account.
 pub trait ScopedForgeBackend: Send + Sync + 'static {
+    fn dispatch_pr_read(
+        &self,
+        _request: &PullRequestRef,
+        _params: &PrReadParams,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     fn dispatch_list(
         &self,
         _request: &PullRequestListRef,
@@ -182,6 +227,9 @@ pub enum ForgeRead {
     Activity(PullRequestActivity),
     Providers(Vec<ForgeProviderStatus>),
     List(goat2_contracts::PullRequestListResult),
+    Timeline(goat2_contracts::PullRequestActivity),
+    Diff(goat2_contracts::PullRequestDiffResult),
+    DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
 }
 
 /// Machine/host execution identity selected by the caller; it must distinguish execution contexts
@@ -424,9 +472,10 @@ impl ForgeService {
     }
     /// Invalidates every credential scope for this exact PR and prevents stale completions.
     pub fn invalidate(&self, request: &PullRequestRef) {
-        invalidate_matching(&self.state, |key| {
-            key.request == RequestKey::Single(request.clone())
-        });
+        invalidate_matching(
+            &self.state,
+            |key| matches!(&key.request, RequestKey::Single(r) | RequestKey::PrRead(r, _) if r == request),
+        );
     }
 
     /// Acquire identity only after lease admission and before consulting cache or flights.
@@ -515,6 +564,37 @@ impl ForgeService {
         )?;
         self.read_operation(lease.id, ForgeOperation::PullRequestList, true)
             .await
+    }
+    pub async fn read_pr_fake(&self, request: PullRequestRef, params: PrReadParams) -> ReadResult {
+        if !matches!(self.backend, Backend::Fake(_)) {
+            return Err(ForgeError::Unavailable);
+        }
+        let operation = params.operation();
+        let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
+        self.read_operation(lease.id, operation, false).await
+    }
+    pub async fn read_pr_scoped(
+        &self,
+        request: PullRequestRef,
+        params: PrReadParams,
+        context: ExecutionContext,
+        source: Arc<dyn CredentialSource>,
+    ) -> ReadResult {
+        if !self.is_scoped()
+            || context.operation != params.operation()
+            || context.execution.trim().is_empty()
+            || context.execution != context.execution.trim()
+            || context.execution.chars().any(char::is_control)
+            || !valid_repository(&request.repository)
+        {
+            return Err(ForgeError::Unavailable);
+        }
+        let operation = params.operation();
+        let lease = self.open_fresh(
+            RequestKey::PrRead(request, params),
+            SurfaceScope::Credential { context, source },
+        )?;
+        self.read_operation(lease.id, operation, false).await
     }
     fn open_fresh(
         &self,
@@ -792,6 +872,24 @@ impl ForgeService {
                     let ReadScope::Fake(operation) = key.scope else {
                         return Err(ForgeError::Unavailable);
                     };
+                    if let RequestKey::PrRead(request, params) = &key.request {
+                        let read = backend
+                            .read_pr(request, params)
+                            .await
+                            .map_err(map_backend_error)?;
+                        if !matches!(
+                            (params, &read),
+                            (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
+                                | (
+                                    PrReadParams::Contents { .. },
+                                    ForgeRead::DiffFileContents(_)
+                                )
+                        ) {
+                            return Err(ForgeError::Transport);
+                        }
+                        return Ok(read);
+                    }
                     let RequestKey::Single(request) = &key.request else {
                         return Err(ForgeError::Unavailable);
                     };
@@ -857,19 +955,43 @@ impl ForgeService {
                                         invalidated: generation.clone(),
                                     },
                                 ),
+                                RequestKey::PrRead(request, params) => backend.dispatch_pr_read(
+                                    request,
+                                    params,
+                                    &context,
+                                    snapshot.identity(),
+                                    snapshot.value(),
+                                    DispatchFence {
+                                        snapshot: snapshot.clone(),
+                                        state: state.clone(),
+                                        invalidated: generation.clone(),
+                                    },
+                                ),
                             }
                             .map_err(map_backend_error)
                         })
                         .map_err(map_credential_error)??;
                     let result = dispatch.await.map_err(map_backend_error)?;
-                    if !matches!(
-                        (&context.operation, &result),
-                        (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
-                            | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
-                            | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
-                            | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
-                            | (ForgeOperation::PullRequestList, ForgeRead::List(_))
-                    ) {
+                    let valid = match &key.request {
+                        RequestKey::PrRead(_, params) => matches!(
+                            (params, &result),
+                            (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
+                                | (
+                                    PrReadParams::Contents { .. },
+                                    ForgeRead::DiffFileContents(_)
+                                )
+                        ),
+                        _ => matches!(
+                            (&context.operation, &result),
+                            (ForgeOperation::PullRequestSummary, ForgeRead::Summary(_))
+                                | (ForgeOperation::PullRequestDetail, ForgeRead::Detail(_))
+                                | (ForgeOperation::PullRequestActivity, ForgeRead::Activity(_))
+                                | (ForgeOperation::ProviderStatus, ForgeRead::Providers(_))
+                                | (ForgeOperation::PullRequestList, ForgeRead::List(_))
+                        ),
+                    };
+                    if !valid {
                         return Err(ForgeError::Transport);
                     }
                     // Detect a source rotation observed while the provider was running, including
@@ -931,6 +1053,7 @@ impl ForgeService {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Providers(_) => Duration::ZERO,
+                    ForgeRead::Diff(_) | ForgeRead::DiffFileContents(_) => Duration::ZERO,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {

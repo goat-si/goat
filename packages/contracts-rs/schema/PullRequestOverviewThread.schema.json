@@ -1,0 +1,198 @@
+{
+  "$defs": {
+    "PullRequestActivityActor": {
+      "additionalProperties": false,
+      "description": "Actor as required by v1 activity: both nullable fields must be present.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "login": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "PullRequestReaction": {
+      "additionalProperties": false,
+      "properties": {
+        "actors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "content": {
+          "$ref": "#/$defs/PullRequestReactionContent"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "viewerHasReacted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "count",
+        "actors",
+        "viewerHasReacted"
+      ],
+      "type": "object"
+    },
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    },
+    "PullRequestThreadComment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "editedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body",
+        "createdAt",
+        "url"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "canResolve": {
+      "type": "boolean"
+    },
+    "commentCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/$defs/PullRequestThreadComment"
+      },
+      "type": "array"
+    },
+    "id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "isOutdated": {
+      "type": "boolean"
+    },
+    "isResolved": {
+      "type": "boolean"
+    },
+    "line": {
+      "type": "null"
+    },
+    "nextCommentsCursor": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "path": {
+      "type": "null"
+    },
+    "side": {
+      "$ref": "#/$defs/PullRequestDiffSide"
+    }
+  },
+  "required": [
+    "id",
+    "path",
+    "line",
+    "side",
+    "isResolved",
+    "isOutdated",
+    "comments"
+  ],
+  "title": "PullRequestOverviewThread",
+  "type": "object"
+}

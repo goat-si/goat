@@ -177,6 +177,10 @@ test("recorded GitHub bot comments and review pass through the activity driver",
       assert.ok(result.comments.some((comment) => comment.kind === kind && comment.author?.isBot === true), kind);
     }
     assert.deepEqual(result, normalized);
+    const timeline = await adapter.getPullRequestTimeline!(realKey, credential("fixture"), signal());
+    assert.ok(timeline.comments.some((comment) => comment.kind === "review"));
+    assert.ok(Array.isArray(timeline.reviewThreads));
+    assert.ok(Array.isArray(timeline.commits));
   } finally { await h.runtime.dispose(); }
 });
 

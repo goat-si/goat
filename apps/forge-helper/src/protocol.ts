@@ -1,5 +1,7 @@
 import type { PullRequestActor, PullRequestSummary, PullRequestListCursor, PullRequestListResult, PullRequestListState, PullRequestInvolvement } from "@goat2/contracts-rs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { PullRequestActivity as Timeline, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
+import type { DiffKey, ContentsKey } from "./pr-reads.ts";
 
 export const PROTOCOL_VERSION = 1;
 /** Maximum UTF-8 bytes in a JSONL frame, excluding the LF. */
@@ -265,6 +267,9 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
+  getPullRequestTimeline?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<Timeline>;
+  getPullRequestDiff?(key: DiffKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffResult>;
+  getPullRequestDiffFileContents?(key: ContentsKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffFileContentsResult>;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
   restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
   resolveGitLabCliCredential?(input: { cwd: string; origin: string; account: string | null }, signal: AbortSignal): Promise<GitLabCliIdentity>;

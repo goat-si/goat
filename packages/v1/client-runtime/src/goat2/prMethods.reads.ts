@@ -1,0 +1,57 @@
+// v1 reference: packages/contracts/src/pullRequest.ts:698-764, apps/server/src/ws.ts:2564-2572.
+// These handlers are intentionally not registered until the host exposes their commands.
+import {
+  PullRequestActivity, PullRequestDiffInput, PullRequestDiffResult, PullRequestDiffFileContentsInput,
+  PullRequestDiffFileContentsResult, PullRequestLinkedThreadsResult, PullRequestOperationError,
+  PullRequestRef, WS_METHODS,
+} from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type { CommandBody } from "./frames.ts";
+import { mapPullRequestError, resolveProjectCwd, toWirePullRequestRef } from "./prMethods.ts";
+import type { Goat2Wire } from "./threadRegistry.ts";
+
+function read(wire: Goat2Wire, input: PullRequestRef, operation: string, type: string, field: string, extra: Record<string, unknown> = {}) {
+  return resolveProjectCwd(wire, input, operation).pipe(
+    Effect.flatMap((cwd) => wire.command({ type, cwd, pullRequest: toWirePullRequestRef(input), ...extra } as unknown as CommandBody)),
+    Effect.flatMap((result) => {
+      const value = (result as unknown as Record<string, unknown> | undefined)?.[field];
+      return value === undefined
+        ? Effect.fail(new PullRequestOperationError({ operation, detail: `Host did not return ${operation}` }))
+        : Effect.succeed(value);
+    }),
+    Effect.mapError((error) => mapPullRequestError(operation, error)),
+  );
+}
+function decodeError(operation: string, cause: unknown) {
+  return new PullRequestOperationError({ operation, detail: `Invalid ${operation} response`, cause });
+}
+export function getGoat2PullRequestTimeline(wire: Goat2Wire, input: PullRequestRef) {
+  return read(wire, input, "activity", "pull_request_timeline", "pullRequestTimeline").pipe(
+    Effect.flatMap((value) => Effect.try({ try: () => Schema.decodeUnknownSync(PullRequestActivity)(value), catch: (error) => decodeError("activity", error) })),
+  );
+}
+export function getGoat2PullRequestDiff(wire: Goat2Wire, input: PullRequestDiffInput) {
+  return read(wire, input, "diff", "pull_request_diff", "pullRequestDiff", {
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    ...(input.commit === undefined ? {} : { commit: input.commit }),
+    ...(input.path === undefined ? {} : { path: input.path }),
+    ...(input.revision === undefined ? {} : { revision: input.revision }),
+  }).pipe(Effect.flatMap((value) => Effect.try({ try: () => Schema.decodeUnknownSync(PullRequestDiffResult)(value), catch: (error) => decodeError("diff", error) })));
+}
+export function getGoat2PullRequestDiffFileContents(wire: Goat2Wire, input: PullRequestDiffFileContentsInput) {
+  return read(wire, input, "diffFileContents", "pull_request_diff_file_contents", "pullRequestDiffFileContents", {
+    ...(input.commit === undefined ? {} : { commit: input.commit }), changeType: input.changeType, oldPath: input.oldPath, newPath: input.newPath,
+  }).pipe(Effect.flatMap((value) => Effect.try({ try: () => Schema.decodeUnknownSync(PullRequestDiffFileContentsResult)(value), catch: (error) => decodeError("diffFileContents", error) })));
+}
+export function getGoat2PullRequestLinkedThreads(wire: Goat2Wire, input: PullRequestRef) {
+  return read(wire, input, "linkedThreads", "pull_request_linked_threads", "pullRequestLinkedThreads").pipe(
+    Effect.flatMap((value) => Effect.try({ try: () => Schema.decodeUnknownSync(PullRequestLinkedThreadsResult)(value), catch: (error) => decodeError("linkedThreads", error) })),
+  );
+}
+export const registerGoat2PrReadMethods = () => ({
+  [WS_METHODS.pullRequestsActivity]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestTimeline(wire, Schema.decodeUnknownSync(PullRequestRef)(input)),
+  [WS_METHODS.pullRequestsLinkedThreads]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestLinkedThreads(wire, Schema.decodeUnknownSync(PullRequestRef)(input)),
+  [WS_METHODS.pullRequestsDiffFileContents]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestDiffFileContents(wire, Schema.decodeUnknownSync(PullRequestDiffFileContentsInput)(input)),
+  "pullRequests.diff": (wire: Goat2Wire, input: unknown) => getGoat2PullRequestDiff(wire, Schema.decodeUnknownSync(PullRequestDiffInput)(input)),
+});

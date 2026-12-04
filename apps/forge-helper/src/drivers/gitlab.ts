@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -192,7 +193,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     return Object.freeze(local) as CredentialSnapshot;
   };
 
-  const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean) => {
+  const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean, raw?: Effect.Effect<unknown, PullRequestProviderError>) => {
     if (!enabled || !binary || !instance.pullRequests) throw new ForgeError("unavailable");
     const credential = await materialize(admitted, key.cwd, signal);
     const host = normalizeDestination(key.host);
@@ -263,9 +264,9 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       }),
     });
     const params = { cwd: key.cwd, host, repository: key.repository, number: key.number };
-    if (!detail && !instance.pullRequests.getChangeRequestSummary) throw new ForgeError("unavailable");
-    const operation: Effect.Effect<ProviderChangeRequestSummary | ProviderChangeRequestDetail, PullRequestProviderError> =
-      detail ? instance.pullRequests.getChangeRequest(params) : instance.pullRequests.getChangeRequestSummary!(params);
+    if (!raw && !detail && !instance.pullRequests.getChangeRequestSummary) throw new ForgeError("unavailable");
+    const operation: Effect.Effect<unknown, PullRequestProviderError> =
+      raw ?? (detail ? instance.pullRequests.getChangeRequest(params) : instance.pullRequests.getChangeRequestSummary!(params));
     try {
       const result = await runtime.run(Effect.result(Effect.provideService(operation, GitLabBoundExecution, binding)),
         { signal, credential: requestCredential(credential) });
@@ -275,9 +276,11 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         if (reason === "rate-limited") throw new ForgeError("rate_limited", result.failure.retryAt);
         throw new ForgeError(reason === "not-found" ? "not_found" : reason === "missing-tool" || reason === "unauthenticated" ? "unavailable" : "transport");
       }
-      if (!matchesPullRequestUrl(result.success.url, key, credential.origin)) throw new ForgeError("transport");
-      const mapped = detail ? toDetail(key, result.success as Parameters<typeof toDetail>[1], new Date().toISOString())
-        : toSummary(key, result.success, new Date().toISOString());
+      if (raw) { if (containsCredential(result.success, credential.value)) throw new ForgeError("transport"); return result.success; }
+      const request = result.success as ProviderChangeRequestSummary | ProviderChangeRequestDetail;
+      if (!matchesPullRequestUrl(request.url, key, credential.origin)) throw new ForgeError("transport");
+      const mapped = detail ? toDetail(key, request as Parameters<typeof toDetail>[1], new Date().toISOString())
+        : toSummary(key, request, new Date().toISOString());
       if (containsCredential(mapped, credential.value)) throw new ForgeError("transport");
       return mapped;
     } catch (error) {
@@ -286,8 +289,15 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       throw new ForgeError(signal.aborted ? "cancelled" : "transport");
     }
   };
+  const reads = instance.pullRequests && prReaders(instance.pullRequests, async (effect, key, credential, signal) =>
+    await call(key, credential, signal, false, effect) as never);
   return {
     kind: "gitlab",
+    ...(reads ? {
+      getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
+      getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
+      getPullRequestDiffFileContents: reads.contents as NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>,
+    } : {}),
     resolveGitLabCliCredential: async (input, signal) => {
       if (!enabled || !binary) throw new ForgeError("unavailable");
       const snapshot = await readGitLabCliCredential({ runtime, binary, ...input, signal });

@@ -1,0 +1,537 @@
+//! PR read wire types, adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764`.
+use crate::{PullRequestRef, ThreadId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use ts_rs::TS;
+
+fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.is_empty() || s.trim() != s {
+        return Err(serde::de::Error::custom("expected trimmed nonempty string"));
+    }
+    Ok(s)
+}
+fn optional_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    nonempty(d).map(Some)
+}
+fn nullable_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    match value {
+        Some(s) if s.is_empty() || s.trim() != s => {
+            Err(serde::de::Error::custom("expected trimmed nonempty string"))
+        }
+        other => Ok(other),
+    }
+}
+fn nullable_nonempty_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["string", "null"], "minLength": 1})
+}
+fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Vec::<String>::deserialize(d)?;
+    if values.iter().any(|s| s.is_empty() || s.trim() != s) {
+        return Err(serde::de::Error::custom(
+            "expected trimmed nonempty strings",
+        ));
+    }
+    Ok(values)
+}
+fn thread_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ThreadId>, D::Error> {
+    let values = Vec::<ThreadId>::deserialize(d)?;
+    if values
+        .iter()
+        .any(|id| id.0.is_empty() || id.0.trim() != id.0)
+    {
+        return Err(serde::de::Error::custom("invalid thread id"));
+    }
+    Ok(values)
+}
+fn thread_ids_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "array", "items": {"type": "string", "minLength": 1}})
+}
+fn optional_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.is_empty() || s.encode_utf16().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid path length"));
+    }
+    Ok(Some(s))
+}
+
+/// Actor as required by v1 activity: both nullable fields must be present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestActivityActor {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub is_bot: Option<bool>,
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub login: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum PullRequestReactionContent {
+    #[serde(rename = "thumbs-up")]
+    ThumbsUp,
+    #[serde(rename = "thumbs-down")]
+    ThumbsDown,
+    #[serde(rename = "laugh")]
+    Laugh,
+    #[serde(rename = "hooray")]
+    Hooray,
+    #[serde(rename = "confused")]
+    Confused,
+    #[serde(rename = "heart")]
+    Heart,
+    #[serde(rename = "rocket")]
+    Rocket,
+    #[serde(rename = "eyes")]
+    Eyes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum PullRequestCommentKind {
+    #[serde(rename = "issue-comment")]
+    IssueComment,
+    #[serde(rename = "review-comment")]
+    ReviewComment,
+    #[serde(rename = "review")]
+    Review,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum PullRequestDiffSide {
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum PullRequestChangeType {
+    #[serde(rename = "change")]
+    Change,
+    #[serde(rename = "rename-pure")]
+    RenamePure,
+    #[serde(rename = "rename-changed")]
+    RenameChanged,
+    #[serde(rename = "new")]
+    New,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestReaction {
+    pub content: PullRequestReactionContent,
+    pub count: NonZeroU32,
+    #[serde(deserialize_with = "nonempty_strings")]
+    pub actors: Vec<String>,
+    pub viewer_has_reacted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestComment {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub id: String,
+    pub kind: PullRequestCommentKind,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<PullRequestActivityActor>")]
+    pub author: Option<PullRequestActivityActor>,
+    pub body: String,
+    pub created_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[schemars(with = "Option<String>")]
+    #[ts(optional)]
+    pub edited_at: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub url: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub path: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub review_state: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestReaction>")]
+    #[ts(optional)]
+    pub reactions: Option<Vec<PullRequestReaction>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_edit: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestThreadComment {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub id: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<PullRequestActivityActor>")]
+    pub author: Option<PullRequestActivityActor>,
+    pub body: String,
+    pub created_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[schemars(with = "Option<String>")]
+    #[ts(optional)]
+    pub edited_at: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[schemars(with = "Option<String>")]
+    #[ts(optional)]
+    pub review_url: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestReaction>")]
+    #[ts(optional)]
+    pub reactions: Option<Vec<PullRequestReaction>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_edit: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestReviewThread {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub id: String,
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub path: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<NonZeroU32>")]
+    pub line: Option<NonZeroU32>,
+    pub side: PullRequestDiffSide,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub comments: Vec<PullRequestThreadComment>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub comment_count: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonempty"
+    )]
+    #[schemars(with = "String", length(min = 1))]
+    #[ts(optional)]
+    pub next_comments_cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_resolve: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestOverviewThread {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub id: String,
+    pub path: (),
+    pub line: (),
+    pub side: PullRequestDiffSide,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub comments: Vec<PullRequestThreadComment>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub comment_count: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonempty"
+    )]
+    #[schemars(with = "String", length(min = 1))]
+    #[ts(optional)]
+    pub next_comments_cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_resolve: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestCommit {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub oid: String,
+    pub message_headline: String,
+    pub committed_date: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub additions: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub deletions: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestActivityActor>")]
+    #[ts(optional)]
+    pub authors: Option<Vec<PullRequestActivityActor>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestActivity {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[schemars(with = "Option<PullRequestActivityActor>")]
+    #[ts(optional)]
+    pub author: Option<Option<PullRequestActivityActor>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestActivityActor>")]
+    #[ts(optional)]
+    pub reviewers: Option<Vec<PullRequestActivityActor>>,
+    pub comments: Vec<PullRequestComment>,
+    pub comment_count: u32,
+    pub comments_truncated: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub review_threads_truncated: Option<bool>,
+    pub review_threads: Vec<PullRequestReviewThread>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestOverviewThread>")]
+    #[ts(optional)]
+    pub overview_threads: Option<Vec<PullRequestOverviewThread>>,
+    pub commits: Vec<PullRequestCommit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestReaction>")]
+    #[ts(optional)]
+    pub reactions: Option<Vec<PullRequestReaction>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffRevision {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub base_sha: String,
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub head_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestReadArgs {
+    pub reference: PullRequestRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffArgs {
+    pub reference: PullRequestRef,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonempty"
+    )]
+    #[schemars(with = "String", length(min = 1))]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonempty"
+    )]
+    #[schemars(with = "String", length(min = 1))]
+    #[ts(optional)]
+    pub commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_path"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 4096))]
+    #[ts(optional)]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestDiffRevision")]
+    #[ts(optional)]
+    pub revision: Option<PullRequestDiffRevision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestOmittedFileStat {
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub path: String,
+    pub additions: f64,
+    pub deletions: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffResult {
+    pub patch: String,
+    pub truncated: bool,
+    #[serde(deserialize_with = "nullable_nonempty")]
+    #[schemars(schema_with = "nullable_nonempty_schema", required)]
+    pub next_cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestOmittedFileStat>")]
+    #[ts(optional)]
+    pub omitted_file_stats: Option<Vec<PullRequestOmittedFileStat>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestDiffRevision")]
+    #[ts(optional)]
+    pub revision: Option<PullRequestDiffRevision>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub withheld_files_readable: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffFileContentsArgs {
+    pub reference: PullRequestRef,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonempty"
+    )]
+    #[schemars(with = "String", length(min = 1))]
+    #[ts(optional)]
+    pub commit: Option<String>,
+    pub change_type: PullRequestChangeType,
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub old_path: String,
+    #[serde(deserialize_with = "nonempty")]
+    #[schemars(length(min = 1))]
+    pub new_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffFileContentsResult {
+    pub old_contents: String,
+    pub new_contents: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestLinkedThreads {
+    #[serde(deserialize_with = "thread_ids")]
+    #[schemars(schema_with = "thread_ids_schema")]
+    pub threads: Vec<ThreadId>,
+}

@@ -1,0 +1,118 @@
+//! PR reads adapted from v1 PullRequestService.ts:1520-1632 and ws.ts:2564.
+use super::*;
+use crate::forge::PrReadParams;
+
+impl ForgeHost {
+    async fn pr_read(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        params: PrReadParams,
+    ) -> Result<ForgeRead, ForgeHostError> {
+        if !cwd.is_absolute()
+            || reference.host.trim().is_empty()
+            || reference.repository.trim().is_empty()
+        {
+            return Err(ForgeHostError::InvalidRequest(
+                "invalid pull request read".into(),
+            ));
+        }
+        let service = self.service.as_ref().ok_or_else(|| {
+            ForgeHostError::Unavailable("forge service is not configured on this host".into())
+        })?;
+        let request = PullRequestRef {
+            cwd,
+            host: reference.host,
+            repository: reference.repository,
+            number: reference.number,
+        };
+        let operation = params.operation();
+        let result = if service.is_scoped() {
+            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            service
+                .read_pr_scoped(
+                    request,
+                    params,
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.into(),
+                        operation,
+                    },
+                    source,
+                )
+                .await
+        } else {
+            service.read_pr_fake(request, params).await
+        };
+        result.map_err(Into::into)
+    }
+    pub async fn pull_request_timeline(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<goat2_contracts::PullRequestActivity, ForgeHostError> {
+        match self.pr_read(cwd, reference, PrReadParams::Timeline).await? {
+            ForgeRead::Timeline(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge timeline response".into(),
+            )),
+        }
+    }
+    pub async fn pull_request_diff(
+        &self,
+        cwd: PathBuf,
+        args: goat2_contracts::PullRequestDiffArgs,
+    ) -> Result<goat2_contracts::PullRequestDiffResult, ForgeHostError> {
+        let args: goat2_contracts::PullRequestDiffArgs = serde_json::from_value(
+            serde_json::to_value(args)
+                .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?,
+        )
+        .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?;
+        let params = PrReadParams::Diff {
+            cursor: args.cursor,
+            commit: args.commit,
+            path: args.path,
+            revision: args.revision.map(|r| (r.base_sha, r.head_sha)),
+        };
+        match self.pr_read(cwd, args.reference, params).await? {
+            ForgeRead::Diff(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge diff response".into(),
+            )),
+        }
+    }
+    pub async fn pull_request_diff_file_contents(
+        &self,
+        cwd: PathBuf,
+        args: goat2_contracts::PullRequestDiffFileContentsArgs,
+    ) -> Result<goat2_contracts::PullRequestDiffFileContentsResult, ForgeHostError> {
+        let args: goat2_contracts::PullRequestDiffFileContentsArgs = serde_json::from_value(
+            serde_json::to_value(args)
+                .map_err(|_| ForgeHostError::InvalidRequest("invalid file arguments".into()))?,
+        )
+        .map_err(|_| ForgeHostError::InvalidRequest("invalid file arguments".into()))?;
+        let change_type = serde_json::to_value(args.change_type)
+            .map_err(|_| ForgeHostError::InvalidRequest("invalid change type".into()))?
+            .as_str()
+            .ok_or_else(|| ForgeHostError::InvalidRequest("invalid change type".into()))?
+            .to_owned();
+        let params = PrReadParams::Contents {
+            commit: args.commit,
+            change_type,
+            old_path: args.old_path,
+            new_path: args.new_path,
+        };
+        match self.pr_read(cwd, args.reference, params).await? {
+            ForgeRead::DiffFileContents(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge file response".into(),
+            )),
+        }
+    }
+    /// The existing list read already bypasses the cache and flights; retain that for refresh.
+    pub async fn pull_request_list_refresh(
+        &self,
+        input: PullRequestListInput,
+    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+        self.pull_request_list(input).await
+    }
+}

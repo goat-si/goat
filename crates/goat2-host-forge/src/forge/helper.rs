@@ -40,6 +40,9 @@ use super::{
 use crate::secrets::SecretValue;
 use futures_util::{FutureExt, future::BoxFuture};
 
+#[path = "helper_pr_reads.rs"]
+mod pr_reads;
+
 static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
 
 const FRAME_MAX: usize = 1_048_576;
@@ -353,6 +356,13 @@ impl Drop for Inner {
 
 #[async_trait]
 impl ForgeBackend for HelperBackend {
+    async fn read_pr(
+        &self,
+        request: &PullRequestRef,
+        params: &super::PrReadParams,
+    ) -> Result<ForgeRead, ForgeBackendError> {
+        pr_reads::read_fake(self, request, params).await
+    }
     async fn read_pull_request(
         &self,
         request: &PullRequestRef,
@@ -391,6 +401,17 @@ impl ForgeBackend for HelperBackend {
 }
 
 impl ScopedForgeBackend for HelperBackend {
+    fn dispatch_pr_read(
+        &self,
+        request: &PullRequestRef,
+        params: &super::PrReadParams,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        pr_reads::dispatch(self, request, params, context, identity, value, fence)
+    }
     fn dispatch_list(
         &self,
         request: &PullRequestListRef,
@@ -591,7 +612,9 @@ impl ScopedForgeBackend for HelperBackend {
                 "forge.providers",
                 json!({"cwd":cwd, "credential":credential}),
             ),
-            ForgeOperation::PullRequestList => return Err(Box::new(ForgeError::Unavailable)),
+            ForgeOperation::PullRequestList => {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
         };
         // This serialization runs synchronously inside CredentialSnapshot::if_current.
         let id = next_id()?;
