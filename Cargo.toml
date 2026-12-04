@@ -124,6 +124,10 @@ len_without_is_empty = "allow"
 [profile.dev]
 debug = false
 split-debuginfo = "unpacked"
+# AGENTS.md: incremental compilation stays off. kache cannot cache incremental crates, and without this line every
+# machine whose cargo config does not turn it off grows target/debug/incremental by 14-40 GB per checkout
+# (MERGE_BACKLOG 3B.1). scripts/dev-machine-check.sh refuses a machine where it is on.
+incremental = false
 
 [profile.dev.package."*"]
 debug = false

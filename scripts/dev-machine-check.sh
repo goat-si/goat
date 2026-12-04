@@ -57,8 +57,8 @@ else
   fi
   daemon_running() { kache daemon status --json 2>/dev/null | grep -q '"daemon_running": *true'; }
   if ! daemon_running; then
-    # On hosts without a login service (the cc VMs have no systemd user session) the daemon exits to reload its
-    # config whenever ~/.config/kache/config.toml changes and nothing brings it back (cc-08, 2026-12-04). Start it
+    # On hosts without a login service (cloud VMs without systemd) the daemon exits to reload its
+    # config whenever ~/.config/kache/config.toml changes and nothing brings it back (2026-12-04). Start it
     # once; "kache daemon start" waits until it is ready. Never installs a service or edits config.
     if kache daemon start >/dev/null 2>&1 && daemon_running; then
       echo "dev-machine-check: the kache daemon was not running on $host: started the kache daemon (kache daemon start)"
@@ -84,6 +84,75 @@ else
     fi
   done
 fi
+
+# cargo must run rustc through kache, and dev builds must not be incremental (MERGE_BACKLOG 3B.1, 2026-12-04: on
+# every cloud lane VM the kache daemon ran with these settings and cached 0 B, because no cargo config named kache, while
+# target/debug/incremental grew to 14-40 GB per checkout; kache cannot cache incremental crates). Read what cargo
+# reads, in cargo's order: environment, then .cargo/config(.toml) from the working directory (where the caller runs
+# cargo) up to /, then CARGO_HOME; the [profile.dev] fallback is the workspace root's Cargo.toml.
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+# toml_get <file> <dotted key>: the value of "[a.b]" + "key = v" or a top-level "a.b.key = v". Table names and keys
+# are compared with quotes and the spaces around dots removed ([profile."dev"], "build" . incremental); inline tables
+# (profile = { dev = { ... } }) are not read.
+toml_get() {
+  awk -v want="$2" -v q="'" '
+    function norm(x) { gsub(/"/, "", x); gsub(q, "", x); gsub(/[[:space:]]*\.[[:space:]]*/, ".", x); sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
+    /^[[:space:]]*(#|$)/ { next }
+    /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[/, "", s); sub(/\][^\]]*$/, "", s); sect = norm(s); next }
+    index($0, "=") > 0 {
+      k = norm(substr($0, 1, index($0, "=") - 1))
+      if ((sect == "" ? k : sect "." k) != want) next
+      v = substr($0, index($0, "=") + 1); sub(/^[[:space:]]*/, "", v)
+      if (v ~ /^"/) { sub(/^"/, "", v); sub(/".*$/, "", v) } else if (substr(v, 1, 1) == q) { v = substr(v, 2); sub(q ".*$", "", v) }
+      else { sub(/[[:space:]]*#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+      print v; found = 1; exit
+    }
+    END { exit found ? 0 : 1 }' "$1" 2>/dev/null
+}
+cargo_config_files() {
+  local d="$PWD" f
+  while :; do
+    for f in "$d/.cargo/config" "$d/.cargo/config.toml"; do [ -f "$f" ] && { echo "$f"; break; }; done
+    [ "$d" = / ] && break
+    d="$(dirname "$d")"
+  done
+  for f in "$cargo_home/config" "$cargo_home/config.toml"; do [ -f "$f" ] && { echo "$f"; break; }; done
+}
+# cargo_config_get <dotted key>: prints "<value> (<file>)" for the first config file that sets it.
+cargo_config_get() {
+  local f v
+  while IFS= read -r f; do
+    if v="$(toml_get "$f" "$1")"; then echo "$v"; echo "$f"; return 0; fi
+  done < <(cargo_config_files)
+  return 1
+}
+
+wrapper=""; wrapper_from="no cargo config sets build.rustc-wrapper"
+if [ -n "${RUSTC_WRAPPER+set}" ]; then wrapper="$RUSTC_WRAPPER"; wrapper_from="RUSTC_WRAPPER"
+elif [ -n "${CARGO_BUILD_RUSTC_WRAPPER+set}" ]; then wrapper="$CARGO_BUILD_RUSTC_WRAPPER"; wrapper_from="CARGO_BUILD_RUSTC_WRAPPER"
+elif got="$(cargo_config_get build.rustc-wrapper)"; then wrapper="$(sed -n 1p <<<"$got")"; wrapper_from="$(sed -n 2p <<<"$got")"
+fi
+case "$(basename "${wrapper:-none}")" in
+  kache | kache.exe) ;;
+  *) add "cargo does not run rustc through kache (rustc-wrapper is '${wrapper:-unset}', from $wrapper_from), so kache caches nothing" \
+    "add under [build] in ~/.cargo/config.toml: rustc-wrapper = \"kache\"   (and unset any RUSTC_WRAPPER in the agent's launch environment)" ;;
+esac
+
+incremental=""; incremental_from=""
+if [ -n "${CARGO_INCREMENTAL+set}" ]; then incremental="$CARGO_INCREMENTAL"; incremental_from="CARGO_INCREMENTAL"
+elif [ -n "${CARGO_BUILD_INCREMENTAL+set}" ]; then incremental="$CARGO_BUILD_INCREMENTAL"; incremental_from="CARGO_BUILD_INCREMENTAL"
+elif got="$(cargo_config_get build.incremental)"; then incremental="$(sed -n 1p <<<"$got")"; incremental_from="build.incremental in $(sed -n 2p <<<"$got")"
+elif [ -n "${CARGO_PROFILE_DEV_INCREMENTAL+set}" ]; then incremental="$CARGO_PROFILE_DEV_INCREMENTAL"; incremental_from="CARGO_PROFILE_DEV_INCREMENTAL"
+elif got="$(cargo_config_get profile.dev.incremental)"; then incremental="$(sed -n 1p <<<"$got")"; incremental_from="profile.dev.incremental in $(sed -n 2p <<<"$got")"
+elif incremental="$(toml_get "$repo_root/Cargo.toml" profile.dev.incremental)"; then incremental_from="[profile.dev] in Cargo.toml"
+else incremental="true"; incremental_from="cargo's dev default"
+fi
+case "$incremental" in
+  0 | false) ;;
+  *) add "dev builds are incremental ($incremental_from = $incremental): kache cannot cache them and target/debug/incremental grows" \
+    "unset CARGO_INCREMENTAL in the agent's launch environment and remove incremental = true from cargo config (Cargo.toml [profile.dev] sets incremental = false)" ;;
+esac
 
 # Linux: goat2-host links OpenSSL through openssl-sys, which needs its headers through pkg-config. Without
 # them a build fails half way, so a new machine fails here first (owner 2026-11-30).

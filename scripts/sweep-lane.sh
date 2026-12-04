@@ -13,7 +13,7 @@
 # (~/.goat2*/worktrees/<project>/goat2_<lane>-<id>, ~/.goat/<channel>/worktrees/...). GOAT's own worktree.remove
 # refuses a managed worktree whose repository is not a registered project, as GOAT 1 does, which is the case on
 # headless lane hosts (MERGE_BACKLOG 3B.2), so this script takes both. A worktree is removed through its own
-# repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cc hosts).
+# repository (~/Developer/goat on Macs, ~/Developer/goat2 on the cloud lane VMs).
 set -euo pipefail
 # Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
@@ -73,13 +73,13 @@ case "$protected" in *" $name "* | *" $base "*) refuse "protected folder";; esac
   || refuse "not a linked git worktree"
 common="$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)"
 main_repo="$(git -C "$common/.." rev-parse --show-toplevel 2>/dev/null)" || refuse "its repository ($common) has no checkout"
-# Only lane worktrees of the GOAT checkouts: ~/Developer/goat (Macs) or ~/Developer/goat2 (cc hosts). Compared as the
+# Only lane worktrees of the GOAT checkouts: ~/Developer/goat (Macs) or ~/Developer/goat2 (cloud lane VMs). Compared as the
 # same folder (-ef), not as text: git may record the path in another case (/Users/x/developer/goat2 on APFS).
 [ "$main_repo" -ef "$HOME/Developer/goat" ] || [ "$main_repo" -ef "$HOME/Developer/goat2" ] ||
   refuse "its repository is $main_repo, not ~/Developer/goat or ~/Developer/goat2"
 [ -z "$(git -C "$path" status --porcelain)" ] || refuse "uncommitted or untracked files (git status)"
 # Pushed = HEAD (so every commit under it) is on some origin branch, read from origin now. The checkout's own
-# remote-tracking refs are not enough: the cc clones fetch +refs/heads/goat2 only, so a lane commit on its own
+# remote-tracking refs are not enough: the lane VMs' clones fetch +refs/heads/goat2 only, so a lane commit on its own
 # branch looked unpushed (owner 2026-12-04). origin's heads come from ls-remote (no objects; origin has ~470 heads,
 # fetching them all took minutes). HEAD is pushed when a head is HEAD, or a head already here contains it, or the
 # origin branch of the same name, fetched alone into a private ref that is dropped right after, contains it.
