@@ -2,7 +2,7 @@ import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import * as Effect from "effect/Effect";
-import { ProjectId, WS_METHODS } from "@goat/contracts";
+import { ProjectId, ProviderInstanceId, WS_METHODS } from "@goat/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -44,8 +44,44 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 it("the new-thread project picker follows the manual sidebar project order", async () => {
   using _environment = installFakeEnvironment([], {
-    capabilities: { superRoomSessions: true },
-    rpc: { [WS_METHODS.superRoomChange]: () => Effect.void },
+    capabilities: { superRoomSessions: true, superRoomMemberModels: true },
+    rpc: {
+      [WS_METHODS.superRoomChange]: () => Effect.void,
+      [WS_METHODS.superRoomRead]: () =>
+        Effect.succeed({
+          enabled: true,
+          limit: 2,
+          members: [],
+          messages: [],
+          deliveries: [],
+          providers: [
+            {
+              handle: ProviderInstanceId.make("tester"),
+              label: "Tester",
+              modelSelection: { instanceId: ProviderInstanceId.make("tester"), model: "one" },
+              selectionSource: "manual" as const,
+              models: [
+                { slug: "one", name: "One" },
+                {
+                  slug: "two",
+                  name: "Two",
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "reasoningEffort",
+                        type: "select" as const,
+                        role: "reasoning" as const,
+                        label: "Effort",
+                        options: [{ id: "high", label: "High" }],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+    },
     extraProjects: [
       { id: ProjectId.make("project-alpha"), title: "alpha" },
       { id: ProjectId.make("project-beta"), title: "beta" },
@@ -119,12 +155,29 @@ it("the new-thread project picker follows the manual sidebar project order", asy
   await expect.element(room).toBeVisible();
   expect(room.element().parentElement?.textContent).toContain("/ commands. Or New group chat");
   await room.click();
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect.element(confirm).toBeDisabled();
+  await dialog.getByRole("combobox", { name: "Model" }).click();
+  await page.getByRole("option", { name: "Two · two" }).click();
+  await dialog.getByRole("combobox", { name: "Effort" }).click();
+  await page.getByRole("option", { name: "High" }).click();
+  await confirm.click();
   await vi.waitFor(() => expect(router.state.location.pathname).toContain("/super-room/"));
   expect(rpcRequests(WS_METHODS.superRoomChange)).toEqual([
     {
       projectId: PROJECT_ID,
       roomId: new URLSearchParams(router.state.location.searchStr).get("roomId"),
-      change: { kind: "create" },
+      change: {
+        kind: "create",
+        selections: [
+          {
+            instanceId: "tester",
+            model: "two",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        ],
+      },
     },
   ]);
 });

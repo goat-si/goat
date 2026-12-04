@@ -171,6 +171,14 @@ function ExecutionDetails({
               <div className="min-w-0">
                 <h2 className="font-semibold">{gt("View execution details")}</h2>
                 <p className="mt-1 break-words text-xs text-muted-foreground">{label}</p>
+                {delivery.modelSelection && (
+                  <p className="mt-1 break-words text-xs text-muted-foreground">
+                    {gt("Model")} · {delivery.modelSelection.model}
+                    {delivery.modelSelection.options
+                      ?.map((o) => " · " + o.id + "=" + String(o.value))
+                      .join("")}
+                  </p>
+                )}
               </div>
               <Button
                 autoFocus

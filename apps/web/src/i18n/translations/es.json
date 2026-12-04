@@ -4711,5 +4711,12 @@
   "da275e0bfe8576c5": "@Todos los miembros ({count})",
   "5b1fd4c724043f59": "Exportar archivo (.md)",
   "d7b990f3c3c511ce": "Necesita aprobación · {count}",
-  "f1ca4a8d0243bf31": "La ejecución {runId} no se puede detener ahora."
+  "f1ca4a8d0243bf31": "La ejecución {runId} no se puede detener ahora.",
+  "52ebb5d2e0ad17ce": "Escribe a todo el grupo o menciona a un miembro con @ para que solo responda esa persona.",
+  "a2bef04aac03bdc4": "Responder a {member}",
+  "eb2d10b70802ea9e": "Modelo del miembro",
+  "a1aee3b26ff0f288": "Indicado por el cliente conectado",
+  "a69d7c7f0f528570": "Predeterminado de la conexión",
+  "26fd1ef72803c6e1": "Elige un modelo disponible.",
+  "a50d6faeaf566289": "Elige una opción compatible con el modelo."
 }

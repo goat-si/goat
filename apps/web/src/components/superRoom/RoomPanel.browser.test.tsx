@@ -197,7 +197,7 @@ it("chooses a default responder by keyboard inside the members popup", async () 
   });
 });
 
-it("retains the chosen audience across sends and restores it separately for each conversation", async () => {
+it("broadcasts by default even with a saved note preference, with no audience picker", async () => {
   const provider = {
     handle: "codex",
     label: "Codex",
@@ -225,12 +225,19 @@ it("retains the chosen audience across sends and restores it separately for each
       roomId={roomId}
     />
   );
+  const key = "goat.superRoom.replyMode." + JSON.stringify(["groups", projectId, null]);
+  localStorage.setItem(key, JSON.stringify("note"));
   await using screen = await render(room());
-  const select = screen.getByRole("combobox", { name: "Reply mode" });
-  await expect.element(select).toHaveTextContent("Direct messages are answered by Codex");
-  expect(select.element().textContent).toBe("Direct messages are answered by Codex");
-  await select.click();
-  await page.getByRole("option", { name: /@All members/ }).click();
+  localStorage.removeItem(key);
+  await expect
+    .element(screen.getByRole("combobox", { name: "Reply mode" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("textbox"))
+    .toHaveAttribute(
+      "placeholder",
+      "Message everyone, or @mention a member to message them directly.",
+    );
   for (const text of ["First question", "Follow-up"]) {
     await screen.getByRole("textbox").fill(text);
     await screen.getByRole("button", { name: "Post", exact: true }).click();
@@ -239,20 +246,10 @@ it("retains the chosen audience across sends and restores it separately for each
         input: expect.objectContaining({ change: expect.objectContaining({ mode: "all", text }) }),
       }),
     );
-    await expect.element(select).toHaveTextContent("@All members (1)");
   }
-  const second = randomUUID();
-  await screen.rerender(room(second));
-  await expect.element(select).toHaveTextContent("Direct messages are answered by Codex");
-  await select.click();
-  await page.getByRole("option", { name: "Note only" }).click();
-  await screen.rerender(room());
-  await expect.element(select).toHaveTextContent("@All members (1)");
-  await screen.rerender(room(second));
-  await expect.element(select).toHaveTextContent("Note only");
 });
 
-it("previews explicit recipients over broadcast, identifies offline members, and keeps notes silent", async () => {
+it("routes mentions to named members and identifies offline or unknown recipients", async () => {
   const providers = ["codex", "builder"].map((handle) => ({
     handle,
     label: handle,
@@ -277,11 +274,8 @@ it("previews explicit recipients over broadcast, identifies offline members, and
       projectId={ProjectId.make(randomUUID())}
     />,
   );
-  const mode = screen.getByRole("combobox", { name: "Reply mode" });
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
-  await mode.click();
-  await page.getByRole("option", { name: /@All members/ }).click();
   await draft.fill("Everyone?");
   await expect.element(screen.getByRole("status")).toHaveTextContent("Unavailable: offline");
   await expect.element(send).toBeDisabled();
@@ -289,21 +283,11 @@ it("previews explicit recipients over broadcast, identifies offline members, and
   await expect.element(screen.getByRole("status")).toHaveTextContent("Unknown provider @missing");
   await expect.element(send).toBeDisabled();
   await draft.fill("@builder review this");
-  expect(mode.element().textContent).toBe("Will wake @builder");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Will wake @builder");
   await send.click();
   expect(change.mock.lastCall?.[0].input.change).toMatchObject({
     mode: "auto",
     text: "@builder review this",
-  });
-  await expect.element(mode).toHaveTextContent("@All members (3)");
-  await mode.click();
-  await page.getByRole("option", { name: "Note only" }).click();
-  await draft.fill("logs from @missing @offline @codex");
-  await expect.element(send).toBeEnabled();
-  await send.click();
-  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
-    mode: "note",
-    text: "logs from @missing @offline @codex",
   });
 });
 
@@ -484,9 +468,6 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
       projectId={ProjectId.make(randomUUID())}
     />,
   );
-  const mode = screen.getByRole("combobox", { name: "Reply mode" });
-  await mode.click();
-  await page.getByRole("option", { name: "Note only" }).click();
   await screen.getByRole("button", { name: "Follow up" }).click();
   await screen.getByRole("textbox").fill("Check @codex's suggestion");
   await screen.getByRole("button", { name: "Post", exact: true }).click();
@@ -495,7 +476,6 @@ it("targets a quoted follow-up without changing the room preference and jumps ba
     reference: { handle: "builder", seqs: [3] },
     text: "Check @codex's suggestion",
   });
-  await expect.element(mode).toHaveTextContent("Note only");
   await screen.getByRole("button", { name: "Reply to #1" }).click();
   await expect.element(screen.getByText(question.text)).toBeVisible();
   expect(document.activeElement?.getAttribute("data-room-seq")).toBe("2");
@@ -570,11 +550,8 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
   await using screen = await render(<RoomPanel {...{ environmentId, projectId, roomId }} />);
   const group = screen.getByRole("button", { name: "Group members (4)" });
   for (const handle of handles) await expect.element(group.getByTitle(handle)).toBeVisible();
-  const mode = screen.getByRole("combobox", { name: "Reply mode" });
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
-  await mode.click();
-  await page.getByRole("option", { name: /@All members/ }).click();
   await draft.fill(question.text);
   await send.click();
   await expect.element(screen.getByText("Already public")).toBeVisible();
@@ -589,7 +566,6 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
     .click();
   await draft.fill(followUp.text);
   await screen.getByRole("button", { name: "Queue", exact: true }).click();
-  await expect.element(mode).toHaveTextContent("@All members (4)");
   failed = true;
 
   await expect.element(original.getByText("Provider timed out")).toBeVisible();
@@ -735,9 +711,6 @@ it("restores a queued draft to the composer with its audience and queue position
   await row.getByRole("button", { name: "Edit" }).click();
   const draft = screen.getByRole("textbox");
   await expect.element(draft).toHaveValue("First queued");
-  await expect
-    .element(screen.getByRole("combobox", { name: "Reply mode" }))
-    .toHaveTextContent("@All members (1)");
   await draft.fill("First edited");
   await userEvent.keyboard("{Enter}");
   expect(change.mock.lastCall?.[0].input.change).toMatchObject({
@@ -746,5 +719,23 @@ it("restores a queued draft to the composer with its audience and queue position
     beforeQueued: "two",
     mode: "all",
     text: "First edited",
+  });
+  await screen
+    .getByRole("listitem")
+    .filter({ hasText: "Second queued" })
+    .getByRole("button", { name: "Edit" })
+    .click();
+  await expect.element(draft).toHaveValue("Second queued");
+  await draft.fill("Legacy note @tester");
+  await userEvent.keyboard("{Enter}");
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    mode: "note",
+    text: "Legacy note @tester",
+  });
+  await draft.fill("New broadcast");
+  await userEvent.keyboard("{Enter}");
+  expect(change.mock.lastCall?.[0].input.change).toMatchObject({
+    mode: "all",
+    text: "New broadcast",
   });
 });

@@ -4711,5 +4711,12 @@
   "da275e0bfe8576c5": "@Alle Mitglieder ({count})",
   "5b1fd4c724043f59": "Datei exportieren (.md)",
   "d7b990f3c3c511ce": "Freigabe nötig · {count}",
-  "f1ca4a8d0243bf31": "Die Ausführung {runId} kann momentan nicht gestoppt werden."
+  "f1ca4a8d0243bf31": "Die Ausführung {runId} kann momentan nicht gestoppt werden.",
+  "52ebb5d2e0ad17ce": "Schreibe an alle oder erwähne ein Mitglied mit @, damit nur dieses antwortet.",
+  "a2bef04aac03bdc4": "Antwort an {member}",
+  "eb2d10b70802ea9e": "Mitgliedsmodell",
+  "a1aee3b26ff0f288": "Vom verbundenen Client gemeldet",
+  "a69d7c7f0f528570": "Verbindungsstandard",
+  "26fd1ef72803c6e1": "Wähle ein verfügbares Modell.",
+  "a50d6faeaf566289": "Wähle eine verfügbare Modelloption."
 }

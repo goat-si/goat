@@ -1,3 +1,5 @@
+import { RoomMemberModels } from "./RoomMemberModels";
+import type { RoomProvider } from "@goat/contracts";
 import { roomErrorText } from "./roomText";
 import { createPortal } from "react-dom";
 import { useAtomValue } from "@effect/atom-react";
@@ -17,8 +19,6 @@ import {
   type SuperRoomView,
 } from "@goat/contracts";
 import { useGT, useLocale } from "gt-react";
-import * as Schema from "effect/Schema";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { lazy, Suspense, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { readRoom, changeRoom } from "./roomCommands";
 import { randomUUID } from "../../lib/utils";
@@ -58,8 +58,6 @@ import { roomAddresses } from "./roomAddresses";
 const RoomFilePreview = lazy(() => import("./RoomFilePreview"));
 
 const MAX_HEADER_AVATARS = 5;
-
-const replyModeSchema = Schema.Literals(["auto", "all", "note"]);
 
 type Target = { environmentId: EnvironmentId; projectId: ProjectId; roomId?: string | undefined };
 
@@ -112,11 +110,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const [operation, setOperation] = useState<SuperRoomChange["kind"] | null>(null);
   const busy = operation !== null;
   const lock = useRef(false);
-  const [mode, setMode] = useLocalStorage(
-    "goat.superRoom.replyMode." + JSON.stringify([environmentId, projectId, roomId ?? null]),
-    "auto",
-    replyModeSchema,
-  );
+  const [queuedMode, setQueuedMode] = useState<"note" | "auto" | undefined>(undefined);
   const beforeQueued = useRef<string | undefined>(undefined);
   const draggedRequest = useRef<string | null>(null);
   const [text, setText] = useState("");
@@ -133,6 +127,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const loadedPage = useRef<number | undefined>(undefined);
   function startReview(seqs: number[], handle: string, instruction: string) {
     beforeQueued.current = undefined;
+    setQueuedMode(undefined);
     setReference({ seqs, handle });
     if (instruction) setText((draft) => (draft ? draft + "\n" + instruction : instruction));
     request.current = null;
@@ -226,6 +221,8 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
     return sent;
   }
   const disabled = !canWrite || busy;
+  const [editingProvider, setEditingProvider] = useState<RoomProvider | null>(null);
+  const editedMember = data?.members.find((m) => m.handle === editingProvider?.handle);
   const canManageMembers = config?.environment.capabilities.superRoomSessions === true;
   const routing = data?.defaultHandle !== undefined;
   const availableMembers =
@@ -236,9 +233,10 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const members = data?.members ?? [];
   const rosterHandles = routing ? members.map((member) => member.handle) : handles;
   const addresses = roomAddresses(data?.providers ?? [], members);
-  const note = !reference && routing && mode === "note";
-  const encoded = note || reference ? text.trim() : addresses.encode(text.trim());
-  const mentions = note || reference ? [] : roomMentionTokens(encoded);
+  const editingNote = queuedMode === "note" && !reference;
+  const encoded = editingNote || reference ? text.trim() : addresses.encode(text.trim());
+  const mentions = editingNote || reference ? [] : roomMentionTokens(encoded);
+  const mode = reference || mentions.length ? "auto" : (queuedMode ?? "all");
   const audience = reference
     ? [reference.handle]
     : roomAudienceTokens(mentions, routing ? mode : undefined, members, data?.defaultHandle);
@@ -272,7 +270,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
       });
   }
   const offline = targets.filter((handle) => !handles.includes(handle));
-  const unavailable = routing && !note && (offline.length > 0 || !audience.length);
+  const unavailable = routing && !editingNote && (offline.length > 0 || !audience.length);
   const directedLabel = gt("Will wake {members}", {
     members: targets.map((h) => "@" + addresses.name(h)).join(", "),
   });
@@ -296,6 +294,26 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   };
   return (
     <section className="mx-auto flex min-h-0 min-w-0 w-full max-w-4xl flex-1 flex-col gap-3 px-4 py-3 sm:px-6">
+      {editingProvider && (
+        <RoomMemberModels
+          providers={[editingProvider]}
+          initial={editedMember?.modelSelection}
+          busy={busy}
+          error={roomErrorText(gt, changeError)}
+          onClose={() => setEditingProvider(null)}
+          onConfirm={async ([selection]) => {
+            if (!selection) return;
+            if (
+              await submit(
+                editedMember
+                  ? { kind: "memberModel", selection }
+                  : { kind: "membership", handle: editingProvider.handle, active: true, selection },
+              )
+            )
+              setEditingProvider(null);
+          }}
+        />
+      )}
       {panel.selected === "file" &&
         file &&
         panel.host &&
@@ -377,16 +395,40 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                         ...data.providers.map((p) => p.handle),
                       ]),
                     ).map((handle) => {
-                      const joined = data.members.some((m) => m.handle === handle);
+                      const member = data.members.find((m) => m.handle === handle);
+                      const joined = !!member;
+                      const provider = data.providers.find(
+                        (p) => p.handle === handle && p.models?.length,
+                      );
+                      const edit = () => {
+                        if (provider) {
+                          setChangeError("");
+                          setEditingProvider(provider);
+                        }
+                      };
                       return (
                         <li key={handle} className="flex items-center justify-between">
-                          <span>{addresses.name(handle)}</span>
+                          <div className="min-w-0">
+                            <span>{addresses.name(handle)}</span>
+                            {member?.modelSelection && (
+                              <Button
+                                size="xs"
+                                variant="link"
+                                disabled={disabled || !provider}
+                                onClick={edit}
+                              >
+                                {member.modelSelection.model}
+                              </Button>
+                            )}
+                          </div>
                           <Button
                             size="xs"
                             variant="outline"
                             disabled={disabled}
                             onClick={() =>
-                              void submit({ kind: "membership", handle, active: !joined })
+                              !joined && provider
+                                ? edit()
+                                : void submit({ kind: "membership", handle, active: !joined })
                             }
                           >
                             {joined ? gt("Remove") : gt("Add")}
@@ -452,7 +494,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                           const mention = "@" + addresses.name(handle) + " ";
                           if (mention.length + text.length > ROOM_MESSAGE_LIMIT) return;
                           setPages([]);
-                          setMode("auto");
+
                           setText((current) =>
                             roomMentions(addresses.encode(current), [handle]).length
                               ? current
@@ -720,7 +762,14 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                         return;
                       beforeQueued.current = successor;
                       request.current = null;
-                      if (item.mode) setMode(item.mode);
+                      setQueuedMode(
+                        item.mode === "note" ||
+                          (item.mode === "auto" &&
+                            !item.reference &&
+                            !roomMentionTokens(item.text).length)
+                          ? item.mode
+                          : undefined,
+                      );
                       setReference(item.reference ?? null);
                       setText(addresses.format(item.text));
                       requestAnimationFrame(() =>
@@ -757,7 +806,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                   unavailable ||
                   unknown ||
                   disabled ||
-                  (!data.enabled && !note)
+                  (!data.enabled && !editingNote)
                 )
                   return;
                 const requestId = request.current ?? randomUUID();
@@ -769,13 +818,12 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                     ...(beforeQueued.current ? { beforeQueued: beforeQueued.current } : {}),
                     requestId,
                     text: encoded,
-                    ...(routing
-                      ? { mode: reference || (!note && mentions.length) ? "auto" : mode }
-                      : {}),
+                    ...(routing ? { mode } : {}),
                     ...(reference ? { reference } : {}),
                   })
                 ) {
                   beforeQueued.current = undefined;
+                  setQueuedMode(undefined);
                   setText("");
                   setReference(null);
                   request.current = null;
@@ -809,72 +857,43 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
               )}
               <RoomProviderInput
                 value={text}
-                placeholder={routing ? gt("Room message") : undefined}
-                disabled={disabled || (!data.enabled && !note)}
+                placeholder={
+                  reference
+                    ? gt("Reply to {member}", { member: addresses.name(reference.handle) })
+                    : routing
+                      ? gt("Message everyone, or @mention a member to message them directly.")
+                      : undefined
+                }
+                disabled={disabled || (!data.enabled && !editingNote)}
                 providers={availableMembers}
-                mentionsEnabled={!note && !reference}
+                mentionsEnabled={!editingNote && !reference}
                 address={addresses.name}
                 onChange={(value) => {
+                  if (!value) {
+                    setQueuedMode(undefined);
+                    beforeQueued.current = undefined;
+                  }
                   setText(value);
                   request.current = null;
                 }}
               />
               <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0">
-                  {routing && (
-                    <OptionSelect<typeof mode | "reference">
-                      key={reference ? "reference" : "mode"}
-                      label={gt("Reply mode")}
-                      value={reference ? "reference" : mode}
-                      disabled={disabled}
-                      variant="ghost"
-                      onChange={(next) => {
-                        if (next === "reference") return;
-                        setReference(null);
-                        setMode(next);
-                        request.current = null;
-                      }}
-                      options={[
-                        ...(reference
-                          ? [{ value: "reference" as const, label: directedLabel }]
-                          : []),
-                        {
-                          value: "auto",
-                          label:
-                            mentions.length && mode === "auto" && !unknown
-                              ? directedLabel
-                              : data.defaultHandle
-                                ? gt("Direct messages are answered by {member}", {
-                                    member: addresses.name(data.defaultHandle),
-                                  })
-                                : gt("Direct message to group"),
-                        },
-                        {
-                          value: "all",
-                          label:
-                            mentions.length && mode === "all" && !unknown
-                              ? directedLabel
-                              : gt("@All members ({count})", { count: data.members.length }),
-                        },
-                        { value: "note", label: gt("Note only") },
-                      ]}
-                    />
-                  )}
-                  {(unknown || (!note && unavailable) || !routing) && (
+                  {(queuedMode || unknown || unavailable || !routing || mentions.length > 0) && (
                     <p className="text-xs text-muted-foreground" role="status">
-                      {unknown
-                        ? gt("Unknown provider @{handle}", { handle: unknown })
-                        : offline.length
-                          ? gt("Unavailable: {members}", {
-                              members: offline.map(addresses.name).join(", "),
-                            })
-                          : unavailable
-                            ? gt("Choose available members or save as a note")
-                            : targets.length
-                              ? gt("Will wake {members}", {
-                                  members: targets.map((h) => "@" + addresses.name(h)).join(", "),
-                                })
-                              : gt("No members will be woken")}
+                      {editingNote
+                        ? gt("Note only")
+                        : unknown
+                          ? gt("Unknown provider @{handle}", { handle: unknown })
+                          : offline.length
+                            ? gt("Unavailable: {members}", {
+                                members: offline.map(addresses.name).join(", "),
+                              })
+                            : unavailable
+                              ? gt("No providers available")
+                              : targets.length
+                                ? directedLabel
+                                : gt("No members will be woken")}
                     </p>
                   )}
                 </div>
@@ -939,7 +958,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                     size={willQueue ? "sm" : "icon"}
                     disabled={
                       disabled ||
-                      (!data.enabled && !note) ||
+                      (!data.enabled && !editingNote) ||
                       queueUnavailable ||
                       unavailable ||
                       !encoded ||

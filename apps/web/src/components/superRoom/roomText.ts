@@ -21,6 +21,10 @@ export function roomDisplayName(
 export function roomErrorText(gt: Translate, raw: string) {
   const message = raw.replace(/^(?:SuperRoomError|Error): /, "");
   switch (message) {
+    case "Choose an available model.":
+      return gt("Choose an available model.");
+    case "Choose an available model option.":
+      return gt("Choose an available model option.");
     case "This address belongs to a different provider in the existing room.":
       return gt("This address belongs to a different provider in the existing room.");
     case "Room unavailable.":

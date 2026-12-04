@@ -1,3 +1,6 @@
+import { RoomMemberModels } from "./RoomMemberModels";
+import { readRoom } from "./roomCommands";
+import type { ModelSelection, RoomProvider } from "@goat/contracts";
 import { roomErrorText } from "./roomText";
 import {
   createEnvironmentRpcCommand,
@@ -67,7 +70,35 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
   const [error, setError] = useState("");
   const pending = useRef<string | null>(null);
   const lock = useRef(false);
-  async function createRoom() {
+  const [providers, setProviders] = useState<readonly RoomProvider[] | null>(null);
+  const read = useAtomCommand(readRoom, { reportFailure: false });
+  const supportsModels = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (c) => c?.environment.capabilities.superRoomMemberModels === true,
+  );
+  async function openSetup() {
+    if (lock.current) return;
+    if (!supportsModels) {
+      setError(gt("Update this environment’s GOAT server to use Super room."));
+      return;
+    }
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const roomId = pending.current ?? randomUUID();
+      pending.current = roomId;
+      const result = await read({ environmentId, input: { projectId, roomId } });
+      if (result._tag === "Success") setProviders(result.value.providers);
+      else setError(String(squashAtomCommandFailure(result)));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  async function createRoom(selections: ModelSelection[]) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -77,7 +108,7 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
     try {
       const result = await change({
         environmentId,
-        input: { projectId, roomId, change: { kind: "create" } },
+        input: { projectId, roomId, change: { kind: "create", selections } },
       });
       if (result._tag === "Success") {
         await navigate({
@@ -85,6 +116,7 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
           params: { roomEnvironmentId: environmentId, projectId },
           search: { roomId },
         });
+        setProviders(null);
         pending.current = null;
       } else {
         setError(String(squashAtomCommandFailure(result)));
@@ -104,11 +136,25 @@ export function ProjectSuperRoom({ environmentId, projectId }: Target) {
         className="pointer-events-auto cursor-pointer rounded-sm text-inherit underline decoration-muted-foreground/50 underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         disabled={busy}
         aria-busy={busy}
-        onClick={() => void createRoom()}
+        onClick={() => void openSetup()}
       >
         {gt("New group chat")}
       </button>
-      {error && (
+      {providers && (
+        <RoomMemberModels
+          providers={providers}
+          creating
+          busy={busy}
+          error={roomErrorText(gt, error)}
+          onConfirm={createRoom}
+          onClose={() => {
+            setProviders(null);
+            setError("");
+            pending.current = null;
+          }}
+        />
+      )}
+      {!providers && error && (
         <p role="alert" className="w-full break-words text-center text-xs text-destructive">
           {roomErrorText(gt, error)}
         </p>
