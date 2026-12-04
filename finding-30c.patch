@@ -1,0 +1,705 @@
+diff --git a/apps/web/package.json b/apps/web/package.json
+index b03a57cf87..85bb6b3409 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -31,6 +31,7 @@
+     "@goat2/runtime-stamp": "workspace:*",
+     "@goat2/usage-model": "workspace:*",
+     "@legendapp/list": "3.3.5",
++    "@noble/hashes": "2.4.0",
+     "@pierre/diffs": "1.7.0-beta.3",
+     "@pierre/trees": "1.0.0-beta.6",
+     "@tiptap/core": "^3.31.3",
+diff --git a/apps/web/src/host/client.test.ts b/apps/web/src/host/client.test.ts
+index 5e82ad279b..1bc4fc57cf 100644
+--- a/apps/web/src/host/client.test.ts
++++ b/apps/web/src/host/client.test.ts
+@@ -4,6 +4,7 @@ import { effectiveThreadCwd } from "./threadCwd.ts";
+ import { FakeHost } from "./fakeHost.ts";
+ import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
+ import { memoryStorage } from "./outbox.ts";
++import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
+ import { demoWorld, withQueue } from "./demoWorld.ts";
+ import { botRows, deriveThread, workerThreads } from "./store.ts";
+ import { deriveThreadCached } from "./HostProvider.tsx";
+@@ -201,6 +202,27 @@ describe("client + fake host", () => {
+     await tick(5);
+     expect(client.getSnapshot().outbox[0]!.status).toBe("queued");
+     expect(fake.received).toHaveLength(0);
++    const id = client.getSnapshot().outbox[0]!.clientRequestId;
++    expect(readSendTrace().findLast((event) => event.requestDigest === sendTraceDigest(id) && event.stage === "flush_gate")).toMatchObject({ connectionOpen: false, cardsCaughtUp: false });
++  });
++  it("records scoped resets, replay gates and a fenced target without exposing machine ids", async () => {
++    const { client, fake } = setup();
++    await tick(5);
++    const state = client.getSnapshot().state;
++    const subId = state.cardsSubId!;
++    const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
++    const before = state.cardsResets ?? 0;
++    emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: "e2", machine: { nodeId: "private-machine", name: "private-name" } });
++    const card = client.getSnapshot().state.cards["t-main"]!;
++    emit({ type: "card_changed", subId, card: { ...card, fenced: { at: "2026-12-03T00:00:00Z", reason: "store_error" }, cardSeq: card.cardSeq + 10000 } });
++    await tick(5);
++    const entry = client.sendMessage({ threadId: "t-main" }, "private message", "followup");
++    const events = readSendTrace();
++    expect(events.findLast((event) => event.stage === "cards_reset")).toMatchObject({ resetCount: before + 1, machineDigest: sendTraceDigest("private-machine") });
++    expect(events.findLast((event) => event.requestDigest === sendTraceDigest(entry.clientRequestId) && event.stage === "flush_gate")).toMatchObject({ connectionOpen: true, cardsCaughtUp: true, machinesReplayingCount: 1, machinesReplayingDigests: [sendTraceDigest("private-machine")] });
++    expect(events.findLast((event) => event.requestDigest === sendTraceDigest(entry.clientRequestId) && event.stage === "target_fence")).toMatchObject({ targetResolved: true, targetFenced: true });
++    expect(JSON.stringify(events)).not.toContain("private-machine");
++    expect(JSON.stringify(events)).not.toContain("private message");
+   });
+   it("sends once connected; the log line replaces the outbox entry; dedupes a resend", async () => {
+     const { client, fake } = setup();
+diff --git a/apps/web/src/host/client.ts b/apps/web/src/host/client.ts
+index 2a16741139..f82ac0fb20 100644
+--- a/apps/web/src/host/client.ts
++++ b/apps/web/src/host/client.ts
+@@ -8,6 +8,7 @@ import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/co
+ import { goat2PerfHook } from "./perfHook.ts";
+ import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+ import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
++import { recordCardsReset, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
+ import type { ConnectionState, Transport } from "./transport.ts";
+ import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
+ import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
+@@ -1142,6 +1143,7 @@ export class HostClient {
+       return;
+     }
+     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
++      recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
+       goat2PerfHook()?.("cards_reset");
+       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
+       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
+@@ -1319,12 +1321,19 @@ export class HostClient {
+ 
+   /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
+    * nothing for it until GOAT restarts, so the message waits in the outbox). */
+-  private sendTarget = (t: OutboxTarget): string | null => {
++  private sendTarget = (t: OutboxTarget, clientRequestId: string): string | null => {
+     const threadId = this.resolveTarget(t);
+-    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
++    const fenced = threadId !== null && Boolean(this.snapshot.state.cards[threadId]?.fenced);
++    recordSendTrace({ clientRequestId, stage: "target_fence", targetResolved: threadId !== null, targetFenced: fenced });
++    return fenced ? null : threadId;
+   };
+ 
+   private flushOutbox() {
++    const machinesReplaying = this.snapshot.state.machinesReplaying ?? [];
++    const machinesReplayingDigests = machinesReplaying.slice(0, 100).map(sendTraceDigest);
++    for (const entry of this.outbox.list()) {
++      if (entry.status === "queued") recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "flush_gate", connectionOpen: this.snapshot.connection === "open", cardsCaughtUp: this.snapshot.state.cardsCaughtUp, machinesReplayingCount: machinesReplaying.length, machinesReplayingDigests });
++    }
+     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
+     this.outbox.flush(this.sendTarget, (f) => this.send(f));
+   }
+diff --git a/apps/web/src/host/outbox.ts b/apps/web/src/host/outbox.ts
+index f412caddd5..7543220f7d 100644
+--- a/apps/web/src/host/outbox.ts
++++ b/apps/web/src/host/outbox.ts
+@@ -2,6 +2,7 @@
+ // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
+ import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
+ import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
++import { recordSendTrace } from "./sendTrace.ts";
+ 
+ export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
+ export interface OutboxTarget { botId?: string; threadId?: string; machine?: MachineRef }
+@@ -57,8 +58,9 @@ export class Outbox {
+   list(): readonly OutboxEntry[] { return this.entries; }
+   subscribe(cb: () => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
+ 
+-  private persist() {
++  private persist(afterSave?: () => void) {
+     this.storage.save(this.entries);
++    afterSave?.();
+     for (const cb of this.listeners) cb();
+   }
+   private update(id: string, f: (e: OutboxEntry) => OutboxEntry | null) {
+@@ -92,15 +94,17 @@ export class Outbox {
+       createdAt: this.now(),
+     };
+     this.entries = [...this.entries, entry];
+-    this.persist();
++    recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "outbox_before_persist" });
++    this.persist(() => recordSendTrace({ clientRequestId: entry.clientRequestId, stage: "outbox_after_persist" }));
+     return entry;
+   }
+ 
+   /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
+-  flush(resolveThread: (t: OutboxTarget) => string | null, send: (f: ClientFrame) => void) {
++  flush(resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
+     for (const e of [...this.entries]) {
+       if (e.status !== "queued") continue;
+-      const threadId = resolveThread(e.target);
++      const threadId = resolveThread(e.target, e.clientRequestId);
++      recordSendTrace({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
+       if (!threadId) continue;
+       this.sendEntry(e, threadId, send);
+     }
+@@ -145,10 +149,10 @@ export class Outbox {
+   }
+ 
+   /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
+-  resend(id: string, connected: boolean, resolveThread: (t: OutboxTarget) => string | null, send: (f: ClientFrame) => void) {
++  resend(id: string, connected: boolean, resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null, send: (f: ClientFrame) => void) {
+     const e = this.entries.find((x) => x.clientRequestId === id);
+     if (!e || (e.status !== "unconfirmed" && e.status !== "failed")) return;
+-    const threadId = resolveThread(e.target);
++    const threadId = resolveThread(e.target, e.clientRequestId);
+     if (!connected || !threadId) { this.update(id, (x) => ({ ...x, status: "queued", error: null })); return; }
+     this.sendEntry(e, threadId, send);
+   }
+diff --git a/apps/web/src/host/transport.test.ts b/apps/web/src/host/transport.test.ts
+index 15eae2e511..188e0a0427 100644
+--- a/apps/web/src/host/transport.test.ts
++++ b/apps/web/src/host/transport.test.ts
+@@ -1,11 +1,13 @@
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { WebSocketTransport } from "./transport.ts";
++import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
+ 
+ class FakeSocket {
+   static OPEN = 1;
+   static instances: FakeSocket[] = [];
+   readonly url: string;
+   readyState = 0;
++  bufferedAmount = 0;
+   onopen: (() => void) | null = null;
+   onclose: (() => void) | null = null;
+   onmessage: ((event: { data: string }) => void) | null = null;
+@@ -48,6 +50,18 @@ afterEach(() => {
+ });
+ 
+ describe("WebSocketTransport /auth/ws-ticket", () => {
++  it("records socket state and buffer without the send payload", () => {
++    vi.stubGlobal("WebSocket", FakeSocket);
++    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "");
++    const socket = FakeSocket.instances[0]!;
++    socket.open();
++    socket.bufferedAmount = 42;
++    transport.send({ type: "send_input", reqId: "r", clientRequestId: "abcdefgh-5-abc123", threadId: "thread", text: "private-message", mode: "followup" });
++    const event = readSendTrace().findLast((entry) => entry.requestDigest === sendTraceDigest("abcdefgh-5-abc123"));
++    expect(event).toMatchObject({ stage: "websocket_send", readyState: 1, bufferedAmount: 42 });
++    expect(JSON.stringify(event)).not.toContain("private-message");
++    transport.close();
++  });
+   it("mints a single-use ticket over POST /auth/ws-ticket and connects with ?ticket= (never ?token=)", async () => {
+     vi.useFakeTimers();
+     vi.stubGlobal("WebSocket", FakeSocket);
+diff --git a/apps/web/src/host/transport.ts b/apps/web/src/host/transport.ts
+index 7dda891d1d..e357392ae4 100644
+--- a/apps/web/src/host/transport.ts
++++ b/apps/web/src/host/transport.ts
+@@ -4,6 +4,7 @@
+ import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
+ import type { DesktopWakeup } from "./desktopWakeups.ts";
+ import type { ClientFrame, HostFrame } from "./wire.ts";
++import { recordSendTrace } from "./sendTrace.ts";
+ 
+ export type ConnectionState = "connecting" | "open" | "closed";
+ 
+@@ -211,6 +212,7 @@ export class WebSocketTransport implements Transport {
+   }
+ 
+   send(frame: ClientFrame) {
++    if (frame.type === "send_input") recordSendTrace({ clientRequestId: frame.clientRequestId, stage: "websocket_send", readyState: this.ws?.readyState ?? null, bufferedAmount: this.ws?.bufferedAmount ?? null });
+     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
+   }
+   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+diff --git a/apps/web/src/v1/seam/goat2/DeveloperSettingsScreen.tsx b/apps/web/src/v1/seam/goat2/DeveloperSettingsScreen.tsx
+index 3c2a486ff6..7a1379ff4a 100644
+--- a/apps/web/src/v1/seam/goat2/DeveloperSettingsScreen.tsx
++++ b/apps/web/src/v1/seam/goat2/DeveloperSettingsScreen.tsx
+@@ -204,7 +204,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
+           <SettingsRow
+             id="developer-snapshot"
+             title="Redacted diagnostic snapshot"
+-            description="Copies build metadata, connection metrics, store counts, and per-driver health totals. Never includes prompts, messages, tokens, credentials, account emails, or file paths."
++            description="Copies build metadata, connection metrics, store counts, provider health, and recent send timing with hashed request IDs. Never includes prompts, messages, tokens, credentials, account emails, or file paths."
+             control={
+               <Button variant="outline" size="sm" onClick={handleCopySnapshot}>
+                 {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+diff --git a/apps/web/src/v1/seam/goat2/developerDiagnostics.ts b/apps/web/src/v1/seam/goat2/developerDiagnostics.ts
+index 0a75a2f4ec..240d803be7 100644
+--- a/apps/web/src/v1/seam/goat2/developerDiagnostics.ts
++++ b/apps/web/src/v1/seam/goat2/developerDiagnostics.ts
+@@ -1,6 +1,7 @@
+ // Pure diagnostics derivation and strict allowlist redaction for Settings › Developer (#6D).
+ // Built exclusively from safe scalars, enums, and aggregate counts — NEVER accepts or forwards
+ // prompts, messages, credentials, auth tokens, emails, file paths, or raw error messages.
++import { readSendTrace, type SendTraceEvent } from "../../../host/sendTrace.ts";
+ 
+ export type DeveloperConnectionStatus = "connected" | "connecting" | "disconnected" | "demo";
+ export type DeveloperTransportState = "open" | "connecting" | "closed";
+@@ -108,6 +109,7 @@ export interface RedactedDiagnosticSnapshot {
+     readonly projectsAvailable: boolean;
+   };
+   readonly providers: DeveloperProviderSummary;
++  readonly sendTrace: readonly SendTraceEvent[];
+   readonly telemetryScope: {
+     readonly clientLive: true;
+     readonly hostProcessTelemetry: "planned_p6_h";
+@@ -356,6 +358,7 @@ export function buildRedactedDiagnosticSnapshot(
+       projectsAvailable: Boolean(data.store.projectsAvailable),
+     },
+     providers,
++    sendTrace: readSendTrace(),
+     telemetryScope: {
+       clientLive: true,
+       hostProcessTelemetry: "planned_p6_h",
+diff --git a/apps/web/src/v1/seam/goat2/developerSettings.test.tsx b/apps/web/src/v1/seam/goat2/developerSettings.test.tsx
+index c8160da389..51758cf187 100644
+--- a/apps/web/src/v1/seam/goat2/developerSettings.test.tsx
++++ b/apps/web/src/v1/seam/goat2/developerSettings.test.tsx
+@@ -3,6 +3,7 @@ import { act, createElement } from "react";
+ import { createRoot } from "react-dom/client";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { SETTINGS_DEVELOPER_PATH } from "../../../settings/SettingsMode.tsx";
++import { recordSendTrace, sendTraceDigest } from "../../../host/sendTrace.ts";
+ import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+ import {
+   LIVE_SETTINGS_SEARCH_ITEMS,
+@@ -378,6 +379,7 @@ describe("Settings › Developer", () => {
+     const container = renderDeveloperScreen(makeSampleData(), onCopied);
+     const button = container.querySelector<HTMLButtonElement>('[data-testid="developer-copy-json"]');
+     expect(button).not.toBeNull();
++    recordSendTrace({ clientRequestId: "abcdefgh-6-abc123", stage: "target_gate", targetResolved: false });
+ 
+     await act(async () => {
+       button!.click();
+@@ -389,6 +391,8 @@ describe("Settings › Developer", () => {
+     const copied = writeText.mock.calls[0]![0] as string;
+     const parsed = JSON.parse(copied) as ReturnType<typeof buildRedactedDiagnosticSnapshot>;
+     expect(parsed.redacted).toBe(true);
++    expect(parsed.sendTrace).toContainEqual(expect.objectContaining({ requestDigest: sendTraceDigest("abcdefgh-6-abc123"), stage: "target_gate", targetResolved: false }));
++    expect(copied).not.toContain("abcdefgh-6-abc123");
+     expect(parsed.runtime.connectionStatus).toBe("connected");
+     expect(parsed.runtime.disconnectCount).toBe(2);
+     expect(parsed.runtime.outboxLength).toBe(1);
+diff --git a/crates/goat2-host/src/core/actor.rs b/crates/goat2-host/src/core/actor.rs
+index 2d226a253a..66f43a99e4 100644
+--- a/crates/goat2-host/src/core/actor.rs
++++ b/crates/goat2-host/src/core/actor.rs
+@@ -573,6 +573,7 @@ pub enum Msg {
+         id: String,
+     },
+     Input(NewInput, Reply<InputAck>),
++    TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
+     /// A host-internal wake (a lost child result found at restart): queued like a child's
+     /// report, also while the session's terminal UI holds the thread, so it is never lost.
+     Wake(NewInput, Reply<InputAck>),
+@@ -703,7 +704,7 @@ impl std::fmt::Debug for Msg {
+         f.write_str(match self {
+             Msg::AcquireForkHead { .. } => "acquire_fork_head",
+             Msg::ReleaseForkHead { .. } => "release_fork_head",
+-            Msg::Input(..) => "input",
++            Msg::Input(..) | Msg::TracedInput(..) => "input",
+             Msg::Wake(..) => "wake",
+             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
+             Msg::OpenTui(..) => "open_tui",
+@@ -1271,10 +1272,21 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg>
+         while let Some(msg) = rx.recv().await {
+             let started = Instant::now();
+             let label = format!("{msg:?}");
++            let trace = match &msg {
++                Msg::TracedInput(_, _, trace) => Some(trace.clone()),
++                _ => None,
++            };
+             // Boxed: handle's state machine is large in debug builds; inline it would sit in this
+             // task future, which tokio::spawn copies on the spawning stack (the deep command path
+             // that first spawns a thread's actor overflowed the 2 MiB test stack).
+-            Box::pin(actor.handle(msg)).await;
++            if let Some(trace) = trace {
++                trace.mark("mailbox_dequeue");
++                crate::send_trace::ACTIVE
++                    .scope(trace, Box::pin(actor.handle(msg)))
++                    .await;
++            } else {
++                Box::pin(actor.handle(msg)).await;
++            }
+             // A start that did not become a run (an engine start error, an unstarted run) lets its
+             // workspace hold go here, whatever path set the phase back (lane E P3).
+             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
+@@ -1321,7 +1333,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg>
+ fn refuse_deleted(msg: Msg) {
+     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+     match msg {
+-        Msg::Input(_, reply) => drop(reply.send(Err(gone()))),
++        Msg::Input(_, reply) | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
+         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+         Msg::Stop {
+             reply: Some(reply), ..
+@@ -1893,7 +1905,7 @@ impl Actor {
+                     self.maybe_start();
+                 }
+             }
+-            Msg::Input(input, reply) => {
++            Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
+                 let result = match self.check_tui_free().await {
+                     Ok(()) => self.accept(input).await,
+                     Err(refusal) => Err(refusal),
+@@ -2733,6 +2745,7 @@ impl Actor {
+                 ));
+             }
+             self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
++            crate::send_trace::mark("write_accepted_done");
+         }
+         if releases_hold {
+             self.set_held(false);
+diff --git a/crates/goat2-host/src/core/commands.rs b/crates/goat2-host/src/core/commands.rs
+index b182552f8d..9c1dd73c40 100644
+--- a/crates/goat2-host/src/core/commands.rs
++++ b/crates/goat2-host/src/core/commands.rs
+@@ -1617,7 +1617,9 @@ async fn handle_merge_back_inner(
+     if matches!(frame, Command::RefreshProviders { .. }) {
+         return refresh_command(host, frame, key, arrived).await;
+     }
++    crate::send_trace::mark("command_lock_wait");
+     let mut guard = host.inner.command_lock.lock().await;
++    crate::send_trace::mark("command_lock_acquired");
+     let args = dedupe_args(&frame);
+     let durable = super::command_receipts::is_durable_receipt_command(&frame);
+     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
+@@ -2619,7 +2621,12 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Execu
+     if input.text.len() > BLOB_THRESHOLD_BYTES {
+         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
+     }
+-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| Msg::Input(input, tx)).await?;
++    let trace = crate::send_trace::current();
++    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match trace {
++        Some(trace) => Msg::TracedInput(input, tx, trace),
++        None => Msg::Input(input, tx),
++    })
++    .await?;
+     Ok(CommandValue {
+         thread_id: Some(thread_id.clone()),
+         input_id: Some(input_id),
+@@ -7614,7 +7621,15 @@ impl WsHost for Host {
+         conn_alive: Arc<std::sync::atomic::AtomicBool>,
+         command: Command,
+     ) -> CommandReply {
+-        handle_for_connection(self, conn_id, Some(conn_alive), command).await
++        let trace = crate::send_trace::current();
++        let result = handle_for_connection(self, conn_id, Some(conn_alive), command).await;
++        if let Some(trace) = trace {
++            if result.is_err() {
++                trace.mark("command_rejected");
++            }
++            trace.finish(self.inner.diagnostics.as_ref());
++        }
++        result
+     }
+ 
+     fn disconnect_ui(&self, conn_id: u64) {
+diff --git a/crates/goat2-host/src/core/mod.rs b/crates/goat2-host/src/core/mod.rs
+index 337c70ed70..4d4829db67 100644
+--- a/crates/goat2-host/src/core/mod.rs
++++ b/crates/goat2-host/src/core/mod.rs
+@@ -2363,7 +2363,12 @@ impl Host {
+     }
+ 
+     pub(crate) fn send(&self, id: &ThreadId, msg: Msg) -> bool {
+-        self.actor(id).is_some_and(|tx| tx.send(msg).is_ok())
++        self.actor(id).is_some_and(|tx| {
++            if let Msg::TracedInput(_, _, trace) = &msg {
++                trace.mark("mailbox_enqueue_attempt");
++            }
++            tx.send(msg).is_ok()
++        })
+     }
+ 
+     /// Send to a thread's actor only if it is already running (never spawns one).
+diff --git a/crates/goat2-host/src/lib.rs b/crates/goat2-host/src/lib.rs
+index 5959a900a9..f9b7295e1f 100644
+--- a/crates/goat2-host/src/lib.rs
++++ b/crates/goat2-host/src/lib.rs
+@@ -34,6 +34,7 @@ pub mod core;
+ pub mod cua;
+ pub mod cursor;
+ pub mod diagnostics;
++mod send_trace;
+ pub mod engine;
+ pub mod files;
+ pub mod forge;
+diff --git a/crates/goat2-host/src/ws/mod.rs b/crates/goat2-host/src/ws/mod.rs
+index ceaa429174..f22229b577 100644
+--- a/crates/goat2-host/src/ws/mod.rs
++++ b/crates/goat2-host/src/ws/mod.rs
+@@ -866,6 +866,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
+                             }
+                             continue;
+                         } };
++                        let send_trace = match &frame {
++                            ClientFrame::SendInput { client_request_id, .. } => {
++                                let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
++                                if let Some(trace) = &trace { trace.mark("frame_decoded"); }
++                                trace
++                            }
++                            _ => None,
++                        };
+                         if phone.is_some() && !phone::phone_frame_allowed(&frame) {
+                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
+                             phone::deny_frame(&tx, &frame, req_id, sub_id);
+@@ -936,7 +944,10 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
+                             // after a newer one), so the client has it when the answer arrives.
+                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                             let conn_alive = conn_alive.clone();
+-                            tokio::spawn(async move { match host.command_from_connection(conn_id, conn_alive, frame).await {
++                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
++                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
++                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
++                            match reply {
+                                 Ok(value) => {
+                                     if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                     send(&tx,HostFrame::command_ok(req_id,value))
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 1aa6762281..a92ff80464 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -934,6 +934,9 @@ importers:
+       '@legendapp/list':
+         specifier: 3.3.5
+         version: 3.3.5(patch_hash=48de131f2ec97cb6ef1acd5aaed21d6063b659bf39bb73b306ca9a53ff42cc8e)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
++      '@noble/hashes':
++        specifier: 2.4.0
++        version: 2.4.0
+       '@pierre/diffs':
+         specifier: 1.7.0-beta.3
+         version: 1.7.0-beta.3(patch_hash=ded1bdb3ac54fb1dec251ade35692dab35b24b96090dd0892fca9eeba1bbb41e)(@shikijs/themes@4.6.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+diff --git a/apps/web/src/host/sendTrace.ts b/apps/web/src/host/sendTrace.ts
+new file mode 100644
+index 0000000000..6788bafd91
+--- /dev/null
++++ b/apps/web/src/host/sendTrace.ts
+@@ -0,0 +1,54 @@
++// Bounded, payload-free send diagnostics. The snapshot is read when diagnostics are copied.
++import { sha256 } from "@noble/hashes/sha2.js";
++
++export type SendTraceEvent = {
++  readonly requestDigest?: string;
++  readonly stage: "outbox_before_persist" | "outbox_after_persist" | "flush_gate" | "target_gate" | "target_fence" | "websocket_send" | "cards_reset";
++  readonly at: number;
++  readonly monotonicMs: number;
++  readonly connectionOpen?: boolean;
++  readonly cardsCaughtUp?: boolean;
++  readonly targetResolved?: boolean;
++  readonly targetFenced?: boolean;
++  readonly machinesReplayingCount?: number;
++  readonly machinesReplayingDigests?: readonly string[];
++  readonly resetCount?: number;
++  readonly machineDigest?: string | null;
++  readonly readyState?: number | null;
++  readonly bufferedAmount?: number | null;
++};
++
++const CAPACITY = 200;
++const events: SendTraceEvent[] = [];
++export function sendTraceDigest(id: string): string {
++  return Array.from(sha256(new TextEncoder().encode(id)), (byte) => byte.toString(16).padStart(2, "0")).join("");
++}
++
++function append(event: SendTraceEvent): void {
++  events.push(event);
++  if (events.length > CAPACITY) events.shift();
++}
++
++export function recordCardsReset(count: number, machineNodeId: string | null): void {
++  append({ stage: "cards_reset", at: Date.now(), monotonicMs: performance.now(), resetCount: count, machineDigest: machineNodeId === null ? null : sendTraceDigest(machineNodeId) });
++}
++
++export function recordSendTrace(event: Omit<SendTraceEvent, "at" | "monotonicMs" | "requestDigest"> & { readonly clientRequestId: string }): void {
++  if (event.clientRequestId.length === 0 || event.clientRequestId.length > 256) return;
++  const base = { requestDigest: sendTraceDigest(event.clientRequestId), stage: event.stage, at: Date.now(), monotonicMs: performance.now() };
++  let safe: SendTraceEvent;
++  switch (event.stage) {
++    case "outbox_before_persist":
++    case "outbox_after_persist": safe = base; break;
++    case "flush_gate": safe = { ...base, connectionOpen: event.connectionOpen === true, cardsCaughtUp: event.cardsCaughtUp === true, machinesReplayingCount: typeof event.machinesReplayingCount === "number" && Number.isSafeInteger(event.machinesReplayingCount) && event.machinesReplayingCount >= 0 ? event.machinesReplayingCount : 0, machinesReplayingDigests: (event.machinesReplayingDigests ?? []).slice(0, 100).filter((id) => /^[a-f0-9]{64}$/.test(id)) }; break;
++    case "target_gate": safe = { ...base, targetResolved: event.targetResolved === true }; break;
++    case "target_fence": safe = { ...base, targetResolved: event.targetResolved === true, targetFenced: event.targetFenced === true }; break;
++    case "websocket_send": safe = { ...base, readyState: typeof event.readyState === "number" && event.readyState >= 0 && event.readyState <= 3 ? event.readyState : null, bufferedAmount: typeof event.bufferedAmount === "number" && Number.isFinite(event.bufferedAmount) && event.bufferedAmount >= 0 ? event.bufferedAmount : null }; break;
++    default: return;
++  }
++  append(safe);
++}
++
++export function readSendTrace(): readonly SendTraceEvent[] {
++  return events.map((event) => ({ ...event, ...(event.machinesReplayingDigests ? { machinesReplayingDigests: [...event.machinesReplayingDigests] } : {}) }));
++}
+diff --git a/apps/web/src/host/sendTrace.test.ts b/apps/web/src/host/sendTrace.test.ts
+new file mode 100644
+index 0000000000..e5fbfbd635
+--- /dev/null
++++ b/apps/web/src/host/sendTrace.test.ts
+@@ -0,0 +1,36 @@
++import { describe, expect, it } from "vitest";
++import { Outbox, type OutboxStorage } from "./outbox.ts";
++import { readSendTrace, recordSendTrace, sendTraceDigest } from "./sendTrace.ts";
++
++describe("send diagnostics", () => {
++  it("records persistence and target gates in order without message content", () => {
++    const id = "abcdefgh-1-abc123";
++    let duringSave: string[] = [];
++    const storage: OutboxStorage = {
++      load: () => [],
++      save: (entries) => {
++        if (entries.length) duringSave = readSendTrace().filter((e) => e.requestDigest === sendTraceDigest(id)).map((e) => e.stage);
++      },
++    };
++    const box = new Outbox(storage, () => id);
++    box.add({ threadId: "private-thread" }, "private-message", "followup");
++    expect(duringSave).toEqual(["outbox_before_persist"]);
++    box.flush(() => null, () => { throw new Error("must not send"); });
++    const events = readSendTrace().filter((e) => e.requestDigest === sendTraceDigest(id));
++    expect(events.map((e) => e.stage)).toEqual(["outbox_before_persist", "outbox_after_persist", "target_gate"]);
++    expect(events[2]?.targetResolved).toBe(false);
++    expect(JSON.stringify(events)).not.toContain("private-");
++  });
++
++  it("bounds its ring and hashes caller-controlled ids while discarding unrecognized fields", () => {
++    for (let i = 0; i < 220; i++) recordSendTrace({ clientRequestId: `abcdefgh-${i.toString(36)}-abc123`, stage: "flush_gate", connectionOpen: false, cardsCaughtUp: true });
++    recordSendTrace({ clientRequestId: "private message", stage: "outbox_before_persist" });
++    recordSendTrace({ clientRequestId: "abcdefgh-z-abc123", stage: "outbox_before_persist", text: "private message" } as never);
++    const events = readSendTrace();
++    expect(events).toHaveLength(200);
++    expect(JSON.stringify(events)).not.toContain("private message");
++    expect(events.some((event) => event.requestDigest === sendTraceDigest("private message"))).toBe(true);
++    expect(Object.keys(events.at(-1)!)).toEqual(["requestDigest", "stage", "at", "monotonicMs"]);
++    expect(sendTraceDigest("abcdefgh-1-abc123")).toBe("af262c61a41e01197913c797f08e8140010b3403dde43fd26aaf579112c5d4b0");
++  });
++});
+diff --git a/crates/goat2-host/src/send_trace.rs b/crates/goat2-host/src/send_trace.rs
+new file mode 100644
+index 0000000000..49f71c971e
+--- /dev/null
++++ b/crates/goat2-host/src/send_trace.rs
+@@ -0,0 +1,129 @@
++//! Payload-free timing for one decoded WebSocket send_input. Times share one monotonic clock.
++use std::sync::{Arc, Mutex};
++use std::time::Instant;
++
++use crate::diagnostics::{HostDiagnostics, HostLogLevel};
++use sha2::{Digest, Sha256};
++
++#[derive(Clone)]
++pub struct SendTrace(Arc<Trace>);
++
++struct Trace {
++    request_digest: String,
++    started: Instant,
++    stages: Mutex<Vec<(&'static str, u64)>>,
++}
++
++tokio::task_local! { pub(crate) static ACTIVE: SendTrace; }
++
++impl SendTrace {
++    pub(crate) fn new(id: String) -> Option<Self> {
++        // IDs can be supplied by any authenticated caller, so never retain or log them as text.
++        if id.is_empty() || id.encode_utf16().count() > 256 {
++            return None;
++        }
++        Some(Self(Arc::new(Trace {
++            request_digest: format!("{:x}", Sha256::digest(id.as_bytes())),
++            started: Instant::now(),
++            stages: Mutex::new(Vec::new()),
++        })))
++    }
++
++    pub(crate) fn mark(&self, stage: &'static str) {
++        let elapsed = self.0.started.elapsed().as_micros().min(u64::MAX as u128) as u64;
++        self.0
++            .stages
++            .lock()
++            .expect("send trace")
++            .push((stage, elapsed));
++    }
++
++    pub(crate) fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
++        self.mark("command_done");
++        if let Some(diagnostics) = diagnostics {
++            let elapsed = self.0.started.elapsed();
++            let level = if elapsed > std::time::Duration::from_millis(500) {
++                HostLogLevel::Info
++            } else {
++                HostLogLevel::Debug
++            };
++            diagnostics.host_log().record(
++                level,
++                "send_path",
++                "send_input timing",
++                Some(serde_json::json!({
++                    "requestDigest": &self.0.request_digest,
++                    "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
++                    "stages": *self.0.stages.lock().expect("send trace"),
++                })),
++            );
++        }
++    }
++}
++
++pub(crate) fn current() -> Option<SendTrace> {
++    ACTIVE.try_with(Clone::clone).ok()
++}
++pub(crate) fn mark(stage: &'static str) {
++    if let Some(trace) = current() {
++        trace.mark(stage);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::Duration;
++
++    #[test]
++    fn records_bounded_metadata_and_promotes_slow_commands() {
++        let dir = tempfile::tempdir().unwrap();
++        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
++        assert!(SendTrace::new(String::new()).is_none());
++        let fast = SendTrace::new("abcdefgh-1-abc123".into()).unwrap();
++        fast.mark("frame_decoded");
++        fast.mark("mailbox_enqueue_attempt");
++        fast.finish(Some(&diagnostics));
++        let slow = SendTrace(Arc::new(Trace {
++            request_digest: "digest".into(),
++            started: Instant::now() - Duration::from_millis(600),
++            stages: Mutex::new(Vec::new()),
++        }));
++        slow.mark("frame_decoded");
++        slow.finish(Some(&diagnostics));
++        let entries = diagnostics.host_log().recent(10, None, Some("send_path"));
++        assert_eq!(entries.len(), 2);
++        assert_eq!(entries[0].level, HostLogLevel::Debug);
++        assert_eq!(entries[1].level, HostLogLevel::Info);
++        let fields = entries[0].fields.as_ref().unwrap();
++        assert_eq!(
++            fields["requestDigest"],
++            "af262c61a41e01197913c797f08e8140010b3403dde43fd26aaf579112c5d4b0"
++        );
++        assert!(
++            !serde_json::to_string(&entries)
++                .unwrap()
++                .contains("abcdefgh-1-abc123")
++        );
++        assert_eq!(fields["stages"][0][0], "frame_decoded");
++        assert_eq!(fields["stages"][1][0], "mailbox_enqueue_attempt");
++        assert_eq!(fields["stages"][2][0], "command_done");
++        assert_eq!(fields.as_object().unwrap().len(), 3);
++    }
++
++    #[tokio::test]
++    async fn explicit_scope_carries_one_trace_across_a_spawned_task() {
++        let trace = SendTrace::new("abcdefgh-1-abc123".into()).unwrap();
++        let actor_trace = trace.clone();
++        let task = tokio::spawn(async move {
++            ACTIVE
++                .scope(actor_trace, async {
++                    mark("mailbox_dequeue");
++                })
++                .await;
++        });
++        task.await.unwrap();
++        assert_eq!(trace.0.stages.lock().unwrap()[0].0, "mailbox_dequeue");
++        assert!(current().is_none());
++    }
++}
