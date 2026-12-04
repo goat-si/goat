@@ -6784,7 +6784,19 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     "Git writes require a thread or explicit cwd-only intent.",
                 )));
             }
-            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            // git_init creates .git, so the folder is resolved once, that resolved folder is checked,
+            // and the forge initializes it only while the path still resolves to itself (a symlink
+            // swapped after the check is refused). An unresolvable folder keeps its path so the check
+            // answers with its usual reason.
+            if !std::path::Path::new(cwd.as_str()).is_absolute() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::InvalidRequest,
+                    "cwd must be an absolute path.",
+                )));
+            }
+            let cwd_path = tokio::fs::canonicalize(cwd.as_str())
+                .await
+                .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));
             if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
                 host,
                 cwd_path.clone(),

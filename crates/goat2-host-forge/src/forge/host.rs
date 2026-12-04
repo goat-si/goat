@@ -642,6 +642,12 @@ impl ForgeHost {
             .clone()
     }
 
+    /// The per-repository write lock, for tests that check a cancelled write still holds it.
+    #[cfg(test)]
+    pub(crate) fn repo_lock_for_tests(&self, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+        self.repo_lock(key)
+    }
+
     /// Resolve a credential source for a scoped `ForgeService` request.
     fn resolve_credential_source(
         &self,
@@ -995,23 +1001,28 @@ impl ForgeHost {
         Ok(result)
     }
 
-    /// Initialize Git, serialized with other writes to the same repository.
+    /// Initialize Git, serialized with other writes to the same repository. cwd is the folder the
+    /// caller validated; it must still resolve to itself, so a symlink swapped after the check never
+    /// moves the new .git elsewhere, and git runs on that resolved folder.
     pub async fn git_init(&self, cwd: PathBuf) -> Result<GitInitResult, ForgeHostError> {
         let canonical = tokio::fs::canonicalize(&cwd)
             .await
             .map_err(|_| ForgeHostError::Unavailable("Workspace folder is unavailable.".into()))?;
+        if canonical != cwd {
+            return Err(ForgeHostError::Precondition(
+                "Workspace folder changed while initializing Git.".into(),
+            ));
+        }
         let target_key = canonical.join(".git");
-        let target_lock = self.repo_lock(target_key.clone());
-        let _target_guard = target_lock.lock().await;
+        let target_guard = self.repo_lock(target_key.clone()).lock_owned().await;
         let common = resolve_common_dir(&self.git, &canonical).await?;
-        let common_lock = common
-            .filter(|key| *key != target_key)
-            .map(|key| self.repo_lock(key));
-        let _common_guard = match &common_lock {
-            Some(lock) => Some(lock.lock().await),
+        let common_guard = match common.filter(|key| *key != target_key) {
+            Some(key) => Some(self.repo_lock(key).lock_owned().await),
             None => None,
         };
-        let result = init_repository(&self.git, &cwd).await?;
+        // Owned guards ride with the git run until git exits (GitOptions::hold_until_exit).
+        let held: Arc<dyn std::any::Any + Send + Sync> = Arc::new((target_guard, common_guard));
+        let result = init_repository(&self.git, &canonical, Some(held)).await?;
         self.invalidate_discovery_cache(&cwd, None);
         Ok(result)
     }
