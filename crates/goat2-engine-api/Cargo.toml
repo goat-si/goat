@@ -13,7 +13,7 @@ goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 async-trait = "0.1"
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "process"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

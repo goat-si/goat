@@ -428,7 +428,7 @@ async fn run_installer_command(
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
         .kill_on_drop(true);
-    let fut = cmd.output();
+    let fut = goat2_engine_api::spawn_guard::tokio_output(&mut cmd);
     match tokio::time::timeout(INSTALL_TIMEOUT, fut).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
