@@ -452,6 +452,8 @@ pub struct TurnSettings {
     /// v1 `ModelSelection` (instance, model, options).
     pub model_selection: goat2_contracts::ModelSelection,
     pub runtime_mode: goat2_contracts::RuntimeMode,
+    /// Effective interaction mode resolved from the current card at turn start.
+    pub interaction_mode: goat2_contracts::ProviderInteractionMode,
     /// The run this turn starts: the host fills it on every `start_turn`. None where no run
     /// exists (settings applied at session start, `set_config`). A driver that reports turn
     /// starts ([EngineSession::reports_turn_started]) echoes it in [EngineEvent::TurnStarted], so

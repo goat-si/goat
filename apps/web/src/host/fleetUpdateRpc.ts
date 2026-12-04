@@ -72,6 +72,27 @@ export interface FleetUpdateCheckResult {
   readonly runtimes: ReadonlyArray<FleetRuntimeUpdateItem>;
   readonly timedOutHosts?: ReadonlyArray<string>;
   readonly errors?: ReadonlyArray<{ readonly host: string; readonly error: string }>;
+  /** Each machine's automatic updates, keyed like the rows' `hostId` (this machine is `local`). */
+  readonly autoUpdate?: ReadonlyArray<FleetMachineAutoUpdate>;
+}
+
+export type FleetAutoUpdateOutcome = "off" | "up_to_date" | "waiting" | "updating" | "updated" | "failed";
+
+/** goat2-contracts FleetAutoUpdateState: one machine's switches and last automatic-update result. */
+export interface FleetAutoUpdateState {
+  readonly runtimes: boolean;
+  readonly servers: boolean;
+  /** The OpenCodex Home whose switches this Child follows. */
+  readonly followsHome?: string;
+  readonly outcome: FleetAutoUpdateOutcome;
+  readonly detail?: string;
+  readonly at?: string;
+  readonly nextAttemptAt?: string;
+}
+
+export interface FleetMachineAutoUpdate {
+  readonly host: string;
+  readonly state: FleetAutoUpdateState;
 }
 
 export interface FleetUpdateApplyTarget {
@@ -341,6 +362,41 @@ export function parseFleetUpdateCheckResult(value: unknown): FleetUpdateCheckRes
     runtimes,
     timedOutHosts,
     errors,
+    autoUpdate: Array.isArray(container["autoUpdate"])
+      ? container["autoUpdate"].flatMap((item: unknown) => {
+          const parsed = parseMachineAutoUpdate(item);
+          return parsed ? [parsed] : [];
+        })
+      : [],
+  };
+}
+
+const AUTO_UPDATE_OUTCOMES: ReadonlySet<string> = new Set([
+  "off", "up_to_date", "waiting", "updating", "updated", "failed",
+]);
+
+function parseMachineAutoUpdate(value: unknown): FleetMachineAutoUpdate | null {
+  if (!isRecord(value)) return null;
+  const host = nonEmptyString(value["host"]);
+  const state = value["state"];
+  if (!host || !isRecord(state)) return null;
+  const outcome = state["outcome"];
+  if (typeof outcome !== "string" || !AUTO_UPDATE_OUTCOMES.has(outcome)) return null;
+  const followsHome = nonEmptyString(state["followsHome"]);
+  const detail = nonEmptyString(state["detail"]);
+  const at = nonEmptyString(state["at"]);
+  const nextAttemptAt = nonEmptyString(state["nextAttemptAt"]);
+  return {
+    host,
+    state: {
+      runtimes: state["runtimes"] === true,
+      servers: state["servers"] === true,
+      outcome: outcome as FleetAutoUpdateOutcome,
+      ...(followsHome !== undefined ? { followsHome } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+      ...(at !== undefined ? { at } : {}),
+      ...(nextAttemptAt !== undefined ? { nextAttemptAt } : {}),
+    },
   };
 }
 

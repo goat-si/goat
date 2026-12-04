@@ -142,6 +142,7 @@ async fn turn(
         .start_turn(
             inputs,
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: mode,
@@ -537,6 +538,7 @@ async fn model_change_writes_model_then_thinking_level() {
         .start_turn(
             input("x"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection("gemini-unknown", None),
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -839,6 +841,7 @@ async fn update_steps_become_the_plan() {
         .start_turn(
             input("go"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1172,6 +1175,7 @@ async fn steering_by_prompt_from_1_5() {
             .start_turn(
                 input("start"),
                 &TurnSettings {
+                    interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                     run_id: None,
                     model_selection: low(),
                     runtime_mode: RuntimeMode::FullAccess,
@@ -1741,6 +1745,7 @@ async fn idle_settlement_delivers_delayed_post_schedule_reply_before_settling() 
         .start_turn(
             input("remind me and explain"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1850,6 +1855,7 @@ async fn idle_settlement_ignores_failed_native_schedule_tool() {
         .start_turn(
             input("bad schedule"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -1965,6 +1971,7 @@ async fn idle_settlement_never_cuts_short_active_work_or_background_commands() {
         .start_turn(
             input("work"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2112,6 +2119,7 @@ async fn idle_settlement_respects_open_permissions_even_with_active_schedule() {
         .start_turn(
             input("ask me"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -2220,6 +2228,7 @@ async fn idle_settlement_is_cancelled_when_steered_mid_window() {
         .start_turn(
             input("start"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2292,6 +2301,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .start_turn(
             input("wedged turn"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2361,6 +2371,7 @@ async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
         .start_turn(
             input("after stop"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2423,6 +2434,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .start_turn(
             input("cancel me"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2491,6 +2503,7 @@ async fn antigravity_post_interrupt_restarts_process_and_resumes_next_turn() {
         .start_turn(
             input("follow-up after restart"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2620,6 +2633,7 @@ async fn antigravity_session_load_replay_never_leaks_into_live_turn() {
         .start_turn(
             input("live turn 223"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2757,6 +2771,7 @@ async fn transcript_fast_done_settles_open_prompt_and_emits_token_usage() {
         .start_turn(
             input("finish via transcript"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -2939,6 +2954,7 @@ async fn transcript_fast_done_blocks_while_tool_in_progress_and_settles_after_co
         .start_turn(
             input("run checks"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -3107,6 +3123,7 @@ async fn normal_finalize_emits_transcript_token_usage_once_and_keeps_session_ali
         .start_turn(
             input("normal turn"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
@@ -3257,6 +3274,7 @@ async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
         .start_turn(
             input("set a timer"),
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,

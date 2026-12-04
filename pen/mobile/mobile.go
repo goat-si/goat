@@ -380,6 +380,9 @@ const (
 	CloseCodeNotAdmitted = int(wire.CodeNotAdmitted)
 	// CloseCodeOffline is relay close code 4404 (node is offline).
 	CloseCodeOffline = int(wire.CodeOffline)
+	// CloseCodeBusy is close code 4429 (busy, retryable): from a node v1.6 or later it includes a handshake that found
+	// none of this phone's session slots free (contract "Phone slots"). It never means the phone is no longer listed.
+	CloseCodeBusy = int(wire.CodeCaps)
 	// RelayCloseCodeOverCap is the relay close code (4430) returned when the account's monthly metered relay allowance is used up.
 	RelayCloseCodeOverCap = int(wire.CodeOverCap)
 	// CloseCodeOverCap is an alias for RelayCloseCodeOverCap (4430).
@@ -395,6 +398,8 @@ var (
 	ErrNotAdmitted = errors.New("mobile: node refused this phone (4401)")
 	// ErrNodeOffline marks a relay 4404 offline error during Pair or Dial.
 	ErrNodeOffline = errors.New("mobile: node is offline (4404)")
+	// ErrNodeBusy marks a 4429 during Pair or Dial: a relay or node cap, phone slots included; try again later.
+	ErrNodeBusy = errors.New("mobile: node is busy (4429)")
 	// ErrRelayOverCap marks a relay 4430 over-cap error during Pair or Dial.
 	ErrRelayOverCap = errors.New("mobile: account monthly metered relay cap reached (4430)")
 )
@@ -481,6 +486,13 @@ func explain(err error) error {
 			code:     CloseCodeOffline,
 			sentinel: ErrNodeOffline,
 			message:  "the node is offline (4404)",
+			cause:    err,
+		}
+	case wire.CodeCaps:
+		return &relayOpenError{
+			code:     CloseCodeBusy,
+			sentinel: ErrNodeBusy,
+			message:  "the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again",
 			cause:    err,
 		}
 	case wire.CodeOverCap:

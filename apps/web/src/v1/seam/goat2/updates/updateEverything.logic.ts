@@ -1,6 +1,7 @@
 // Pure selection, ordering, counting, and display formatting logic for the Update Everything surface.
 import type {
   FleetAppOrServerUpdateItem,
+  FleetAutoUpdateState,
   FleetRuntimeUpdateItem,
   FleetUpdateApplyInput,
   FleetUpdateApplyTarget,
@@ -199,6 +200,8 @@ export interface RuntimeMachineGroup {
   readonly status: string | null;
   /** The machine's GOAT server is older than the release. */
   readonly serverUpdate: { readonly currentVersion: string | null; readonly targetVersion: string } | null;
+  /** What the machine's automatic updates did last, as its host published it. */
+  readonly autoUpdate: FleetAutoUpdateState | null;
 }
 
 function openCodexRoleOf(item: FleetRuntimeUpdateItem): "home" | "child" | null {
@@ -262,6 +265,7 @@ export function groupRuntimeItemsByMachine(
       serverUpdate: server
         ? { currentVersion: server.currentVersion ?? null, targetVersion: server.targetVersion ?? "" }
         : null,
+      autoUpdate: check.autoUpdate?.find((entry) => entry.host === host)?.state ?? null,
     });
   }
   return groups.sort(
