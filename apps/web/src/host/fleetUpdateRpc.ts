@@ -78,8 +78,8 @@ export interface FleetUpdateApplyTarget {
 }
 
 export interface FleetUpdateApplyInput {
-  readonly itemIds: ReadonlyArray<string>;
-  readonly targets?: ReadonlyArray<FleetUpdateApplyTarget>;
+  readonly serverIds: ReadonlyArray<string>;
+  readonly runtimeIds: ReadonlyArray<string>;
 }
 
 export interface FleetUpdateApplyItemResult {
@@ -318,16 +318,23 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
   const hostId = nonEmptyString(value["hostId"]);
   const rawStatus = value["status"];
   const rawOk = typeof value["ok"] === "boolean" ? value["ok"] : undefined;
+  const hostError = nullableString(value["error"]);
   const status: "succeeded" | "failed" | "skipped" =
     rawStatus === "succeeded" || rawStatus === "failed" || rawStatus === "skipped"
-      ? rawStatus
-      : rawOk === true
+      ? rawStatus === "skipped" && hostError && rawOk === undefined
+        ? "failed"
+        : rawStatus
+      : rawStatus === "updated"
         ? "succeeded"
-        : "failed";
-  const ok = rawOk !== undefined ? rawOk : status === "succeeded";
-  const previousVersion = nullableString(value["previousVersion"]);
-  const updatedVersion = nullableString(value["updatedVersion"]);
-  const error = nullableString(value["error"]);
+        : rawStatus === "already_current"
+          ? "skipped"
+          : rawOk === true
+            ? "succeeded"
+            : "failed";
+  const ok = rawOk !== undefined ? rawOk : status !== "failed";
+  const previousVersion = nullableString(value["previousVersion"] ?? value["fromVersion"]);
+  const updatedVersion = nullableString(value["updatedVersion"] ?? value["toVersion"]);
+  const error = hostError;
 
   return {
     id,
@@ -342,7 +349,7 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
 
 export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyResult | null {
   if (!isRecord(value)) return null;
-  const container = Array.isArray(value["results"])
+  const container = Array.isArray(value["results"]) || Array.isArray(value["servers"])
     ? value
     : isRecord(value["fleetUpdateApply"])
       ? value["fleetUpdateApply"]
@@ -351,9 +358,16 @@ export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyRes
         : isRecord(value["result"])
           ? value["result"]
           : null;
-  if (!container || !Array.isArray(container["results"])) return null;
+  if (!container) return null;
 
-  const results = (container["results"] as ReadonlyArray<unknown>)
+  const entries = Array.isArray(container["results"])
+    ? container["results"]
+    : Array.isArray(container["servers"]) && Array.isArray(container["runtimes"])
+      ? [...container["servers"], ...container["runtimes"]]
+      : null;
+  if (!entries) return null;
+
+  const results = (entries as ReadonlyArray<unknown>)
     .map(parseApplyItemResult)
     .filter((item): item is FleetUpdateApplyItemResult => item !== null);
   const openCodexOrderEnforced = container["openCodexOrderEnforced"] === true;
@@ -691,14 +705,8 @@ export class FakeFleetUpdateController {
       requestedIds.push(id);
     };
 
-    if (Array.isArray(raw["itemIds"])) {
-      for (const id of raw["itemIds"]) pushId(id);
-    }
-    if (requestedIds.length === 0 && Array.isArray(raw["targets"])) {
-      for (const target of raw["targets"]) {
-        if (isRecord(target)) pushId(target["id"]);
-      }
-    }
+    if (Array.isArray(raw["serverIds"])) for (const id of raw["serverIds"]) pushId(id);
+    if (Array.isArray(raw["runtimeIds"])) for (const id of raw["runtimeIds"]) pushId(id);
 
     const appIndexById = new Map<string, number>();
     for (let i = 0; i < this.appAndServers.length; i += 1) {

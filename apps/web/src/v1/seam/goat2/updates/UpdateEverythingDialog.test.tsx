@@ -3,6 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandError, CommandValue } from "@goat2/contracts-rs";
+import clientFrameSchema from "@goat2/contracts-rs/schema/ClientFrame.schema.json";
 import { HostClient } from "../../../../host/client.ts";
 import type {
   FleetAppOrServerUpdateItem,
@@ -227,6 +228,42 @@ afterEach(() => {
 });
 
 describe("UpdateEverythingDialog", () => {
+  it("sends a closed host apply frame and displays the host's apply results", async () => {
+    const { transport } = await mountOpenDialog(makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }));
+    const dialog = getDialog();
+    act(() => { dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]")?.click(); });
+
+    const frame = transport.framesOf("fleet_update_apply").at(-1)!;
+    const schema = clientFrameSchema.oneOf.find((entry) => entry.properties.type.const === "fleet_update_apply")!;
+    expect(schema.additionalProperties).toBe(false);
+    expect(Object.keys(frame).filter((key) => !(key in schema.properties))).toEqual([]);
+    expect(frame["serverIds"]).toEqual(["app:local", "server:studio-mac"]);
+    expect(frame["runtimeIds"]).toEqual(["runtime:local:opencodex", "runtime:cc-04:opencodex", "runtime:cc-04:codex"]);
+
+    act(() => {
+      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
+        fleetUpdateApply: {
+          openCodexOrderEnforced: true,
+          servers: [
+            { id: "app:local", host: "local", target: "desktop", status: "updated", fromVersion: "0.24.0", toVersion: "0.25.0", openCodexRole: null },
+            { id: "server:studio-mac", host: "studio-mac", target: "server", status: "failed", openCodexRole: null, error: "Host refused update" },
+          ],
+          runtimes: [
+            { id: "runtime:local:opencodex", host: "local", target: "opencodex", status: "already_current", openCodexRole: "home" },
+            { id: "runtime:cc-04:opencodex", host: "cc-04", target: "opencodex", status: "skipped", openCodexRole: "child", error: "Home failed" },
+            { id: "runtime:cc-04:codex", host: "cc-04", target: "codex", status: "updated", openCodexRole: null },
+          ], succeeded: 3, failed: 1, skipped: 1,
+        },
+      });
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="succeeded"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"]')?.textContent).toContain("Host refused update");
+    act(() => { getTab("runtimes").click(); });
+    expect(dialog.querySelector('[data-fleet-row="runtime:local:opencodex"] [data-row-status="skipped"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"]')?.textContent).toContain("Home failed");
+  });
+
   it("renders Update header, 2-tab segmented control with live counts, and switches tabs by click and keyboard", async () => {
     await mountOpenDialog(makeFullSnapshot());
     const dialog = getDialog();
@@ -434,9 +471,11 @@ describe("UpdateEverythingDialog", () => {
     expect(applyBtn?.textContent).toBe("Update 5");
 
     act(() => { applyBtn?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["itemIds"]).toEqual([
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual([
       "app:local",
       "server:studio-mac",
+    ]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual([
       "runtime:local:opencodex",
       "runtime:cc-04:opencodex",
       "runtime:cc-04:codex",
@@ -468,7 +507,8 @@ describe("UpdateEverythingDialog", () => {
     const retryBtn = failedRow?.querySelector<HTMLButtonElement>("[data-row-retry]");
     expect(retryBtn?.textContent).toBe("Retry");
     act(() => { retryBtn?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["itemIds"]).toEqual(["server:studio-mac"]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual(["server:studio-mac"]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual([]);
 
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
@@ -484,7 +524,8 @@ describe("UpdateEverythingDialog", () => {
     const failedChild = dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"]');
     expect(failedChild?.textContent).toContain("Child upgrade failed");
     act(() => { failedChild?.querySelector<HTMLButtonElement>("[data-row-retry]")?.click(); });
-    expect(transport.framesOf("fleet_update_apply").at(-1)?.["itemIds"]).toEqual(["runtime:cc-04:opencodex"]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["serverIds"]).toEqual([]);
+    expect(transport.framesOf("fleet_update_apply").at(-1)?.["runtimeIds"]).toEqual(["runtime:cc-04:opencodex"]);
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
         openCodexOrderEnforced: false,
@@ -493,6 +534,20 @@ describe("UpdateEverythingDialog", () => {
     });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="runtime:cc-04:opencodex"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
+  });
+
+  it("shows the host's refusal and allows the selected row to be retried", async () => {
+    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [makeServer()] }));
+    const dialog = getDialog();
+    act(() => { dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]")?.click(); });
+    act(() => {
+      transport.replyError(transport.lastReqId("fleet_update_apply"), {
+        code: "unavailable", reason: "refused", message: "Update is disabled on this host.", retryable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector("[data-fleet-apply-error]")?.textContent).toBe("Update is disabled on this host.");
+    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-retry]')).not.toBeNull();
   });
 
   it("handles ssh_host_prepare failure, retry, preparing state, Ready (<version>) transition, and decrements tab count", async () => {
