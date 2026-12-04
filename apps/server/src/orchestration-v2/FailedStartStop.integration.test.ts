@@ -66,6 +66,31 @@ it.layer(
       });
       const before = yield* orchestrator.getThreadProjection(threadId);
       const run = before.runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("queued-followup"),
+        threadId,
+        messageId: MessageId.make("queued-followup"),
+        text: "Queued follow-up",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (r) => r.status === "queued",
+      )!;
+      yield* threads.interruptThread({
+        projectId,
+        threadId,
+        runId: queued.id,
+        cancelIfQueued: true,
+        commandId: CommandId.make("stop-queued-followup"),
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(stopped.runs.find((r) => r.id === queued.id)?.status, "cancelled");
+      assert.equal(stopped.runs.find((r) => r.id === run.id)?.status, "starting");
       const claimed = Option.getOrThrow(
         yield* outbox.claimNext({ workerId: "fault-worker", leaseDurationMs: 30_000 }),
       );
@@ -122,13 +147,14 @@ it.layer(
         dispatchMode: { type: "start_immediately" },
       });
       const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(after.runs.at(-1)?.status, "starting");
-      assert.equal(after.messages.at(-1)?.text, "Try again");
+      const next = after.runs.find((r) => r.userMessageId === "failed-start-next")!;
+      assert.equal(next.status, "starting");
+      assert.equal(after.messages.find((m) => m.id === next.userMessageId)?.text, "Try again");
       yield* threads.interruptThread({
         projectId,
         commandId: CommandId.make("failed-start-cleanup"),
         threadId,
-        runId: after.runs.at(-1)!.id,
+        runId: next.id,
         reason: "Stop",
       });
     }).pipe(Effect.provide(IdAllocator.layer)),

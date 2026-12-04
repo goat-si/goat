@@ -221,7 +221,8 @@ export const layer = Layer.effect(
       yield* automation.awaitRelease;
       const jobs = yield* store.pending;
       if (!jobs.length) {
-        yield* Queue.take(wake);
+        if ((yield* store.hasReadyOutbox).length) yield* Effect.sleep("1 second");
+        else yield* Queue.take(wake);
         return;
       }
       yield* Effect.forEach(
@@ -264,18 +265,31 @@ export const layer = Layer.effect(
         const providers = yield* directory(p);
         const room = yield* store.read(p, before, roomId);
         if (!room)
-          return { enabled: true, limit: 2, members: [], messages: [], deliveries: [], providers };
+          return {
+            enabled: true,
+            limit: 2,
+            members: [],
+            messages: [],
+            deliveries: [],
+            turnActive: false,
+            outbox: [],
+            providers,
+          };
         const deliveries = yield* Effect.forEach(
           room.deliveries,
           ({ previewRun, ...delivery }) =>
             Effect.gen(function* () {
               if (!previewRun || !delivery.threadId) return delivery;
               const records = yield* threads
-                .getThreadRecords(delivery.threadId, ["turnItems"], {
+                .getThreadRecords(delivery.threadId, ["runs", "turnItems"], {
+                  runIds: [RunId.make(previewRun)],
                   turnItemRunId: RunId.make(previewRun),
                   turnItemTypes: ["assistant_message"],
                 })
                 .pipe(Effect.orElseSucceed(() => null));
+              if (records?.runs.find((run) => run.id === previewRun)?.status === "queued") {
+                return { ...delivery, state: "queued" as const };
+              }
               const item = records?.turnItems.findLast(
                 (i) =>
                   i.type === "assistant_message" &&
@@ -306,6 +320,7 @@ export const layer = Layer.effect(
                         threadId: ThreadId.make(thread),
                         runId: RunId.make(run),
                         commandId: stopCommandId(run),
+                        cancelIfQueued: true,
                       })
                       .pipe(Effect.mapError((e) => new SuperRoomError({ message: describe(e) }))),
                   ),

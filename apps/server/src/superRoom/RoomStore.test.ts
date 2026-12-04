@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 204 });
+  yield* runMigrations({ toMigrationInclusive: 206 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -205,7 +205,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 204 });
+      yield* runMigrations({ toMigrationInclusive: 206 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -760,6 +760,21 @@ it.effect("fences running handoff stops by room, attempt, and run even after pub
     );
     const [start] = yield* store.pending;
     yield* store.sent(start!, "implementation");
+    const initialRoom = (yield* store.read(project, undefined, roomId))!;
+    assert.equal(initialRoom.deliveries[0]?.runningAttempt, start!.attempt);
+    assert.deepEqual(
+      yield* store.runningHandoff(
+        project,
+        {
+          kind: "stopHandoff",
+          seq: start!.seq,
+          handle: start!.handle,
+          attempt: start!.attempt,
+        },
+        roomId,
+      ),
+      { thread: start!.thread, run: "implementation" },
+    );
     yield* store.finish(
       { ...start!, run: "implementation" },
       { text: "Ready to review", targets: ["tester", "reviewer"] },
@@ -837,3 +852,62 @@ it("shows only explicitly published fragments and withholds partial control line
   assert.equal(publicRoomPreview("ROOM_REPLY: Ready\nHAND", true, false), "Ready");
   assert.equal(publicRoomPreview("ROOM_REPLY: Ready\nHANDOFF: @tester", true, false), "Ready");
 });
+
+it.effect("keeps later turns out of history until every member settles, then publishes FIFO", () =>
+  Effect.gen(function* () {
+    const { store, post } = yield* fixture;
+    yield* post("first", "@tester @reviewer OK");
+    const enqueue = (requestId: string) =>
+      store.change(
+        project,
+        {
+          kind: "post",
+          ordered: true,
+          requestId,
+          text: "@developer " + requestId,
+        },
+        roster,
+      );
+    yield* enqueue("O");
+    yield* enqueue("O");
+    yield* enqueue("removed");
+    yield* enqueue("third");
+    yield* store.change(
+      project,
+      { kind: "moveQueued", requestId: "third", target: "O", after: false },
+      roster,
+    );
+    assert.deepEqual(
+      (yield* store.read(project))!.outbox.map((m) => m.requestId),
+      ["third", "O", "removed"],
+    );
+    yield* store.change(
+      project,
+      { kind: "moveQueued", requestId: "third", target: "removed", after: true },
+      roster,
+    );
+    yield* store.change(project, { kind: "removeQueued", requestId: "removed" }, roster);
+    const [first, second] = yield* store.pending;
+    yield* store.fail(first!, "offline");
+    assert.deepEqual(
+      (yield* store.pending).map((j) => j.handle),
+      [second!.handle],
+    );
+    const waiting = yield* store.read(project);
+    assert.deepEqual(
+      waiting!.messages.map((m) => m.text),
+      ["@tester @reviewer OK"],
+    );
+    assert.deepEqual(
+      waiting!.outbox.map((m) => m.requestId),
+      ["O", "third"],
+    );
+    yield* store.fail(second!, "offline");
+    const [next] = yield* store.pending;
+    assert.equal(next!.handle, "developer");
+    assert.equal((yield* store.read(project))!.messages.at(-1)!.text, "@developer O");
+    yield* store.fail(next!, "offline");
+    yield* store.pending;
+    assert.equal((yield* store.read(project))!.messages.at(-1)!.text, "@developer third");
+  }).pipe(Effect.provide(db)),
+);

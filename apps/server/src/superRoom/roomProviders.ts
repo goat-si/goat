@@ -8,6 +8,8 @@ import {
 import { readCustomModelEntries } from "@goat/shared/model";
 import { resolveProjectSettings } from "@goat/shared/projectSettings";
 
+import { DEV_REPLAY_INSTANCE_ID } from "../provider/devReplayInstance.ts";
+
 export function roomProviders(
   projectId: ProjectId,
   project: Parameters<typeof resolveProjectSettings>[2],
@@ -18,6 +20,7 @@ export function roomProviders(
     .defaultModelSelection;
   return snapshots.flatMap((p) => {
     if (
+      p.instanceId === DEV_REPLAY_INSTANCE_ID ||
       !p.installed ||
       p.availability === "unavailable" ||
       p.status === "error" ||

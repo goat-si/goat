@@ -72,6 +72,17 @@ export const SuperRoomView = Schema.Struct({
   /** Off-page direct answers to questions on this page. On-page answers are in messages. */
   answers: Schema.optionalKey(Schema.Array(RoomMessage)),
   deliveries: Schema.Array(Delivery),
+  outbox: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        requestId: RequestId,
+        text: Text,
+        mode: Schema.optionalKey(Schema.Literals(["auto", "all", "note"])),
+        reference: Schema.optionalKey(RoomReference),
+      }),
+    ),
+  ),
+  turnActive: Schema.optionalKey(Schema.Boolean),
 });
 export type SuperRoomView = typeof SuperRoomView.Type;
 export const SuperRoomChange = Schema.Union([
@@ -87,9 +98,18 @@ export const SuperRoomChange = Schema.Union([
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
   }),
   Schema.Struct({ kind: Schema.Literal("membership"), handle: Handle, active: Schema.Boolean }),
+  Schema.Struct({
+    kind: Schema.Literal("moveQueued"),
+    requestId: RequestId,
+    target: RequestId,
+    after: Schema.Boolean,
+  }),
+  Schema.Struct({ kind: Schema.Literal("removeQueued"), requestId: RequestId }),
   Schema.Struct({ kind: Schema.Literal("defaultMember"), handle: Handle }),
   Schema.Struct({
     kind: Schema.Literal("post"),
+    ordered: Schema.optionalKey(Schema.Boolean),
+    beforeQueued: Schema.optionalKey(RequestId),
     requestId: RequestId,
     text: Text,
     reference: Schema.optionalKey(RoomReference),

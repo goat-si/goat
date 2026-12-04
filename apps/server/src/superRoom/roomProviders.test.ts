@@ -44,7 +44,7 @@ it("suggests only project-enabled accounts with a usable model and honors their 
         [project]: { providerInstances: { [off.instanceId]: { enabled: false } } },
       },
     },
-    [work, personal, off, { ...work, installed: false }],
+    [snapshot("devReplay", "Ready replay account"), work, personal, off, { ...work, installed: false }],
   );
   assert.deepEqual(
     result.map((p) => [p.handle, p.label, p.modelSelection.model]),
