@@ -1,0 +1,48 @@
+name: goat-nightly
+
+# Minimal registration stub on the default branch (`goat2`) so GitHub Actions keeps
+# `.github/workflows/goat-nightly.yml` active and allows manual dispatch of GOAT 1
+# releases against the `dev` branch (`gh workflow run goat-nightly.yml --ref dev ...`).
+#
+# Never runs automatically on `goat2` (no push, pull_request, tag, or schedule triggers).
+# If accidentally dispatched against `goat2` (or any ref without the full workflow), the
+# guard job fails fast.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: commit to build (nightly default the newest green dev commit; stable the commit of a published nightly, default the newest that passes the promotion rules)
+        required: false
+        type: string
+      channel:
+        description: release channel (stable rebuilds a published nightly with its plain base version)
+        required: false
+        default: nightly
+        type: choice
+        options:
+          - nightly
+          - stable
+      highlights:
+        description: Optional plain-text highlights for a stable release, one change per line. Defaults to merged features and fixes.
+        required: false
+        type: string
+      publish:
+        description: publish to goat-releases (also needs repository variable GOAT_RELEASES_PUBLISH=true)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  require-dev-ref:
+    name: Require --ref dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Reject dispatch on non-dev ref
+        shell: bash
+        run: |
+          echo "::error::goat-nightly.yml is the GOAT 1 release workflow and must be dispatched with --ref dev (got ref '$GITHUB_REF')."
+          exit 1
