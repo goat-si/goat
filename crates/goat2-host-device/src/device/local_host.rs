@@ -75,8 +75,6 @@ struct RunningHub {
 struct LocalHostRuntime {
     hub: Option<RunningHub>,
     agent: Option<AgentDaemonEndpoint>,
-    #[cfg(test)]
-    test_origin_override: Option<String>,
 }
 
 /// Manages local `expo-device-hub` and `agent-device` child processes.
@@ -166,10 +164,6 @@ impl LocalDeviceHost {
 
     pub async fn hub_origin(&self) -> Option<String> {
         let mut rt = self.runtime.lock().await;
-        #[cfg(test)]
-        if let Some(ref origin) = rt.test_origin_override {
-            return Some(origin.clone());
-        }
         if let Some(ref mut hub) = rt.hub {
             if is_child_alive(&mut hub.child) {
                 return Some(hub.origin.clone());
@@ -181,14 +175,6 @@ impl LocalDeviceHost {
 
     pub async fn current_ready(&self) -> Option<LocalHostReady> {
         let mut rt = self.runtime.lock().await;
-        #[cfg(test)]
-        if let Some(ref origin) = rt.test_origin_override {
-            return Some(LocalHostReady {
-                origin: origin.clone(),
-                node_path: resolve_node_executable(),
-                helpers: DeviceHelperPaths::default(),
-            });
-        }
         if let Some(ref mut hub) = rt.hub {
             if is_child_alive(&mut hub.child) {
                 return Some(LocalHostReady {
@@ -204,16 +190,6 @@ impl LocalDeviceHost {
 
     pub async fn current_agent_endpoint(&self) -> Option<AgentDaemonEndpoint> {
         self.runtime.lock().await.agent.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn set_test_origin(&self, origin: Option<String>) {
-        self.runtime.lock().await.test_origin_override = origin;
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn set_test_agent(&self, agent: Option<AgentDaemonEndpoint>) {
-        self.runtime.lock().await.agent = agent;
     }
 
     pub async fn ensure_ready<F>(&self, on_phase: F) -> Result<LocalHostReady, DeviceError>

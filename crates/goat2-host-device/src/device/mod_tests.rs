@@ -186,86 +186,15 @@ fn with_boot_records_tracks_and_prunes_stopped_devices() {
 #[cfg_attr(not(target_os = "macos"), ignore = "needs an iOS Simulator host")]
 async fn revoking_project_invalidates_captured_daemon_credential_while_other_project_stays_authorized()
  {
-    use axum::extract::State;
-    use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
+    use axum::http::StatusCode;
 
-    const UPSTREAM_SECRET: &str = "upstream-daemon-secret-xyz";
+    use super::host::DeviceHost as _;
+    use super::test_support::FakeDeviceHost;
 
-    async fn mock_health() -> Json<serde_json::Value> {
-        Json(serde_json::json!({
-            "ok": true,
-            "service": "agent-device",
-            "version": "0.21.36",
-            "rpcProtocolVersion": 2,
-        }))
-    }
-
-    async fn mock_rpc(
-        State(expected): State<&'static str>,
-        headers: HeaderMap,
-        Json(body): Json<serde_json::Value>,
-    ) -> (StatusCode, Json<serde_json::Value>) {
-        let auth_ok = headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v == format!("Bearer {expected}"));
-        let hdr_ok = headers
-            .get("x-agent-device-token")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v == expected);
-        let body_ok = body
-            .get("params")
-            .and_then(|p| p.get("token"))
-            .and_then(|t| t.as_str())
-            .is_some_and(|t| t == expected);
-        if auth_ok && hdr_ok && body_ok {
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": body.get("id").cloned().unwrap_or(serde_json::Value::Null),
-                    "result": { "ok": true }
-                })),
-            )
-        } else {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": body.get("id").cloned().unwrap_or(serde_json::Value::Null),
-                    "error": { "code": -32001, "message": "Invalid upstream token" }
-                })),
-            )
-        }
-    }
-
-    let app = Router::new()
-        .route("/health", get(mock_health))
-        .route("/rpc", post(mock_rpc))
-        .with_state(UPSTREAM_SECRET);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
+    let fake = FakeDeviceHost::new(Vec::new());
+    let upstream_secret = fake.agent().token().to_owned();
     let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::new(tmp.path().to_path_buf(), "ui-tok".to_owned());
-    svc.local_host
-        .set_test_origin(Some(format!("http://{upstream_addr}")))
-        .await;
-    svc.local_host
-        .set_test_agent(Some(local_host::AgentDaemonEndpoint {
-            base_url: format!("http://{upstream_addr}"),
-            token: UPSTREAM_SECRET.to_owned(),
-            entry_path: tmp.path().join("fake-agent-device.mjs"),
-            node_path: PathBuf::from("/usr/bin/env"),
-            version: Some("0.21.36".to_owned()),
-            pid: Some(std::process::id()),
-        }))
-        .await;
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
 
     let mut overrides = BTreeMap::new();
     overrides.insert("proj-a".to_owned(), Some(true));
@@ -300,6 +229,7 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
         )
         .await
         .unwrap();
+    let daemon_url = fake.current_agent_endpoint().await.unwrap().base_url;
 
     let cfg_a_path = agent_device_config_path_for(tmp.path(), LOCAL_DEVICE_HOST_ID, Some("proj-a"));
     let cfg_b_path = agent_device_config_path_for(tmp.path(), LOCAL_DEVICE_HOST_ID, Some("proj-b"));
@@ -314,10 +244,10 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     let tok_b = cfg_b["daemonAuthToken"].as_str().unwrap().to_owned();
 
     // Real daemon token must never be handed out to project configs; each project gets its own token.
-    assert_ne!(tok_a, UPSTREAM_SECRET);
-    assert_ne!(tok_b, UPSTREAM_SECRET);
+    assert_ne!(tok_a, upstream_secret);
+    assert_ne!(tok_b, upstream_secret);
     assert_ne!(tok_a, tok_b);
-    assert_ne!(url_a, format!("http://{upstream_addr}"));
+    assert_ne!(url_a, daemon_url);
     assert_eq!(url_a, url_b);
 
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -366,7 +296,9 @@ async fn revoking_project_invalidates_captured_daemon_credential_while_other_pro
     );
     // proj-b MUST remain authorized against the still-running daemon.
     assert_eq!(rpc_call(&url_b, &tok_b).await.status(), StatusCode::OK);
+    // The daemon saw exactly the three authorized calls, each rewritten to its own token.
+    assert_eq!(fake.agent().commands().len(), 3);
 
     svc.shutdown_all().await;
-    server.abort();
+    assert!(!fake.agent_running().await);
 }

@@ -192,6 +192,7 @@ pub fn repeat_still_frame_channel(
             }
             if tracker.has_still() {
                 tokio::select! {
+                    () = out_tx.closed() => break,
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() { break; }
                     }
@@ -220,6 +221,7 @@ pub fn repeat_still_frame_channel(
                 }
             } else {
                 tokio::select! {
+                    () = out_tx.closed() => break,
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() { break; }
                     }
@@ -366,6 +368,15 @@ impl WebRtcPeerRegistry {
         }
     }
 
+    /// Whether a live peer watcher exists for this exact owner/hub/device/session key.
+    pub fn has_watcher(&self, key: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .watchers
+            .contains_key(key)
+    }
+
     /// Prune an idle per-peer lock entry after the request's lock guard has been dropped.
     pub fn prune_lock(&self, key: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -377,6 +388,16 @@ impl WebRtcPeerRegistry {
         {
             guard.locks.remove(key);
         }
+    }
+
+    /// Per-peer signalling locks currently held in the map (opened peers keep theirs until closed).
+    #[cfg(test)]
+    pub fn lock_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .locks
+            .len()
     }
 
     #[cfg(test)]

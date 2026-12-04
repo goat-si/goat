@@ -1456,6 +1456,7 @@ dependencies = [
 name = "goat2-host-device"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
