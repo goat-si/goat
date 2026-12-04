@@ -219,6 +219,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection,
                 runtime_mode: RuntimeMode::FullAccess,
@@ -309,6 +310,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection,
                 runtime_mode: RuntimeMode::FullAccess,
@@ -389,6 +391,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection,
                 runtime_mode: RuntimeMode::FullAccess,

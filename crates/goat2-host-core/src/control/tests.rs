@@ -2536,6 +2536,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
         PeerRpcRequest {
             req_id: "rpc-1".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-cordon-1".into(),
@@ -2663,6 +2664,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         PeerRpcRequest {
             req_id: "rpc-launch-1".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-idem-1".into(),
@@ -2718,6 +2720,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         PeerRpcRequest {
             req_id: "rpc-launch-retry".into(),
             body: PeerRpcBody::LaunchThread {
+                interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
                 correlation_id: "corr-idem-1-retry".into(),
@@ -2795,6 +2798,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
             PeerRpcRequest {
                 req_id: req_id.into(),
                 body: PeerRpcBody::LaunchThread {
+                    interaction_mode: None,
                     caller_thread_id: full_id.clone(),
                     caller_runtime_mode: RuntimeMode::FullAccess,
                     correlation_id: format!("corr-{req_id}"),
@@ -2841,6 +2845,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                interaction_mode: None,
                 host: Some("remote-worker-1".into()),
                 title: "Outbound to cordoned peer".into(),
                 project_id: None,
@@ -2866,11 +2871,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
 async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
+    codex.set_supports_plan_mode(true);
     let cwd = dir.path().display().to_string();
     let tid = host
         .command(ClientFrame::StartThread {
             context_records: None,
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             attachments: None,
             machine: None,
             req_id: "r-plan".into(),

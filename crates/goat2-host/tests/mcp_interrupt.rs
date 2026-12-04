@@ -87,6 +87,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
         .thread_start(
             &caller,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "child".into(),
                 ..thread_start_input("")
             },

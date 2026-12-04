@@ -48,6 +48,8 @@ pub trait ProvidersHost: Send + Sync {
     fn providers(&self) -> &Providers;
     /// Why the sandbox probe keeps Code Mode off, if it does.
     fn sandbox_gate_reason(&self) -> Option<String>;
+    /// Whether this host offers Plan interaction mode at all (`HostOptions::plan_mode_enabled`).
+    fn plan_mode_enabled(&self) -> bool;
     /// The skills a thread on `driver` can name with `$` in `cwd` (the host's skill roots
     /// and settings).
     async fn host_skills(

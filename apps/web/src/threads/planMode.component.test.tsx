@@ -212,7 +212,7 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
     transport.emit({
       type: "providers",
       subId: providersSub.subId,
-      providers: handoffEntries().map((p) => p.instanceId === "codex" ? { ...p, showInteractionModeToggle: opts.supported ?? true } : p),
+      providers: handoffEntries().map((p) => p.instanceId === "codex" ? { ...p, showInteractionModeToggle: opts.supported ?? true, planMode: { supported: opts.supported ?? true } } : p),
       ...(opts.providerHandoff ? { providerHandoff: true } : {}),
     });
   });

@@ -153,6 +153,7 @@ fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
 
 fn settings(mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
         run_id: None,
         model_selection: selection("mock-default"),
         runtime_mode: mode,

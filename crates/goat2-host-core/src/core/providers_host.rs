@@ -36,6 +36,10 @@ impl ProvidersHost for Host {
         self.inner.sandbox_probe.gate_reason()
     }
 
+    fn plan_mode_enabled(&self) -> bool {
+        self.inner.opts.plan_mode_enabled
+    }
+
     async fn host_skills(
         &self,
         driver: &str,

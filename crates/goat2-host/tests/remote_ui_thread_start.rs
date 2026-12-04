@@ -50,6 +50,7 @@ struct PausedDialer {
 
 struct LegacyDialer {
     sent: Arc<std::sync::atomic::AtomicBool>,
+    supports_ui_start: bool,
 }
 
 #[async_trait]
@@ -61,13 +62,18 @@ impl PeerDialer for LegacyDialer {
         let (client, server) = tokio::io::duplex(65536);
         let device = host.to_owned();
         let sent = self.sent.clone();
+        let supports_ui_start = self.supports_ui_start;
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
             let hello = goat2_contracts::HostFrame::MeshHello {
                 hello: goat2_contracts::MeshHello {
                     protocol_version: 1,
                     min_protocol_version: 1,
-                    capabilities: vec!["remote_dispatch/1".into()],
+                    capabilities: if supports_ui_start {
+                        vec!["remote_dispatch/1".into(), "ui_start_thread/1".into()]
+                    } else {
+                        vec!["remote_dispatch/1".into()]
+                    },
                     host_version: "old".into(),
                 },
                 machine: MachineRef {
@@ -264,6 +270,125 @@ async fn remote_start_in_a_project_the_peer_lost_names_the_machine() {
     assert!(!error.message.contains("project-gone"), "{}", error.message);
 }
 
+#[tokio::test]
+async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
+    use goat2_contracts::{
+        ProviderInteractionMode, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
+        ServerProviderState,
+    };
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    b._fake.set_supports_plan_mode(true);
+    b._fake.set_probe(Ok(ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        installed: true,
+        version: Some("1.0.0".into()),
+        installed_version: None,
+        cli: None,
+        binary_path: None,
+        status: ServerProviderState::Ready,
+        auth: ServerProviderAuth {
+            status: ServerProviderAuthStatus::Authenticated,
+            auth_type: None,
+            label: None,
+            email: None,
+            action: None,
+            can_logout: None,
+            subscription_sharing: None,
+            profile_id: None,
+            workspace_id: None,
+            endpoint: None,
+        },
+        models: vec![],
+        checked_at: "2026-12-01T00:00:00Z".into(),
+        message: None,
+    }));
+    b.host
+        .command(ClientFrame::RefreshProviders {
+            req_id: "probe".into(),
+            client_request_id: "probe-plan-ui".into(),
+            instance_id: None,
+            refresh_models: Some(true),
+            cwd: None,
+        })
+        .await
+        .unwrap();
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let mut request = start("peer-b", "plan-ui", "hello");
+    if let ClientFrame::StartThread {
+        interaction_mode, ..
+    } = &mut request
+    {
+        *interaction_mode = Some(ProviderInteractionMode::Plan);
+    }
+    let id = a.host.command(request).await.unwrap().thread_id.unwrap();
+    assert_eq!(
+        b.host.store().card(&id).unwrap().engine.interaction_mode,
+        Some(ProviderInteractionMode::Plan)
+    );
+    b._fake.set_supports_plan_mode(false);
+    let mut request = start("peer-b", "unsupported-plan-ui", "hello");
+    if let ClientFrame::StartThread {
+        interaction_mode, ..
+    } = &mut request
+    {
+        *interaction_mode = Some(ProviderInteractionMode::Plan);
+    }
+    let err = a.host.command(request).await.unwrap_err();
+    assert_eq!(err.reason, "not_allowed");
+    assert!(!err.message.is_empty());
+}
+
+#[tokio::test]
+async fn remote_ui_plan_refuses_peer_without_ui_interaction_capability() {
+    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: true,
+    }));
+    let mut request = start("peer-b", "legacy-plan", "hello");
+    if let ClientFrame::StartThread {
+        interaction_mode, ..
+    } = &mut request
+    {
+        *interaction_mode = Some(goat2_contracts::ProviderInteractionMode::Plan);
+    }
+    let err = a.host.command(request).await.unwrap_err();
+    assert_eq!(err.reason, "not_allowed");
+    assert!(err.message.contains("interaction mode"));
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A legacy Plan option with no interactionMode still needs a peer that keeps the mode on a start.
+#[tokio::test]
+async fn remote_ui_legacy_plan_option_refuses_peer_without_ui_interaction_capability() {
+    let a = make_peer("peer-a", &[], FakeScript::default()).await;
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: true,
+    }));
+    let mut request = start("peer-b", "legacy-plan-option", "hello");
+    if let ClientFrame::StartThread {
+        model_selection: Some(selection),
+        ..
+    } = &mut request
+    {
+        selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "mode".into(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text("plan-mode".into()),
+        }]);
+    }
+    let err = a.host.command(request).await.unwrap_err();
+    assert_eq!(err.reason, "not_allowed");
+    assert!(err.message.contains("interaction mode"), "{}", err.message);
+    assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
         interaction_mode: None,
@@ -385,8 +510,10 @@ async fn remote_options_refuse_unknown_device_and_older_peer() {
     assert_eq!(err.reason, "not_available");
     assert!(err.message.contains("Machine missing"));
     let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host
-        .set_peer_dialer(Arc::new(LegacyDialer { sent: sent.clone() }));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: false,
+    }));
     let err = a.host.command(options("peer-b")).await.unwrap_err();
     assert_eq!(err.reason, "not_available");
     assert!(err.message.contains("Machine peer-b") && err.message.contains("older"));
@@ -518,8 +645,10 @@ async fn unsupported_options_fail_before_dial() {
 async fn legacy_peer_is_refused_before_operation_is_sent() {
     let a = make_peer("peer-a", &[], FakeScript::default()).await;
     let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host
-        .set_peer_dialer(Arc::new(LegacyDialer { sent: sent.clone() }));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: false,
+    }));
     assert_eq!(
         a.host
             .command(start("peer-b", "legacy", "hello"))
@@ -994,8 +1123,10 @@ async fn remote_list_refs_refuses_unknown_mismatch_legacy_no_dialer_and_unauthor
 
     // 4. Legacy fake peer (missing ui_list_refs/1) is refused before any RPC frame is sent.
     let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    a.host
-        .set_peer_dialer(Arc::new(LegacyDialer { sent: sent.clone() }));
+    a.host.set_peer_dialer(Arc::new(LegacyDialer {
+        sent: sent.clone(),
+        supports_ui_start: false,
+    }));
     let legacy_err = a
         .host
         .remote_list_refs(

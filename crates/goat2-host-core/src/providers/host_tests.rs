@@ -2407,3 +2407,261 @@ mod late_refresh_result_tests {
         assert!(row.models.is_empty(), "{row:?}");
     }
 }
+
+/// Plan capability waits on a real host's probes (moved with the rest of the facade tests).
+#[cfg(test)]
+mod plan_support_host_tests {
+    use super::*;
+    use goat2_contracts::ProviderInstanceId;
+
+    #[tokio::test]
+    async fn plan_support_reprobes_after_settings_change_and_discards_old_probe() {
+        use crate::api::WsHost;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Err(EngineError::Unavailable("old error".into())));
+        let mut options =
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        options.plan_mode_enabled = true;
+        let host = Host::open(
+            options,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let providers = &host.inner.providers;
+        let id = ProviderInstanceId::new("codex");
+        providers.refresh(&host, Some("codex")).await.unwrap();
+        assert!(
+            providers
+                .instance_plan_mode_now(&id, true)
+                .reason
+                .unwrap()
+                .contains("old error")
+        );
+        let update = |name: &str| {
+            providers
+                .set_instance(
+                    &host,
+                    ProviderInstance {
+                        instance_id: "codex".into(),
+                        driver: "codex".into(),
+                        enabled: true,
+                        display_name: Some(name.into()),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                    &[],
+                )
+                .unwrap()
+        };
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+        update("corrected");
+        assert!(!providers.instance_plan_mode_now(&id, true).supported);
+        assert!(
+            providers
+                .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+                .await
+                .supported
+        );
+
+        let hold = fake.hold_probes();
+        let before = fake.probes();
+        let probing = host.clone();
+        let old = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .refresh(&probing, Some("codex"))
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("old probe started");
+        update("changed again");
+        assert!(!providers.instance_plan_mode_now(&id, true).supported);
+        hold.release();
+        old.await.unwrap();
+        assert!(
+            !providers.instance_plan_mode_now(&id, true).supported,
+            "old probe applied after settings changed"
+        );
+        assert!(
+            providers
+                .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+                .await
+                .supported
+        );
+
+        let hold = fake.hold_probes();
+        let before = fake.probes();
+        let update_command = serde_json::json!({"type":"set_provider_instance","reqId":"r","clientRequestId":"update-provider","instanceId":"codex","driver":"codex","enabled":true,"displayName":"command update"});
+        host.command(serde_json::from_value(update_command).unwrap())
+            .await
+            .unwrap();
+        let plan_host = host.clone();
+        let mut plan = tokio::spawn(async move {
+            let command = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"plan-after-update","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
+            plan_host
+                .command(serde_json::from_value(command).unwrap())
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("new configuration probe started");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut plan)
+                .await
+                .is_err(),
+            "Plan command admitted before the new probe"
+        );
+        let ordinary = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"ordinary-during-probe","kind":"user","modelSelection":{"instanceId":"codex","model":"m"}});
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            host.command(serde_json::from_value(ordinary).unwrap()),
+        )
+        .await
+        .expect("unrelated command blocked")
+        .unwrap();
+        hold.release();
+        assert!(plan.await.unwrap().is_ok());
+
+        // A settings change during the wait must launch a probe for the new settings;
+        // releasing the older probe alone must not complete admission.
+        update("wait starts");
+        let old_hold = fake.hold_probes();
+        let before = fake.probes();
+        let waiting = host.clone();
+        let mut result = tokio::spawn(async move {
+            waiting
+                .inner
+                .providers
+                .instance_plan_mode_within(
+                    &waiting,
+                    &ProviderInstanceId::new("codex"),
+                    true,
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first waiting probe started");
+        let new_hold = fake.hold_probes();
+        let before = fake.probes();
+        update("changed while waiting");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while fake.probes() == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("updated configuration probe started");
+        old_hold.release();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut result)
+                .await
+                .is_err()
+        );
+        new_hold.release();
+        assert!(result.await.unwrap().supported);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plan_support_waits_for_probe_and_reports_timeout_and_error() {
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        let hold = fake.hold_probes();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let id = ProviderInstanceId::new("codex");
+        let probing = host.clone();
+        let probe_task = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .refresh(&probing, Some("codex"))
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("held probe started");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            host.inner.providers.instance_plan_mode_within(
+                &host,
+                &id,
+                true,
+                Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("Plan capability wait is bounded");
+        assert!(!result.supported);
+        assert!(result.reason.unwrap().contains("timed out"));
+        assert!(fake.probes() > 0);
+        hold.release();
+        probe_task.await.unwrap();
+        host.shutdown().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Err(EngineError::Unavailable(
+            "probe failed for test".into(),
+        )));
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let result = host
+            .inner
+            .providers
+            .instance_plan_mode_within(&host, &id, true, Duration::from_secs(5))
+            .await;
+        assert!(!result.supported);
+        assert!(result.reason.unwrap().contains("probe failed for test"));
+        host.shutdown().await;
+    }
+}

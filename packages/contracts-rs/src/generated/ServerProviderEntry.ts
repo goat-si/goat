@@ -4,16 +4,13 @@ import type { ProviderCapabilities } from "./ProviderCapabilities.ts";
 import type { ProviderCodeMode } from "./ProviderCodeMode.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
+import type { ProviderPlanMode } from "./ProviderPlanMode.ts";
 import type { ProviderProbeResult } from "./ProviderProbeResult.ts";
 import type { ProviderSetup } from "./ProviderSetup.ts";
 import type { ProviderWireUsage } from "./ProviderWireUsage.ts";
 import type { ServerProviderWorkspaceSnapshot } from "./ServerProviderWorkspaceSnapshot.ts";
 
-/**
- * One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
- * and any running sign-in or install flow.
- */
-export type ServerProviderEntry = { showInteractionModeToggle?: boolean, instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, workspaceSnapshots?: Array<ServerProviderWorkspaceSnapshot>, catalogDigest?: string, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+export type ServerProviderEntry = { planMode?: ProviderPlanMode, showInteractionModeToggle?: boolean, instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, workspaceSnapshots?: Array<ServerProviderWorkspaceSnapshot>, catalogDigest?: string, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Wire-only latest engine-reported usage for this instance, never persisted; absent until an
  * engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and

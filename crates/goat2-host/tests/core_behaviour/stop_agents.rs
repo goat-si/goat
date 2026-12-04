@@ -50,6 +50,7 @@ async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
             .thread_start(
                 me,
                 ThreadStartMcpInput {
+                    interaction_mode: None,
                     task: task.into(),
                     ..thread_start_input("")
                 },
@@ -286,6 +287,7 @@ async fn an_interrupt_never_stops_wait_mode_children() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")

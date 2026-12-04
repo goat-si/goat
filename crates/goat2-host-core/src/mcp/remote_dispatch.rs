@@ -48,11 +48,12 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
-    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
-    Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS,
+    MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
+    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -777,9 +778,11 @@ pub(crate) struct PeerRpcClient {
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
+    supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
     supports_ui_start: bool,
+    supports_ui_start_interaction: bool,
     supports_ui_new_thread_options: bool,
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
@@ -788,6 +791,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
+    supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
     supports_ui_delete_archive: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
@@ -957,6 +962,11 @@ async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
+        supports_interaction_mode: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_INTERACTION),
         supports_send_mode: hello
             .hello
             .capabilities
@@ -968,6 +978,11 @@ async fn open_and_handshake_peer_rpc(
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_STOP),
         supports_ui_start,
+        supports_ui_start_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_START_INTERACTION),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -975,6 +990,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_ui_thread_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION),
         supports_ui_delete_archive: hello
             .hello
             .capabilities
@@ -1450,6 +1470,22 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
+    if (request.interaction_mode.is_some()
+        || selects_plan(
+            None,
+            request.runtime_mode.as_ref(),
+            Some(&request.model_selection),
+        ))
+        && !client.supports_ui_start_interaction
+    {
+        return Err(Refused::passing(
+            Reason::NotAllowed,
+            format!(
+                "{} cannot preserve the requested interaction mode; update it from Fleet",
+                client.peer_name
+            ),
+        ));
+    }
     let peer_name = client.peer_name.clone();
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
@@ -1629,6 +1665,14 @@ fn resolve_outside_client_model_selection(
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_thread_launch(caller, &args) {
         return err;
     }
@@ -1683,7 +1727,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 false,
             );
         }
-        let is_plan = crate::core::is_plan_mode_card(&card);
+        let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         if is_plan
             && matches!(
                 args.workspace_strategy,
@@ -1697,24 +1741,29 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     let effective_runtime_mode =
         start_runtime_mode(args.runtime_mode.clone(), Some(&caller_runtime_mode));
-    let mut forwarded_model_selection = args.model_selection;
-    if caller_is_plan && let Some(ref card) = caller_card {
-        match &forwarded_model_selection {
-            Some(sel) => {
-                if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
+    let child_interaction_mode = match crate::core::child_interaction_mode(
+        caller_is_plan,
+        args.interaction_mode.map(|mode| match mode {
+            goat2_contracts::LaunchInteractionMode::Default => {
+                goat2_contracts::ChildInteractionMode::Default
             }
-            None => {
-                if !crate::core::is_plan_mode_selection(
-                    &effective_runtime_mode,
-                    &card.engine.model_selection,
-                ) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
-                forwarded_model_selection = Some(card.engine.model_selection.clone());
+            goat2_contracts::LaunchInteractionMode::Plan => {
+                goat2_contracts::ChildInteractionMode::Plan
             }
-        }
+        }),
+        "thread.launch",
+    ) {
+        Ok(mode) => mode,
+        Err(error) => return *error,
+    };
+    let forwarded_model_selection = args.model_selection;
+    if caller_is_plan
+        && forwarded_model_selection
+            .as_ref()
+            .and_then(|s| s.options.as_ref())
+            .is_some_and(|options| crate::core::options_drop_plan_mode(options))
+    {
+        return crate::core::interaction_mode_escalation_denied_error("thread.launch");
     }
     let remote_host = match resolve_target_host(host, args.host.as_deref()) {
         Ok(h) => h,
@@ -1732,6 +1781,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
+        // nothing remote; the caller's runtime mode travels as the peer's ceiling.
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A thread in Plan mode cannot launch work on another machine.",
+                false,
+            );
+        }
         let forwarded_runtime_mode = if caller_is_plan {
             Some(effective_runtime_mode.clone())
         } else {
@@ -1750,6 +1809,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.scratch,
             forwarded_model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             args.workspace_strategy,
             args.message,
             notify_on_completion,
@@ -1759,11 +1819,41 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .await;
     }
 
+    // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
+    let prewarm = forwarded_model_selection.as_ref().or(caller_card
+        .as_ref()
+        .map(|card| &card.engine.model_selection));
+    if let Some(selection) = prewarm {
+        let _ =
+            crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
+    }
+    let prewarmed = prewarm.is_some();
+
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
     let _fenced = match fence_caller(host, caller).await {
         Ok(g) => g,
         Err(e) => return e,
     };
+    if let Some(ref caller_card) = caller_card {
+        let Some(current_caller) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
+            || current_caller.engine != caller_card.engine
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during launch; retry the request.",
+                false,
+            );
+        }
+    }
     if outside_client.is_some()
         && args.project_id.is_none()
         && args.cwd.is_none()
@@ -1844,6 +1934,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             },
         },
     };
+    let plan_support = if prewarmed {
+        crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)
+    } else {
+        // An outside client's default model is known only here; the probe wait is bounded.
+        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await
+    };
+    if let Err(error) = plan_support {
+        return *error;
+    }
     let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
@@ -1874,7 +1973,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode: Some(child_interaction_mode),
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode,
@@ -2017,6 +2116,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_task_create(caller, &args) {
         return err;
     }
@@ -2100,9 +2207,25 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             .as_ref()
             .and_then(|t| t.options.as_ref())
             .map(options_to_vec);
-        let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+        let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
+        let child_interaction_mode = match crate::core::child_interaction_mode(
+            caller_is_plan,
+            args.interaction_mode,
+            "Remote task",
+        ) {
+            Ok(mode) => mode,
+            Err(error) => return *error,
+        };
         if caller_is_plan && args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
+        }
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A thread in Plan mode cannot delegate work to another machine.",
+                false,
+            );
         }
         if caller_is_plan
             && requested_options
@@ -2190,6 +2313,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             None,
             model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             workspace_strategy,
             Some(remote_task),
             true,
@@ -2207,6 +2331,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     });
     let role = args.role;
     let input = ThreadStartMcpInput {
+        interaction_mode: args.interaction_mode,
         task: args.task,
         title: args.title,
         cwd: args.cwd,
@@ -2400,6 +2525,7 @@ async fn launch_on_remote_peer(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: goat2_contracts::ProviderInteractionMode,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -2447,6 +2573,70 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if matches!(
+        interaction_mode,
+        goat2_contracts::ProviderInteractionMode::Plan
+    ) && !client.supports_interaction_mode
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' does not support enforcing Plan mode."),
+            false,
+        );
+    }
+    if !client.supports_interaction_mode
+        && model_selection
+            .as_ref()
+            .or(caller_card.map(|card| &card.engine.model_selection))
+            .is_some_and(|selection| {
+                crate::core::is_plan_mode_selection(
+                    &start_runtime_mode(runtime_mode.clone(), Some(&caller_runtime_mode)),
+                    selection,
+                )
+            })
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' cannot preserve the requested interaction mode."),
+            false,
+        );
+    }
+    {
+        let _fenced = match fence_caller(host, caller).await {
+            Ok(guard) => guard,
+            Err(error) => return error,
+        };
+        // An outside MCP client has no calling thread whose modes could change.
+        let current = match caller_card {
+            Some(_) => match host.inner.store.card(&caller.thread_id) {
+                Some(card) => Some(card),
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "calling thread not found",
+                        false,
+                    );
+                }
+            },
+            None => None,
+        };
+        if current.is_some_and(|current| {
+            host.is_thread_in_plan_mode(&caller.thread_id)
+                || current.engine.runtime_mode != caller_runtime_mode
+        }) {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during remote launch; retry the request.",
+                false,
+            );
+        }
+    }
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
@@ -2537,6 +2727,7 @@ async fn launch_on_remote_peer(
         model_selection,
         fallback_model_selection,
         runtime_mode,
+        interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
         workspace_strategy,
         message,
         notify_on_completion,
@@ -2655,6 +2846,13 @@ pub async fn thread_send_remote(
 ) -> SurfaceResult {
     if let Err(err) = precheck_thread_send(&args) {
         return err;
+    }
+    // The peer cannot see the sender's interaction mode, so a thread in Plan mode sends nothing
+    // remote (the router's Plan fence refuses thread.send too; this covers a mode change since).
+    if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        && host.is_thread_in_plan_mode(&caller.thread_id)
+    {
+        return crate::core::plan_mode_read_only_error("thread.send");
     }
     // Check caller run liveness and drop fence_lock BEFORE network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -4143,6 +4341,7 @@ pub async fn handle_peer_rpc_with_access(
             model_selection,
             fallback_model_selection,
             runtime_mode,
+            interaction_mode,
             workspace_strategy,
             message,
             notify_on_completion,
@@ -4165,6 +4364,7 @@ pub async fn handle_peer_rpc_with_access(
                 model_selection,
                 fallback_model_selection,
                 runtime_mode,
+                interaction_mode,
                 workspace_strategy,
                 message,
                 notify_on_completion,
@@ -4412,7 +4612,7 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let key = key.clone();
         tokio::spawn(async move {
             let command = goat2_contracts::ClientFrame::StartThread {
-                interaction_mode: None,
+                interaction_mode: request.interaction_mode,
                 req_id: key.clone(),
                 client_request_id: key.clone(),
                 kind: ThreadKind::User,
@@ -4483,6 +4683,27 @@ fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
 
 /// Route a person's command to the device bound to its machine id. The peer's reply is the
 /// original local command reply, including its idempotency and refusal details.
+/// Whether a forwarded change or start turns Plan on by any route the host reads as Plan: an
+/// explicit interactionMode, a Plan option, or a legacy Plan runtime mode or option value
+/// (`is_plan_mode_selection`). Peers without Plan enforcement must not receive any of them.
+fn selects_plan(
+    interaction_mode: Option<&goat2_contracts::ProviderInteractionMode>,
+    runtime_mode: Option<&RuntimeMode>,
+    model_selection: Option<&ModelSelection>,
+) -> bool {
+    interaction_mode
+        .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
+        || runtime_mode.is_some_and(|mode| {
+            matches!(mode, RuntimeMode::Unknown(raw) if goat2_host_ports::core::mcp_ops::is_plan_mode_key(raw))
+        })
+        || model_selection.is_some_and(|selection| {
+            goat2_host_ports::core::is_plan_mode_selection(
+                runtime_mode.unwrap_or(&RuntimeMode::FullAccess),
+                selection,
+            )
+        })
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
@@ -4567,6 +4788,30 @@ pub(crate) async fn ui_thread_control(
                 "Unsupported remote command",
             ));
         }
+    }
+    // An owner without Plan enforcement on change would take a Plan change and keep running
+    // Default with writes: refuse it here, before anything is sent.
+    if let goat2_contracts::ClientFrame::ChangeThread {
+        interaction_mode,
+        runtime_mode,
+        model_selection,
+        ..
+    } = &frame
+        && selects_plan(
+            interaction_mode.as_ref(),
+            runtime_mode.as_ref(),
+            model_selection.as_ref(),
+        )
+        && !client.supports_ui_thread_interaction
+    {
+        return Err(outdated(&format!(
+            "Update GOAT 2 on {} to turn on Plan mode for its threads from another machine",
+            if machine.name.trim().is_empty() {
+                &machine.node_id
+            } else {
+                &machine.name
+            }
+        )));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
@@ -5071,6 +5316,7 @@ async fn handle_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -5141,6 +5387,20 @@ async fn handle_remote_launch(
             false,
         );
     }
+    if interaction_mode.as_ref().is_some_and(|mode| {
+        !matches!(
+            mode,
+            goat2_contracts::ProviderInteractionMode::Default
+                | goat2_contracts::ProviderInteractionMode::Plan
+        )
+    }) {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Unknown remote interaction mode",
+            false,
+        );
+    }
 
     let dedupe_key = client_request_id
         .as_deref()
@@ -5153,6 +5413,7 @@ async fn handle_remote_launch(
         &scratch,
         &model_selection,
         &runtime_mode,
+        &interaction_mode,
         &workspace_strategy,
         &message,
         notify_on_completion,
@@ -5290,6 +5551,7 @@ async fn handle_remote_launch(
                     model_selection,
                     fallback_model_selection,
                     runtime_mode,
+                    interaction_mode,
                     workspace_strategy,
                     message,
                     notify_on_completion,
@@ -5346,6 +5608,7 @@ async fn handle_remote_launch(
         model_selection,
         fallback_model_selection,
         runtime_mode,
+        interaction_mode,
         workspace_strategy,
         message,
         notify_on_completion,
@@ -5407,6 +5670,7 @@ async fn execute_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -5470,6 +5734,21 @@ async fn execute_remote_launch(
             options: None,
         });
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
+    if interaction_mode.is_none()
+        && crate::core::is_plan_mode_selection(&effective_runtime_mode, &selection)
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "A legacy peer cannot establish Plan enforcement for this launch.",
+            false,
+        );
+    }
+    if let Some(mode) = &interaction_mode
+        && let Err(error) = crate::core::check_child_plan_support(host, &selection, mode).await
+    {
+        return *error;
+    }
 
     // Remote `task.create` runs as `ThreadKind::Worker` so depth-1 recursion limit holds across
     // peers (P0-2). Top-level `thread.launch` creates `ThreadKind::User`.
@@ -5536,7 +5815,7 @@ async fn execute_remote_launch(
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode,
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode: effective_runtime_mode.clone(),

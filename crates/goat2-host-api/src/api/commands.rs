@@ -37,6 +37,8 @@ pub enum Reason {
     NotAllowed,
     /// Caller's runtime mode ceiling is narrower than the target thread's current runtime mode.
     RuntimeModeEscalationDenied,
+    /// A thread in Plan mode sent instructions to a thread that is not in Plan mode.
+    InteractionModeEscalationDenied,
     SteerRefused,
     /// The thread received another run before settlement.
     StaleRun,
@@ -110,6 +112,7 @@ impl Reason {
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
             Self::RuntimeModeEscalationDenied => "runtime_mode_escalation_denied",
+            Self::InteractionModeEscalationDenied => "interaction_mode_escalation_denied",
             Self::SteerRefused => "steer_refused",
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
@@ -160,9 +163,9 @@ impl Reason {
             | Self::MachineNotFound
             | Self::PairingNotFound
             | Self::ScheduledTaskNotFound => AgentSurfaceErrorCode::NotFound,
-            Self::NotAllowed | Self::RuntimeModeEscalationDenied => {
-                AgentSurfaceErrorCode::PermissionDenied
-            }
+            Self::NotAllowed
+            | Self::RuntimeModeEscalationDenied
+            | Self::InteractionModeEscalationDenied => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
