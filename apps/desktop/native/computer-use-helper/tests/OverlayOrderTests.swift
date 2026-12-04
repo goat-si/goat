@@ -252,6 +252,46 @@ struct OverlayOrderTests {
           && emptyOutcome.errorCode == 0)
     }
 
+    // Explicit overlay fd CLI argument resolution (--overlay-fd <n> / --overlay-fd=<n>).
+    check(
+      "overlay fd defaults to legacy fd 3 when --overlay-fd is absent",
+      OverlayChannelFd.resolve(arguments: ["--mcp", "--capability-manifest", "/tmp/m.yaml"]) == 3)
+    check(
+      "overlay fd parses explicit --overlay-fd <n>",
+      OverlayChannelFd.resolve(
+        arguments: ["--mcp", "--capability-manifest", "/tmp/m.yaml", "--overlay-fd", "14"]) == 14)
+    check(
+      "overlay fd parses explicit --overlay-fd=<n>",
+      OverlayChannelFd.resolve(arguments: ["--mcp", "--overlay-fd=9"]) == 9)
+    check(
+      "overlay fd accepts explicit fd 3",
+      OverlayChannelFd.resolve(arguments: ["--overlay-fd", "3"]) == 3)
+    check(
+      "overlay fd stops parsing after -- separator",
+      OverlayChannelFd.resolve(arguments: ["--mcp", "--", "--overlay-fd", "14"]) == 3)
+    for bad: ([String], String) in [
+      (["--overlay-fd"], "missing value"),
+      (["--overlay-fd="], "empty equals value"),
+      (["--overlay-fd", ""], "empty value"),
+      (["--overlay-fd", "0"], "stdin fd 0"),
+      (["--overlay-fd", "1"], "stdout fd 1"),
+      (["--overlay-fd", "2"], "stderr fd 2"),
+      (["--overlay-fd", "-3"], "negative fd"),
+      (["--overlay-fd", "+4"], "leading plus"),
+      (["--overlay-fd", "04"], "leading zero"),
+      (["--overlay-fd", "4abc"], "trailing garbage"),
+      (["--overlay-fd", " 4"], "leading whitespace"),
+      (["--overlay-fd", "99999999999999999999"], "Int32 overflow"),
+      (["--overlay-fd", "٣"], "non-ASCII digit"),
+      (["--overlay-fd", "10", "--overlay-fd", "11"], "duplicate flag"),
+      (["--overlay-fd=10", "--overlay-fd", "10"], "duplicate mixed flag"),
+      (["--overlay-fd", "bad", "--overlay-fd", "10"], "invalid then valid duplicate"),
+    ] {
+      check(
+        "overlay fd fails closed on \(bad.1)",
+        OverlayChannelFd.resolve(arguments: bad.0) == nil)
+    }
+
     exit(failures == 0 ? 0 : 1)
   }
 }

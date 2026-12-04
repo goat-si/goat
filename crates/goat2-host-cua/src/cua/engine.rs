@@ -7490,6 +7490,13 @@ def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
+def overlay_fd():
+    if "--overlay-fd" in sys.argv:
+        idx = sys.argv.index("--overlay-fd")
+        if idx + 1 < len(sys.argv):
+            return int(sys.argv[idx + 1])
+    return 3
+
 def ok_result(structured, content=None):
     return {{
         "content": content if content is not None else [{{"type": "text", "text": "ok"}}],
@@ -7575,7 +7582,7 @@ for raw in sys.stdin:
             import threading
             def watch_overlay():
                 try:
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    with os.fdopen(os.dup(overlay_fd()), "r", buffering=1) as ov:
                         for ov_line in ov:
                             with open({overlay_log:?}, "a") as of:
                                 of.write(ov_line)
@@ -7588,7 +7595,7 @@ for raw in sys.stdin:
                 rf.flush()
             while not os.path.exists({trigger:?}):
                 time.sleep(0.01)
-            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
             # Block until killed by the host's immediate emergency stop.
             time.sleep(30)
             handled = True
@@ -8342,13 +8349,13 @@ for raw in sys.stdin:
                 active_sent = False
                 while not active_sent:
                     if not idle_sent and os.path.exists({idle_trigger:?}):
-                        os.write(3, b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
                         with open({idle_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()
                         idle_sent = True
                     if not active_sent and os.path.exists({active_trigger:?}):
-                        os.write(3, b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
                         with open({active_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()
@@ -9225,7 +9232,7 @@ for raw in sys.stdin:
             def watch_overlay():
                 try:
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    with os.fdopen(os.dup(overlay_fd()), "r", buffering=1) as ov:
                         for ov_line in ov:
                             with open(per_pid_log, "a") as of:
                                 of.write(ov_line)
@@ -9526,7 +9533,7 @@ for raw in sys.stdin:
             def watch_overlay():
                 try:
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    with os.fdopen(os.dup(overlay_fd()), "r", buffering=1) as ov:
                         for ov_line in ov:
                             with open(per_pid_log, "a") as of:
                                 of.write(ov_line)
@@ -9752,7 +9759,8 @@ for raw in sys.stdin:
             import threading
             def watch_overlay_ack():
                 try:
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    ov_fd = overlay_fd()
+                    with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
                         with open({ready_file:?}, "w") as rf:
                             rf.write("ready\n")
                             rf.flush()
@@ -9767,7 +9775,7 @@ for raw in sys.stdin:
                                     with open({events_log:?}, "a") as ef:
                                         ef.write(json.dumps({{"event": "ack_sent", "seq": seq, "t": time.monotonic()}}) + "\n")
                                         ef.flush()
-                                    os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+                                    os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
                 except Exception:
                     pass
             threading.Thread(target=watch_overlay_ack, daemon=True).start()
@@ -9899,8 +9907,9 @@ for raw in sys.stdin:
             import threading
             def watch_overlay():
                 try:
+                    ov_fd = overlay_fd()
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
                         with open({ready:?}, "w") as rf:
                             rf.write(str(os.getpid()))
                             rf.flush()
@@ -9912,16 +9921,16 @@ for raw in sys.stdin:
                             seq = msg.get("seq", 0)
                             cmd = msg.get("command", {{}})
                             if cmd.get("op") == "barrier_goatcua1" and seq > 0:
-                                # Write GOATCUA1-tagged event BEFORE ack on the same FIFO fd 3
+                                # Write GOATCUA1-tagged event BEFORE ack on the same FIFO overlay
                                 # socket so receiving the ack proves the reader processed it.
-                                os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
-                                os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+                                os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+                                os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
                 except Exception:
                     pass
             def watch_hi():
                 while not os.path.exists({trigger_real:?}):
                     time.sleep(0.01)
-                os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5}}}}) + "\n").encode())
+                os.write(overlay_fd(), (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5}}}}) + "\n").encode())
                 open({sent_real:?}, "w").close()
             threading.Thread(target=watch_overlay, daemon=True).start()
             threading.Thread(target=watch_hi, daemon=True).start()
@@ -10046,7 +10055,7 @@ for raw in sys.stdin:
                     rf.flush()
                 while not os.path.exists({trigger:?}):
                     time.sleep(0.01)
-                os.write(3, b'{{"personStop":"person_esc"}}\n')
+                os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
             threading.Thread(target=watch_esc, daemon=True).start()
         if name == "get_window_state":
             structured = {{
@@ -10354,7 +10363,7 @@ for raw in sys.stdin:
             def watch_overlay():
                 try:
                     per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    with os.fdopen(os.dup(overlay_fd()), "r", buffering=1) as ov:
                         for ov_line in ov:
                             with open(per_pid_log, "a") as of:
                                 of.write(ov_line)
@@ -10551,7 +10560,8 @@ for raw in sys.stdin:
             import threading
             def watch_overlay():
                 try:
-                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                    ov_fd = overlay_fd()
+                    with os.fdopen(os.dup(ov_fd), "r", buffering=1) as ov:
                         with open({ready:?}, "w") as rf:
                             rf.write("ready\n")
                             rf.flush()
@@ -10560,8 +10570,8 @@ for raw in sys.stdin:
                             seq = msg.get("seq", 0)
                             cmd = msg.get("command", {{}})
                             if cmd.get("op") == "barrier_person_stop" and seq > 0:
-                                os.write(3, b'{{"personStop":"person_esc"}}\n')
-                                os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+                                os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+                                os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
                 except Exception:
                     pass
             threading.Thread(target=watch_overlay, daemon=True).start()

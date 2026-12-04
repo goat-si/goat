@@ -76,6 +76,19 @@ const PASSED_ENV: &[&str] = &[
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
 pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
 
+/// CLI flag carrying the overlay/safety Unix socket descriptor to a GOAT 2 computer use helper.
+/// On macOS the host launches helpers via direct `posix_spawn` (`POSIX_SPAWN_CLOEXEC_DEFAULT` +
+/// `posix_spawn_file_actions_adddup2` onto fd 3) so no `pre_exec` fork+exec runs and no descriptor
+/// ever has `FD_CLOEXEC` cleared in the parent process. Passing `--overlay-fd 3` exercises the
+/// helper's explicit-fd path while preserving fd-3 safety-channel compatibility with older
+/// installed GOAT 2 generations (during busy/deferred/rejected updates or grant-loss rollback).
+pub const OVERLAY_FD_ARG: &str = "--overlay-fd";
+
+/// Overlay/safety Unix socket descriptor placed atomically in the helper child via
+/// `posix_spawn_file_actions_adddup2` on macOS (and child-only `pre_exec` on non-macOS Unix tests).
+#[cfg(unix)]
+const OVERLAY_CHILD_FD: libc::c_int = 3;
+
 /// Bundle ids of the GOAT 2 computer use helpers (`GOAT Computer Use.app`, built by
 /// `scripts/build-computer-use-helper.sh`). Their grants are the ones computer use counts.
 pub const HELPER_BUNDLE_IDS: &[&str] = &[
@@ -150,6 +163,22 @@ impl HelperApp {
     /// The person-facing name of the app the grants belong to.
     pub fn display_name(&self) -> &'static str {
         helper_display_name(&self.bundle_id)
+    }
+
+    /// True when this helper bundle should receive the explicit `--overlay-fd` CLI flag.
+    ///
+    /// GOAT 2 helpers (`HELPER_BUNDLE_IDS`, `Bundled` / `Installed`) parse `--overlay-fd <n>` via
+    /// `OverlayChannelFd.resolve` (and older installed GOAT 2 generations retained across
+    /// busy/deferred/rejected updates or grant-loss rollback ignore unknown flags and still attach
+    /// to fd 3, which `posix_spawn_file_actions_adddup2` binds atomically in the child). Adopted
+    /// GOAT 1 signed helpers (`SHARED_HELPER_BUNDLE_IDS`, `SharedNightly` / `SharedStable`) omit
+    /// `--overlay-fd` and attach directly to fd 3 — on macOS also via direct `posix_spawn` with
+    /// zero `pre_exec`.
+    pub fn supports_explicit_overlay_fd(&self) -> bool {
+        matches!(
+            self.source,
+            super::helper::HelperSource::Bundled | super::helper::HelperSource::Installed
+        ) && HELPER_BUNDLE_IDS.contains(&self.bundle_id.as_str())
     }
 }
 
@@ -539,28 +568,30 @@ impl Drop for ActiveHelperGuard {
 /// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
 pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
 
-/// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
+/// Callback invoked immediately when the helper's overlay/safety channel emits `{"personStop": ...}`.
 pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
-/// Callback invoked when the helper's fd 3 safety channel emits `{"humanInput": ...}`.
+/// Callback invoked when the helper's overlay/safety channel emits `{"humanInput": ...}`.
 pub type HumanInputCallback =
     std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
 
-/// Callbacks wired to the helper's fd 3 safety/overlay channel.
+/// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers,
+/// legacy fd 3 on adopted GOAT 1 helpers).
 #[derive(Default, Clone)]
 pub struct DriverCallbacks {
     pub on_emergency_stop: Option<EmergencyStopCallback>,
     pub on_human_input: Option<HumanInputCallback>,
 }
 
-/// Overlay command acknowledgement sent back over fd 3 (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+/// Overlay command acknowledgement sent back over the helper's overlay/safety channel
+/// (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayAck {
     pub ok: bool,
     pub reason: Option<String>,
 }
 
-/// Result of sending an overlay command and waiting for its matching fd 3 `ack`.
+/// Result of sending an overlay command and waiting for its matching `ack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayHideOutcome {
     NoChannel,
@@ -719,6 +750,811 @@ fn parse_human_input_event(
     Some((at, kind))
 }
 
+#[cfg(target_os = "macos")]
+mod macos_spawn {
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    use rmcp::RoleClient;
+    use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
+    use rmcp::transport::Transport;
+    use rmcp::transport::async_rw::AsyncRwTransport;
+
+    use super::{
+        OVERLAY_CHILD_FD, is_child_leader_unreaped, is_child_pid_running, process_group_alive,
+        signal_child,
+    };
+
+    const CHILD_MIN_SRC_FD: libc::c_int = OVERLAY_CHILD_FD + 1;
+    const GRACEFUL_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn set_cloexec(fd: &OwnedFd) -> std::io::Result<()> {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `fd` is an open descriptor owned by this caller.
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::FD_CLOEXEC == 0 {
+            // SAFETY: setting `FD_CLOEXEC` on our owned descriptor.
+            if unsafe { libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `fd` is an open descriptor owned by this caller.
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::O_NONBLOCK != 0 {
+            // SAFETY: clearing `O_NONBLOCK` on our owned child pipe end; `FD_CLOEXEC` is
+            // controlled by `F_SETFD` and remains untouched.
+            if unsafe { libc::fcntl(raw, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves `fd` to a descriptor `>= min_fd` with `FD_CLOEXEC` set atomically so `adddup2`
+    /// onto `0..=3` can never collide with any source descriptor.
+    fn ensure_fd_at_least(fd: OwnedFd, min_fd: libc::c_int) -> std::io::Result<OwnedFd> {
+        let raw = fd.as_raw_fd();
+        if raw >= min_fd {
+            set_cloexec(&fd)?;
+            return Ok(fd);
+        }
+        // SAFETY: `raw` is open and owned by `fd`; `F_DUPFD_CLOEXEC` duplicates it atomically
+        // onto the lowest available descriptor `>= min_fd` with `FD_CLOEXEC` set.
+        let duped = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, min_fd) };
+        if duped < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `duped` is a freshly created descriptor owned solely here.
+        let moved = unsafe { OwnedFd::from_raw_fd(duped) };
+        drop(fd);
+        Ok(moved)
+    }
+
+    /// Creates an anonymous pipe on macOS with `FD_CLOEXEC` set atomically in the kernel on
+    /// both descriptors at `open()` time (zero `pipe()` -> `F_SETFD` leak window). Uses a `0600`
+    /// FIFO in the already-verified `0700` `dir`, opens both ends with `O_CLOEXEC | O_NOFOLLOW |
+    /// O_NONBLOCK`, verifies matching user-owned `S_IFIFO` `(st_dev, st_ino)`, and unlinks the
+    /// path immediately. Both returned descriptors start `O_NONBLOCK` and `FD_CLOEXEC`.
+    fn make_atomic_cloexec_pipe(dir: &Path) -> std::io::Result<(OwnedFd, OwnedFd)> {
+        struct UnlinkOnDrop(CString);
+        impl Drop for UnlinkOnDrop {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is a valid NUL-terminated path created in `dir`.
+                unsafe {
+                    libc::unlink(self.0.as_ptr());
+                }
+            }
+        }
+
+        let fifo_path = dir.join(format!(
+            ".cua-pipe-{}-{}.fifo",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fifo_c = os_str_to_cstring(fifo_path.as_os_str())?;
+        // SAFETY: `fifo_c` is a valid NUL-terminated path inside user-owned `0700` `dir`.
+        if unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let unlink_guard = UnlinkOnDrop(fifo_c);
+
+        // SAFETY: `O_CLOEXEC` sets `FD_CLOEXEC` atomically at open time; `O_NOFOLLOW` refuses
+        // symlinks; `O_NONBLOCK` returns immediately before the writer opens.
+        let r_raw = unsafe {
+            libc::open(
+                unlink_guard.0.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if r_raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `r_raw` is a newly opened descriptor owned exclusively here.
+        let read_fd = unsafe { OwnedFd::from_raw_fd(r_raw) };
+
+        // SAFETY: `read_fd` is already open on the FIFO, so `O_WRONLY | O_NONBLOCK` succeeds
+        // immediately with `FD_CLOEXEC` set atomically in the kernel.
+        let w_raw = unsafe {
+            libc::open(
+                unlink_guard.0.as_ptr(),
+                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if w_raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `w_raw` is a newly opened descriptor owned exclusively here.
+        let write_fd = unsafe { OwnedFd::from_raw_fd(w_raw) };
+
+        // Unlink immediately so the FIFO stays anonymous on disk.
+        drop(unlink_guard);
+
+        // SAFETY: `stat` is plain data; `fstat` only reads our owned descriptors.
+        let (r_stat, w_stat, me) = unsafe {
+            let mut rs: libc::stat = std::mem::zeroed();
+            let mut ws: libc::stat = std::mem::zeroed();
+            if libc::fstat(read_fd.as_raw_fd(), &mut rs) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fstat(write_fd.as_raw_fd(), &mut ws) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            (rs, ws, libc::geteuid())
+        };
+        if (r_stat.st_mode & libc::S_IFMT) != libc::S_IFIFO
+            || (w_stat.st_mode & libc::S_IFMT) != libc::S_IFIFO
+            || r_stat.st_uid != me
+            || r_stat.st_dev != w_stat.st_dev
+            || r_stat.st_ino != w_stat.st_ino
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "anonymous pipe inode verification failed",
+            ));
+        }
+
+        Ok((read_fd, write_fd))
+    }
+
+    fn os_str_to_cstring(s: &OsStr) -> std::io::Result<CString> {
+        CString::new(s.as_bytes()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "argument or path contains interior NUL byte",
+            )
+        })
+    }
+
+    struct FileActionsGuard(libc::posix_spawn_file_actions_t);
+
+    impl FileActionsGuard {
+        fn new() -> std::io::Result<Self> {
+            let mut raw: libc::posix_spawn_file_actions_t = std::ptr::null_mut();
+            // SAFETY: initializes `posix_spawn_file_actions_t`.
+            let rc = unsafe { libc::posix_spawn_file_actions_init(&mut raw) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(Self(raw))
+        }
+
+        fn add_dup2(&mut self, src: libc::c_int, dst: libc::c_int) -> std::io::Result<()> {
+            // SAFETY: `self.0` is an initialized file actions object.
+            let rc = unsafe { libc::posix_spawn_file_actions_adddup2(&mut self.0, src, dst) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(())
+        }
+
+        fn add_chdir(&mut self, cwd: &CString) -> std::io::Result<()> {
+            // SAFETY: `self.0` is initialized and `cwd` is a valid NUL-terminated path.
+            let rc =
+                unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut self.0, cwd.as_ptr()) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for FileActionsGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was initialized in `FileActionsGuard::new`.
+            unsafe {
+                let _ = libc::posix_spawn_file_actions_destroy(&mut self.0);
+            }
+        }
+    }
+
+    struct SpawnAttrGuard(libc::posix_spawnattr_t);
+
+    impl SpawnAttrGuard {
+        fn new() -> std::io::Result<Self> {
+            let mut raw: libc::posix_spawnattr_t = std::ptr::null_mut();
+            // SAFETY: initializes `posix_spawnattr_t`.
+            let rc = unsafe { libc::posix_spawnattr_init(&mut raw) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(Self(raw))
+        }
+    }
+
+    impl Drop for SpawnAttrGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was initialized in `SpawnAttrGuard::new`.
+            unsafe {
+                let _ = libc::posix_spawnattr_destroy(&mut self.0);
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReapState {
+        /// Direct child `pid` is unreaped; signalling and non-blocking checks are valid under the
+        /// mutex and cannot race with reaping or PID reuse.
+        Unreaped(libc::pid_t),
+        /// A single blocking reaper owns `waitpid(pid, 0)` after `SIGKILL`; no second reaper may
+        /// start and no further signals may be sent.
+        Reaping,
+        /// `waitpid` has reaped `pid` (or confirmed `ECHILD`); OS PID reuse may now occur.
+        Reaped,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReapPoll {
+        StillRunning,
+        Reaping,
+        Reaped,
+    }
+
+    /// Single-owner coordinator for every signal, liveness query, and reap of one `posix_spawn`
+    /// helper child. Shared by `PosixSpawnTransport`, `CuaDriver`, and `DriverKillHandle` so
+    /// signalling and reaping can never race (preventing signals to recycled PIDs/groups) and
+    /// cancelling `close()` can never launch a second concurrent `waitpid`.
+    pub(super) struct ChildLifecycle {
+        state: Mutex<ReapState>,
+        done: Condvar,
+    }
+
+    impl ChildLifecycle {
+        pub(super) fn new(pid: libc::pid_t) -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new(ReapState::Unreaped(pid)),
+                done: Condvar::new(),
+            })
+        }
+
+        pub(super) fn pid(&self) -> Option<u32> {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => u32::try_from(pid).ok(),
+                ReapState::Reaping | ReapState::Reaped => None,
+            }
+        }
+
+        pub(super) fn is_running(&self) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => u32::try_from(pid).is_ok_and(is_child_pid_running),
+                ReapState::Reaping | ReapState::Reaped => false,
+            }
+        }
+
+        pub(super) fn is_alive(&self, is_group: bool) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => {
+                    let Ok(u_pid) = u32::try_from(pid) else {
+                        return false;
+                    };
+                    if !is_child_leader_unreaped(u_pid) {
+                        return false;
+                    }
+                    if is_group {
+                        process_group_alive(u_pid)
+                    } else {
+                        is_child_pid_running(u_pid)
+                    }
+                }
+                ReapState::Reaping | ReapState::Reaped => false,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn is_reaped(&self) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            *guard == ReapState::Reaped
+        }
+
+        /// Sends `sig` to the unreaped child (or its process group) while holding the lifecycle
+        /// mutex, guaranteeing `waitpid` cannot reap the child and allow PID reuse between the
+        /// unreaped check and `killpg`/`kill`.
+        pub(super) fn signal(&self, is_group: bool, sig: libc::c_int) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let ReapState::Unreaped(pid) = *guard else {
+                return false;
+            };
+            let Ok(u_pid) = u32::try_from(pid) else {
+                return false;
+            };
+            if !is_child_leader_unreaped(u_pid) {
+                return false;
+            }
+            signal_child(u_pid, is_group, sig);
+            true
+        }
+
+        fn try_reap_nonblocking(&self) -> ReapPoll {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Reaped => ReapPoll::Reaped,
+                ReapState::Reaping => ReapPoll::Reaping,
+                ReapState::Unreaped(pid) => {
+                    let Ok(u_pid) = u32::try_from(pid) else {
+                        *guard = ReapState::Reaped;
+                        self.done.notify_all();
+                        return ReapPoll::Reaped;
+                    };
+                    // Check without reaping first (`WNOWAIT`): if the leader has already exited
+                    // as a zombie while a descendant in its process group lingers, sweep the group
+                    // BEFORE `waitpid` reaps the leader and releases its pgid.
+                    // SAFETY: `siginfo_t` is plain data; `waitid(WNOWAIT)` does not reap.
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    let r = unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            u_pid,
+                            &mut info,
+                            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                        )
+                    };
+                    if r == 0 && info.si_pid == 0 {
+                        return ReapPoll::StillRunning;
+                    }
+                    if r == 0 {
+                        // SAFETY: leader is an unreaped zombie, so pgid `pid` is still ours.
+                        unsafe {
+                            let _ = libc::killpg(pid, libc::SIGKILL);
+                        }
+                    }
+                    let mut status: libc::c_int = 0;
+                    // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
+                    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                    if waited == pid
+                        || (waited < 0
+                            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+                    {
+                        *guard = ReapState::Reaped;
+                        self.done.notify_all();
+                        ReapPoll::Reaped
+                    } else {
+                        ReapPoll::StillRunning
+                    }
+                }
+            }
+        }
+
+        /// Idempotently transitions `Unreaped(pid) -> Reaping` under the mutex, sends `SIGKILL`
+        /// to the child's process group under the same mutex, and starts at most ONE blocking
+        /// reaper task that transitions `Reaping -> Reaped` upon `waitpid` completion.
+        pub(super) fn force_kill_and_start_reap(self: &Arc<Self>) {
+            let pid_to_reap = {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match *guard {
+                    ReapState::Reaped | ReapState::Reaping => return,
+                    ReapState::Unreaped(pid) => {
+                        // Signal the whole process group BEFORE any `waitpid` can reap a zombie
+                        // leader and release its pgid, so orphaned descendants never survive.
+                        if let Ok(u_pid) = u32::try_from(pid)
+                            && is_child_leader_unreaped(u_pid)
+                        {
+                            // SAFETY: signals only the process group led by our unreaped child.
+                            if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
+                                // SAFETY: fallback to the unreaped direct child itself.
+                                unsafe {
+                                    libc::kill(pid, libc::SIGKILL);
+                                }
+                            }
+                        }
+                        let mut status: libc::c_int = 0;
+                        // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
+                        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                        if waited == pid
+                            || (waited < 0
+                                && std::io::Error::last_os_error().raw_os_error()
+                                    == Some(libc::ECHILD))
+                        {
+                            *guard = ReapState::Reaped;
+                            self.done.notify_all();
+                            return;
+                        }
+                        *guard = ReapState::Reaping;
+                        pid
+                    }
+                }
+            };
+
+            let lifecycle = Arc::clone(self);
+            let reap = move || {
+                reap_blocking(pid_to_reap);
+                let mut guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = ReapState::Reaped;
+                lifecycle.done.notify_all();
+            };
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn_blocking(reap);
+            } else {
+                reap();
+            }
+        }
+
+        async fn wait_until_reaped(self: &Arc<Self>) {
+            let lifecycle = Arc::clone(self);
+            let _ = tokio::task::spawn_blocking(move || {
+                let guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = lifecycle
+                    .done
+                    .wait_while(guard, |state| *state != ReapState::Reaped)
+                    .unwrap_or_else(|e| e.into_inner());
+            })
+            .await;
+        }
+
+        pub(super) async fn wait_or_kill_and_reap(self: &Arc<Self>, timeout: Duration) {
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                match self.try_reap_nonblocking() {
+                    ReapPoll::Reaped => return,
+                    ReapPoll::Reaping => {
+                        self.wait_until_reaped().await;
+                        return;
+                    }
+                    ReapPoll::StillRunning => {}
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.force_kill_and_start_reap();
+            self.wait_until_reaped().await;
+        }
+    }
+
+    fn kill_unreaped_child_group(pid: libc::pid_t) {
+        if let Ok(u_pid) = u32::try_from(pid)
+            && is_child_leader_unreaped(u_pid)
+        {
+            // SAFETY: signals only the process group led by our unreaped direct child.
+            if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
+                // SAFETY: fallback to the unreaped direct child itself.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    fn reap_blocking(pid: libc::pid_t) {
+        let mut status: libc::c_int = 0;
+        loop {
+            // SAFETY: `pid` is our own unreaped direct child.
+            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if r == pid
+                || (r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
+            {
+                break;
+            }
+        }
+    }
+
+    /// MCP client transport backed by a helper spawned directly with macOS `posix_spawn`:
+    /// zero `pre_exec`, zero `fork()`, atomic `O_CLOEXEC` pipes, and single-owner reaping.
+    pub(super) struct PosixSpawnTransport {
+        lifecycle: Arc<ChildLifecycle>,
+        transport: AsyncRwTransport<
+            RoleClient,
+            tokio::net::unix::pipe::Receiver,
+            tokio::net::unix::pipe::Sender,
+        >,
+    }
+
+    impl PosixSpawnTransport {
+        pub(super) fn id(&self) -> Option<u32> {
+            self.lifecycle.pid()
+        }
+
+        pub(super) fn lifecycle(&self) -> Arc<ChildLifecycle> {
+            Arc::clone(&self.lifecycle)
+        }
+    }
+
+    impl Drop for PosixSpawnTransport {
+        fn drop(&mut self) {
+            self.lifecycle.force_kill_and_start_reap();
+        }
+    }
+
+    impl Transport<RoleClient> for PosixSpawnTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: TxJsonRpcMessage<RoleClient>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            self.transport.send(item)
+        }
+
+        fn receive(
+            &mut self,
+        ) -> impl std::future::Future<Output = Option<RxJsonRpcMessage<RoleClient>>> + Send
+        {
+            self.transport.receive()
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            let res = self.transport.close().await;
+            self.lifecycle
+                .wait_or_kill_and_reap(GRACEFUL_WAIT_TIMEOUT)
+                .await;
+            res
+        }
+    }
+
+    pub(super) struct SpawnedHelper {
+        pub(super) transport: PosixSpawnTransport,
+        pub(super) stderr: tokio::net::unix::pipe::Receiver,
+        pub(super) overlay_host: std::os::unix::net::UnixStream,
+    }
+
+    /// Spawns a macOS computer use helper via kernel `posix_spawn` with
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT`, `POSIX_SPAWN_SETPGROUP`, `POSIX_SPAWN_SETSIGDEF` (SIGPIPE),
+    /// `POSIX_SPAWN_SETSIGMASK`, `posix_spawn_file_actions_addchdir_np`, and atomic child-only
+    /// `posix_spawn_file_actions_adddup2` onto fds 0/1/2/3.
+    ///
+    /// Neither the overlay socket nor any stdio descriptor ever has `FD_CLOEXEC` cleared in the
+    /// parent process, so unrelated concurrent spawns in the host cannot inherit them.
+    pub(super) fn spawn_helper(
+        executable: &Path,
+        args: &[&OsStr],
+        env: &[(String, String)],
+        cwd: &Path,
+    ) -> std::io::Result<SpawnedHelper> {
+        let resolved_exe = if executable.is_relative() {
+            std::env::current_dir()?.join(executable)
+        } else {
+            executable.to_path_buf()
+        };
+        let exe_c = os_str_to_cstring(resolved_exe.as_os_str())?;
+        let cwd_c = os_str_to_cstring(cwd.as_os_str())?;
+
+        let mut argv_c = Vec::with_capacity(args.len() + 1);
+        argv_c.push(exe_c.clone());
+        for arg in args {
+            argv_c.push(os_str_to_cstring(arg)?);
+        }
+        let mut argv_ptrs: Vec<*mut libc::c_char> =
+            argv_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+        argv_ptrs.push(std::ptr::null_mut());
+
+        // Deduplicate env keys (last wins, matching std::process::Command::envs).
+        let mut deduped: Vec<(&str, &str)> = Vec::with_capacity(env.len());
+        for (k, v) in env {
+            if let Some(slot) = deduped.iter_mut().find(|(ek, _)| *ek == k.as_str()) {
+                slot.1 = v.as_str();
+            } else {
+                deduped.push((k.as_str(), v.as_str()));
+            }
+        }
+        let mut envp_c = Vec::with_capacity(deduped.len());
+        for (k, v) in deduped {
+            if k.contains('=') || k.as_bytes().contains(&0) || v.as_bytes().contains(&0) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid helper environment entry",
+                ));
+            }
+            envp_c.push(CString::new(format!("{k}={v}")).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helper environment contains NUL byte",
+                )
+            })?);
+        }
+        let mut envp_ptrs: Vec<*mut libc::c_char> =
+            envp_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+        envp_ptrs.push(std::ptr::null_mut());
+
+        let (stdin_r, stdin_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (stdout_r, stdout_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (stderr_r, stderr_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (overlay_host, overlay_child_stream) = std::os::unix::net::UnixStream::pair()?;
+        overlay_host.set_nonblocking(true)?;
+        // Child ends must be blocking (matching standard stdio pipes); parent ends keep O_NONBLOCK
+        // for Tokio pipe registration. `FD_CLOEXEC` was set atomically at open() and is never cleared.
+        clear_nonblocking(&stdin_r)?;
+        clear_nonblocking(&stdout_w)?;
+        clear_nonblocking(&stderr_w)?;
+
+        // Ensure every child source descriptor is >= 4 with FD_CLOEXEC intact so adddup2 onto
+        // 0, 1, 2, 3 has zero overlap and parent descriptors remain strictly close-on-exec.
+        let stdin_r = ensure_fd_at_least(stdin_r, CHILD_MIN_SRC_FD)?;
+        let stdout_w = ensure_fd_at_least(stdout_w, CHILD_MIN_SRC_FD)?;
+        let stderr_w = ensure_fd_at_least(stderr_w, CHILD_MIN_SRC_FD)?;
+        let overlay_child =
+            ensure_fd_at_least(OwnedFd::from(overlay_child_stream), CHILD_MIN_SRC_FD)?;
+
+        let mut actions = FileActionsGuard::new()?;
+        actions.add_chdir(&cwd_c)?;
+        actions.add_dup2(stdin_r.as_raw_fd(), libc::STDIN_FILENO)?;
+        actions.add_dup2(stdout_w.as_raw_fd(), libc::STDOUT_FILENO)?;
+        actions.add_dup2(stderr_w.as_raw_fd(), libc::STDERR_FILENO)?;
+        actions.add_dup2(overlay_child.as_raw_fd(), OVERLAY_CHILD_FD)?;
+
+        let mut attr = SpawnAttrGuard::new()?;
+        // SAFETY: `attr.0` is initialized; flags isolate child fds, start a new process group,
+        // clear inherited signal mask, and reset SIGPIPE to SIG_DFL (matching Rust std).
+        unsafe {
+            let flags = (libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+                | libc::POSIX_SPAWN_SETPGROUP
+                | libc::POSIX_SPAWN_SETSIGDEF
+                | libc::POSIX_SPAWN_SETSIGMASK) as libc::c_short;
+            let rc = libc::posix_spawnattr_setflags(&mut attr.0, flags);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let rc = libc::posix_spawnattr_setpgroup(&mut attr.0, 0);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let mut sigdef: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut sigdef);
+            libc::sigaddset(&mut sigdef, libc::SIGPIPE);
+            let rc = libc::posix_spawnattr_setsigdefault(&mut attr.0, &sigdef);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let mut sigmask: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut sigmask);
+            let rc = libc::posix_spawnattr_setsigmask(&mut attr.0, &sigmask);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+        }
+
+        let mut child_pid: libc::pid_t = 0;
+        // SAFETY: all pointers (`exe_c`, `actions.0`, `attr.0`, `argv_ptrs`, `envp_ptrs`) are
+        // valid and null-terminated for the duration of this synchronous `posix_spawn` call.
+        let rc = unsafe {
+            libc::posix_spawn(
+                &mut child_pid,
+                exe_c.as_ptr(),
+                &actions.0,
+                &attr.0,
+                argv_ptrs.as_ptr(),
+                envp_ptrs.as_ptr(),
+            )
+        };
+        // Close all child ends in the parent immediately (on both success and failure) so EOF
+        // fires cleanly when the helper exits.
+        drop(stdin_r);
+        drop(stdout_w);
+        drop(stderr_w);
+        drop(overlay_child);
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc));
+        }
+
+        let stdin_tx =
+            tokio::net::unix::pipe::Sender::from_owned_fd(stdin_w).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+        let stdout_rx =
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+        let stderr_rx =
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+
+        let transport = PosixSpawnTransport {
+            lifecycle: ChildLifecycle::new(child_pid),
+            transport: AsyncRwTransport::new(stdout_rx, stdin_tx),
+        };
+        Ok(SpawnedHelper {
+            transport,
+            stderr: stderr_rx,
+            overlay_host,
+        })
+    }
+}
+
+fn spawn_stderr_reader(
+    stderr: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>>,
+) {
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut seen = hello.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.is_none()
+                && let Some(h) = HelperHello::parse(&line)
+            {
+                *seen = Some(h);
+                continue;
+            }
+            drop(seen);
+            tracing::debug!(target: "goat2_host::cua::driver", "{line}");
+        }
+    });
+}
+
+#[cfg(unix)]
+fn attach_overlay_channel(
+    host_stream: std::os::unix::net::UnixStream,
+    on_emergency_stop: Option<EmergencyStopCallback>,
+    on_human_input: Option<HumanInputCallback>,
+    overlay_acks: &PendingOverlayAcks,
+) -> (
+    Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    OverlayTaskGuard,
+) {
+    let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) else {
+        return (None, OverlayTaskGuard(overlay_tasks));
+    };
+    let (read_half, mut write_half) = tokio_stream.into_split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    overlay_tasks.push(tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        while let Some(line) = rx.recv().await {
+            if write_half.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            if write_half.flush().await.is_err() {
+                break;
+            }
+        }
+    }));
+    let acks_reader = overlay_acks.clone();
+    overlay_tasks.push(tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(read_half).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg.get("personStop").is_some_and(|v| !v.is_null())
+                && let Some(cb) = on_emergency_stop.as_ref()
+            {
+                cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+            }
+            if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
+                let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let reason = msg.get("reason").and_then(Value::as_str).map(str::to_owned);
+                if let Some(waiter) = acks_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&seq)
+                {
+                    let _ = waiter.send(OverlayAck { ok, reason });
+                }
+            }
+            if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
+                && let Some(cb) = on_human_input.as_ref()
+            {
+                cb(at, kind);
+            }
+        }
+        // Channel closed (EOF/error): wake every pending ack waiter immediately.
+        acks_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }));
+    (Some(tx), OverlayTaskGuard(overlay_tasks))
+}
+
 #[cfg(unix)]
 fn now_wall_ms() -> i64 {
     std::time::SystemTime::now()
@@ -734,6 +1570,8 @@ pub struct DriverKillHandle {
     cancel_token: Option<rmcp::service::RunningServiceCancellationToken>,
     pid: Option<u32>,
     is_process_group: bool,
+    #[cfg(target_os = "macos")]
+    lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
     abort_tx: tokio::sync::watch::Sender<bool>,
     overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
@@ -796,6 +1634,43 @@ impl DriverKillHandle {
         }
         #[cfg(not(unix))]
         let _ = grace;
+        #[cfg(target_os = "macos")]
+        if let Some(lifecycle) = self.lifecycle.as_ref() {
+            let is_group = self.is_process_group;
+            if lifecycle.signal(is_group, libc::SIGTERM) {
+                let lifecycle = std::sync::Arc::clone(lifecycle);
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        let deadline = tokio::time::Instant::now() + grace;
+                        while tokio::time::Instant::now() < deadline {
+                            if !lifecycle.is_alive(is_group) {
+                                return;
+                            }
+                            tokio::time::sleep(SIGTERM_POLL).await;
+                        }
+                        if lifecycle.is_alive(is_group) {
+                            lifecycle.signal(is_group, libc::SIGKILL);
+                        }
+                    });
+                } else {
+                    let _ = std::thread::Builder::new()
+                        .name("cua-sigkill-escalate".into())
+                        .spawn(move || {
+                            let deadline = tokio::time::Instant::now() + grace;
+                            while tokio::time::Instant::now() < deadline {
+                                if !lifecycle.is_alive(is_group) {
+                                    return;
+                                }
+                                std::thread::sleep(SIGTERM_POLL);
+                            }
+                            if lifecycle.is_alive(is_group) {
+                                lifecycle.signal(is_group, libc::SIGKILL);
+                            }
+                        });
+                }
+            }
+            return;
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid
             && is_child_leader_unreaped(pid)
@@ -858,8 +1733,12 @@ pub struct CuaDriver {
     overlay_seq: std::sync::atomic::AtomicU64,
     overlay_acks: PendingOverlayAcks,
     _overlay_tasks: OverlayTaskGuard,
-    /// The helper's process group, ended with the driver.
+    /// The helper's process group, ended with the driver (used on non-`macos_spawn` paths;
+    /// macOS `posix_spawn` helpers coordinate group kill + reaping exclusively through
+    /// `child_lifecycle`).
     _group: Option<ProcessGroup>,
+    #[cfg(target_os = "macos")]
+    child_lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
     _active_helper: Option<ActiveHelperGuard>,
 }
 
@@ -967,149 +1846,175 @@ impl CuaDriver {
         } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let mut command = tokio::process::Command::new(&launch.executable);
-        if launch.helper.is_some() {
-            command
-                .arg("--mcp")
-                .arg("--capability-manifest")
-                .arg(launch.manifest_path());
-        } else {
-            command.args(["mcp", "--direct", "--embedded"]);
-        }
-        command
-            .env_clear()
-            .envs(launch.environment_with_extra(std::env::vars(), extra_env))
-            .current_dir(&launch.state_dir)
-            .kill_on_drop(true);
-
-        #[cfg(unix)]
-        let mut overlay_pair: Option<(
-            std::os::unix::net::UnixStream,
-            std::os::unix::net::UnixStream,
-        )> = None;
-        #[cfg(unix)]
-        if launch.helper.is_some() {
-            command.process_group(0);
-            let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
-                .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
-            host_stream
-                .set_nonblocking(true)
-                .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
-            let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
-            // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
-            // libc functions (dup2, fcntl) are invoked to bind the child socket end onto fd 3.
-            unsafe {
-                command.pre_exec(move || {
-                    if child_fd != 3 && libc::dup2(child_fd, 3) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            overlay_pair = Some((host_stream, child_stream));
-        }
-
+        let env = launch.environment_with_extra(std::env::vars(), extra_env);
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
-        let (transport, stderr) = TokioChildProcess::builder(command)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
-
-        let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
-        let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-        let overlay_acks: PendingOverlayAcks = Default::default();
-        #[cfg(unix)]
-        if let Some((host_stream, child_stream)) = overlay_pair {
-            // Close the child socket end in the parent immediately after spawn so EOF fires
-            // cleanly when the helper exits.
-            drop(child_stream);
-            if let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) {
-                let (read_half, mut write_half) = tokio_stream.into_split();
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-                overlay_tx = Some(tx);
-                overlay_tasks.push(tokio::spawn(async move {
-                    use tokio::io::AsyncWriteExt;
-                    while let Some(line) = rx.recv().await {
-                        if write_half.write_all(line.as_bytes()).await.is_err() {
-                            break;
-                        }
-                        if write_half.flush().await.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                let acks_reader = overlay_acks.clone();
-                overlay_tasks.push(tokio::spawn(async move {
-                    let mut lines = tokio::io::BufReader::new(read_half).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                            continue;
-                        };
-                        if msg.get("personStop").is_some_and(|v| !v.is_null())
-                            && let Some(cb) = on_emergency_stop.as_ref()
-                        {
-                            cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
-                        }
-                        if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
-                            let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                            let reason =
-                                msg.get("reason").and_then(Value::as_str).map(str::to_owned);
-                            if let Some(waiter) = acks_reader
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&seq)
-                            {
-                                let _ = waiter.send(OverlayAck { ok, reason });
-                            }
-                        }
-                        if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
-                            && let Some(cb) = on_human_input.as_ref()
-                        {
-                            cb(at, kind);
-                        }
-                    }
-                    // Channel closed (EOF/error): wake every pending ack waiter immediately.
-                    acks_reader
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                }));
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = (on_emergency_stop, on_human_input);
-
-        let pid = transport.id();
-        let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
-        if let Some(stderr) = stderr {
-            let hello = hello.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let mut seen = hello.lock().unwrap_or_else(|e| e.into_inner());
-                    if seen.is_none()
-                        && let Some(h) = HelperHello::parse(&line)
-                    {
-                        *seen = Some(h);
-                        continue;
-                    }
-                    drop(seen);
-                    tracing::debug!(target: "goat2_host::cua::driver", "{line}");
+        let overlay_acks: PendingOverlayAcks = Default::default();
+
+        #[cfg(target_os = "macos")]
+        let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if let Some(helper) =
+            launch.helper.as_ref()
+        {
+            let manifest_path = launch.manifest_path();
+            let fd_arg = OVERLAY_CHILD_FD.to_string();
+            let mut args: Vec<&std::ffi::OsStr> = vec![
+                std::ffi::OsStr::new("--mcp"),
+                std::ffi::OsStr::new("--capability-manifest"),
+                manifest_path.as_os_str(),
+            ];
+            if helper.supports_explicit_overlay_fd() {
+                args.push(std::ffi::OsStr::new(OVERLAY_FD_ARG));
+                args.push(std::ffi::OsStr::new(&fd_arg));
+            }
+            let spawned =
+                macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)
+                    .map_err(|e| {
+                        CuaError::Start(format!("{}: {e}", launch.executable.display()))
+                    })?;
+            let pid = spawned.transport.id();
+            let lifecycle = spawned.transport.lifecycle();
+            let (overlay_tx, overlay_tasks) = attach_overlay_channel(
+                spawned.overlay_host,
+                on_emergency_stop,
+                on_human_input,
+                &overlay_acks,
+            );
+            spawn_stderr_reader(spawned.stderr, hello.clone());
+            let client = ()
+                .serve(spawned.transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
+        } else {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            command
+                .args(["mcp", "--direct", "--embedded"])
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+            let (transport, stderr) = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let pid = transport.id();
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, None, None, OverlayTaskGuard(Vec::new()), client)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let (pid, overlay_tx, overlay_tasks, client) = {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            if let Some(helper) = launch.helper.as_ref() {
+                command
+                    .arg("--mcp")
+                    .arg("--capability-manifest")
+                    .arg(launch.manifest_path());
+                #[cfg(unix)]
+                if helper.supports_explicit_overlay_fd() {
+                    command
+                        .arg(OVERLAY_FD_ARG)
+                        .arg(OVERLAY_CHILD_FD.to_string());
                 }
-            });
-        }
-        let client = ()
-            .serve(transport)
-            .await
-            .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+                #[cfg(not(unix))]
+                let _ = helper;
+            } else {
+                command.args(["mcp", "--direct", "--embedded"]);
+            }
+            command
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+
+            #[cfg(unix)]
+            let mut overlay_host: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            let mut overlay_child: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            if launch.helper.is_some() {
+                command.process_group(0);
+                let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
+                    .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
+                host_stream
+                    .set_nonblocking(true)
+                    .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
+                let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
+                // Non-macOS Unix (test-only helper path; real macOS helpers use `macos_spawn`
+                // above without `pre_exec`): bind `child_fd` onto fd 3 in the child only so
+                // `FD_CLOEXEC` is never cleared in the parent process.
+                // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
+                // libc functions (dup2, fcntl) are invoked.
+                unsafe {
+                    command.pre_exec(move || {
+                        if child_fd != OVERLAY_CHILD_FD
+                            && libc::dup2(child_fd, OVERLAY_CHILD_FD) < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        let flags = libc::fcntl(OVERLAY_CHILD_FD, libc::F_GETFD);
+                        if flags < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        if libc::fcntl(OVERLAY_CHILD_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC)
+                            < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                overlay_host = Some(host_stream);
+                overlay_child = Some(child_stream);
+            }
+
+            let spawned = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn();
+            #[cfg(unix)]
+            drop(overlay_child);
+            let (transport, stderr) = spawned
+                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let pid = transport.id();
+            #[cfg(unix)]
+            let (overlay_tx, overlay_tasks) = match overlay_host {
+                Some(host_stream) => attach_overlay_channel(
+                    host_stream,
+                    on_emergency_stop,
+                    on_human_input,
+                    &overlay_acks,
+                ),
+                None => (None, OverlayTaskGuard(Vec::new())),
+            };
+            #[cfg(not(unix))]
+            let (overlay_tx, overlay_tasks) = {
+                let _ = (on_emergency_stop, on_human_input);
+                (None, OverlayTaskGuard(Vec::new()))
+            };
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, overlay_tx, overlay_tasks, client)
+        };
+
+        #[cfg(target_os = "macos")]
+        let group = if child_lifecycle.is_some() {
+            None
+        } else {
+            launch.helper.as_ref().and(pid).map(ProcessGroup)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
         let version = client
             .peer_info()
             .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
@@ -1128,9 +2033,7 @@ impl CuaDriver {
                 match seen {
                     Some(h) if h.bundle_id == app.bundle_id => Some(h),
                     other => {
-                        for task in overlay_tasks.drain(..) {
-                            task.abort();
-                        }
+                        drop(overlay_tasks);
                         let _ = client.cancel().await;
                         return Err(CuaError::Start(format!(
                             "the computer use helper did not identify itself as {} ({other:?})",
@@ -1152,8 +2055,10 @@ impl CuaDriver {
             overlay_tx,
             overlay_seq: std::sync::atomic::AtomicU64::new(0),
             overlay_acks,
-            _overlay_tasks: OverlayTaskGuard(overlay_tasks),
+            _overlay_tasks: overlay_tasks,
             _group: group,
+            #[cfg(target_os = "macos")]
+            child_lifecycle,
             _active_helper,
         };
         if driver.version != pin::DRIVER_VERSION {
@@ -1166,10 +2071,16 @@ impl CuaDriver {
 
     /// Creates a lock-free kill handle for immediately aborting calls and stopping this driver.
     pub fn kill_handle(&self) -> DriverKillHandle {
+        #[cfg(target_os = "macos")]
+        let is_process_group = self.child_lifecycle.is_some() || self._group.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let is_process_group = self._group.is_some();
         DriverKillHandle {
             cancel_token: Some(self.client.cancellation_token()),
             pid: self.pid,
-            is_process_group: self._group.is_some(),
+            is_process_group,
+            #[cfg(target_os = "macos")]
+            lifecycle: self.child_lifecycle.clone(),
             abort_tx: self.abort_tx.clone(),
             overlay_tx: self.overlay_tx.clone(),
         }
@@ -1238,6 +2149,10 @@ impl CuaDriver {
 
     /// True when the child process is still running (neither exited/zombie nor reaped).
     pub fn is_child_running(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(lifecycle) = self.child_lifecycle.as_ref() {
+            return lifecycle.is_running();
+        }
         #[cfg(unix)]
         {
             self.pid.is_some_and(is_child_pid_running)
@@ -1886,6 +2801,14 @@ mod tests {
             Some(u64::from(hello.pid))
         );
         assert_ne!(source["pid"].as_u64(), Some(u64::from(hello.pid)));
+        // Prove the real compiled macOS helper attached its overlay/safety socket via
+        // `--overlay-fd` (no pre_exec) and acknowledges a hide command before clean shutdown.
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(serde_json::json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
         driver.shutdown().await;
     }
 
@@ -2241,6 +3164,8 @@ while True:
             cancel_token: None,
             pid: Some(child1.id()),
             is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
             abort_tx: abort_tx1,
             overlay_tx: None,
         };
@@ -2292,6 +3217,8 @@ while True:
             cancel_token: None,
             pid: Some(child2.id()),
             is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
             abort_tx: abort_tx2,
             overlay_tx: None,
         };
@@ -2354,6 +3281,8 @@ while True:
             cancel_token: None,
             pid: Some(child3.id()),
             is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
             abort_tx: abort_tx3,
             overlay_tx: None,
         };
@@ -2385,7 +3314,10 @@ sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid()
 sys.stderr.flush()
 
 def fd3_loop():
-    fd = os.dup(3)
+    argv = sys.argv[1:]
+    assert "--overlay-fd" in argv, f"missing --overlay-fd in {{argv!r}}"
+    ov_fd = int(argv[argv.index("--overlay-fd") + 1])
+    fd = os.dup(ov_fd)
     f_in = os.fdopen(fd, "r", buffering=1)
     with open({ready_file:?}, "w") as rf:
         rf.write("ready\n")
@@ -2396,16 +3328,16 @@ def fd3_loop():
         cmd = msg.get("command", {{}})
         mode = cmd.get("mode")
         if mode == "ok":
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "fail":
-            os.write(3, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
         elif mode == "emit_human":
             # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
-            os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
-            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif mode == "close":
-            os.close(3)
+            os.close(ov_fd)
             f_in.close()
             return
         # mode == "silent": intentionally do not ack
@@ -2524,5 +3456,664 @@ for raw in sys.stdin:
             OverlayHideOutcome::ChannelClosed
         );
         driver.shutdown().await;
+    }
+
+    #[test]
+    fn helper_supports_explicit_overlay_fd_classification() {
+        let make = |bundle_id: &str, source: super::super::helper::HelperSource| HelperApp {
+            app: PathBuf::from("/Applications/Helper.app"),
+            executable: PathBuf::from("/Applications/Helper.app/Contents/MacOS/Helper"),
+            bundle_id: bundle_id.to_owned(),
+            source,
+        };
+        for bundle_id in HELPER_BUNDLE_IDS {
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} bundled must use explicit --overlay-fd"
+            );
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Installed)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} installed must use explicit --overlay-fd"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd()
+            );
+        }
+        for bundle_id in SHARED_HELPER_BUNDLE_IDS {
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared nightly must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedStable)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared stable must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} must retain legacy fd 3 regardless of source"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("explicit-fd.ready");
+        let meta_file = dir.path().join("explicit-fd.meta.json");
+        let exe = dir.path().join("fake-helper-explicit-fd");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        // Open a CLOEXEC sentinel file in the parent so we prove the child never inherits
+        // unrelated parent descriptors, and also occupy low fds so child_fd > 3.
+        let sentinel_path = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel_path, "secret-sentinel").unwrap();
+        let sentinel_file = std::fs::File::open(&sentinel_path).unwrap();
+        let sentinel_fd = sentinel_file.as_raw_fd();
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import errno, json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+assert {overlay_flag:?} in argv, f"missing --overlay-fd in {{argv!r}}"
+idx = argv.index({overlay_flag:?})
+ov_fd = int(argv[idx + 1])
+
+sentinel_inherited = True
+try:
+    os.fstat({sentinel_fd})
+except OSError as e:
+    if e.errno == errno.EBADF:
+        sentinel_inherited = False
+    else:
+        raise
+
+st = os.fstat(ov_fd)
+assert stat.S_ISSOCK(st.st_mode), f"fd {{ov_fd}} is not a socket"
+
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"ov_fd": ov_fd, "sentinel_inherited": sentinel_inherited, "argv": argv}}, mf)
+    mf.flush()
+
+def overlay_loop():
+    dup_fd = os.dup(ov_fd)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=overlay_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            sentinel_fd = sentinel_fd,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start GOAT 2 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["sentinel_inherited"].as_bool(),
+            Some(false),
+            "unrelated CLOEXEC sentinel fd must not be inherited: {meta}"
+        );
+        assert!(
+            meta["ov_fd"].as_i64().is_some_and(|fd| fd >= 3),
+            "explicit --overlay-fd must be >= 3: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        drop(sentinel_file);
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopted_goat1_helper_keeps_legacy_fd3_overlay_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("adopted-fd3.ready");
+        let meta_file = dir.path().join("adopted-fd3.meta.json");
+        let exe = dir.path().join("fake-adopted-goat1-helper");
+        let bundle_id = "si.goat.desktop.nightly.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+st = os.fstat(3)
+assert stat.S_ISSOCK(st.st_mode), "adopted GOAT 1 helper expects overlay socket on fd 3"
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"has_overlay_flag": {overlay_flag:?} in argv, "argv": argv}}, mf)
+    mf.flush()
+
+def fd3_loop():
+    dup_fd = os.dup(3)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("GOAT Computer Use.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::SharedNightly,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start adopted GOAT 1 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["has_overlay_flag"].as_bool(),
+            Some(false),
+            "adopted GOAT 1 helper must not receive --overlay-fd: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn older_installed_goat2_helper_without_overlay_fd_flag_support_keeps_safety_channel() {
+        // Simulates an older signed GOAT 2 Installed helper retained across a busy/deferred/
+        // rejected update or grant-loss rollback (helper.rs:1403-1417, 1464-1477, 1659-1674):
+        // it ignores unknown CLI flags like `--overlay-fd` and attaches strictly to fixed fd 3.
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("old-installed.ready");
+        let exe = dir.path().join("fake-older-installed-goat2-helper");
+        let bundle_id = "si.goat.goat2.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+# Older GOAT 2 Overlay.swift ignores --overlay-fd and hardcodes channel = 3.
+st = os.fstat(3)
+assert stat.S_ISSOCK(st.st_mode), "older installed GOAT 2 helper expects overlay socket on fd 3"
+
+def legacy_fd3_loop():
+    dup_fd = os.dup(3)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=legacy_fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("GOAT Computer Use.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Installed,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start older installed GOAT 2 helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes() {
+        // Proves that launching CUA helpers never leaves non-CLOEXEC sockets or stdio pipes in
+        // the parent process: unrelated concurrent `Command::spawn` calls (e.g. engine/agent
+        // spawns) must never inherit any non-baseline Unix socket OR any CUA anonymous FIFO pipe
+        // (identified by `state_dir`'s `st_dev`, distinguishing our atomic `O_CLOEXEC` FIFOs from
+        // `st_dev == 0` `pipe()` fds created by unrelated parallel Rust tests calling std::Command).
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dev = std::fs::metadata(dir.path()).unwrap().dev();
+        let probe_exe = dir.path().join("unrelated-fd-probe");
+        write_fake_executable(
+            &probe_exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import errno, json, os, stat, sys
+STATE_DEV = {state_dev}
+descriptors = []
+for fd in range(3, 128):
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISSOCK(st.st_mode) or (stat.S_ISFIFO(st.st_mode) and st.st_dev == STATE_DEV):
+            descriptors.append([fd, stat.S_IFMT(st.st_mode), st.st_dev, st.st_ino])
+    except OSError as e:
+        if e.errno != errno.EBADF:
+            raise
+if len(sys.argv) > 1 and sys.argv[1] == "--dump":
+    sys.stdout.write(json.dumps(descriptors))
+    sys.exit(0)
+baseline = {{tuple(x) for x in json.loads(sys.argv[1])}}
+leaked = [d for d in descriptors if tuple(d) not in baseline]
+if leaked:
+    sys.stderr.write(f"LEAKED_FDS={{leaked}}\n")
+    sys.exit(2)
+"#,
+                state_dev = state_dev,
+            ),
+        );
+        let baseline_out = std::process::Command::new(&probe_exe)
+            .arg("--dump")
+            .output()
+            .expect("baseline unrelated probe");
+        assert!(baseline_out.status.success());
+        let baseline_json = String::from_utf8(baseline_out.stdout).unwrap();
+
+        let helper_exe = dir.path().join("fake-helper-concurrent");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+        write_fake_executable(
+            &helper_exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+ov_fd = int(argv[argv.index("--overlay-fd") + 1])
+
+def loop():
+    with os.fdopen(os.dup(ov_fd), "r", buffering=1) as f_in:
+        for line in f_in:
+            msg = json.loads(line)
+            seq = msg.get("seq", 0)
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    if req.get("method") == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req.get("id"),
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+                bundle_id = bundle_id,
+                version = version,
+            ),
+        );
+
+        let stop_probes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completed_probes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let leaked_probes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let mut probe_threads = Vec::new();
+        for _ in 0..2 {
+            let stop = stop_probes.clone();
+            let completed = completed_probes.clone();
+            let leaked = leaked_probes.clone();
+            let exe = probe_exe.clone();
+            let baseline = baseline_json.clone();
+            probe_threads.push(std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let out = std::process::Command::new(&exe)
+                        .arg(&baseline)
+                        .output()
+                        .expect("spawn unrelated probe");
+                    if !out.status.success() {
+                        leaked.lock().unwrap().push(format!(
+                            "status={:?} stderr={}",
+                            out.status,
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                    completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }));
+        }
+
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        for round in 0..6 {
+            let helper = HelperApp {
+                app: dir.path().join("FakeHelper.app"),
+                executable: helper_exe.clone(),
+                bundle_id: bundle_id.to_owned(),
+                source: super::super::helper::HelperSource::Bundled,
+            };
+            let launch = DriverLaunch::through(helper, dir.path().join(format!("cua-{round}")));
+            let driver = CuaDriver::start(&launch, &manifest_text)
+                .await
+                .expect("start helper concurrently with unrelated spawns");
+            assert_eq!(
+                driver
+                    .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(2))
+                    .await,
+                OverlayHideOutcome::Confirmed
+            );
+            driver.shutdown().await;
+        }
+
+        // Wait until at least 8 unrelated spawns have run concurrently before stopping them.
+        let wait_probes = std::time::Instant::now();
+        while completed_probes.load(std::sync::atomic::Ordering::Relaxed) < 8 {
+            assert!(wait_probes.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop_probes.store(true, std::sync::atomic::Ordering::Relaxed);
+        for handle in probe_threads {
+            handle.join().unwrap();
+        }
+        let leaks = leaked_probes.lock().unwrap().clone();
+        assert!(
+            leaks.is_empty(),
+            "unrelated concurrent spawns inherited socket/pipe fd(s): {leaks:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn posix_spawn_lifecycle_serializes_kill_now_cancellation_and_reap() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("stubborn.ready");
+        let script = dir.path().join("stubborn-reap.py");
+        write_fake_executable(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({ready:?}, "w") as rf:
+    rf.write("ready\n")
+    rf.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                ready = ready.display().to_string(),
+            ),
+        );
+
+        let child = spawn_fake_child(std::process::Command::new(&script).process_group(0)).unwrap();
+        let raw_pid = libc::pid_t::try_from(child.id()).unwrap();
+        // Transfer reap ownership to ChildLifecycle (prevent std::process::Child from racing).
+        std::mem::forget(child);
+        let wait_ready = std::time::Instant::now();
+        while !ready.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let lifecycle = macos_spawn::ChildLifecycle::new(raw_pid);
+        assert!(lifecycle.is_running());
+
+        // Start a graceful wait and cancel it mid-flight, then race force_kill_and_start_reap +
+        // signal calls from multiple tasks; exactly one reaper must run and all post-reap
+        // signals must return false.
+        let lc_cancel = std::sync::Arc::clone(&lifecycle);
+        let _ = tokio::time::timeout(
+            Duration::from_millis(30),
+            lc_cancel.wait_or_kill_and_reap(Duration::from_secs(10)),
+        )
+        .await;
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let lc = std::sync::Arc::clone(&lifecycle);
+            tasks.push(tokio::spawn(async move {
+                let _ = lc.signal(true, libc::SIGTERM);
+                lc.force_kill_and_start_reap();
+                lc.wait_or_kill_and_reap(Duration::from_secs(2)).await;
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert!(lifecycle.is_reaped());
+        assert!(!lifecycle.is_running());
+        assert!(!lifecycle.signal(true, libc::SIGKILL));
+        assert!(!is_child_leader_unreaped(raw_pid as u32));
     }
 }
