@@ -2213,6 +2213,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "schemars 0.8.22",
  "serde",
  "serde_json",

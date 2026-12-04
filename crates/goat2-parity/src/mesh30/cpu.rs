@@ -51,9 +51,7 @@ pub fn parse_ps_line(line: &str) -> Option<Proc> {
 }
 
 fn clock_ticks() -> f64 {
-    std::process::Command::new("getconf")
-        .arg("CLK_TCK")
-        .output()
+    crate::locked::output(std::process::Command::new("getconf").arg("CLK_TCK"))
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|s| s.trim().parse().ok())
@@ -83,9 +81,11 @@ impl Lister {
     }
 
     pub fn list(&self) -> std::io::Result<Vec<Proc>> {
-        let out = std::process::Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid=,time=,command="])
-            .output()?;
+        let out = crate::locked::output(std::process::Command::new("ps").args([
+            "-A",
+            "-o",
+            "pid=,ppid=,time=,command=",
+        ]))?;
         let mut procs: Vec<Proc> = String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(parse_ps_line)
@@ -433,11 +433,12 @@ pub fn kill_tree(root: u32, grace: Duration) -> std::io::Result<usize> {
         if pids.is_empty() {
             return;
         }
-        let _ = std::process::Command::new("kill")
-            .arg(signal)
-            .args(pids.iter().map(u32::to_string))
-            .stderr(std::process::Stdio::null())
-            .status();
+        let _ = crate::locked::status(
+            std::process::Command::new("kill")
+                .arg(signal)
+                .args(pids.iter().map(u32::to_string))
+                .stderr(std::process::Stdio::null()),
+        );
     };
     let alive = |lister: &Lister| -> std::io::Result<Vec<u32>> {
         Ok(lister

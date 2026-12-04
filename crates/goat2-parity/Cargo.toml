@@ -11,6 +11,7 @@ default-run = "goat2-parity"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 goat2-contracts = { path = "../goat2-contracts" }
+goat2-engine-api = { path = "../goat2-engine-api" }
 serde.workspace = true
 serde_json.workspace = true
 schemars = "0.8"

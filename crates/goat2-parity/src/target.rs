@@ -50,17 +50,18 @@ impl Target for ProcessTarget {
 }
 impl ProcessTarget {
     fn execute(&self, scenario: &Path, out: &Path) -> Result<TargetRun, TargetError> {
-        let output = Command::new(&self.program)
-            .args(&self.args)
-            .arg("--scenario")
-            .arg(scenario)
-            .arg("--out")
-            .arg(out)
-            .output()
-            .map_err(|e| TargetError {
-                message: e.to_string(),
-                stderr: String::new(),
-            })?;
+        let output = crate::locked::output(
+            Command::new(&self.program)
+                .args(&self.args)
+                .arg("--scenario")
+                .arg(scenario)
+                .arg("--out")
+                .arg(out),
+        )
+        .map_err(|e| TargetError {
+            message: e.to_string(),
+            stderr: String::new(),
+        })?;
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         if !output.status.success() {
             return Err(TargetError {

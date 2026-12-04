@@ -303,7 +303,8 @@ impl Host {
             cmd.env("GOAT2_MAX_RUNS", n.to_string());
         }
         let spawned = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| format!("spawn goat2-host: {e}"))?;
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|e| format!("spawn goat2-host: {e}"))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().ok_or("no host stdout")?)
             .read_line(&mut line)
@@ -883,9 +884,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
 /// The machine and its load, for the absolute numbers (they do not gate).
 fn machine() -> Value {
     let run = |cmd: &str, args: &[&str]| {
-        Command::new(cmd)
-            .args(args)
-            .output()
+        crate::locked::output(Command::new(cmd).args(args))
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -1828,20 +1827,21 @@ fn c7(ctx: &Ctx) -> Result<Criterion, String> {
             let trace = ctx.root.join(format!("c7-v1-trace-{n}.json"));
             let log = std::fs::File::create(ctx.root.join(format!("c7-v1-{n}.log")))
                 .map_err(|e| e.to_string())?;
-            let status = Command::new("sh")
-                .arg(&script)
-                .arg("--v1-root")
-                .arg(root)
-                .arg("--scenario")
-                .arg(&scen)
-                .arg("--out")
-                .arg(&trace)
-                .env("GOAT2_PARITY_MEASURE_BYTES", &out)
-                .env("GOAT2_PARITY_MEASURE_SENDS", n.to_string())
-                .stdout(Stdio::null())
-                .stderr(log)
-                .status()
-                .map_err(|e| e.to_string())?;
+            let status = crate::locked::status(
+                Command::new("sh")
+                    .arg(&script)
+                    .arg("--v1-root")
+                    .arg(root)
+                    .arg("--scenario")
+                    .arg(&scen)
+                    .arg("--out")
+                    .arg(&trace)
+                    .env("GOAT2_PARITY_MEASURE_BYTES", &out)
+                    .env("GOAT2_PARITY_MEASURE_SENDS", n.to_string())
+                    .stdout(Stdio::null())
+                    .stderr(log),
+            )
+            .map_err(|e| e.to_string())?;
             let read_json = |p: &Path| -> Value {
                 std::fs::read(p)
                     .ok()
@@ -1932,13 +1932,16 @@ fn v1_size(m: &Value, trace: &Value, turns: usize) -> Result<u64, String> {
 }
 
 fn head_commit() -> String {
-    Command::new("git")
-        .args(["describe", "--always", "--dirty", "--abbrev=12"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "unknown (not run from a git checkout)".into())
+    crate::locked::output(Command::new("git").args([
+        "describe",
+        "--always",
+        "--dirty",
+        "--abbrev=12",
+    ]))
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    .unwrap_or_else(|| "unknown (not run from a git checkout)".into())
 }
 
 /// The mark a work directory this run created carries; cleanup removes only marked directories.
@@ -1988,11 +1991,12 @@ fn owner_alive(root: &Path) -> bool {
         return false;
     };
     pid == std::process::id()
-        || Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        || crate::locked::status(
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null()),
+        )
+        .is_ok_and(|s| s.success())
 }
 
 /// Remove a work directory, only if owned_work_root made it.
