@@ -80,8 +80,30 @@ async fn node() -> (
 }
 
 /// The same stand-in, whose service.clients answers turn to refusals while the flag is set; it answers
-/// service.invite with the invite's id.
+/// service.invite with the invite's id (as a node older than Pen v1.7: no direct candidates).
 async fn node_ctl() -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    Arc<AtomicBool>,
+) {
+    node_answering(None).await
+}
+
+/// The stand-in as a Pen v1.7 node: its invite answers name these direct candidates.
+async fn node_with_direct(
+    direct: &[&str],
+) -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    let (reg, lines, _) =
+        node_answering(Some(direct.iter().map(|s| (*s).to_owned()).collect())).await;
+    (reg, lines)
+}
+
+async fn node_answering(
+    direct: Option<Vec<String>>,
+) -> (
     Arc<Registration>,
     tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
     Arc<AtomicBool>,
@@ -105,7 +127,12 @@ async fn node_ctl() -> (
             }
             let v: serde_json::Value = serde_json::from_str(&op).unwrap();
             let answer = if v["op"] == "service.invite" {
-                serde_json::json!({"t": "invite", "id": v["id"]})
+                match &direct {
+                    Some(d) => serde_json::json!({"t": "invite", "id": v["id"], "direct": d}),
+                    None => serde_json::json!({"t": "invite", "id": v["id"]}),
+                }
+            } else if v["op"] == "service.invite.cancel" {
+                serde_json::json!({"t": "invite-cancelled", "id": v["id"], "was": "live"})
             } else if refusing.load(Ordering::SeqCst) {
                 serde_json::json!({"t": "refused", "op": "service.clients", "reason": "no"})
             } else {
@@ -902,4 +929,300 @@ async fn cancel_invite_ends_the_live_invite_and_its_waiting_pairings() {
     );
     // cancelling it again is a no-op
     phones.cancel_invite(INVITE).await.expect("again");
+}
+
+fn qr_payload(invite: &PhoneInvite) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(invite.qr.strip_prefix("goat2://pair?pen=").unwrap())
+        .unwrap()
+}
+
+/// The direct addresses at the end of a version 2 payload, as (family, address bytes, port).
+fn qr_direct_tail(payload: &[u8]) -> Vec<String> {
+    let relays = payload[85] as usize;
+    let mut at = 86;
+    for _ in 0..relays {
+        at += 1 + payload[at] as usize;
+    }
+    let n = payload[at] as usize;
+    at += 1;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let size = if payload[at] == 4 { 4 } else { 16 };
+        let ip: std::net::IpAddr = if size == 4 {
+            <[u8; 4]>::try_from(&payload[at + 1..at + 5])
+                .unwrap()
+                .into()
+        } else {
+            <[u8; 16]>::try_from(&payload[at + 1..at + 17])
+                .unwrap()
+                .into()
+        };
+        let port = u16::from_be_bytes([payload[at + 1 + size], payload[at + 2 + size]]);
+        out.push(std::net::SocketAddr::new(ip, port).to_string());
+        at += 1 + size + 2;
+    }
+    assert_eq!(at, payload.len(), "nothing follows the addresses");
+    out
+}
+
+const CANDIDATES: &[&str] = &[
+    "10.1.2.3:47021",
+    "100.101.1.2:47021",
+    "203.0.113.7:47021",
+    "[fd7a:115c:a1e0::9]:47021",
+];
+
+/// GOAT2_PHONE_QR_DIRECT off (the default until a phone build that dials QR addresses ships): the QR stays version 1,
+/// exactly what every phone reads, even when the node names direct candidates; a machine with no relay makes none.
+#[tokio::test]
+async fn with_the_switch_off_the_qr_stays_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(
+        !phones.qr_direct(),
+        "off unless GOAT2_PHONE_QR_DIRECT turns it on"
+    );
+    let (reg, mut lines) = node_with_direct(CANDIDATES).await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let payload = qr_payload(&phones.create_invite().await.unwrap());
+    assert_eq!(payload[0], 1);
+    assert_eq!(payload[85], 1);
+    assert_eq!(payload.len(), 86 + 1 + payload[86] as usize);
+    phones.set_node(Some(node_info(&[])));
+    assert!(matches!(
+        phones.create_invite().await,
+        Err(InviteError::NoRelay)
+    ));
+}
+
+/// With the switch on the QR carries the node's private and Tailscale addresses (Tailscale first, never a public one)
+/// as version 2; a node older than Pen v1.7 names none, and the QR is then version 1, which every phone reads.
+#[tokio::test]
+async fn with_the_switch_on_the_qr_carries_the_nodes_direct_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    phones.set_qr_direct(true);
+    let (reg, mut lines) = node_with_direct(CANDIDATES).await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let invite = phones.create_invite().await.unwrap();
+    assert_eq!(lines.recv().await.unwrap()["id"], invite.invite_id.as_str());
+    let payload = qr_payload(&invite);
+    assert_eq!(payload[0], 2);
+    assert_eq!(payload[85], 1, "the relay stays in the race");
+    assert_eq!(
+        qr_direct_tail(&payload),
+        [
+            "100.101.1.2:47021",
+            "[fd7a:115c:a1e0::9]:47021",
+            "10.1.2.3:47021"
+        ]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    phones.set_qr_direct(true);
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let payload = qr_payload(&phones.create_invite().await.unwrap());
+    assert_eq!(payload[0], 1, "no address: version 1");
+}
+
+/// A machine without a relay a phone may dial (Pen's direct / Tailscale-only mode) pairs over its addresses alone;
+/// with no address either, the invite it had to arm to learn that is cancelled at the node and no QR is shown.
+#[tokio::test]
+async fn a_machine_without_a_relay_pairs_over_its_addresses_or_makes_no_qr() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    phones.set_qr_direct(true);
+    let (reg, mut lines) = node_with_direct(&["100.101.1.2:47021"]).await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&["https://other.example"])));
+    let invite = phones.create_invite().await.unwrap();
+    let payload = qr_payload(&invite);
+    assert_eq!((payload[0], payload[85]), (2, 0));
+    assert_eq!(qr_direct_tail(&payload), ["100.101.1.2:47021"]);
+    assert!(!String::from_utf8_lossy(&payload).contains("other.example"));
+    let (pairing, _) = phones
+        .start_pairing(
+            &invite.invite_id,
+            KEY_A,
+            "123456".into(),
+            "Pixel".into(),
+            "android".into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(phones.waiting().len(), 1);
+
+    let (reg, mut lines) = node_with_direct(&["203.0.113.7:47021"]).await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    assert!(matches!(
+        phones.create_invite().await,
+        Err(InviteError::NoPath)
+    ));
+    let armed = lines.recv().await.unwrap();
+    assert_eq!(armed["op"], "service.invite");
+    let cancelled = lines.recv().await.unwrap();
+    assert_eq!(cancelled["op"], "service.invite.cancel");
+    assert_eq!(cancelled["id"], armed["id"]);
+    assert!(
+        phones.waiting().is_empty(),
+        "the replaced invite's pairing ended"
+    );
+    assert_eq!(
+        phones
+            .start_pairing(
+                &invite.invite_id,
+                KEY_B,
+                "1".into(),
+                "x".into(),
+                "y".into(),
+                None
+            )
+            .unwrap_err(),
+        StartPairingError::Expired
+    );
+    let _ = pairing;
+}
+
+/// A stand-in node whose answers to successive service.invite ops are scripted ("{id}" is the op's id; None sends no
+/// answer); service.clients ops are taken.
+async fn node_scripted(
+    invites: Vec<Option<&'static str>>,
+) -> (
+    Arc<Registration>,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut invites = invites.into_iter();
+        let mut r = BufReader::new(b);
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        r.get_mut()
+            .write_all(b"{\"t\":\"registered\",\"id\":\"r1\",\"name\":\"goat2\",\"port\":1}\n")
+            .await
+            .unwrap();
+        loop {
+            let mut op = String::new();
+            if r.read_line(&mut op).await.unwrap_or(0) == 0 {
+                return;
+            }
+            let v: serde_json::Value = serde_json::from_str(&op).unwrap();
+            let answer = if v["op"] == "service.invite" {
+                invites
+                    .next()
+                    .flatten()
+                    .map(|a| a.replace("{id}", v["id"].as_str().unwrap()))
+            } else {
+                Some(serde_json::json!({"t": "clients", "gen": v["gen"]}).to_string())
+            };
+            let _ = tx.send(v);
+            if let Some(answer) = answer {
+                r.get_mut()
+                    .write_all(format!("{answer}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let reg = register_on(a, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    (Arc::new(reg), rx)
+}
+
+/// A service.invite whose outcome is unknown fails closed (review of decc187b1, P2): the node may have replaced its
+/// live invite, so that invite's waiting pairing ends here and the Pen service registers again. That holds for an
+/// answer that is not this op's and for a create_invite dropped while its op was out. A refusal is an answer: the live
+/// invite and its pairing stay, and nothing registers again.
+#[tokio::test]
+async fn an_invite_op_without_an_answer_ends_the_live_invite_and_registers_again() {
+    const TAKEN: &str = r#"{"t":"invite","id":"{id}"}"#;
+    for (case, second, fails_closed) in [
+        (
+            "an answer that is not this op's",
+            Some(r#"{"t":"clients","gen":1}"#),
+            true,
+        ),
+        ("no answer, the caller gave up", None, true),
+        (
+            "a refusal",
+            Some(r#"{"t":"refused","op":"service.invite","id":"{id}","reason":"no"}"#),
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let phones = Arc::new(Phones::load(dir.path()));
+        let (reg, mut lines) = node_scripted(vec![Some(TAKEN), second]).await;
+        phones.attach(reg).await;
+        lines.recv().await.unwrap();
+        phones.set_node(Some(node_info(&[RELAY])));
+        let first = phones.create_invite().await.unwrap();
+        phones
+            .start_pairing(
+                &first.invite_id,
+                KEY_A,
+                "123456".into(),
+                "Pixel".into(),
+                "android".into(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(phones.waiting().len(), 1, "{case}");
+        let second = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            phones.create_invite(),
+        )
+        .await;
+        match second {
+            Ok(result) => assert!(matches!(result, Err(InviteError::Node)), "{case}"),
+            Err(_) => assert!(
+                second_is_none(case),
+                "{case}: only the unanswered op may hang"
+            ),
+        }
+        let rejoined = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            phones.rejoin_wanted(),
+        )
+        .await
+        .is_ok();
+        assert_eq!(rejoined, fails_closed, "{case}: registers again");
+        assert_eq!(
+            phones.waiting().is_empty(),
+            fails_closed,
+            "{case}: the live invite's pairing ended"
+        );
+        if !fails_closed {
+            assert!(
+                phones
+                    .start_pairing(
+                        &first.invite_id,
+                        KEY_B,
+                        "1".into(),
+                        "x".into(),
+                        "y".into(),
+                        None
+                    )
+                    .is_ok(),
+                "{case}: the live invite still pairs"
+            );
+        }
+    }
+}
+
+fn second_is_none(case: &str) -> bool {
+    case.starts_with("no answer")
 }

@@ -1740,6 +1740,127 @@ impl Providers {
         Ok(())
     }
 
+    /// Atomically patches `enabled` and/or `codeMode` on an ALREADY-EXISTING provider instance
+    /// under `self.writer`. Never recreates a deleted instance (`ProviderRefusal::NotFound`), and
+    /// preserves the target host's latest `driver`, `acp_agent_id`, `display_name`, secrets, and
+    /// unrelated config keys across concurrent person edits.
+    pub fn patch_existing_instance(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        enabled: Option<bool>,
+        code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    ) -> Result<(bool, goat2_contracts::ProviderCodeMode), ProviderRefusal> {
+        if enabled.is_none() && code_mode.is_none() {
+            return Err(ProviderRefusal::Invalid(
+                "at least one of enabled or codeMode must be provided".into(),
+            ));
+        }
+        let mut config_patch = goat2_contracts::ProviderConfigPatch::default();
+        if let Some(mode) = code_mode {
+            let val = match mode {
+                goat2_contracts::ProviderCodeMode::Auto => "auto",
+                goat2_contracts::ProviderCodeMode::Off => "off",
+            };
+            config_patch
+                .0
+                .insert(settings::CODE_MODE.to_owned(), Some(val.to_owned()));
+        }
+        let _writer = self.writer.lock().expect("provider settings writer");
+        let (next, instances, secrets, full_config, version, effective_code_mode) = {
+            let state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(existing_idx) = instances.iter().position(|i| i.instance_id == instance_id)
+            else {
+                return Err(ProviderRefusal::NotFound(format!(
+                    "No provider instance named '{instance_id}'."
+                )));
+            };
+            let mut next = instances[existing_idx].clone();
+            if let Some(next_enabled) = enabled {
+                next.enabled = next_enabled;
+            }
+            let existing_secrets = state.secrets.get(&next.instance_id);
+            let current_full_config = merged_config(&next, existing_secrets);
+            let full_config = if code_mode.is_some() {
+                let updated = settings::apply_config(
+                    &next.driver,
+                    next.instance_id == next.driver,
+                    &current_full_config,
+                    &config_patch,
+                )
+                .map_err(ProviderRefusal::Invalid)?;
+                let mut non_secret_config = BTreeMap::new();
+                for (k, v) in &updated {
+                    if !settings::is_secret_config_key(&next.driver, k) {
+                        non_secret_config.insert(k.clone(), v.clone());
+                    }
+                }
+                next.config = non_secret_config;
+                updated
+            } else {
+                current_full_config
+            };
+            let effective_code_mode = settings::code_mode_of(&next.config);
+            instances[existing_idx] = next.clone();
+            (
+                next,
+                instances,
+                state.secrets.clone(),
+                full_config,
+                state.settings_version,
+                effective_code_mode,
+            )
+        };
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            invalidate_probes(&mut state, &next.instance_id);
+            if next.driver == ACP_REGISTRY
+                && let Some(registry) = self.registry.get()
+            {
+                registry.sync_instance(&next);
+            }
+            if next.driver == crate::engine::acp::ANTIGRAVITY {
+                crate::engine::acp::update_antigravity_auth(
+                    &self.data_dir,
+                    &next.instance_id,
+                    &full_config,
+                );
+            }
+            if !next.enabled {
+                state.probes.insert(
+                    next.instance_id.clone(),
+                    status_only(ServerProviderState::Disabled, "Turned off in settings."),
+                );
+                if next.driver == ACP_REGISTRY {
+                    self.forget_registry_sign_in(&mut state, &next);
+                }
+            } else if state
+                .probes
+                .get(&next.instance_id)
+                .is_none_or(|p| p.status == ServerProviderState::Disabled)
+            {
+                state.probes.insert(
+                    next.instance_id.clone(),
+                    status_only(ServerProviderState::Warning, CHECKING),
+                );
+            }
+        }
+        self.publish(host);
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| card.engine.provider_instance_id.as_str() == next.instance_id)
+        {
+            host.publish_refreshed(&card.id);
+        }
+        Ok((next.enabled, effective_code_mode))
+    }
+
     /// Import sanitized `ProviderInstance` entries into `<dataDir>/provider-instances.json` only
     /// when no `provider-instances.json` file exists yet on disk (never overwriting an existing
     /// file, never importing secrets or provider login homes).

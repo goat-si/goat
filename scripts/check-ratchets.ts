@@ -41,6 +41,21 @@ function currentHeadSha(): string {
 const files = listBudgetedRepoFiles(repoRoot);
 const measured = measureRepoRatchets(repoRoot, files);
 
+// The script tests under scripts/lib (the ratchet analyzers' fixtures among them) run with every check, so the
+// lane-merge gate and CI, which both run pnpm check:ratchets, fail on a broken fixture (coordinator 2026-12-04: a
+// spawn_cloexec slice broke ratchets.test.ts and no gate noticed).
+if (!initMode) {
+  const libTests = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["--test", "--test-reporter=dot", "scripts/lib/**/*.test.ts"],
+    { cwd: repoRoot, stdio: "inherit" },
+  );
+  if (libTests.status !== 0) {
+    console.error("check:ratchets: the scripts/lib tests failed (node --test scripts/lib/**/*.test.ts)");
+    process.exit(1);
+  }
+}
+
 if (initMode) {
   const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
   for (const id of RATCHET_IDS) {

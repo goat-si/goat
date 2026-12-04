@@ -41,6 +41,58 @@ export function installTerminalHost(client: HostClient) {
   };
 }
 
+/**
+ * PERF-P1-04: how long a thread's terminal counts as running or typed into after its last live output or keystroke.
+ * The drawer retention keeps such a thread's hidden drawer mounted (ChatView.logic.ts), so returning to it neither
+ * replays the terminal's retained history into a new surface nor loses its scroll position. The host has no
+ * foreground-process flag (asV1Summary), so recent output stands for a running command.
+ */
+export const TERMINAL_ACTIVITY_WINDOW_MS = 2 * 60_000;
+const lastActivityByThread = new Map<string, number>();
+const activityListeners = new Set<() => void>();
+let activeThreads: ReadonlySet<string> = new Set();
+let activityExpiry: ReturnType<typeof setTimeout> | undefined;
+
+function refreshActiveThreads(now = Date.now()) {
+  const next = new Set<string>();
+  let earliest = Infinity;
+  for (const [threadId, at] of lastActivityByThread) {
+    const until = at + TERMINAL_ACTIVITY_WINDOW_MS;
+    if (until <= now) lastActivityByThread.delete(threadId);
+    else { next.add(threadId); earliest = Math.min(earliest, until); }
+  }
+  clearTimeout(activityExpiry);
+  activityExpiry = earliest === Infinity ? undefined : setTimeout(() => refreshActiveThreads(), earliest - now + 50);
+  if (next.size === activeThreads.size && [...next].every((id) => activeThreads.has(id))) return;
+  activeThreads = next;
+  for (const listener of activityListeners) listener();
+}
+
+/** A thread's terminal printed live output or took a keystroke. Cheap per frame: a new window only re-publishes. */
+export function markTerminalActivity(threadId: string, now = Date.now()) {
+  lastActivityByThread.set(threadId, now);
+  if (!activeThreads.has(threadId)) refreshActiveThreads(now);
+}
+
+/** Threads whose terminal printed or took input within [TERMINAL_ACTIVITY_WINDOW_MS] (a stable set between changes). */
+export function activeTerminalThreads(): ReadonlySet<string> {
+  return activeThreads;
+}
+
+export function subscribeActiveTerminalThreads(listener: () => void): () => void {
+  activityListeners.add(listener);
+  return () => activityListeners.delete(listener);
+}
+
+/** Test seam: forget every recorded activity. */
+export function resetTerminalActivity() {
+  lastActivityByThread.clear();
+  clearTimeout(activityExpiry);
+  activityExpiry = undefined;
+  activeThreads = new Set();
+  for (const listener of activityListeners) listener();
+}
+
 function asV1Summary(summary: HostTerminalSummary, updatedAt: string, threadId: string): TerminalSummary {
   return {
     terminalId: summary.terminalId,
@@ -164,6 +216,7 @@ const attachFamily = Atom.family((key: string) => {
               },
             });
           } else if (frame.data.length > 0 || buffer.status !== "running") {
+            if (frame.data.length > 0) markTerminalActivity(threadId);
             buffer = applyTerminalAttachStreamEvent(buffer, {
               type: "output", threadId, terminalId, data: frame.data,
             });
@@ -231,8 +284,10 @@ export const terminalEnvironment = {
   attach,
   observe: attach,
   metadata: (_target: Target<null>) => metadata,
-  write: command<TerminalWriteInput>("terminal:write", (client, input) =>
-    orderTerminalInput(() => client.writeTerminal(input.terminalId, input.data, { threadId: input.threadId }))),
+  write: command<TerminalWriteInput>("terminal:write", (client, input) => {
+    markTerminalActivity(input.threadId);
+    return orderTerminalInput(() => client.writeTerminal(input.terminalId, input.data, { threadId: input.threadId }));
+  }),
   resize: command<TerminalResizeInput>("terminal:resize", (client, { threadId, terminalId, cols, rows }) => {
     client.resizeTerminal(terminalId, { cols, rows }, { threadId });
     listenersByThread.get(threadId)?.get(terminalId)?.resize({ cols, rows });

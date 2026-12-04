@@ -1255,6 +1255,28 @@
       },
       "type": "object"
     },
+    "ClosedMachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -2059,6 +2081,10 @@
             "$ref": "#/$defs/ManagedSecretEntry"
           },
           "type": "array"
+        },
+        "slackChannel": {
+          "$ref": "#/$defs/SlackChannelResult",
+          "description": "Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer."
         },
         "sshHostPrepare": {
           "$ref": "#/$defs/SshHostPrepareResult",
@@ -5568,6 +5594,22 @@
       ],
       "type": "object"
     },
+    "GoalUpdated": {
+      "description": "A session-level provider goal change. Null clears the goal.",
+      "properties": {
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderGoal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "GoatBotAlerts": {
       "anyOf": [
         {
@@ -6894,6 +6936,19 @@
       "description": "One event line.",
       "oneOf": [
         {
+          "$ref": "#/$defs/GoalUpdated",
+          "properties": {
+            "type": {
+              "const": "goal.updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ThreadCreated",
           "properties": {
             "type": {
@@ -7128,7 +7183,7 @@
           "type": "integer"
         },
         "v": {
-          "description": "Line format version: [LOG_FORMAT_VERSION], or\n[crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a\n`checkpoint` whose fold holds a pending handoff ([LogEvent::line_version]; [LogLine::new]\nsets it).",
+          "description": "Line format version: [LOG_FORMAT_VERSION], or\n[crate::limits::PROVIDER_SWITCHED_LINE_VERSION] on a `provider.switched` line and on a\n`checkpoint` whose fold holds a pending handoff; [crate::limits::GOAL_LINE_VERSION] on a\n`goal.updated` or a checkpoint holding a goal ([LogEvent::line_version] sets it).",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -11245,6 +11300,73 @@
             "permission_error",
             "validation_error",
             "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderGoal": {
+      "description": "A provider's native thread goal, projected from the thread log.",
+      "properties": {
+        "checks": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastCheck": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProviderGoalStatus"
+        },
+        "timeUsedSeconds": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokenBudget": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tokensUsed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "objective",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ProviderGoalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "paused",
+            "blocked",
+            "usage_limited",
+            "budget_limited",
+            "complete"
           ],
           "type": "string"
         },
@@ -15771,6 +15893,381 @@
       ],
       "type": "string"
     },
+    "SlackAuthMode": {
+      "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
+      "oneOf": [
+        {
+          "const": "linked",
+          "description": "Only Slack users whose account has been linked to GOAT may start or continue work.",
+          "type": "string"
+        },
+        {
+          "const": "workspace",
+          "description": "Any user in the connected Slack workspace may start work up to\n`unlinkedRuntimeModeCeiling`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackBotBinding": {
+      "description": "Maps a Slack channel ID to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channelId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "SlackChannelResult": {
+      "description": "Result of a `slack_channel` command: the connection after the op, plus what the op asked for.",
+      "properties": {
+        "config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackConnectionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "linkCode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackLinkCodeView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "linkedUsers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SlackLinkedUserView"
+          },
+          "type": "array"
+        },
+        "ping": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackPingView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SlackChannelScope": {
+      "description": "Which channels a Slack connection accepts inbound messages from.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel the Slack bot is a member of.",
+          "type": "string"
+        },
+        {
+          "const": "listed",
+          "description": "Only channel IDs explicitly listed in `allowedChannelIds`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlackConnectionConfig": {
+      "description": "Public configuration and status snapshot for a Slack connection.\n\nTokens are write-only and never included in this struct.",
+      "properties": {
+        "allowedChannelIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "authMode": {
+          "$ref": "#/$defs/SlackAuthMode",
+          "default": "linked"
+        },
+        "botBindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SlackBotBinding"
+          },
+          "type": "array"
+        },
+        "botUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channelScope": {
+          "$ref": "#/$defs/SlackChannelScope",
+          "default": "all"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hasAppToken": {
+          "type": "boolean"
+        },
+        "hasBotToken": {
+          "type": "boolean"
+        },
+        "hasSigningSecret": {
+          "type": "boolean"
+        },
+        "lastDeliveryError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackDeliveryError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastError": {
+          "description": "Redacted error summary; never contains raw credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackLeaseState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/SlackConnectionStatus",
+          "default": "disabled"
+        },
+        "teamId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unlinkedRuntimeModeCeiling": {
+          "$ref": "#/$defs/RuntimeMode",
+          "default": "approval-required"
+        }
+      },
+      "required": [
+        "connectionId",
+        "enabled",
+        "hasAppToken",
+        "hasBotToken",
+        "hasSigningSecret"
+      ],
+      "type": "object"
+    },
+    "SlackConnectionStatus": {
+      "description": "Runtime lifecycle status of a Slack Socket Mode connection.",
+      "enum": [
+        "disabled",
+        "connecting",
+        "connected",
+        "reconnecting",
+        "error"
+      ],
+      "type": "string"
+    },
+    "SlackDeliveryError": {
+      "description": "Most recent outbound Slack delivery failure (without secrets or raw Slack payloads).",
+      "properties": {
+        "at": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        },
+        "channelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "at"
+      ],
+      "type": "object"
+    },
+    "SlackLeaseState": {
+      "description": "Control-plane Socket Mode ownership lease for a Slack connection (`slack.socket/<connectionId>`).",
+      "properties": {
+        "acquiredAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "holderMachineId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leaseKey": {
+          "description": "Canonical control lease key: `slack.socket/<connectionId>`.",
+          "type": "string"
+        },
+        "leaseSeq": {
+          "description": "Strictly monotonic fencing token issued by the control record.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "connectionId",
+        "leaseKey",
+        "leaseSeq",
+        "active"
+      ],
+      "type": "object"
+    },
+    "SlackLinkCodeView": {
+      "description": "Result of an `issue_link_code` op.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "SlackLinkedUserView": {
+      "description": "A Slack user linked to this GOAT account.",
+      "properties": {
+        "goatAccountId": {
+          "type": "string"
+        },
+        "linkedAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "slackUserId": {
+          "type": "string"
+        },
+        "teamId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slackUserId",
+        "teamId",
+        "goatAccountId",
+        "linkedAt"
+      ],
+      "type": "object"
+    },
+    "SlackPingView": {
+      "description": "Result of a `test_ping` op. Never carries a token.",
+      "properties": {
+        "botUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latencyMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "leaseSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/SlackConnectionStatus"
+        },
+        "teamId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "teamName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "ready",
+        "status",
+        "message"
+      ],
+      "type": "object"
+    },
     "SnoozePreset": {
       "description": "One snooze menu entry (v1 `SnoozePresetSetting`, snoozePresets.ts:19-30): `after` wakes a fixed\ntime from now (1..=[MAX_SNOOZE_PRESET_MINUTES] minutes); `at` wakes at a local `HH:MM` time on a\nday. Checked on read and on write.",
       "oneOf": [
@@ -16723,6 +17220,17 @@
               "type": "null"
             }
           ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest provider goal, absent after it is cleared."
         },
         "handoffPending": {
           "$ref": "#/$defs/HandoffPending",
@@ -21377,6 +21885,10 @@
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
           "type": "boolean"
         },
+        "remoteSettings": {
+          "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "type": "boolean"
+        },
         "remoteSkills": {
           "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
@@ -21399,6 +21911,10 @@
         },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
+          "type": "boolean"
+        },
+        "slackChannel": {
+          "description": "True when this host serves the `slack_channel` command (Slack settings and the Socket\nMode bridge). Omitted when false; Settings > Channels then says Slack is unavailable.",
           "type": "boolean"
         },
         "softDeleteReceipts": {
@@ -21556,6 +22072,10 @@
     },
     {
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Present when this feed serves another Pen-linked machine; absent for the local host."
+        },
         "providerHandoff": {
           "const": true,
           "description": "True when this host can move a started thread to another provider instance (G16,\n`provider.switched`). A UI offers the switch only when this is true AND both\ninstances report `supportsProviderSwitchingViaHandoff`, never on the engine flag\nalone. Present only as `true`; absent on hosts before E2's handoff delivery (H2)."
@@ -21645,6 +22165,10 @@
         "externalMcpInjectionEnabled": {
           "description": "True when the host injects external MCP servers and `agentToolListing` into engine\nsessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Present when this feed serves another Pen-linked machine; absent for the local host."
         },
         "settings": {
           "$ref": "#/$defs/HostSettings"
@@ -22594,6 +23118,24 @@
         "budgetMs",
         "deadlineAtMs",
         "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The cell that sent the [HostFrame::ScreenTabRequest] with this id stopped waiting for it\n(Stop, private mode, the cell ended), so its action must not start now. Live only, never\nlogged or replayed; sent only to the attachment the request was written to, at most once\nper id, and only after the request frame. The desktop checks it synchronously right before\neach step that could act on the page and refuses the rest (nothing sent). A step already\ndispatched stays as it is: the host reports that request as unknown_outcome, never as\nnot sent. An id the desktop no longer knows is ignored; no reply.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "type": {
+          "const": "screen_tab_cancel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
       ],
       "type": "object"
     },

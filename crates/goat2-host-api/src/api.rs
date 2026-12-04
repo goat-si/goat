@@ -81,19 +81,33 @@ pub struct TerminalHandleKeyedArgs {
 }
 
 /// Provider capability listing arguments (v1 orchestratorMcpCapabilities.ts:12).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderListArgs {
+    #[serde(default)]
     pub search: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
-/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors (v1's cwd and host checks are not
-/// ported: GOAT 2 has no cloud-provider remote checks or remote diagnosis route yet).
+/// Provider diagnosis arguments (v1 providerDiagnosis.ts:105-132), with optional Pen 2 `host`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderDiagnoseArgs {
+    #[serde(default)]
     pub instance_id: Option<String>,
+    #[serde(default)]
     pub driver: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// `provider.addable_list` arguments, with optional Pen 2 `host`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderAddableListArgs {
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// Arguments for a fork of the caller's thread or direct child.

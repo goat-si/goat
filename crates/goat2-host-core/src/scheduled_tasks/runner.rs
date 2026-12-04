@@ -2018,33 +2018,62 @@ async fn read_run_reply_and_notified(
     };
     let thread_store = host.inner.store.clone();
     let tid = thread_id.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut last_assistant_text: Option<String> = None;
-        let mut already_notified = false;
-        if let Ok(lines) = thread_store.read_after(&tid, 0) {
-            for line in &lines {
-                match &line.event {
-                    LogEvent::ItemCompleted(done)
-                        if done.run_id == rid && done.item.parent_item_id.is_none() =>
-                    {
-                        if let TurnItemBody::AssistantMessage { text, .. } = &done.item.body {
-                            last_assistant_text = Some(text.clone());
-                        }
-                    }
-                    LogEvent::UserNotified(notified)
-                        if notified.run_id.as_ref() == Some(&rid)
-                            && notified.kind == NotifyKind::Result =>
-                    {
-                        already_notified = true;
-                    }
-                    _ => {}
+    tokio::task::spawn_blocking(move || run_reply_and_notified(thread_store.as_ref(), &tid, &rid))
+        .await
+        .unwrap_or((None, false))
+}
+
+/// Log lines a backward read of a run takes per page.
+const RUN_READ_PAGE: usize = 256;
+
+/// The run's last top-level assistant text and whether its result was notified, read backward
+/// from the head down to the run's own `run.started` (P1-03.7 (c), the upstream t3code invariant
+/// of `88df74df7a` #48256: finding a scheduled turn reads that turn, never the thread's run
+/// history). Every line of a run comes after its start, and a run id starts once (actor.rs
+/// `new_id("run")`), so the answer equals a scan of the whole log. A read error answers nothing,
+/// as that scan did.
+pub(crate) fn run_reply_and_notified(
+    store: &dyn crate::store::ThreadStore,
+    thread: &ThreadId,
+    run: &RunId,
+) -> (Option<String>, bool) {
+    let mut reply: Option<String> = None;
+    let mut notified = false;
+    let Some(head) = store.last_seq(thread) else {
+        return (None, false);
+    };
+    let mut before = head.saturating_add(1);
+    loop {
+        let Ok((lines, more, first)) = store.read_page_cursor(thread, before, RUN_READ_PAGE) else {
+            return (None, false);
+        };
+        for line in lines.iter().rev() {
+            match &line.event {
+                LogEvent::RunStarted(started) if &started.run_id == run => {
+                    return (reply, notified);
                 }
+                LogEvent::ItemCompleted(done)
+                    if &done.run_id == run && done.item.parent_item_id.is_none() =>
+                {
+                    if reply.is_none()
+                        && let TurnItemBody::AssistantMessage { text, .. } = &done.item.body
+                    {
+                        reply = Some(text.clone());
+                    }
+                }
+                LogEvent::UserNotified(n)
+                    if n.run_id.as_ref() == Some(run) && n.kind == NotifyKind::Result =>
+                {
+                    notified = true;
+                }
+                _ => {}
             }
         }
-        (last_assistant_text, already_notified)
-    })
-    .await
-    .unwrap_or((None, false))
+        match first {
+            Some(first) if more && first < before => before = first,
+            _ => return (reply, notified),
+        }
+    }
 }
 
 /// Check if the dispatched input/run has already finished according to the store's card and fold.

@@ -126,15 +126,29 @@ contract field; not in this row).
 | #3455 review-guide checkouts left by a crash | N/A: GOAT 2 has no review-guide checkouts | no guide service in goat2-host-forge / -core (`forge/mod.rs:1-24`); v1 `PullRequestReviewGuideService.ts:213-320` |
 | #3562 "Clean up now" joins a pending "seen" | latent, unreachable today: the shared client keys both responses by environment (`packages/v1/client-runtime/src/state/storage.ts:52-55`), but GOAT 2 web sends each response directly (`apps/web/src/v1/seam/state/server.ts:534-542`) and the phone path is blocked (`phonePolicy.ts:59-68`) | open for whoever enables phone cleanup |
 | #3663 unknown storage kind breaks old clients | N/A: GOAT 2 has no storage-usage report (web disables it, `apps/web/src/v1/seam/goat2/diskUsage.ts:49-56`); the cleanup report kind is an open enum (`crates/goat2-contracts/src/storage_cleanup.rs:451`) | |
-| #3666 fresh worktree ignores the cleanup snapshot | OPEN, real on GOAT 2: `restore.rs` `start_fresh` creates from branch/remote/base with `carry_snapshot: None` while in-place restore applies the snapshot | handed to the coordinator as a follow-up (feature, est. 2-4 days) |
+| #3666 fresh worktree ignores the cleanup snapshot | defect on GOAT 2 (and still in v1 `origin/dev` `ThreadWorkspaceService.ts:232-330`): fixed red-first in this lane (coordinator routing 2026-12-05) | `start_fresh` applies the thread's latest cleanup snapshot when the old folder is gone: the new branch starts on the snapshot's commit, `apply_snapshot_to_worktree` + `verify_restored_worktree` with the snapshot as Restore does, `restoredFrom: snapshot` so the existing notice says what came back (ignored files do not). Red: `host_tests.rs` `start_fresh_brings_back_the_cleanup_snapshot_and_skips_it_on_a_moved_branch` (`restoredFrom: fresh`). R1 (macmini, CHANGES at `1c69cd5c47`) fixed red-first: only a snapshot of the thread's current worktree path and branch is used (`start_fresh_never_brings_back_a_snapshot_of_an_earlier_worktree`); the final check after a sync setup script verifies the snapshot's content as Restore does, so a setup that rewrites a restored file fails `verify_failed` with the new worktree kept (`start_fresh_fails_when_the_setup_script_rewrites_the_restored_snapshot`); P2: a pushed copy that moved on while the local branch is gone, and a leftover `.git` in a folder git no longer lists (`start_fresh_follows_a_moved_pushed_branch_and_ignores_a_stale_dot_git`). A branch that moved since starts fresh without the snapshot, as before (the R1 refusal broke `goat2-host/tests/worktree_restore.rs` `snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency`: Fresh is the way out when Restore refuses that snapshot); the snapshot ref stays for manual recovery |
 | #3692 mobile keeps showing Recreate | N/A: `LiveThreadWorkspaceBanner.tsx:16-25` refreshes on run, item count, foreground and a 30 s timer | |
 
-**PR #4032 (lazy probes, under-lease recheck, duplicate registrations).** The under-lease recheck exists (`remove_host.rs:406-430`:
-a fresh scan of the one path, eligibility, HEAD and unsaved work again). Still eager: the removing MCP sweep previews
-the whole repository before removing (`core/mcp_ops.rs:3098-3134`, outside this lane's files) and the scheduled run plans
-with a full scan (`cleanup_run.rs:550-560`): a throughput item, not data loss, handed to the coordinator. Two git
-registrations resolving to one folder are not refused as v1 does, but the removal moves and snapshots the folder by its
-own `.git` entry and leaves the other entry prunable, so nothing is lost: a deliberate N/A (coordinator 2026-12-05).
+**PR #4032 (lazy probes, under-lease recheck, duplicate registrations). Throughput (#3757), routed back to this lane by the
+coordinator, fixed red-first: a removal probes only its own worktree (`inventory::scan_one`, used before the lease and in
+the under-lease recheck, which both scanned the whole repository), and the removing `worktree.cleanup` sweep lists the
+worktrees without probing them, keeps what needs no probe to keep and lets each removal probe its target
+(`remove_host::host_cleanup_sweep`, moved out of `mcp_ops.rs`). Red: `a_removing_sweep_probes_each_worktree_a_bounded_number_of_times`
+(97 `git status` probes for 8 worktrees, bound 2N+2). The scheduled run's plan scans without probing
+(`cleanup_run::plan` uses `scan_with(.., false)`): its rules decide from threads and folder ages, and only a worktree they
+reach reads its commits on no remote (`inventory::with_ahead`) and its local changes. Red:
+`the_scheduled_plan_probes_no_worktree_status_up_front` (9 `git status` probes to plan 8 worktrees, now 0; a worktree
+with a commit only it holds still stays). Dry runs and the inventory list probe every worktree, as v1 (they show
+status).** The under-lease recheck exists (`remove_host.rs`: a fresh probe of the one path, eligibility, HEAD and unsaved
+work again). Two git registrations resolving to one folder are not refused as v1 does, but the removal moves and
+snapshots the folder by its own `.git` entry and leaves the other entry prunable, so nothing is lost: a deliberate N/A
+(coordinator 2026-12-05).
+
+Review of `b58f0231f8` (macmini, #3666 round 2 + #3757 round 1): APPROVE, no P0/P1. P2s, fix forward: Fresh can bring
+back a snapshot that Restore already used at the same path, and Fresh never marks a snapshot as restored; with a snapshot,
+a sync setup script that adds unignored files now fails Fresh as it fails Restore; the removing sweep has no 60 s budget
+(v1 `WorktreeInventoryService.ts:829-868`). Fix forward on `goat2_p0_worktree_safety_ff`: Fresh skips a snapshot Restore already
+brought back and marks the one it uses restored (red: `start_fresh_skips_a_snapshot_already_restored_and_marks_the_one_it_uses`).
 
 ## backlog P1.md:318 (marker half)
 

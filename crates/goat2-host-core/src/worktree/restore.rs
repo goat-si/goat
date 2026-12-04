@@ -2773,6 +2773,73 @@ async fn start_fresh(
                 (WorkspaceStartedFrom::Base, sha)
             }
         };
+    // GOAT 1 #3666: when Storage Cleanup removed the old folder, its snapshot (tracked and untracked
+    // changes and the index) comes along into the new worktree, verified as Restore verifies one, and
+    // the new branch starts on the commit it was taken on. Only a snapshot of this thread's current
+    // worktree and branch that still applies is used (R1: never one of an earlier worktree of the
+    // thread). When the branch moved since, the fresh start goes on without it, as it always did: it
+    // is the way out when Restore refuses that snapshot (crates/goat2-host/tests/worktree_restore.rs),
+    // and the snapshot ref stays for manual recovery.
+    // A folder that is still a registered worktree keeps its own work; a leftover `.git` of a folder
+    // git no longer lists is not one (R1 P2), so the snapshot still comes along then.
+    let present = is_present(&git, &data_dir, &loaded.worktree_path, &loaded.project_root).await
+        && verify_worktree_registration(&git, &loaded.project_root, &loaded.worktree_path)
+            .await
+            .is_ok();
+    let snapshot = if present {
+        None
+    } else {
+        host.inner
+            .worktree_snapshots
+            .latest_for_thread(&git, thread_id.as_str())
+            .await
+    };
+    let snapshot = match snapshot {
+        Some(row)
+            if is_valid_oid(&row.snapshot_sha)
+                // Restore already brought this one back; the person may have dropped those
+                // changes since (review P2 at b58f0231f8). It stays for manual recovery.
+                && row.restored_at.is_none()
+                && is_valid_oid(&row.head_sha)
+                && canonical_or_normalized(&row.worktree_path)
+                    == canonical_or_normalized(&loaded.worktree_path)
+                && row.branch.as_deref() == Some(expected_branch.as_str())
+                // The branch, or its pushed copy when the local branch is gone, must still be on the
+                // snapshot's commit (R1 P2: a pushed copy that moved on is not dropped for it).
+                && (started_from == WorkspaceStartedFrom::Base || start_sha == row.head_sha)
+                && resolve_commit(
+                    &git,
+                    &loaded.project_root,
+                    &format!("{}^1", row.snapshot_sha),
+                )
+                .await
+                .is_ok_and(|head| head == row.head_sha)
+                && git_text(
+                    &git,
+                    &loaded.project_root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--end-of-options",
+                        &format!("{}^2^{{tree}}", row.snapshot_sha),
+                    ],
+                    QUICK_TIMEOUT,
+                )
+                .await
+                .is_ok() =>
+        {
+            Some(row)
+        }
+        Some(row) => {
+            tracing::info!(thread = %thread_id.as_str(), snapshot = %row.snapshot_ref, "start fresh without the cleanup snapshot: it does not apply to the thread's branch now");
+            None
+        }
+        None => None,
+    };
+    let start_sha = match &snapshot {
+        Some(row) => row.head_sha.clone(),
+        None => start_sha,
+    };
 
     let stamp = base36(now_ms().max(0) as u64);
     let candidate_branch = format!("{expected_branch}-fresh-{stamp}");
@@ -2844,6 +2911,22 @@ async fn start_fresh(
     .await
     .map_err(|e| kept_note(RestoreErrorKind::VerifyFailed, e))?;
 
+    if let Some(row) = &snapshot {
+        apply_snapshot_to_worktree(&git, &new_path, &row.snapshot_sha)
+            .await
+            .map_err(|e| kept_note(RestoreErrorKind::GitFailed, e))?;
+        verify_restored_worktree(
+            &git,
+            &new_path,
+            &new_path,
+            &new_branch,
+            Some(&start_sha),
+            Some(&row.snapshot_sha),
+        )
+        .await
+        .map_err(|e| kept_note(RestoreErrorKind::VerifyFailed, e))?;
+    }
+
     let setup_script = resolve_setup_script(&loaded.project_scripts, &new_path);
     let mut async_setup: Option<ProjectScriptSpec> = None;
     let setup_status = match &setup_script {
@@ -2886,13 +2969,15 @@ async fn start_fresh(
         }
     };
 
+    // As Restore does after its setup script: the snapshot's content must still be there (R1 P1: a
+    // setup script that rewrote a restored file fails here instead of passing as restored).
     verify_restored_worktree(
         &git,
         &new_path,
         &new_path,
         &new_branch,
         Some(&start_sha),
-        None,
+        snapshot.as_ref().map(|row| row.snapshot_sha.as_str()),
     )
     .await
     .map_err(|e| kept_note(RestoreErrorKind::VerifyFailed, e))?;
@@ -2970,6 +3055,15 @@ async fn start_fresh(
     }
 
     let head_sha = head_of(&git, &new_path).await;
+    // As Restore does once the thread uses the restored checkout.
+    if let Some(row) = &snapshot
+        && let Err(e) = host
+            .inner
+            .worktree_snapshots
+            .mark_restored(&row.snapshot_ref)
+    {
+        tracing::warn!(snapshot_ref = %row.snapshot_ref, error = %e, "fresh worktree made, but snapshot ledger update failed");
+    }
     drop(new_lease);
     drop(_prev_lease);
     if let Some(script) = async_setup {
@@ -2996,7 +3090,12 @@ async fn start_fresh(
         worktree_path: cleanup_path(&new_path)?,
         branch: cleanup_text(new_branch)?,
         head_sha: cleanup_text(head_sha)?,
-        restored_from: WorkspaceRestoredFrom::Fresh,
+        // The thread notice then says what came back and what did not (ignored files never do).
+        restored_from: if snapshot.is_some() {
+            WorkspaceRestoredFrom::Snapshot
+        } else {
+            WorkspaceRestoredFrom::Fresh
+        },
         setup_script: setup_status,
         started_from: Some(started_from),
     })
