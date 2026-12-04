@@ -95,6 +95,18 @@ impl ScheduledTaskService {
         self.running.load(Ordering::SeqCst)
     }
 
+    /// Wake any waiters (ticker loop or serialized `run_now` callers) when the host shuts down.
+    pub(crate) fn notify_shutdown(&self) {
+        self.dispatch_done.notify_waiters();
+        self.wake.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acquire_dispatch_guard_for_test(&self, task_id: &str) -> DispatchGuard {
+        DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
+            .expect("dispatch guard should be available in test")
+    }
+
     /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
     /// the recursive scheduling hard-block.
     pub(crate) fn mark_scheduled_descendant(&self, thread_id: ThreadId) {
@@ -841,14 +853,16 @@ impl ScheduledTaskService {
         self.load_manual_task(task_id, caller_project_id)?;
 
         loop {
-            if host.is_shutting_down() {
-                return Err(ScheduleError::Internal("host is shutting down".to_owned()));
-            }
-            // Register wakeup interest BEFORE trying to acquire `DispatchGuard` so a concurrent
-            // dispatch dropping its guard cannot slip between the check and awaiting.
+            // Register wakeup interest BEFORE checking `is_shutting_down()` or trying to acquire
+            // `DispatchGuard` so neither host shutdown nor a concurrent guard drop can slip
+            // between the check and awaiting.
             let notified = self.dispatch_done.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+
+            if host.is_shutting_down() {
+                return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+            }
 
             let Some(guard) =
                 DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
@@ -2178,7 +2192,7 @@ impl Drop for ActiveRunGuard {
 }
 
 /// RAII guard preventing concurrent dispatches of the same scheduled task ID.
-struct DispatchGuard {
+pub(crate) struct DispatchGuard {
     set: Arc<Mutex<HashSet<String>>>,
     done: Arc<Notify>,
     task_id: String,
