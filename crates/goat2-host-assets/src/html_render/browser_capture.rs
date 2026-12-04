@@ -126,9 +126,17 @@ pub async fn capture_html_screenshot(
     // spawn dup2 must never overwrite another source (see [spawn_browser]).
     use std::os::fd::{AsFd, AsRawFd};
     let pipe_error = || BrowserCaptureError("could not create the browser pipes".into());
-    let (input, child_input) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
-    let (child_output, output) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
-    let (child_stderr, mut stderr) = tokio::net::unix::pipe::pipe().map_err(|_| pipe_error())?;
+    // mio marks a new pipe close-on-exec in a second call on macOS: all three are made under the
+    // host's spawn lock (goat2_engine_api::spawn_guard), so no guarded spawn inherits one.
+    let pipes = goat2_engine_api::spawn_guard::create_locked(|| {
+        Ok::<_, std::io::Error>((
+            tokio::net::unix::pipe::pipe()?,
+            tokio::net::unix::pipe::pipe()?,
+            tokio::net::unix::pipe::pipe()?,
+        ))
+    });
+    let ((input, child_input), (child_output, output), (child_stderr, mut stderr)) =
+        pipes.map_err(|_| pipe_error())?;
     let child_input_fd = child_fd(child_input.as_raw_fd()).map_err(|_| pipe_error())?;
     let child_output_fd = child_fd(child_output.as_raw_fd()).map_err(|_| pipe_error())?;
     let child_stderr_fd = child_fd(child_stderr.as_raw_fd()).map_err(|_| pipe_error())?;
@@ -354,14 +362,18 @@ fn spawn_browser(
         ))?;
 
         let mut pid: libc::pid_t = 0;
-        check(libc::posix_spawnp(
-            &mut pid,
-            program.as_ptr(),
-            &actions.0,
-            &attributes.0,
-            argv.as_ptr(),
-            envp.as_ptr(),
-        ))?;
+        // Under the host's spawn lock (goat2_engine_api::spawn_guard): Linux has no
+        // POSIX_SPAWN_CLOEXEC_DEFAULT, so a pipe another thread is still marking must not reach Chrome.
+        check(goat2_engine_api::spawn_guard::spawn_locked(|| {
+            libc::posix_spawnp(
+                &mut pid,
+                program.as_ptr(),
+                &actions.0,
+                &attributes.0,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            )
+        }))?;
         Ok(BrowserProcess {
             pid,
             reaped: false,

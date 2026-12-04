@@ -8,7 +8,6 @@
  * these files renames its key in the same commit.
  */
 export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly reason: string }>> = {
-  "crates/goat2-host-assets/src/html_render/browser_capture.rs": { maxMatches: 4, reason: "not migrated yet (goat2-host-assets slice)" },
   "crates/goat2-host-checkpoint/src/checkpoint/git.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-checkpoint slice)" },
   "crates/goat2-host-forge/src/forge/helper.rs": { maxMatches: 2, reason: "not migrated yet (goat2-host-forge slice)" },
   "crates/goat2-host-forge/src/forge/host.rs": { maxMatches: 1, reason: "not migrated yet (goat2-host-forge slice)" },
