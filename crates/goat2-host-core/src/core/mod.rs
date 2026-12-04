@@ -6,7 +6,7 @@
 //! waiters, live broadcast channels and bots.
 
 pub mod actor;
-mod card_forward;
+pub mod card_forward;
 pub(crate) mod command_lock;
 pub(crate) use goat2_host_ports::core::command_receipts;
 pub mod commands;
@@ -45,7 +45,7 @@ static FAIL_PUBLISHED_DELETE: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new
 
 // The Plan-mode helpers live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP router, the WebSocket
 // router and core all refuse writes with them.
-pub(crate) use goat2_host_ports::core::{
+pub use goat2_host_ports::core::{
     interaction_mode_escalation_denied_error, is_plan_mode_card, is_plan_mode_selection,
     options_drop_plan_mode, plan_mode_options_of, plan_mode_read_only_error,
 };
@@ -552,7 +552,7 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
     }
 }
 
-pub(crate) struct Inner {
+pub struct Inner {
     pub opts: HostOptions,
     /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
@@ -608,7 +608,7 @@ pub(crate) struct Inner {
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
     /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
-    card_forward: card_forward::CardForward,
+    pub card_forward: card_forward::CardForward,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
@@ -673,7 +673,7 @@ pub(crate) struct Inner {
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
-    pub command_lock: command_lock::CommandLock,
+    pub(crate) command_lock: command_lock::CommandLock,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
@@ -814,7 +814,7 @@ impl Drop for Inner {
 /// The host. Cheap to clone.
 #[derive(Clone)]
 pub struct Host {
-    pub(crate) inner: Arc<Inner>,
+    pub inner: Arc<Inner>,
 }
 
 /// Tracks an in-flight `AnswerSecretRequest` execution and wakes waiting `handoff.create` callers
@@ -1144,7 +1144,7 @@ impl Host {
             .filter(|s| !s.trim().is_empty());
         let fleet_backend = crate::service::fleet_updater::LiveFleetBackend::new(
             "This machine",
-            crate::server::version(),
+            goat2_host_kit::build_info::version(),
             release_base_url,
             fleet_peers,
         )
@@ -2493,7 +2493,7 @@ impl Host {
     }
 
     /// Append and broadcast. Every log write goes through here.
-    pub(crate) fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+    pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, false)
     }
 
@@ -2674,7 +2674,7 @@ impl Host {
 
     /// Create a thread and broadcast its first line, under the same per-thread publish order as
     /// appends (a write that sees the new card cannot broadcast before `thread.created`).
-    pub(crate) fn create(
+    pub fn create(
         &self,
         id: &ThreadId,
         created: goat2_contracts::ThreadCreated,
@@ -3056,7 +3056,7 @@ impl Host {
         (entry.tx.subscribe(), snapshot)
     }
 
-    pub(crate) fn runtime_update(&self, id: &ThreadId, f: impl FnOnce(&mut Runtime)) {
+    pub fn runtime_update(&self, id: &ThreadId, f: impl FnOnce(&mut Runtime)) {
         let wake = {
             let mut rt = self.inner.runtime.lock().expect("runtime");
             let entry = rt.entry(id.clone()).or_default();
@@ -3399,7 +3399,7 @@ impl Host {
     }
 
     /// Issue a new MCP token for a thread's next engine process and revoke the old ones.
-    pub(crate) fn issue_token(
+    pub fn issue_token(
         &self,
         id: &ThreadId,
         process_generation: u64,
@@ -4466,9 +4466,6 @@ mod command_tail_tests {
         assert_eq!((first.text.as_str(), first.base), ("more", 6));
     }
 }
-
-#[cfg(test)]
-mod card_order_tests;
 
 #[cfg(test)]
 mod phone_invite_tests;

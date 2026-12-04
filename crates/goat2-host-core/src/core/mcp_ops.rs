@@ -508,7 +508,7 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
 
 impl Host {
     /// Host-authoritative check for whether `thread_id` is currently in read-only Plan mode.
-    pub(crate) fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
+    pub fn is_thread_in_plan_mode(&self, thread_id: &ThreadId) -> bool {
         let Some(card) = self.inner.store.card(thread_id) else {
             return false;
         };

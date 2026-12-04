@@ -43,7 +43,7 @@ struct RegisterWebhook {
 }
 
 /// Construct the production gateway and its public ingress and authenticated administration.
-pub(crate) fn production(
+pub fn production(
     host: &Host,
     token: String,
 ) -> Result<(Router, Arc<store::GatewayStore>), String> {

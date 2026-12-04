@@ -62,7 +62,7 @@ const GIT_EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // The typed arguments and validators (with `MAX_PATCH_BYTES_CAP`) live in goat2-host-ports.
 pub use goat2_host_ports::mcp::part5_ops::*;
 // The router half (`PART5_PATHS`, `validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
-pub use goat2_host_mcp::part5_ops::*;
+// goat2-host re-exports it beside this half at `goat2_host::mcp::part5_ops` (PART_HOT Wave 2 W2-core).
 
 /// Per-target-thread in-flight fence preventing concurrent `worktree.handoff` calls (e.g. parent
 /// and child) from racing or double-binding the same thread.

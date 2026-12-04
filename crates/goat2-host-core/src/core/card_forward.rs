@@ -30,13 +30,13 @@ const STOP_CHECK: Duration = Duration::from_millis(200);
 
 /// The host's handle on its forwarder thread.
 #[derive(Default)]
-pub(crate) struct CardForward {
+pub struct CardForward {
     /// Set to stop the forwarder; dropped with the host, which stops it too.
     stop: Arc<AtomicBool>,
     /// Test hook: while held for writing, the forwarder holds the next card it received and
     /// reads no more, so the store's channel fills up.
-    #[cfg(test)]
-    pub(crate) pause: Arc<std::sync::RwLock<()>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub pause: Arc<std::sync::RwLock<()>>,
 }
 
 impl CardForward {
@@ -57,7 +57,7 @@ pub(crate) fn spawn(inner: &Arc<Inner>) {
         tx: inner.cards_tx.clone(),
         cursor: read.cursor,
         stop: Arc::downgrade(&inner.card_forward.stop),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         pause: inner.card_forward.pause.clone(),
     };
     std::thread::Builder::new()
@@ -72,7 +72,7 @@ struct Relay {
     /// The last cardSeq relayed (or covered when the forwarder subscribed).
     cursor: CardCursor,
     stop: Weak<AtomicBool>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause: Arc<std::sync::RwLock<()>>,
 }
 
@@ -87,9 +87,9 @@ impl Relay {
         loop {
             match rx.recv_timeout(STOP_CHECK) {
                 Ok(update) => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     let pause = self.pause.clone();
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     let _paused = pause.read().unwrap_or_else(|p| p.into_inner());
                     self.relay(update);
                 }

@@ -24,7 +24,7 @@ const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable 
 // `DEVICE_PATHS` and `handles` live in goat2-host-ports (the router and core both route by them).
 pub use goat2_host_ports::mcp::device_dispatch::*;
 // The router half (`prevalidate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
-pub use goat2_host_mcp::device_dispatch::*;
+// goat2-host re-exports it beside this half at `goat2_host::mcp::device_dispatch` (PART_HOT Wave 2 W2-core).
 
 pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> Option<String> {
     let card = host.store().card(&caller.thread_id)?;

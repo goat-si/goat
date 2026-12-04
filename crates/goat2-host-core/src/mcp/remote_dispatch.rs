@@ -392,7 +392,7 @@ impl RemoteDispatchService {
 
     /// Restore holds and migrate recent dispatched records once their Pen bindings are known.
     /// Expiry is based solely on the last launch, even if a remote thread remains active.
-    pub(crate) fn reconcile_card_holds(&self, links: &Arc<PenLinks>) {
+    pub fn reconcile_card_holds(&self, links: &Arc<PenLinks>) {
         let now = chrono::Utc::now().timestamp();
         let cutoff = now.saturating_sub(REMOTE_CARD_HOLD_SECS);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
