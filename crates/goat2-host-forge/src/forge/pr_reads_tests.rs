@@ -40,3 +40,187 @@ fn reverse_links_match_identity_and_follow_unlink() {
     expected.retain(|thread| thread != &a);
     assert_eq!(forge.pull_request_linked_threads(&query), expected);
 }
+
+#[tokio::test]
+async fn different_diff_parameters_do_not_share_flights_or_cache() {
+    use super::super::{ForgeRead, PrReadParams};
+    use async_trait::async_trait;
+    use std::sync::{Arc, Mutex};
+    struct Reads {
+        calls: Mutex<Vec<PrReadParams>>,
+        gate: tokio::sync::Semaphore,
+    }
+    #[async_trait]
+    impl ForgeBackend for Reads {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            params: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            self.calls.lock().unwrap().push(params.clone());
+            self.gate.acquire().await.unwrap().forget();
+            if matches!(params, PrReadParams::Contents { .. }) {
+                return Ok(ForgeRead::DiffFileContents(
+                    goat2_contracts::PullRequestDiffFileContentsResult {
+                        old_contents: format!("{params:?}"),
+                        new_contents: String::new(),
+                    },
+                ));
+            }
+            Ok(ForgeRead::Diff(goat2_contracts::PullRequestDiffResult {
+                patch: format!("{params:?}"),
+                truncated: false,
+                next_cursor: None,
+                omitted_file_stats: None,
+                revision: None,
+                withheld_files_readable: None,
+            }))
+        }
+    }
+    let backend = Arc::new(Reads {
+        calls: Mutex::new(vec![]),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let service = ForgeService::new(backend.clone());
+    let request = request();
+    let first = PrReadParams::Diff {
+        cursor: Some("one".into()),
+        commit: None,
+        path: None,
+        revision: Some(("base".into(), "head".into())),
+    };
+    let second = PrReadParams::Diff {
+        cursor: Some("two".into()),
+        commit: None,
+        path: None,
+        revision: Some(("base".into(), "head".into())),
+    };
+    let mut a = Box::pin(service.read_pr_fake(request.clone(), first.clone()));
+    let mut b = Box::pin(service.read_pr_fake(request.clone(), second.clone()));
+    assert!(poll!(a.as_mut()).is_pending());
+    assert!(poll!(b.as_mut()).is_pending());
+    assert_eq!(backend.calls.lock().unwrap().len(), 2);
+    backend.gate.add_permits(2);
+    let (a, b) = tokio::join!(a, b);
+    assert!(matches!(a.unwrap(), ForgeRead::Diff(_)));
+    assert!(matches!(b.unwrap(), ForgeRead::Diff(_)));
+    assert_eq!(backend.calls.lock().unwrap().len(), 2);
+    let _ = service.read_pr_fake(request.clone(), first).await.unwrap();
+    assert_eq!(backend.calls.lock().unwrap().len(), 2);
+    let variations = vec![
+        PrReadParams::Diff {
+            cursor: Some("one".into()),
+            commit: Some("commit".into()),
+            path: None,
+            revision: Some(("base".into(), "head".into())),
+        },
+        PrReadParams::Diff {
+            cursor: Some("one".into()),
+            commit: None,
+            path: Some("a".into()),
+            revision: Some(("base".into(), "head".into())),
+        },
+        PrReadParams::Diff {
+            cursor: Some("one".into()),
+            commit: None,
+            path: None,
+            revision: Some(("other".into(), "head".into())),
+        },
+        PrReadParams::Diff {
+            cursor: Some("one".into()),
+            commit: None,
+            path: None,
+            revision: Some(("base".into(), "other".into())),
+        },
+        PrReadParams::Contents {
+            commit: Some("commit".into()),
+            change_type: "change".into(),
+            old_path: "a".into(),
+            new_path: "a".into(),
+        },
+        PrReadParams::Contents {
+            commit: Some("commit".into()),
+            change_type: "new".into(),
+            old_path: "a".into(),
+            new_path: "a".into(),
+        },
+        PrReadParams::Contents {
+            commit: Some("commit".into()),
+            change_type: "change".into(),
+            old_path: "b".into(),
+            new_path: "a".into(),
+        },
+        PrReadParams::Contents {
+            commit: Some("commit".into()),
+            change_type: "change".into(),
+            old_path: "a".into(),
+            new_path: "b".into(),
+        },
+    ];
+    backend.gate.add_permits(variations.len());
+    for item in variations {
+        service.read_pr_fake(request.clone(), item).await.unwrap();
+    }
+    assert_eq!(backend.calls.lock().unwrap().len(), 10);
+}
+
+#[tokio::test]
+async fn host_forwards_diff_arguments_to_fake_backend() {
+    use super::super::{ForgeRead, PrReadParams};
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    struct Backend;
+    #[async_trait]
+    impl ForgeBackend for Backend {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            params: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            let PrReadParams::Diff {
+                path: Some(path), ..
+            } = params
+            else {
+                return Err(Box::new(ForgeError::BadRequest));
+            };
+            Ok(ForgeRead::Diff(goat2_contracts::PullRequestDiffResult {
+                patch: path.clone(),
+                truncated: false,
+                next_cursor: None,
+                omitted_file_stats: None,
+                revision: None,
+                withheld_files_readable: None,
+            }))
+        }
+    }
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().into(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(Arc::new(Backend))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let args: goat2_contracts::PullRequestDiffArgs = serde_json::from_value(serde_json::json!({"reference":{"host":"github.com","repository":"owner/repo","number":1},"path":"src/a"})).unwrap();
+    assert_eq!(
+        forge
+            .pull_request_diff(data.path().into(), args)
+            .await
+            .unwrap()
+            .patch,
+        "src/a"
+    );
+}

@@ -43,6 +43,9 @@ use super::{
 use crate::secrets::ReferenceReader;
 use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
+#[path = "pr_reads.rs"]
+mod pr_reads;
+
 /// Default polling intervals for open `subscribe_pull_request` surfaces (v1
 /// `PullRequestService.ts:159-173`).
 pub const DEFAULT_OPEN_POLL: Duration = Duration::from_secs(60);
