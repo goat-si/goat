@@ -51,6 +51,7 @@ import {
   ChangesAction,
   CommitFileOpenButton,
   GitBranchPrRow,
+  InitializeGitRow,
   isBranchToolbarShowingPr,
   QuickActionIcon,
   toScopedThreadRef,
@@ -335,7 +336,7 @@ function LocalGitActionsControl({
     <Spinner aria-hidden className="size-3.5 shrink-0" />
     <span>Loading Git status...</span>
   </div>;
-  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
+  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   if (compact && !isBusy) return null;
   const isDefaultRef = gitStatus?.isDefaultRef ?? false;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;

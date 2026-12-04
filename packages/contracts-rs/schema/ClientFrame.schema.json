@@ -6160,6 +6160,47 @@
     },
     {
       "additionalProperties": false,
+      "description": "Initialize Git in a workspace folder.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_init",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,\ndefault, and worktree-checked-out branches. Answer: `command_result` with\n`gitDeleteBranch`. Deduped by `clientRequestId`, serialized per repository outside the\nglobal command lock.",
       "properties": {
         "branch": {

@@ -35,7 +35,7 @@ use goat2_host::forge::{
 };
 use goat2_host::secrets::SecretValue;
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -426,6 +426,359 @@ async fn start_thread_keyed(host: &Host, key: &str, cwd: &Path) -> String {
 
 async fn start_thread(host: &Host, cwd: &Path) -> String {
     start_thread_keyed(host, "start-t", cwd).await
+}
+
+#[tokio::test]
+async fn checkout_updates_only_the_requested_thread_workspace_once() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "feature"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let other = start_thread_keyed(&host, "other", &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let other_id = goat2_contracts::ThreadId::new(other);
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({
+        "mode": "local", "root": work, "worktreePath": null, "branch": "main",
+        "baseRef": null, "managed": false, "preparation": null
+    }))
+    .unwrap();
+    for target in [&id, &other_id] {
+        host.append(
+            target,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
+        .unwrap();
+    }
+    let before = host.store().last_seq(&id).unwrap();
+    let cwd = work.to_string_lossy();
+    for (req, branch, with_thread, expected) in [
+        ("switch", "feature", true, true),
+        ("same", "feature", true, true),
+        ("cwd-only", "main", false, true),
+        ("failure", "missing-branch", true, false),
+    ] {
+        let mut frame = json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "branch":branch});
+        if with_thread {
+            frame["threadId"] = json!(thread);
+        } else {
+            frame["cwdOnlyIntent"] = json!("project");
+        }
+        send_json(&mut ws, frame).await;
+        let response = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        assert_eq!(response["ok"], expected, "{response}");
+        assert_eq!(
+            host.store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
+        assert_eq!(
+            host.store()
+                .card(&other_id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("main")
+        );
+        let lines = host.store().read_after(&id, before).unwrap();
+        assert_eq!(lines.len(), 1);
+        let goat2_contracts::LogEvent::ThreadChanged(change) = &lines[0].event else {
+            panic!("expected thread.changed")
+        };
+        assert_eq!(
+            change
+                .workspace
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
+        let all = host.store().read_after(&id, 0).unwrap();
+        let goat2_contracts::LogEvent::ThreadCreated(created) = &all[0].event else {
+            panic!("missing creation")
+        };
+        let epoch = host.store().card(&id).unwrap().epoch;
+        let (mut replayed, mut fold) =
+            goat2_thread_store::fold::initial(&id, created, &epoch, all[0].seq, &all[0].at);
+        for line in &all[1..] {
+            goat2_thread_store::fold::apply(&mut replayed, &mut fold, line);
+        }
+        assert_eq!(
+            replayed.workspace.unwrap().branch.as_deref(),
+            Some("feature")
+        );
+    }
+    send_json(&mut ws, json!({"type":"git_create_branch", "reqId":"create-no-checkout", "clientRequestId":"create-no-checkout", "cwd":cwd, "threadId":thread, "branch":"unselected", "checkout":false})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "create-no-checkout").await["ok"],
+        true
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    send_json(&mut ws, json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":cwd, "threadId":thread, "branch":"created"})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "create").await["ok"],
+        true
+    );
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("created")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 2);
+    std::fs::write(work.join("change.txt"), "change\n").unwrap();
+    send_json(&mut ws, json!({"type":"git_run_action", "reqId":"commit-feature", "clientRequestId":"commit-feature", "cwd":cwd, "threadId":thread, "action":"commit", "commitMessage":"feature work", "featureBranch":true, "branchName":"commit-feature"})).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "commit-feature").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["branch"]["status"], "created");
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("commit-feature")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 3);
+    server.abort();
+    drop(ws);
+    host.shutdown().await;
+    drop(host);
+    let _ = server.await;
+    std::fs::remove_file(data.path().join("cards.sqlite")).unwrap();
+    std::fs::remove_file(
+        data.path()
+            .join("threads")
+            .join(id.as_str())
+            .join("card.json"),
+    )
+    .unwrap();
+    let (rebuilt, report) = LaneAStore::open(data.path()).unwrap();
+    assert!(report.refolded.iter().any(|entry| entry == id.as_str()));
+    assert_eq!(
+        rebuilt
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("commit-feature")
+    );
+}
+
+#[tokio::test]
+async fn checkout_updates_thread_rooted_below_repository_root() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "feature"]);
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &sub).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":sub, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":"subroot", "clientRequestId":"subroot", "cwd":sub, "threadId":thread, "branch":"feature"})).await;
+    let res = recv_until(&mut ws, |v| v["reqId"] == "subroot").await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("feature")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn checkout_resolves_descendant_and_rejects_nested_repository_for_card() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["branch", "feature"]);
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let nested = sub.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    run_git(&nested, &["init", "-b", "main"]);
+    run_git(
+        &nested,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    run_git(&nested, &["branch", "nested-feature"]);
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    for (req, cwd, branch) in [
+        ("descendant", &sub, "feature"),
+        ("nested", &nested, "nested-feature"),
+    ] {
+        send_json(&mut ws, json!({"type":"git_checkout_branch", "reqId":req, "clientRequestId":req, "cwd":cwd, "threadId":thread, "branch":branch})).await;
+        let res = recv_until(&mut ws, |v| v["reqId"] == req).await;
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(
+            host.store()
+                .card(&id)
+                .unwrap()
+                .workspace
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("feature")
+        );
+    }
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_feature_commit_records_branch_and_preserves_error_replay() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_repo, _bare, work) = init_repo_with_origin();
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(work.join("change.txt"), "changed\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    let id = goat2_contracts::ThreadId::new(thread.clone());
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":work, "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    host.append(
+        &id,
+        vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+    )
+    .unwrap();
+    let before = host.store().last_seq(&id).unwrap();
+    let mut frame = json!({"type":"git_run_action", "reqId":"partial", "clientRequestId":"partial-key", "cwd":work, "threadId":thread, "action":"commit", "commitMessage":"feature", "featureBranch":true, "branchName":"failed-feature"});
+    send_json(&mut ws, frame.clone()).await;
+    let result = recv_until(&mut ws, |v| v["reqId"] == "partial").await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(
+        result["error"]["details"]["completed"]["branch"]["status"], "created",
+        "{result}"
+    );
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .workspace
+            .unwrap()
+            .branch
+            .as_deref(),
+        Some("failed-feature")
+    );
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    frame["reqId"] = json!("replay-partial");
+    send_json(&mut ws, frame).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay-partial").await;
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(replay["error"], result["error"]);
+    assert_eq!(host.store().read_after(&id, before).unwrap().len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn git_init_initializes_thread_workspace_and_requires_intent() {
+    let frame = json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":"/work", "threadId":"thread"});
+    assert!(
+        serde_json::from_value::<ClientFrame>(frame).is_ok(),
+        "git_init must be a supported client frame"
+    );
+    let work = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, work.path()).await;
+    let cwd = work.path().to_string_lossy().into_owned();
+
+    send_json(
+        &mut ws,
+        json!({"type":"git_init", "reqId":"no-intent", "clientRequestId":"no-intent", "cwd":cwd}),
+    )
+    .await;
+    let denied = recv_until(&mut ws, |v| v["reqId"] == "no-intent").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(!work.path().join(".git").exists());
+
+    // A relative folder is refused as such, never resolved against the host's own folder first.
+    send_json(
+        &mut ws,
+        json!({"type":"git_init", "reqId":"relative", "clientRequestId":"relative", "cwd":".", "threadId":thread_id}),
+    )
+    .await;
+    let relative = recv_until(&mut ws, |v| v["reqId"] == "relative").await;
+    assert_eq!(relative["ok"], false, "{relative}");
+    assert!(
+        relative.to_string().contains("absolute"),
+        "relative cwd must be refused as not absolute: {relative}"
+    );
+
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
+    let initialized = recv_until(&mut ws, |v| v["reqId"] == "init").await;
+    assert_eq!(initialized["ok"], true, "{initialized}");
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"status", "clientRequestId":"status", "cwd":cwd, "threadId":thread_id})).await;
+    let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
+    assert_eq!(status["value"]["gitStatus"]["isRepo"], true, "{status}");
+    std::fs::remove_dir_all(work.path().join(".git")).unwrap();
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"replay", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "replay").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert!(
+        !work.path().join(".git").exists(),
+        "replay must not run git init twice"
+    );
+    server.abort();
 }
 
 #[tokio::test]

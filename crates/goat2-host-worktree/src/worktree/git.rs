@@ -91,6 +91,8 @@ pub struct GitOptions<'a> {
     pub fallback_detail: Option<&'static str>,
     /// Overrides [`STDOUT_CAP`] (tests).
     pub max_stdout: Option<usize>,
+    /// Overrides the stderr capture limit.
+    pub max_stderr: Option<usize>,
     /// An exact stderr line (trailing whitespace aside) looked for before redaction, so a caller
     /// can tell git's messages apart even when redaction would mask a name in them.
     pub stderr_watch: Option<&'a str>,
@@ -346,7 +348,7 @@ impl Git {
         let stdout_cap = opts.max_stdout.unwrap_or(STDOUT_CAP);
         let mut last = start;
         let mut out = Stream::new(stdout_cap, false);
-        let mut err = Stream::new(STDERR_CAP, true);
+        let mut err = Stream::new(opts.max_stderr.unwrap_or(STDERR_CAP), true);
         err.watch = opts.stderr_watch.map(str::to_string);
         // Git's stdout is machine output (porcelain, rev-parse; hooks print to stderr): it stays
         // in the buffer for the caller and never reaches the log, so the log reads one stream in

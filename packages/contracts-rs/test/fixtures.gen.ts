@@ -1154,6 +1154,14 @@ export const client_frame__git_delete_branch = {
   "type": "git_delete_branch"
 } satisfies ClientFrame;
 
+export const client_frame__git_init = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_init"
+} satisfies ClientFrame;
+
 export const client_frame__git_run_action = {
   "action": "commit_push_pr",
   "clientRequestId": "c",

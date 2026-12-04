@@ -44,6 +44,7 @@ function makePort(getGitStatus: ForgePort["getGitStatus"]): ForgePort {
     getVersion: () => 1,
     subscribe: () => () => {},
     getGitStatus,
+    initGit: async () => { throw new Error("not used"); },
     runGitAction: async (input) => ({
       action: input.action,
       branch: { status: "skipped_not_requested" },
@@ -155,11 +156,11 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it("shows a terminal non-repository state in the panel", async () => {
+  it("offers initialization for a non-repository folder", async () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), isRepo: false })));
     await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" /></V1Boundary>));
     await flush();
-    expect(container.textContent).toContain("No Git repository");
+    expect(container.textContent).toContain("Initialize Git");
   });
 
   it.each([false, true])("shows status errors and Retry in panel compact=%s", async (compact) => {

@@ -1600,6 +1600,10 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitInit": {
+          "$ref": "#/$defs/GitInitResult",
+          "description": "Result of `git_init`. Absent-only; null is invalid."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -5058,6 +5062,18 @@
         "branch",
         "forced",
         "deletedSha"
+      ],
+      "type": "object"
+    },
+    "GitInitResult": {
+      "description": "Answer to `git_init`.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
       ],
       "type": "object"
     },

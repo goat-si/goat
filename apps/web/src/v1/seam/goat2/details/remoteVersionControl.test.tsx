@@ -4,7 +4,7 @@
 // remote/RemoteSurfaceNotice.test.tsx.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client";
 import type { ConnectionState, Transport } from "../../../../host/transport";
@@ -119,6 +119,23 @@ describe("Thread details card Version Control on another machine (lane goat2_rig
         expect(frames.length, type).toBeGreaterThan(0);
         for (const frame of frames) expect(frame, type).toMatchObject({ threadId: "remote-thread", machine });
       }
+    } finally { cleanup(); }
+  });
+
+  it("initializes a non-repository workspace on the owner and refreshes status", async () => {
+    let initialized = false;
+    const { transport, cleanup } = await renderDetails((frame, emit) => {
+      if (!("reqId" in frame)) return;
+      if (frame.type === "git_status") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitStatus: { ...STATUS, isRepo: initialized } } } as HostFrame));
+      if (frame.type === "git_init") { initialized = true; queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitInit: { cwd: frame.cwd } } } as HostFrame)); }
+      if (frame.type === "thread_pull_request") queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as HostFrame));
+    });
+    try {
+      const button = await vi.waitFor(() => { const b = [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Initialize Git")); expect(b).toBeDefined(); return b!; });
+      await act(async () => { button.click(); });
+      await vi.waitFor(() => expect(document.body.querySelector('[aria-label="Git action options"]')).not.toBeNull());
+      expect(transport.sent.find((frame) => frame.type === "git_init")).toMatchObject({ cwd: remoteCard.effectiveCwd ?? remoteCard.engine.cwd, threadId: "remote-thread", machine });
+      expect(transport.sent.filter((frame) => frame.type === "git_status").length).toBeGreaterThan(1);
     } finally { cleanup(); }
   });
 

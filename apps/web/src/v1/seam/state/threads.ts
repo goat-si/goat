@@ -12,6 +12,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
 import { recordLocalThreadOpen } from "./threadOpens";
 import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
+import { findThreadCard } from "../../../host/threadIdentity";
 
 const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
 
@@ -45,8 +46,7 @@ export const threadEnvironment: {
   readonly loadEarlierHistory: AtomCommand<any, { readonly _tag: "error" }, Error>;
   readonly respondToApproval: AtomCommand<RespondInput<{ readonly decision: string }>, void, Error>;
   readonly respondToUserInput: AtomCommand<RespondInput<{ readonly answers: Readonly<Record<string, unknown>> }>, void, Error>;
-  // Lane F (BranchToolbar): the branch selector's session stop and branch metadata update (v1 threadCommands) for a
-  // started thread's branch switch; GOAT 2 has no branch switching yet, so both fail with the reason.
+  // Lane F (BranchToolbar): session stop and branch metadata acknowledgment for a started thread.
   readonly stopSession: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
   readonly updateMetadata: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
   // G20 (CommandPaletteThreadItems): records a palette search pick visit; GOAT 2 tracks read baselines locally.
@@ -95,7 +95,25 @@ export const threadEnvironment: {
           );
     },
   },
-  updateMetadata: { label: "environment-data:commands:thread:update-metadata", run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) },
+  updateMetadata: {
+    label: "environment-data:commands:thread:update-metadata",
+    run: async (_registry, { environmentId, input }) => {
+      if (environmentId === GOAT2_ENVIRONMENT_ID && input && typeof input === "object") {
+        const metadata = input as Record<string, unknown>;
+        const client = appAtomRegistry.get(timelineHostAtom);
+        if (client && client.getSnapshot().connection === "open" &&
+            typeof metadata.threadId === "string" && typeof metadata.branch === "string" &&
+            Object.keys(metadata).every((key) => ["threadId", "branch", "worktreePath"].includes(key))) {
+          const card = findThreadCard(client.getSnapshot().state.cards, metadata.threadId);
+          if (card?.workspace?.branch === metadata.branch &&
+              (metadata.worktreePath === undefined || metadata.worktreePath === card.workspace.worktreePath)) {
+            return AsyncResult.success(undefined);
+          }
+        }
+      }
+      return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
+    },
+  },
   visit: {
     label: "environment-data:commands:thread:visit",
     run: async (_registry, { environmentId, input }) => {

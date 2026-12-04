@@ -626,6 +626,55 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
+async fn matching_thread_checkout(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    repo_root: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let card = host.inner.store.card(thread_id?)?;
+    card.workspace.as_ref()?;
+    let cwd = std::path::Path::new(card.resolved_cwd())
+        .canonicalize()
+        .ok()?;
+    let root = host
+        .inner
+        .forge
+        .git_worktree_root(&cwd)
+        .await
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    (root == repo_root?.canonicalize().ok()?).then_some(cwd)
+}
+
+fn record_git_branch(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    cwd: Option<&std::path::Path>,
+    branch: &str,
+) -> Result<(), StoreError> {
+    let Some(id) = thread_id else {
+        return Ok(());
+    };
+    let Some(cwd) = cwd else {
+        return Ok(());
+    };
+    host.append_decided(id, |card| {
+        let Some(mut workspace) = card.workspace.clone() else {
+            return Vec::new();
+        };
+        let matches = std::path::Path::new(card.resolved_cwd())
+            .canonicalize()
+            .is_ok_and(|candidate| candidate == cwd);
+        if !matches || workspace.branch.as_deref() == Some(branch) {
+            return Vec::new();
+        }
+        workspace.branch = Some(branch.to_owned());
+        vec![crate::worktree::wiring::workspace_changed(workspace)]
+    })?;
+    Ok(())
+}
+
 /// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
 /// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
 /// test overflowed its 2 MiB stack).
@@ -2171,6 +2220,7 @@ async fn handle_merge_back_inner(
             | Command::GitRunAction { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
+            | Command::GitInit { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
@@ -2219,6 +2269,7 @@ async fn handle_merge_back_inner(
                 Command::GitRunAction { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
+                    | Command::GitInit { .. }
                     | Command::GitDeleteBranch { .. }
                     | Command::StartThread {
                         machine: Some(_),
@@ -3471,6 +3522,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitRunAction { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
+        | Command::GitInit { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
@@ -6509,7 +6561,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::StackedActionInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 action,
                 commit_message,
                 feature_branch: feature_branch == Some(true),
@@ -6520,12 +6572,66 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
-                Ok(result) => Ok(CommandValue {
-                    git_action: Some(Box::new(result)),
-                    ..Default::default()
-                }),
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_run_action_guarded(input, thread_id.clone(), repo_guard.as_ref())
+                .await
+            {
+                Ok(result) => {
+                    if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(branch) = result.branch.name.as_deref()
+                    {
+                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), branch)
+                            .map_err(store_error)?;
+                    }
+                    Ok(CommandValue {
+                        git_action: Some(Box::new(result)),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
+                    if let Some(branch) = err
+                        .completed
+                        .as_ref()
+                        .and_then(|details| details.get("completed"))
+                        .and_then(|completed| completed.get("branch"))
+                        .and_then(|branch| {
+                            serde_json::from_value::<goat2_contracts::GitBranchStep>(branch.clone())
+                                .ok()
+                        })
+                        && branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(name) = branch.name.as_deref()
+                        && let Err(store_err) =
+                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), name)
+                    {
+                        tracing::error!(error = %store_err, "failed to record branch after partial git action");
+                    }
                     let mutated = err.mutated;
                     let wire = crate::forge::ws::map_git_action_error(err);
                     if mutated {
@@ -6562,16 +6668,57 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CreateBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
                 start_point,
                 checkout: checkout.unwrap_or(true),
             };
-            match host.inner.forge.git_create_branch(input).await {
-                Ok(result) => Ok(CommandValue {
-                    git_create_branch: Some(result),
-                    ..Default::default()
-                }),
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_create_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
+                Ok(result) => {
+                    if result.checked_out {
+                        record_git_branch(
+                            host,
+                            thread_id.as_ref(),
+                            record_cwd.as_deref(),
+                            &result.branch,
+                        )
+                        .map_err(store_error)?;
+                    }
+                    Ok(CommandValue {
+                        git_create_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let passing = matches!(
                         err,
@@ -6613,12 +6760,107 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CheckoutBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
             };
-            match host.inner.forge.git_checkout_branch(input).await {
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_checkout_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
+                Ok(result) => {
+                    record_git_branch(
+                        host,
+                        thread_id.as_ref(),
+                        record_cwd.as_deref(),
+                        &result.branch,
+                    )
+                    .map_err(store_error)?;
+                    Ok(CommandValue {
+                        git_checkout_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
+        Command::GitInit {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            // git_init creates .git, so the folder is resolved once, that resolved folder is checked,
+            // and the forge initializes it only while the path still resolves to itself (a symlink
+            // swapped after the check is refused). An unresolvable folder keeps its path so the check
+            // answers with its usual reason.
+            if !std::path::Path::new(cwd.as_str()).is_absolute() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::InvalidRequest,
+                    "cwd must be an absolute path.",
+                )));
+            }
+            let cwd_path = tokio::fs::canonicalize(cwd.as_str())
+                .await
+                .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_init(cwd_path).await {
                 Ok(result) => Ok(CommandValue {
-                    git_checkout_branch: Some(result),
+                    git_init: Some(result),
                     ..Default::default()
                 }),
                 Err(err) => {

@@ -630,6 +630,13 @@ pub struct GitCheckoutBranchResult {
     pub commit_sha: String,
 }
 
+/// Answer to `git_init`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitInitResult {
+    pub cwd: String,
+}
+
 /// Answer to `git_delete_branch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

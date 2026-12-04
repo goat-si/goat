@@ -2457,6 +2457,34 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Initialize Git in a workspace folder.
+    #[serde(deserialize_with = "closed_git_init")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitInit {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,
     /// default, and worktree-checked-out branches. Answer: `command_result` with
     /// `gitDeleteBranch`. Deduped by `clientRequestId`, serialized per repository outside the
@@ -5412,6 +5440,9 @@ impl ClientFrame {
             | Self::GitCheckoutBranch {
                 client_request_id, ..
             }
+            | Self::GitInit {
+                client_request_id, ..
+            }
             | Self::GitDeleteBranch {
                 client_request_id, ..
             }
@@ -5841,6 +5872,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitCheckoutBranchResult")]
     pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
+    /// Result of `git_init`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitInitResult")]
+    pub git_init: Option<crate::GitInitResult>,
     /// Result of `git_delete_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -8650,6 +8690,42 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.cwd,
         branch,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type GitInitFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
+);
+fn closed_git_init<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitInitFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
         r.thread_id,
         r.cwd_only_intent,
         r.machine,

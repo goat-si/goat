@@ -113,6 +113,15 @@ impl ThreadStore for CountingStore {
         self.inner.restore_from_staged_dir(id, staged_dir)
     }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        if events
+            .iter()
+            .any(|e| matches!(e, LogEvent::ThreadChanged(c) if c.workspace.is_some()))
+        {
+            let hook = self.before_append_if.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook(&self.inner, id);
+            }
+        }
         let out = self.inner.append(id, events).map(Some);
         self.record(id, &out);
         out.map(|a| a.expect("append writes"))
@@ -244,6 +253,159 @@ impl ThreadStore for CountingStore {
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }
+}
+
+#[tokio::test]
+async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    git(&["branch", "feature"]);
+    let t = open(data.path(), 1, None).await;
+    let id = start_thread(&t, "branch-rebind", None).await;
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+        "mode":"local", "root":repo.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
+    })).unwrap();
+    t.host
+        .append(
+            &id,
+            vec![goat2_host::worktree::wiring::workspace_changed(
+                workspace.clone(),
+            )],
+        )
+        .unwrap();
+    let mut rebound = workspace;
+    rebound.worktree_path = Some(other.path().to_string_lossy().into_owned());
+    rebound.branch = Some("other".into());
+    let expected = rebound.clone();
+    *t.before_append_if.lock().unwrap() = Some(Box::new(move |store, id| {
+        store
+            .append(
+                id,
+                vec![goat2_host::worktree::wiring::workspace_changed(rebound)],
+            )
+            .unwrap();
+    }));
+    let frame = frame(
+        "git_checkout_branch",
+        "branch-race",
+        &id,
+        serde_json::json!({"cwd":repo.path(), "branch":"feature"}),
+    );
+    t.host.command(frame).await.unwrap();
+    assert!(t.before_append_if.lock().unwrap().is_none());
+    assert_eq!(card(&t, &id).workspace, Some(expected));
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_checkout_holds_repo_lock_until_card_recorded() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    git(&["branch", "first"]);
+    git(&["branch", "second"]);
+    let t = open(data.path(), 1, None).await;
+    let id = start_thread(&t, "checkout-race", None).await;
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+        "mode":"local", "root":repo.path(), "worktreePath":null, "branch":"main", "baseRef":null, "managed":false, "preparation":null
+    })).unwrap();
+    t.host
+        .append(
+            &id,
+            vec![goat2_host::worktree::wiring::workspace_changed(workspace)],
+        )
+        .unwrap();
+    let lock = t
+        .host
+        .forge()
+        .git_repository_lock(repo.path())
+        .await
+        .unwrap()
+        .unwrap();
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let second_host = t.host.clone();
+    let second_frame = frame(
+        "git_checkout_branch",
+        "second-checkout",
+        &id,
+        serde_json::json!({"cwd":repo.path(), "branch":"second"}),
+    );
+    let second = tokio::spawn(async move {
+        recv.await.unwrap();
+        second_host.command(second_frame).await
+    });
+    *t.before_append_if.lock().unwrap() = Some(Box::new(move |_, _| {
+        assert!(
+            lock.try_lock().is_err(),
+            "repository lock released before card append"
+        );
+        send.send(()).unwrap();
+    }));
+    let first = frame(
+        "git_checkout_branch",
+        "first-checkout",
+        &id,
+        serde_json::json!({"cwd":repo.path(), "branch":"first"}),
+    );
+    t.host.command(first).await.unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(
+        card(&t, &id).workspace.unwrap().branch.as_deref(),
+        Some("second")
+    );
+    let output = goat2_host_testkit::git()
+        .current_dir(repo.path())
+        .args(["branch", "--show-current"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "second");
+    t.host.shutdown().await;
 }
 
 fn opts(
