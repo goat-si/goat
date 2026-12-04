@@ -3996,3 +3996,8 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 |---|---|---|
 | `apps/web/src/v1/components/StartTruncatedPath.tsx` | `apps/web/src/components/StartTruncatedPath.tsx` | Verbatim. |
 | `apps/web/src/v1/seam/goat2/forge/V1GitActionControlsParts.tsx` (`CommitFileOpenButton`) | `apps/web/src/components/GitActionsControl.tsx:168-177,704-727,1196-1209` | Adapted: same root (git's working tree root), operate-scope gate, toasts; disabled for a thread on another machine, whose files are not on this one. |
+## Diff panel context expansion (lane goat2_git_live_refresh Slice 1, 2026-12-04)
+
+- `apps/web/src/v1/lib/diffFileContents.ts` and `diffFileContents.test.ts`: lifted from GOAT 1 `apps/web/src/lib/diffFileContents.ts` and `diffFileContents.test.ts` @ `9a305e95e5b`, adding optional `goat2: { threadId, from, to }` commit-range metadata forwarded through `reviewEnvironment.diffFileContents`.
+- `crates/goat2-host-checkpoint/src/checkpoint/mod.rs` (`CheckpointService::file_contents`, `read_blob_at_commit`, `serve_diff_file_contents_in_cwd`): ports GOAT 1 `apps/server/src/vcs/GitVcsDriverCore.ts:3129-3247` @ `9a305e95e5b` (1 MiB cap, NUL binary check, concurrent old/new reads, empty sides for `new`/`deleted`), adapted to read immutable git blobs (`git cat-file --end-of-options blob <oid>:<path>`) from `(from, to)` commits previously issued by `vcs_diff`.
+- `apps/web/src/v1/components/DiffPanel.tsx`, `apps/web/src/v1/seam/state/review.ts`, `packages/v1/client-runtime/src/goat2/prMethods.ts`: wire `loadDiffFiles` and `WS_METHODS.reviewGetDiffFileContents` to `vcs_diff_file_contents`.

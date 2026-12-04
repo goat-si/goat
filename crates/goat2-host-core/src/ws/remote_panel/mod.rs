@@ -89,6 +89,7 @@ pub(crate) async fn execute_peer_panel_frame(
         }
         ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. } => {
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
         }
@@ -589,6 +590,57 @@ async fn execute_vcs_panel(
                 details: None,
             })?;
             serde_json::to_value(patch).map_err(|e| command_error(Reason::Internal, e.to_string()))
+        }
+        ClientFrame::VcsDiffFileContents {
+            thread_id,
+            from,
+            to,
+            old_path,
+            new_path,
+            change_type,
+            ..
+        } => {
+            let ws =
+                validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::ReadWorkspace)
+                    .await?
+                    .ok_or_else(|| {
+                        command_error(Reason::NotAvailable, "Thread has no workspace folder.")
+                    })?;
+            validate_peer_git_repo_boundary(&ws).await?;
+            let _permit = PEER_VCS_READS.try_acquire().map_err(|_| CommandError {
+                code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                reason: "busy".to_owned(),
+                message: "too many diff reads in flight".to_owned(),
+                retryable: true,
+                details: None,
+            })?;
+            let svc = host
+                .checkpoints()
+                .ok_or_else(|| command_error(Reason::NotAvailable, "this host serves no diffs"))?;
+            let contents = Box::pin(crate::checkpoint::serve_diff_file_contents_in_cwd(
+                &svc,
+                &thread_id,
+                &ws.canonical_cwd,
+                &from,
+                &to,
+                &old_path,
+                &new_path,
+                change_type,
+            ))
+            .await
+            .map_err(|(code, message)| CommandError {
+                code: if code == "payload_too_large" {
+                    goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted
+                } else {
+                    goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+                },
+                reason: code.to_string(),
+                message,
+                retryable: false,
+                details: None,
+            })?;
+            serde_json::to_value(contents)
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         frame @ ClientFrame::ListRefs { .. } => {
             let ClientFrame::ListRefs { ref cwd, .. } = frame else {
