@@ -299,11 +299,11 @@ fn a_concurrent_child_holds_no_launch_descriptor() {
 }
 
 /// A stray holder of the status pipe's write end (here a background child of the launcher; on
-/// macOS any child spawned in the gap before std marks a new pipe CLOEXEC) does not turn a started
-/// program into a failed start: the host stops at the launcher's "exec" line, not at EOF.
+/// macOS any child spawned in the gap before std marks a new pipe CLOEXEC) keeps the exec from being
+/// confirmed: the start fails closed. It can never make a failed exec read as started.
 #[cfg(unix)]
 #[test]
-fn a_stray_holder_of_the_status_pipe_does_not_fail_a_started_launch() {
+fn a_stray_holder_of_the_status_pipe_fails_the_start_closed() {
     use std::os::unix::process::CommandExt;
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostSandboxConfig {
@@ -331,7 +331,8 @@ fn a_stray_holder_of_the_status_pipe_does_not_fail_a_started_launch() {
     // SAFETY: ends the fake launcher's group (it and its background sleep), then reaps it.
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     let _ = child.wait();
-    started.unwrap();
+    let error = started.unwrap_err();
+    assert!(error.contains("not confirmed"), "{error}");
 }
 
 /// Confirming a sandboxed start whose launcher never answers does not hold the runtime thread:

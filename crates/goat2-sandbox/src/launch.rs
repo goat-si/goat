@@ -1,12 +1,5 @@
 //! The host side of `goat2-sandbox-exec --status-fd` (see the launcher binary).
 
-/// After the launcher's `exec` line, how long a status pipe that neither closes nor says more is
-/// waited on before the start counts as done. The descriptor closes on exec, so EOF normally comes at
-/// once; it stays open only while some other process holds an inherited copy of the write end (on
-/// macOS std marks a new pipe CLOEXEC in a second call, so a child spawned meanwhile can get one). An
-/// exec failure writes its error right after the line, well inside this grace.
-pub const AFTER_EXEC_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// Whether `goat2-sandbox-exec` got as far as exec'ing the program (`--status-fd`).
 #[derive(Debug)]
 pub struct LaunchStatus(Option<std::io::PipeReader>);
@@ -18,17 +11,19 @@ impl LaunchStatus {
     }
 
     /// Block until the launcher has exec'd the program (`Ok`) or stopped before it (its error
-    /// text, or a note that it exited or did not answer within `timeout`). Started means: it said
-    /// `exec` and then the pipe closed (the exec succeeded), or nothing more came within
-    /// [AFTER_EXEC_GRACE] (a stray holder keeps the pipe open). Anything after `exec` is the exec's
-    /// failure.
+    /// text, or a note that it exited or that the start could not be confirmed within `timeout`).
+    /// Started means only: it said `exec` and then the pipe closed, which the close-on-exec
+    /// descriptor does when the exec succeeds. Text after `exec` is the exec's failure. A pipe that
+    /// stays open after `exec` (a stray copy of the write end, e.g. on macOS where std marks a new
+    /// pipe CLOEXEC in a second call) is not confirmed and fails closed: a stray holder can turn a
+    /// start into a reported failure, never a failure into a start.
     pub fn wait(self, timeout: std::time::Duration) -> Result<(), String> {
         use std::io::Read;
         use std::os::fd::AsRawFd;
         let Some(mut reader) = self.0 else {
             return Ok(());
         };
-        let mut deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout;
         let mut said = Vec::new();
         let mut exec_said = false;
         let mut chunk = [0u8; 4096];
@@ -43,11 +38,12 @@ impl LaunchStatus {
             let ready =
                 unsafe { libc::poll(&mut poll, 1, left.as_millis().min(i32::MAX as u128) as i32) };
             if ready == 0 {
-                return if exec_said {
-                    Ok(())
+                return Err(if exec_said {
+                    "the sandbox launcher's exec was not confirmed in time (its status pipe stayed open)"
                 } else {
-                    Err("the sandbox launcher did not start the program in time".into())
-                };
+                    "the sandbox launcher did not start the program in time"
+                }
+                .into());
             }
             if ready < 0 {
                 let error = std::io::Error::last_os_error();
@@ -65,7 +61,6 @@ impl LaunchStatus {
             if !exec_said && said.starts_with(b"exec\n") {
                 exec_said = true;
                 said.drain(..5);
-                deadline = deadline.min(std::time::Instant::now() + AFTER_EXEC_GRACE);
             }
             let complete_line = said.contains(&b'\n');
             if complete_line && (exec_said || !b"exec\n".starts_with(&said)) {

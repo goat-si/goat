@@ -700,3 +700,22 @@ fn launch_status_sees_an_exec_failure_after_the_exec_line() {
         }
     }
 }
+
+/// After the `exec` line nothing is taken as success but the descriptor closing on exec: a launcher
+/// that stalls longer than any guessed grace and then fails its exec is a failed start.
+#[test]
+fn a_stalled_exec_that_then_fails_is_a_failed_start() {
+    let (status, writer) = std::io::pipe().unwrap();
+    let mut writer_file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let stalled = std::thread::spawn(move || {
+        writer_file.write_all(b"exec\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        writer_file
+            .write_all(b"goat2-sandbox-exec: exec failed: stalled\n")
+            .unwrap();
+    });
+    let answer =
+        goat2_sandbox::LaunchStatus::new(Some(status)).wait(std::time::Duration::from_secs(10));
+    stalled.join().unwrap();
+    assert!(answer.unwrap_err().contains("exec failed: stalled"));
+}
