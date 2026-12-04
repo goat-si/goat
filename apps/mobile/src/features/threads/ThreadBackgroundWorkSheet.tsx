@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
 import {
   presentPendingBackgroundWork,
   type PendingBackgroundWorkItem,
@@ -42,8 +43,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const thread = useAtomValue(
     environmentThreadShells.threadShellAtom(scopeThreadRef(target.environmentId, target.threadId)),
   );
-  const activeThreadBusy =
-    thread?.runtime?.status === "running" || thread?.runtime?.status === "queued";
+  // Match use-thread-composer-state.ts:428 so "waiting", "starting", and "preparing" also count as active.
+  const activeThreadBusy = threadRuntimeIsActive(thread?.runtime);
   const presentation = presentPendingBackgroundWork(
     collectPendingBackgroundTasks(
       thread?.pendingBackgroundTasks ?? [],

@@ -681,16 +681,18 @@ export function V1AgentsDetailsSection({
   // A failure the person has read no longer shouts: an agent with its own thread follows that thread's read state, one
   // without (a native subagent) follows this thread's.
   const failureUnread = (entry: AgentEntry) => {
-    const own = (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined) ?? (entry.viewThreadId ? cards[entry.viewThreadId] : undefined);
+    const own = (entry.viewThreadId ? cards[entry.viewThreadId] : undefined) ?? (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined);
     return (own ?? card).unread === true;
   };
   const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed" && failureUnread(entry)).length;
   const needsYouCount = previousAgents.filter((entry) => entry.needsYou).length;
 
   const parentRef = card.parent;
-  const parentCard = parentRef ? cards[parentRef.threadId] : undefined;
+  const parentCard = parentRef ? cards[threadKey(parentRef.threadId, card.machine)] : undefined;
+  const launcherMachine = card.launchedBy?.environmentId ? { nodeId: card.launchedBy.environmentId } : card.machine;
+  const launcherCardOf = (id: string) => cards[threadKey(id, launcherMachine)] ?? (launcherMachine ? cards[id] : undefined);
   const delegatedFrom = readDelegatedFrom(card);
-  const delegatedFromCard = delegatedFrom ? cards[delegatedFrom.threadId] : undefined;
+  const delegatedFromCard = delegatedFrom ? launcherCardOf(delegatedFrom.threadId) : undefined;
   const delegatedFromTitle =
     delegatedFromCard?.title ??
     delegatedFrom?.title ??
@@ -699,7 +701,7 @@ export function V1AgentsDetailsSection({
     "";
   const launchedBy = readLaunchedBy(card);
   const showLaunchedBy = launchedBy !== null && launchedBy.threadId !== parentRef?.threadId;
-  const launcherCard = launchedBy ? cards[launchedBy.threadId] : undefined;
+  const launcherCard = launchedBy ? launcherCardOf(launchedBy.threadId) : undefined;
   const launcherTitle =
     launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
   const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : RocketIcon;
@@ -752,7 +754,7 @@ export function V1AgentsDetailsSection({
               disabled={!delegatedFromCard}
               title={!delegatedFromCard ? "This related thread is unavailable" : undefined}
               aria-label={`${webT("agents.delegatedFromAria", { title: delegatedFromTitle })}${!delegatedFromCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(delegatedFrom.threadId)}
+              onClick={() => delegatedFromCard && openThreadAndClose(threadKey(delegatedFromCard.id, delegatedFromCard.machine))}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}
@@ -789,7 +791,7 @@ export function V1AgentsDetailsSection({
               disabled={!launcherCard}
               title={!launcherCard ? "This related thread is unavailable" : undefined}
               aria-label={`${launcherLabel}: ${launcherTitle}${!launcherCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(launchedBy.threadId)}
+              onClick={() => launcherCard && openThreadAndClose(threadKey(launcherCard.id, launcherCard.machine))}
             >
               <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
               <span className="min-w-0 flex-1 text-left">
@@ -822,7 +824,7 @@ export function V1AgentsDetailsSection({
               disabled={!parentCard}
               title={!parentCard ? "This related thread is unavailable" : undefined}
               aria-label={`Open parent thread: ${parentCard?.title ?? "Parent thread"}${!parentCard ? " (unavailable)" : ""}`}
-              onClick={() => openThreadAndClose(parentRef.threadId)}
+              onClick={() => openThreadAndClose(threadKey(parentRef.threadId, card.machine))}
             >
               <StatusBadgedIcon
                 icon={CornerLeftUpIcon}
