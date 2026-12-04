@@ -1,4 +1,13 @@
+# CI policy (owner, 2026-12-04; modelled on lidge-jun/opencodex .github/workflows/ci.yml):
+# * A push to goat2/main and a pull request run only the fast subset: Repo Hygiene, "Fast TypeScript checks"
+#   (pnpm -r typecheck, check:ratchets) and "Fast Rust check" (cargo fmt --check, cargo check). Desks gate every
+#   landing locally first (scripts/lane-merge.sh), so post-merge CI is a smoke check.
+# * The full suite (Rust lint and test shards, Pen, Web & Desktop, Web browser, Mobile) runs only on a manual
+#   workflow_dispatch with lane=full (or one narrower lane) on the SHA to check. A release needs a green lane=full
+#   run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and goat2-release.yml prepare require those job
+#   names, which a push run does not have. Routine: docs/RELEASE.md "Full CI before a release" (scripts/ci-full.sh <sha>).
 name: CI
+run-name: CI ${{ github.event_name == 'workflow_dispatch' && format('lane={0}', inputs.lane) || 'fast' }} ${{ github.ref_name }}
 
 on:
   push:
@@ -10,12 +19,20 @@ on:
       - goat2
       - main
   workflow_dispatch:
+    inputs:
+      lane:
+        description: "full (every job; what a release needs), rust, web, mobile or pen"
+        type: choice
+        default: full
+        options: [full, rust, web, mobile, pen]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # A dispatched run is a group of its own (keyed on run_id): a later push or another dispatch never cancels the
+  # evidence someone asked for (OpenCodex #5037: a merge cancelled the requested full lane in the second it started).
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
   # Pull requests: a new push cancels the running check. Branch pushes (goat2): the running CI always finishes and
   # only the newest push waits behind it (GitHub replaces an older waiting run), so landed heads get a finished
   # result at the cost of at most one run in flight. Cancelling on goat2 pushes left 49 of 60 runs unfinished
@@ -41,6 +58,8 @@ jobs:
   # "Rust" stays the required check name (scripts/goat2-release.ts REQUIRED_CI_JOBS, goat2-release.yml).
   rust-lint:
     name: Rust lint
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
@@ -93,6 +112,8 @@ jobs:
 
   rust-tests:
     name: Rust tests (${{ matrix.shard }})
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
@@ -176,7 +197,7 @@ jobs:
     needs: [rust-lint, rust-tests]
     # always(): a failed, cancelled or skipped lint or shard turns this check red; a skipped required check
     # would count as passing.
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
     # The required gate stays hosted (as goat-ci.yml keeps its gates): a full or stopped lidge pool must not hold back
     # the verdict once the shards are done.
     runs-on: ubuntu-latest
@@ -191,6 +212,8 @@ jobs:
           [ "$LINT_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
   pen:
     name: Pen (Go)
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'pen') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
@@ -238,6 +261,8 @@ jobs:
 
   web-desktop:
     name: Web & Desktop
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
@@ -310,6 +335,8 @@ jobs:
   # 2026-12-04). A job of its own beside Web & Desktop, so it adds no wall time there.
   web-browser:
     name: Web browser
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
@@ -372,6 +399,8 @@ jobs:
 
   mobile:
     name: Mobile
+    # Full suite only (see the CI policy at the top).
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'mobile') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
@@ -491,3 +520,96 @@ jobs:
             echo "ERROR: git grep failed with exit code $rc"
             exit "$rc"
           fi
+
+  # Fast subset (every push, pull request and dispatch; see the CI policy at the top). Names differ from every
+  # REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
+  fast-typescript:
+    name: Fast TypeScript checks
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+
+      - name: Install dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # Every workspace package (web, desktop, browser-helper, mobile, packages/*), as lane-merge.sh gates TS.
+      - name: Typecheck every package
+        run: pnpm -r --workspace-concurrency 4 typecheck
+
+      - name: Check static quality ratchets
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm check:ratchets
+
+  fast-rust:
+    name: Fast Rust check
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" above jobs.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          components: rustfmt
+      # See rust-lint: keep only the pinned toolchain on hosted images so the cache key stays stable.
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check every workspace target
+        run: cargo check --workspace --all-targets --locked

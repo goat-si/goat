@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
 import * as NodeTest from "node:test";
 
 import {
@@ -6,6 +7,7 @@ import {
   computeNextNightlyVersion,
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
+  FULL_CI_HINT,
   LOCAL_RELEASE_GATES,
   parseReleaseCliArgs,
   parseTagSpec,
@@ -694,4 +696,87 @@ NodeTest.test("promote refuses missing, draft, non-prerelease, or unparseable ni
     getRepoVariable: async (name) => (name === "GOAT2_STABLE_HOLD" ? "true" : null),
   });
   await NodeAssert.rejects(() => planReleaseCut(input, held.ports), /GOAT2_STABLE_HOLD/);
+});
+
+// ci.yml since lane goat2_ci_fast: a push (or pull request) run has only these jobs; the full jobs are skipped.
+const FAST_RUN_JOBS = [
+  { name: "Repo Hygiene", status: "completed", conclusion: "success" },
+  { name: "Fast TypeScript checks", status: "completed", conclusion: "success" },
+  { name: "Fast Rust check", status: "completed", conclusion: "success" },
+  ...REQUIRED_CI_JOBS.filter((name) => name !== "Repo Hygiene").map((name) => ({
+    name,
+    status: "completed",
+    conclusion: "skipped",
+  })),
+];
+
+NodeTest.test("validateReleaseGates rejects a green fast-only push run and points to the full dispatch", async () => {
+  const fastOnly = makePassingPorts({
+    listJobsForRun: async () => FAST_RUN_JOBS,
+  });
+  await NodeAssert.rejects(
+    () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Pen \(Go\), Web & Desktop, Web browser, Mobile\./);
+      NodeAssert.ok(message.includes(FULL_CI_HINT), message);
+      NodeAssert.match(message, /scripts\/ci-full\.sh/);
+      return true;
+    },
+  );
+  NodeAssert.deepEqual(fastOnly.ranGates, []);
+});
+
+NodeTest.test("validateReleaseGates accepts the dispatched full run beside a fast push run on the same commit", async () => {
+  const both = makePassingPorts({
+    listCiRunsForSha: async () => [
+      { id: 101, headSha: TARGET_SHA, status: "completed", conclusion: "success" },
+      { id: 202, headSha: TARGET_SHA, status: "completed", conclusion: "success" },
+    ],
+    listJobsForRun: async (runId: number) =>
+      runId === 101
+        ? FAST_RUN_JOBS
+        : [
+            ...FAST_RUN_JOBS.slice(0, 3),
+            ...REQUIRED_CI_JOBS.map((name) => ({ name, status: "completed", conclusion: "success" })),
+          ],
+  });
+  const ok = await validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, both.ports);
+  NodeAssert.equal(ok.resolvedSha, TARGET_SHA);
+});
+
+// The gate and the workflows must agree: every required job except Repo Hygiene runs only in a dispatched full lane
+// of ci.yml (so a push run can never carry it), and goat2-release.yml's prepare job demands the same names.
+NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=full dispatch; goat2-release.yml requires the same jobs", () => {
+  const ciYml = NodeFS.readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const blocks = ciYml.split(/\n(?=  [a-z0-9-]+:\n)/).slice(1);
+  const jobs = new Map<string, string>();
+  for (const block of blocks) {
+    const name = /\n    name: (.+)\n/.exec(block)?.[1];
+    if (name) jobs.set(name.trim(), block);
+  }
+  for (const required of REQUIRED_CI_JOBS) {
+    const block = jobs.get(required);
+    NodeAssert.ok(block, `ci.yml has no job named ${required}`);
+    const condition = /\n    if: (.+)\n/.exec(block)?.[1] ?? "";
+    if (required === "Repo Hygiene") {
+      NodeAssert.equal(condition, "", "Repo Hygiene runs on every event");
+      continue;
+    }
+    // The exact shape, so an added "|| github.event_name == 'push'" cannot slip through.
+    NodeAssert.match(
+      condition,
+      /^\$\{\{ (always\(\) && )?github\.event_name == 'workflow_dispatch' && \(inputs\.lane == 'full' \|\| inputs\.lane == '[a-z]+'\) \}\}$/,
+      `${required}: ${condition}`,
+    );
+  }
+  for (const fast of ["Fast TypeScript checks", "Fast Rust check"]) {
+    NodeAssert.ok(jobs.has(fast), `ci.yml has no job named ${fast}`);
+    NodeAssert.ok(!(REQUIRED_CI_JOBS as readonly string[]).includes(fast));
+  }
+  NodeAssert.match(ciYml, /group: .*github\.event_name == 'workflow_dispatch' && github\.run_id/);
+
+  const releaseYml = NodeFS.readFileSync(new URL("../.github/workflows/goat2-release.yml", import.meta.url), "utf8");
+  const jqList = `[${REQUIRED_CI_JOBS.map((name) => JSON.stringify(name)).join(", ")}]`;
+  NodeAssert.ok(releaseYml.includes(jqList), `goat2-release.yml prepare must require ${jqList}`);
 });
