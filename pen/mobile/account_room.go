@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"runtime"
 	"sort"
@@ -580,6 +581,21 @@ func (s *AccountRoomSub) run() {
 	}
 }
 
+// accountRoomHTTP is the HTTP client of the account room's WebSocket: the default transport (proxies from the
+// environment) without an idle pool. The room is one WebSocket per connection, so nothing is reused, and a connect that
+// finishes after its dial was cancelled (a stop, a network drop, the auth timeout) is closed instead of kept idle.
+var accountRoomHTTP = newAccountRoomClient(nil)
+
+// newAccountRoomClient builds accountRoomHTTP; dial, when set, replaces its dialer (tests).
+func newAccountRoomClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	if dial != nil {
+		t.DialContext = dial
+	}
+	return &http.Client{Transport: t}
+}
+
 func (s *AccountRoomSub) runOnce() error {
 	wsURL, err := wire.WebSocketURL(s.relayURL, "/v1/account-room/"+s.accountID)
 	if err != nil {
@@ -609,7 +625,7 @@ func (s *AccountRoomSub) runOnce() error {
 		s.mu.Unlock()
 	}()
 
-	dialOpts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled}
+	dialOpts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: accountRoomHTTP}
 	if ent != "" {
 		dialOpts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + ent}}
 	}
