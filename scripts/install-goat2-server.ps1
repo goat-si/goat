@@ -168,8 +168,12 @@ try {
     if ($Archive) {
       foreach ($piece in $windowsServerPieces) {
         if (-not (Test-ServerPiece $target $piece)) { Fail "version $Version already exists with different contents; choose a new version" }
-        if ($piece.EndsWith('/')) { continue }
-        $rel = $piece.Replace('/', '\')
+      }
+      # Compared whole: a changed, missing or extra file anywhere (helper node_modules included) is a different install.
+      $stagedFiles = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($stage.Length).TrimStart('\') } | Sort-Object)
+      $targetFiles = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($target.Length).TrimStart('\') } | Sort-Object)
+      if (($stagedFiles -join "`n") -cne ($targetFiles -join "`n")) { Fail "version $Version already exists with different contents; choose a new version" }
+      foreach ($rel in $stagedFiles) {
         if ((Get-FileHash -LiteralPath (Join-Path $target $rel) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $stage $rel) -Algorithm SHA256).Hash) {
           Fail "version $Version already exists with different contents; choose a new version"
         }

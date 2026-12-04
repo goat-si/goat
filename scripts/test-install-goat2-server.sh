@@ -344,6 +344,13 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version without forge-helper accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
+# A changed dependency file inside a helper is not the same install either (terra P2).
+install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service
+printf '{"changed":true}\n' > "$HOME/.local/share/goat2-host/versions/linux-dep/engine-helper/node_modules/dep/package.json"
+if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service; then
+ echo 'same version with a changed helper dependency accepted' >&2; exit 1
+fi
+grep -q 'already exists with different contents' "$scratch/out"
 for missing in forge-helper/dist/main.js node/bin/node hc goat2-screen-cell engine-helper/node_modules; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .

@@ -231,6 +231,11 @@ if [ -e "$target" ]; then
  [ -d "$target" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
  compare=goat2-host' goat2 goat2-acp-mcp-bridge goat2-screen-cell'
  [ -z "$archive" ] || [ "$os" != linux ] || compare=$linux_server_pieces
+ # A Linux server archive is compared whole: a changed or missing file anywhere (helper node_modules included) means
+ # the installed version is not this archive.
+ if [ -n "$archive" ] && [ "$os" = linux ] && ! diff -r "$work/version" "$target" >/dev/null 2>&1; then
+  fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"
+ fi
  for bin_name in $compare; do
   case $bin_name in
    */) [ -d "$target/$bin_name" ] || fail "version $version already exists with different contents; choose a new version (stop using goat2-host service restart or goat2-host stop if needed)"; continue;;
