@@ -157,6 +157,14 @@ pub struct RunWatch {
     pub run_id: String,
     /// The run's `run.started` time (None when the card did not carry it).
     pub started_at_ms: Option<i64>,
+    /// `started_at_ms` is the run's own start. False when it is unknown or only a lower bound
+    /// (the run before it ended then): a report tied to the run by time alone does not count.
+    #[serde(default = "exact_by_default")]
+    pub start_exact: bool,
+}
+
+fn exact_by_default() -> bool {
+    true
 }
 
 /// The person stopped this work: blocked until `until_ms`.

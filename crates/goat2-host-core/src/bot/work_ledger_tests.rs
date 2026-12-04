@@ -1362,6 +1362,7 @@ fn a_new_run_searches_for_its_report_from_scratch() {
     let run = |id: &str| work_ledger::RunWatch {
         run_id: id.into(),
         started_at_ms: Some(T0),
+        start_exact: true,
     };
     assert!(l.set_run(&thread("t1"), run("r1")));
     l.set_report_checked(&thread("t1"), 500);
@@ -1634,6 +1635,7 @@ fn a_run_whose_start_is_gone_is_bounded_by_the_run_before_it() {
         at_ms: at,
         started_at_ms: None,
         by_person: false,
+        start_exact: false,
     };
     let mut ends = vec![end("r1", T0 + 10), end("r2", T0 + 20), end("r3", T0 + 30)];
     let starts = std::collections::HashMap::from([("r2".to_owned(), T0 + 15)]);
@@ -1641,4 +1643,139 @@ fn a_run_whose_start_is_gone_is_bounded_by_the_run_before_it() {
     let got: Vec<Option<i64>> = ends.iter().map(|e| e.started_at_ms).collect();
     // r1: no start, nothing before it -> the window; r2: its own; r3: the end of r2.
     assert_eq!(got, [Some(T0), Some(T0 + 15), Some(T0 + 20)]);
+}
+
+#[test]
+fn only_a_known_start_lets_a_timed_report_count() {
+    use watchdog::{RunEnd, fill_starts};
+    let mut ends = vec![RunEnd {
+        run_id: "r1".into(),
+        at_ms: T0 + 10,
+        started_at_ms: None,
+        by_person: false,
+        start_exact: false,
+    }];
+    fill_starts(&mut ends, &std::collections::HashMap::new(), T0);
+    assert!(!ends[0].start_exact, "inferred");
+    fill_starts(
+        &mut ends,
+        &std::collections::HashMap::from([("r1".to_owned(), T0 + 1)]),
+        T0,
+    );
+    assert!(ends[0].start_exact);
+}
+
+#[tokio::test]
+async fn an_inferred_start_takes_only_the_run_id_wake_as_the_report() {
+    use crate::api::OriginReportStatus::Completed;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (bot_thread, card) = launched(&host, "Uncertain");
+    child_report(&host, &bot_thread, &card.id, Completed, None).await;
+    child_report(&host, &bot_thread, &card.id, Completed, Some("run-x")).await;
+    let reports: Vec<goat2_contracts::InputAccepted> = host
+        .store()
+        .read_after(&bot_thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(a)
+                if matches!(&a.from, InputSource::Child { thread_id } if thread_id == &card.id) =>
+            {
+                Some(a)
+            }
+            _ => None,
+        })
+        .collect();
+    let [agent, wake] = &reports[..] else {
+        panic!("two reports: {reports:?}");
+    };
+    let watch = |run: &str, exact: bool| work_ledger::RunWatch {
+        run_id: run.into(),
+        started_at_ms: Some(T0),
+        start_exact: exact,
+    };
+    assert!(watchdog::is_final_report(
+        agent,
+        Some(&watch("run-x", true))
+    ));
+    assert!(
+        !watchdog::is_final_report(agent, Some(&watch("run-x", false))),
+        "a timed report is not tied to a run whose start is a guess"
+    );
+    assert!(watchdog::is_final_report(
+        wake,
+        Some(&watch("run-x", false))
+    ));
+    assert!(!watchdog::is_final_report(
+        wake,
+        Some(&watch("run-y", true))
+    ));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_log_read_decides_nothing_until_a_retry_reads_it() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let cursor = work_ledger::with(&host, |l| l.card_cursor);
+    let (b, _, card) = worker(&host, "Flaky disk");
+    watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
+    tick_ms().await;
+    whole_run(
+        &host,
+        &card.id,
+        "run-1",
+        finished("run-1", RunOutcome::Interrupted, true),
+    );
+    whole_run(
+        &host,
+        &card.id,
+        "run-2",
+        finished("run-2", RunOutcome::Failed, false),
+    );
+    let idle = host.store().card(&card.id).unwrap();
+    watchdog::FAIL_LOG_READS
+        .lock()
+        .unwrap()
+        .insert(card.id.clone());
+    let untouched = |host: &Host| {
+        work_ledger::with(host, |l| {
+            let e = l.entry_for_thread(&card.id).expect("still tracked");
+            assert_eq!(e.state, WorkState::Running);
+            assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-1"));
+            assert!(!l.run_end_seen(&card.id, "run-1"));
+            assert!(l.stopped_until(&b, "flaky disk", now + 1).is_none());
+            assert!(l.catch_up_retry);
+        });
+    };
+    // The live card, then a reconcile and a tick's retry: all fail to read, nothing decided.
+    watchdog::observe(&host, &idle, now + 1);
+    untouched(&host);
+    watchdog::reconcile(&host, now + 2);
+    untouched(&host);
+    watchdog::tick(&host, now + 3);
+    untouched(&host);
+    assert_eq!(
+        work_ledger::with(&host, |l| l.card_cursor),
+        cursor,
+        "cursor held"
+    );
+    // The log reads again: the next tick's retry replays both runs.
+    watchdog::FAIL_LOG_READS.lock().unwrap().remove(&card.id);
+    watchdog::tick(&host, now + 4);
+    work_ledger::with(&host, |l| {
+        assert!(!l.catch_up_retry);
+        assert!(
+            l.stopped_until(&b, "flaky disk", now + 4).is_some(),
+            "run 1's stop"
+        );
+        let e = l.entry_for_thread(&card.id).expect("run 2 watched");
+        assert_eq!(e.state, WorkState::Ended);
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+    });
+    host.shutdown().await;
 }

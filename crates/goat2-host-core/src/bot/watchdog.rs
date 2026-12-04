@@ -389,6 +389,7 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
         .and_then(|v| v.as_str().and_then(rfc3339_ms));
     Some(work_ledger::RunWatch {
         run_id,
+        start_exact: started_at_ms.is_some(),
         started_at_ms,
     })
 }
@@ -398,17 +399,21 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
 /// `origin.report` with a terminal status (`completed` or `failed`; progress and needs_input
 /// are not results). The report header is `Report[ n] from thread "<id>" on "<host>" ["<corr>"]:
 /// <status>` ([crate::mcp::remote_dispatch::frame_remote_report_block]); the summary below it
-/// is quoted, so it cannot start a header line.
-fn is_final_report(
+/// is quoted, so it cannot start a header line. An `origin.report` names no run: it is tied to
+/// `run` only by its time, so it counts only when the run's start is exact
+/// ([work_ledger::RunWatch::start_exact]); with an inferred start only the run-id wake does.
+pub(crate) fn is_final_report(
     a: &goat2_contracts::InputAccepted,
     run: Option<&work_ledger::RunWatch>,
 ) -> bool {
     if let Some(rest) = a.client_request_id.strip_prefix("local-complete:") {
         return run.is_some_and(|r| rest.ends_with(&format!(":{}", r.run_id)));
     }
-    a.text.lines().any(|line| {
-        line.starts_with("Report") && (line.contains("]: completed") || line.contains("]: failed"))
-    })
+    run.is_none_or(|r| r.start_exact)
+        && a.text.lines().any(|line| {
+            line.starts_with("Report")
+                && (line.contains("]: completed") || line.contains("]: failed"))
+        })
 }
 
 /// Whether the bot has the worker's result. A registered child (`parent`) is off the parent's
@@ -493,8 +498,14 @@ fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
 /// tracked running one whose card went idle are caught up from the log first ([catch_up]);
 /// the card alone decides only when the log shows no run end at all.
 pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
+    observe_checked(host, card, now_ms).0
+}
+
+/// [observe], also answering whether its catch-up could read the log (false: nothing about
+/// this card was decided; the retry does it).
+fn observe_checked(host: &Host, card: &ThreadCard, now_ms: i64) -> (bool, bool) {
     if worker_bot(host, card).is_none() {
-        return false;
+        return (false, true);
     }
     let (entry, cursor_at) = work_ledger::with(host, |l| {
         let entry = l.entry_for_thread(&card.id).map(|e| {
@@ -518,13 +529,11 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         && !catch_up(host, card, since, now_ms)
     {
         work_ledger::with(host, |l| l.catch_up_retry = true);
-        if card.active_run_id.is_none() {
-            // The end of a tracked run is not decided from the card alone: the entry stays
-            // running and the retry (reconcile) replays it from the log.
-            return false;
-        }
+        // Not decided from the card alone: the entry stays as it is (its run, its state) and
+        // the retry (reconcile) replays the log from the same point.
+        return (false, false);
     }
-    observe_seen(host, card, now_ms)
+    (observe_seen(host, card, now_ms), true)
 }
 
 /// [observe] without the catch-up (the caller did it).
@@ -680,6 +689,8 @@ pub(crate) struct RunEnd {
     pub(crate) at_ms: i64,
     pub(crate) started_at_ms: Option<i64>,
     pub(crate) by_person: bool,
+    /// `started_at_ms` is the run's own `run.started` (false: inferred, [fill_starts]).
+    pub(crate) start_exact: bool,
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -687,6 +698,10 @@ pub(crate) struct RunEnd {
 /// `since_ms` and every run end found has its start (or the log begins). Err when a page
 /// cannot be read.
 fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<RunEnd>, String> {
+    #[cfg(test)]
+    if FAIL_LOG_READS.lock().expect("fail reads").contains(thread) {
+        return Err("injected read failure".to_owned());
+    }
     let Some(last) = host.store().last_seq(thread) else {
         return Ok(Vec::new());
     };
@@ -712,6 +727,7 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
                         at_ms: at,
                         started_at_ms: None,
                         by_person: f.stopped_by == Some(goat2_contracts::StoppedBy::Person),
+                        start_exact: false,
                     }),
                     _ => past_window = true,
                 },
@@ -745,13 +761,21 @@ pub(crate) fn fill_starts(
     since_ms: i64,
 ) {
     for i in 0..ends.len() {
-        let start = starts.get(&ends[i].run_id).copied().unwrap_or_else(|| {
+        let exact = starts.get(&ends[i].run_id).copied();
+        let start = exact.unwrap_or_else(|| {
             i.checked_sub(1)
                 .map_or(since_ms, |before| ends[before].at_ms)
         });
         ends[i].started_at_ms = Some(start);
+        ends[i].start_exact = exact.is_some();
     }
 }
+
+/// Tests: threads whose log reads fail ([run_ends_since]).
+#[cfg(test)]
+pub(crate) static FAIL_LOG_READS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<ThreadId>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Runs of a worker the supervisor did not see end (the cards stream lagged, was reset, or
 /// coalesced a whole run into one card): every person stop among them still blocks the work,
@@ -790,6 +814,7 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
             let watch = work_ledger::RunWatch {
                 run_id: e.run_id.clone(),
                 started_at_ms: e.started_at_ms,
+                start_exact: e.start_exact,
             };
             let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
             (watch, reported, scanned)
@@ -843,17 +868,16 @@ pub fn reconcile(host: &Host, now_ms: i64) {
             removed(host, &thread, now_ms);
         }
     }
+    // A card that changed since the last look goes the live way (catch-up first, and nothing
+    // decided when its log cannot be read); an unchanged one is only observed.
     let mut complete = true;
-    if let (Some(cursor), Some(since)) = (cursor, cursor_at) {
-        for card in cards.iter().filter(|c| c.card_seq > cursor) {
-            complete &= catch_up(host, card, since, now_ms);
+    for card in &cards {
+        let changed = cursor.is_some_and(|c| card.card_seq > c) && cursor_at.is_some();
+        if changed {
+            complete &= observe_checked(host, card, now_ms).1;
+        } else if card.active_run_id.is_some() || tracked_thread(host, &card.id) {
+            observe_seen(host, card, now_ms);
         }
-    }
-    for card in cards
-        .iter()
-        .filter(|c| c.active_run_id.is_some() || tracked_thread(host, &c.id))
-    {
-        observe_seen(host, card, now_ms);
     }
     let max_seq = cards.iter().map(|c| c.card_seq).max().unwrap_or(0);
     work_ledger::with(host, |l| {
