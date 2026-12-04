@@ -18,6 +18,8 @@ import {
   type VcsCreateRefResult,
   type VcsListRefsInput,
   type VcsListRefsResult,
+  type VcsPullInput,
+  type VcsPullResult,
   type VcsRefreshStatusResult,
   type VcsRemoveWorktreeInput,
   type VcsStatusInput,
@@ -35,6 +37,7 @@ import type {
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import {
@@ -742,7 +745,63 @@ export function removeGoat2VcsWorktree(
     );
 }
 
+/** GOAT 1 `VcsPullResult`, packages/contracts/src/git.ts:358-363 @ 064e2b2814d. */
+type PendingGitPullResult = VcsPullResult;
+
+/** A host must explicitly opt in; missing or malformed capability fails closed. */
+export function hostSupportsGitPull(frame: unknown): boolean {
+  return (
+    typeof frame === "object" && frame !== null && "gitPull" in frame && frame.gitPull === true
+  );
+}
+
+function parseGitPullResult(value: unknown): PendingGitPullResult | null {
+  if (typeof value !== "object" || value === null || !("gitPull" in value)) return null;
+  const result = value.gitPull;
+  if (
+    typeof result !== "object" || result === null || !("status" in result) ||
+    !("refName" in result) || !("upstreamRef" in result)
+  ) return null;
+  if (
+    (result.status !== "pulled" && result.status !== "skipped_up_to_date") ||
+    typeof result.refName !== "string" || result.refName.trim().length === 0 ||
+    (result.upstreamRef !== null &&
+      (typeof result.upstreamRef !== "string" || result.upstreamRef.trim().length === 0))
+  ) return null;
+  return { status: result.status, refName: result.refName, upstreamRef: result.upstreamRef };
+}
+
+export function pullGoat2VcsBranch(
+  wire: Wire,
+  input: VcsPullInput,
+): Effect.Effect<VcsPullResult, GitCommandError> {
+  return Effect.gen(function* () {
+    const status = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runHead);
+    if (Option.isNone(status) || !hostSupportsGitPull(status.value)) {
+      return yield* Effect.fail(
+        new Error("Branch is behind upstream. Pull or rebase in a terminal first."),
+      );
+    }
+    // The wire variant lands with W2; the capability check prevents sending it to older hosts.
+    const body = { type: "git_pull", cwd: input.cwd } as unknown as Parameters<Wire["command"]>[0];
+    const value = yield* wire.command(body);
+    const result = parseGitPullResult(value);
+    if (!result) return yield* Effect.fail(new Error("Invalid git pull response from host."));
+    return result;
+  }).pipe(
+    Effect.mapError((error) => new GitCommandError({
+      operation: "pull_current_branch",
+      command: "git pull --ff-only",
+      cwd: input.cwd,
+      detail: wireDetail(error, "Failed to pull git branch"),
+      cause: error,
+    })),
+  );
+}
+
 export const registerGoat2GitMethods = () => ({
+  [WS_METHODS.vcsPull]: (wire: Wire, input: unknown) =>
+    pullGoat2VcsBranch(wire, input as VcsPullInput),
   [WS_METHODS.vcsListRefs]: (wire: Wire, input: unknown) =>
     listGoat2VcsRefs(wire, input as VcsListRefsInput),
   [WS_METHODS.vcsCreateRef]: (wire: Wire, input: unknown) =>

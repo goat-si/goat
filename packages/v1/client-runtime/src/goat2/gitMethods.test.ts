@@ -72,6 +72,22 @@ const SAMPLE_STATUS = {
 };
 
 describe("GOAT 2 git, vcs, and diff methods", () => {
+  it("gates vcs.pull on host_status.gitPull and maps the pull result", async () => {
+    const methods = registerGoat2GitMethods();
+    expect(methods[WS_METHODS.vcsPull]).toBeDefined();
+    const disabled = makeHostDouble({ subscriptions: { subscribe_host_status: [{ type: "host_status" } as never] } });
+    const disabledResult = await run(scoped((_host, wire) => Effect.flip(methods[WS_METHODS.vcsPull](wire, { cwd: "/repo" })), disabled));
+    expect(disabledResult).toBeInstanceOf(GitCommandError);
+    expect(disabled.sent.some((frame) => String(frame.type) === "git_pull")).toBe(false);
+
+    const enabled = makeHostDouble({
+      subscriptions: { subscribe_host_status: [{ type: "host_status", gitPull: true } as never] },
+      command: () => ({ type: "command_result", ok: true, value: { gitPull: { status: "pulled", refName: "main", upstreamRef: "origin/main" } } } as never),
+    });
+    const result = await run(scoped((_host, wire) => methods[WS_METHODS.vcsPull](wire, { cwd: "/repo" }), enabled));
+    expect(result).toEqual({ status: "pulled", refName: "main", upstreamRef: "origin/main" });
+    expect(enabled.sent.some((frame) => String(frame.type) === "git_pull")).toBe(true);
+  });
   it("lists refs, reads/subscribes git status and branch, and runs stacked actions", async () => {
     const host = makeHostDouble({
       command: (frame) => {

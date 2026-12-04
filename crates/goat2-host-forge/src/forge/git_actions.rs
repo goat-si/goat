@@ -18,6 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod pull;
+#[cfg(test)]
+mod pull_tests;
+pub use pull::pull_current_branch;
+
 use async_trait::async_trait;
 use goat2_contracts::{
     GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
@@ -1798,7 +1803,8 @@ async fn read_current_branch(
     }
     Ok(out
         .stdout
-        .trim()
+        // Only the line break: ref names may contain non-ASCII whitespace (v1 GitRefName).
+        .trim_end_matches(['\n', '\r'])
         .strip_prefix("refs/heads/")
         .filter(|b| !b.is_empty())
         .map(str::to_owned))

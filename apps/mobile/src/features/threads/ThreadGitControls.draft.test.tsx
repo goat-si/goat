@@ -9,7 +9,17 @@ vi.mock("../../native/useOpenPullRequest", () => ({ useOpenPullRequest: () => vi
 vi.mock("../../components/ui/nativeHeaderMenu.ios", () => ({ createNativeHeaderMenu: vi.fn() }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../pull-requests/pullRequestGlyphs", () => ({ PullRequestGlyph: { merged: "merged" } }));
-import { useThreadGitMenuDefinition } from "./ThreadGitControls";
+import { gatePullQuickAction, useThreadGitMenuDefinition } from "./ThreadGitControls";
+
+it("disables pull without host capability and permits it when advertised", () => {
+  const pull = { label: "Pull", disabled: false, kind: "run_pull" } as const;
+  expect(gatePullQuickAction(pull, false)).toEqual({
+    ...pull,
+    disabled: true,
+    hint: "Branch is behind upstream. Pull or rebase in a terminal first.",
+  });
+  expect(gatePullQuickAction(pull, true)).toEqual(pull);
+});
 
 it("shows the disabled reason in the draft Git menu and does not run the action", async () => {
   const run = vi.fn();
