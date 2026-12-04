@@ -20,7 +20,7 @@ import { ThreadDetailsLimits } from "../../../components/chat/ThreadDetailsLimit
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
-import { FolderIcon, SquareMenuIcon } from "../../../components/solar";
+import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../../../components/ui/popover";
@@ -28,6 +28,9 @@ import { Toggle } from "../../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { ThreadPanelPresentation } from "../../../rightPanelLayout";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../../rightPanelStore";
+import { useDiffPanelStore } from "../../../diffPanelStore";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { useChangesScopeStore } from "../../state/review";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -64,6 +67,15 @@ const ThreadDetailsCloseContext = createContext<() => void>(noop);
 
 function startedThreadRef(threadId: string): ScopedThreadRef {
   return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: ThreadId.make(threadId) };
+}
+
+/** v1 chat/useRightPanelActions.ts:135-144 @ 916b5ccc1b2: Changes from the details card shows the branch comparison the
+ * card's row counts. GOAT 2's Thread scope (useChangesScopeStore) overrides any selection, so it is cleared too. */
+function openChangesFromThreadPanel(threadId: string) {
+  const ref = rightPanelThreadRef(threadId);
+  useChangesScopeStore.getState().setThreadScope(scopedThreadKey(ref), false);
+  useDiffPanelStore.getState().selectGitScope(ref, "branch");
+  useRightPanelStore.getState().open(ref, "diff");
 }
 
 function closeStartedThreadPopover(threadId: string) {
@@ -158,6 +170,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const workspacePath = effectiveThreadCwd(card);
   const currentScope = `${threadId}\u0000${effectiveThreadCwd(card)}`;
   const showBranch = !card.machine && project && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo;
+  const branchName = !card.machine && gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo ? gitSnapshot.status.refName : null;
   const envMode: "worktree" | "local" = worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
@@ -189,13 +202,18 @@ function Details({ card, threadId, agents, density, stamp }: {
       {card.machine ? <RemoteSurfaceNotice surface="Version control" machine={card.machine} /> : writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : <div className="[&:has([data-thread-pr-chip])_[data-thread-details-pr-rows]]:hidden [&:has([data-thread-pr-chip])_[data-git-pr-row]]:hidden">
-      {gitSnapshot?.scope === currentScope && gitSnapshot.enabled && !gitSnapshot.pending && !gitSnapshot.error && gitSnapshot.status?.isRepo && <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />}
-      {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : null}
-      <GitActionsControl displayMode="panel" presentation="menu" branchToolbarVisible={!!showBranch} gitCwd={writable.cwd} workspaceMutationId={`${card.activeRunId ?? card.latestRunCompletedAt ?? ""}`}
+      {/* Linked PRs read on their own (v1 ThreadDetailsPanel.tsx:226-231 shows them without a repository too). */}
+      <V1ThreadPrChip threadId={threadId} cwd={effectiveThreadCwd(card)} onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} />
+      {showBranch ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> : branchName ? (
+        // GOAT 2: v1 offers Git only inside a project, where the branch selector names the branch; a thread without one
+        // keeps its branch visible in the selector's place, read-only.
+        <div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex items-center`} data-thread-details-branch=""><GitBranchIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden /><span className="truncate">{branchName}</span></div>
+      ) : null}
+      <GitActionsControl displayMode="panel" branchToolbarVisible={!!showBranch} gitCwd={writable.cwd} workspaceMutationId={`${card.activeRunId ?? card.latestRunCompletedAt ?? ""}`}
         onStatusChange={setGitSnapshot}
         onOpenProjectSettings={!card.machine && project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
-        onOpenChanges={() => useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff")}
+        onOpenChanges={() => openChangesFromThreadPanel(threadId)}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></div>}
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
