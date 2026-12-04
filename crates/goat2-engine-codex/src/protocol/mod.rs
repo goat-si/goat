@@ -166,6 +166,8 @@ pub mod methods {
     pub const THREAD_START: &str = "thread/start";
     pub const THREAD_RESUME: &str = "thread/resume";
     pub const THREAD_TURNS_LIST: &str = "thread/turns/list";
+    /// The thread's status, without turns (a start waiting behind a refused steer reads it).
+    pub const THREAD_READ: &str = "thread/read";
     pub const CONFIG_READ: &str = "config/read";
     pub const TURN_START: &str = "turn/start";
     pub const TURN_STEER: &str = "turn/steer";

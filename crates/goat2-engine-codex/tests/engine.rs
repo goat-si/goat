@@ -3883,10 +3883,13 @@ async fn until_marker(h: &mut EngineHandle) -> Vec<EngineEvent> {
 
 /// A start the driver sends into the running foreign turn and that adopts it.
 async fn adopted_start(h: &mut EngineHandle, id: &str) {
-    let result = h
-        .session
-        .start_turn(input(id, "hi"), &settings(RuntimeMode::ApprovalRequired))
-        .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session
+            .start_turn(input(id, "hi"), &settings(RuntimeMode::ApprovalRequired)),
+    )
+    .await
+    .expect("the start settles instead of waiting forever");
     assert_eq!(accepted(result), "foreign-turn");
     let events = until(h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
     assert!(
@@ -4280,5 +4283,182 @@ async fn a_goal_turn_codex_starts_after_a_resume_is_paused_and_stopped_and_the_n
         .await;
     assert_eq!(accepted(result), "own-turn");
     until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    finish(h).await;
+}
+
+// ---- review round 1 (goat2_codex_orphan_turn): stale listed turns and late children ----
+
+fn basic_turn_start_template(thread: &str) -> Value {
+    let basic = load("codex-0.167.0/basic.json");
+    let mut template = basic
+        .entries
+        .iter()
+        .find_map(|e| match e {
+            Entry::ExpectOutbound { frame, .. } if frame["method"] == "turn/start" => {
+                Some(frame.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    template["params"]["threadId"] = json!(thread);
+    template
+}
+
+fn stale_listed(rpc: u64) -> Entry {
+    emit(json!({"id": rpc, "result": {"data": [
+        {"id": "stale-turn", "items": [], "status": "inProgress", "error": null}]}}))
+}
+
+#[tokio::test]
+async fn a_steer_into_a_stale_listed_turn_goes_into_the_turn_codex_names() {
+    // codex 0.167.2 keeps a killed turn listed inProgress; a steer for it is refused with
+    // "expected active turn id <stale> but found <live>": the start goes into the live turn.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(turns_list(50, &thread));
+    entries.push(stale_listed(50));
+    entries.push(adopting_steer(51, &thread, "stale-turn", "goat-input-1"));
+    entries.push(emit(json!({"id": 51, "error": {"code": -32600,
+        "message": "expected active turn id stale-turn but found foreign-turn"}})));
+    entries.push(adopting_steer(52, &thread, "foreign-turn", "goat-input-1"));
+    entries.push(steer_taken(52, "foreign-turn"));
+    let t = synthetic("stale-listed-mismatch", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |_| {}).await;
+    adopted_start(&mut h, "goat-input-1").await;
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_start_waiting_on_a_turn_that_never_ends_reads_codex_status_and_starts() {
+    // Review r1 P1: a refused steer for a listed turn that is not running (and no idle report
+    // ever follows) must not hold the start forever: Codex's status is read again, and a quiet
+    // thread lets the start go out.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(turns_list(50, &thread));
+    entries.push(stale_listed(50));
+    entries.push(adopting_steer(51, &thread, "stale-turn", "goat-input-1"));
+    entries.push(emit(
+        json!({"id": 51, "error": {"code": -32600, "message": "no active turn to steer"}}),
+    ));
+    entries.push(expect(json!({"id": 52, "method": "thread/read", "params": {"threadId": thread, "includeTurns": false}})));
+    entries.push(emit(
+        json!({"id": 52, "result": {"thread": {"id": thread, "status": {"type": "idle"}}}}),
+    ));
+    entries.extend(later_turn(
+        &basic_turn_start_template(&thread),
+        53,
+        &thread,
+        "own-turn",
+    ));
+    let t = synthetic("stale-listed-recheck", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
+        o.foreign_turn_recheck = Duration::from_millis(300);
+    })
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn(
+            input("goat-input-1", "hi"),
+            &settings(RuntimeMode::ApprovalRequired),
+        ),
+    )
+    .await
+    .expect("the start settles instead of waiting forever");
+    assert_eq!(accepted(result), "own-turn");
+    until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn subagents_of_a_goal_continuation_turn_report_under_the_run_even_after_it_moved_on() {
+    // Review r1 P1: a native subagent spawned in continuation turn B ends while the run is in
+    // turn C, and another after the run ended; both reach the host under the run's turn id
+    // (v1 keeps every goal turn's context, CodexAdapterV2.ts:4061-4064).
+    let (mut entries, thread, turn) = goal_turn_prefix();
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    entries.extend(foreign_started(&thread, "goal-b"));
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        "goal-b",
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        "goal-b",
+        spawn_call(
+            "spawn-1",
+            "completed",
+            &thread,
+            &["child-1", "child-2"],
+            json!({"child-1": {"status": "pendingInit", "message": null}, "child-2": {"status": "pendingInit", "message": null}}),
+        ),
+    ));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "goal-b", "completed"));
+    entries.extend(foreign_started(&thread, "goal-c"));
+    // child-1 ends while the run is in C.
+    entries.push(child_active("child-1"));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    entries.push(item_event(
+        "item/completed",
+        "child-1",
+        "ct-1",
+        json!({"type": "agentMessage", "id": "m1", "text": "one", "phase": "final_answer"}),
+    ));
+    entries.push(turn_completed("child-1", "ct-1", "completed"));
+    entries.push(goal_updated(&thread, "complete"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "goal-c", "completed"));
+    // child-2 ends after the run ended.
+    entries.push(child_active("child-2"));
+    entries.push(child_turn_started("child-2", "ct-2"));
+    entries.push(item_event(
+        "item/completed",
+        "child-2",
+        "ct-2",
+        json!({"type": "agentMessage", "id": "m2", "text": "two", "phase": "final_answer"}),
+    ));
+    entries.push(turn_completed("child-2", "ct-2", "completed"));
+    entries.push(marker(1));
+    let t = synthetic("goal-continuation-children", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let run_turn = started_goal_turn(&mut h).await;
+    let mut events = until(&mut h, is_finished).await;
+    events.extend(until_marker(&mut h).await);
+    let finished: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TurnFinished { turn_id, .. } => Some(turn_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished, std::slice::from_ref(&run_turn), "{events:#?}");
+    let items = subagent_items(&events);
+    assert!(!items.is_empty(), "{events:#?}");
+    assert!(
+        items.iter().all(|(_, origin, _)| *origin == run_turn),
+        "{items:#?}"
+    );
+    let done: Vec<_> = items
+        .iter()
+        .filter(|(live, _, _)| !live)
+        .filter_map(|(_, _, item)| subagent_fields(item).3.map(str::to_string))
+        .collect();
+    assert!(
+        done.contains(&"one".to_string()) && done.contains(&"two".to_string()),
+        "{items:#?}"
+    );
+    let updates_elsewhere: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::SubagentUpdate {
+                turn_id: Some(t), ..
+            } if *t != run_turn => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(updates_elsewhere.is_empty(), "{events:#?}");
     finish(h).await;
 }
