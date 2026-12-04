@@ -193,14 +193,15 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
     assert!(failure.can_retry);
     let checkout = *failure.created.expect("created checkout must be retained");
     assert_eq!(checkout.branch, branch);
-    let events = events.lock().unwrap();
-    assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
-    );
-    drop(events);
+    {
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[0], PrepareProgress::Planned { branch: b } if b == branch));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PrepareProgress::Created(c) if c == &checkout))
+        );
+    }
     assert!(Path::new(&checkout.path).join("README.md").exists());
     let records = list_worktrees(&git, "t", &root).await.unwrap();
     let record = records

@@ -640,12 +640,12 @@ fn shell_credential_mask(command: &str) -> String {
     let joined = command;
     let mut masked = String::new();
     let mut shown = 0;
-    for found in SHELL_CREDENTIAL.find_iter(&joined) {
+    for found in SHELL_CREDENTIAL.find_iter(joined) {
         if found.start() < shown {
             continue;
         }
         let start = found.end();
-        let end = word_end(&joined, start, |b| {
+        let end = word_end(joined, start, |b| {
             b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|')
         });
         masked.push_str(&joined[shown..start]);
@@ -986,6 +986,10 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "redact_regression_tests.rs"]
+mod redact_regression_tests;
 
 #[cfg(test)]
 mod shared_ruleset_tests {
