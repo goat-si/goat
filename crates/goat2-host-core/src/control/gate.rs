@@ -510,10 +510,17 @@ fn standing_or_open(
     policy: &GatePolicy,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
-    let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
-    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
     let cell_scope = active_code_cell.map(CodeCellGateScope::from_active);
-    let standing = standing_in(&events, thread, run, policy, cell_scope.as_ref());
+    let (standing, person_run) = host
+        .inner
+        .gate_logs
+        .with_events(host.inner.store.as_ref(), thread, |events| {
+            (
+                standing_in(events, thread, run, policy, cell_scope.as_ref()),
+                person_runs(events.iter().copied()).contains(run),
+            )
+        })
+        .map_err(|_| ())?;
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
@@ -523,7 +530,7 @@ fn standing_or_open(
     let offer_session = active_code_cell.is_none()
         && code_cell_approval.is_none()
         && policy.allow_session
-        && person_runs(events.iter().copied()).contains(run);
+        && person_run;
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
     } else if !policy.allow_session || code_cell_approval.is_some() {

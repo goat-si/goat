@@ -518,6 +518,10 @@ impl ThreadStore for SearchingStore {
         self.inner.thread_epoch(id)
     }
 
+    fn thread_incarnation(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.thread_incarnation(id)
+    }
+
     fn last_seq(&self, id: &ThreadId) -> Option<u64> {
         self.inner.last_seq(id)
     }

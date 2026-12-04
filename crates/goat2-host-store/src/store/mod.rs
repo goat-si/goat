@@ -187,6 +187,12 @@ pub trait ThreadStore: Send + Sync + 'static {
         )))
     }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
+    /// The thread's incarnation (lane A `Store::incarnation`): changes whenever the thread is
+    /// deleted and created or restored again under the same id. `None` when the thread is
+    /// missing or the store cannot tell, so a reader must not keep what it read across calls.
+    fn thread_incarnation(&self, _id: &ThreadId) -> Option<u64> {
+        None
+    }
     /// Last written seq.
     fn last_seq(&self, id: &ThreadId) -> Option<u64>;
     /// Lines with `seq > after`, oldest first.
@@ -612,6 +618,10 @@ impl ThreadStore for LaneAStore {
 
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
         self.card(id).map(|c| c.epoch)
+    }
+
+    fn thread_incarnation(&self, id: &ThreadId) -> Option<u64> {
+        self.store.incarnation(id)
     }
 
     fn last_seq(&self, id: &ThreadId) -> Option<u64> {
