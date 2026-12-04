@@ -488,8 +488,10 @@ fn open_asks(host: &Host, card: &ThreadCard) -> Vec<String> {
 ///
 /// A card can stand for more than one change: the cards forwarder coalesces a thread's cards
 /// when it falls behind, so a whole run may arrive as one idle card, or a new run's card may
-/// hide the end of the one before. So a worker the ledger does not track, or a tracked one
-/// whose run changed, is caught up from its log first ([catch_up]).
+/// hide the end of the one before, or one idle card may hide a stopped run and a whole run
+/// after it. So a worker the ledger does not track, a tracked one whose run changed, and a
+/// tracked running one whose card went idle are caught up from the log first ([catch_up]);
+/// the card alone decides only when the log shows no run end at all.
 pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     if worker_bot(host, card).is_none() {
         return false;
@@ -502,19 +504,25 @@ pub fn observe(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
                 .as_ref()
                 .and_then(|r| r.started_at_ms)
                 .unwrap_or(e.last_progress_at_ms);
-            (run, since)
+            (run, since, e.state)
         });
         (entry, l.card_cursor_at_ms)
     });
     let since = match (&entry, &card.active_run_id) {
         (None, _) => cursor_at,
-        (Some((Some(run), since)), Some(now_run)) if run != &now_run.to_string() => Some(*since),
+        (Some((Some(run), since, _)), Some(now_run)) if run != &now_run.to_string() => Some(*since),
+        (Some((_, since, WorkState::Running)), None) => Some(*since),
         _ => None,
     };
     if let Some(since) = since
         && !catch_up(host, card, since, now_ms)
     {
         work_ledger::with(host, |l| l.catch_up_retry = true);
+        if card.active_run_id.is_none() {
+            // The end of a tracked run is not decided from the card alone: the entry stays
+            // running and the retry (reconcile) replays it from the log.
+            return false;
+        }
     }
     observe_seen(host, card, now_ms)
 }
@@ -666,11 +674,12 @@ pub fn seen(host: &Host, card_seq: u64, now_ms: i64) {
 }
 
 /// One finished run of a worker, from its log.
-struct RunEnd {
-    run_id: String,
-    at_ms: i64,
-    started_at_ms: Option<i64>,
-    by_person: bool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunEnd {
+    pub(crate) run_id: String,
+    pub(crate) at_ms: i64,
+    pub(crate) started_at_ms: Option<i64>,
+    pub(crate) by_person: bool,
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -722,11 +731,26 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
             break;
         }
     }
-    for e in &mut ends {
-        e.started_at_ms = starts.get(&e.run_id).copied();
-    }
     ends.reverse();
+    fill_starts(&mut ends, &starts, since_ms);
     Ok(ends)
+}
+
+/// Give each run end (oldest first) its `run.started` time. A run whose start is gone (a
+/// compacted log) is bounded by the end of the run before it, or by the window's start: a
+/// report written after that counts for it, so it is still judged.
+pub(crate) fn fill_starts(
+    ends: &mut [RunEnd],
+    starts: &std::collections::HashMap<String, i64>,
+    since_ms: i64,
+) {
+    for i in 0..ends.len() {
+        let start = starts.get(&ends[i].run_id).copied().unwrap_or_else(|| {
+            i.checked_sub(1)
+                .map_or(since_ms, |before| ends[before].at_ms)
+        });
+        ends[i].started_at_ms = Some(start);
+    }
 }
 
 /// Runs of a worker the supervisor did not see end (the cards stream lagged, was reset, or
@@ -756,22 +780,19 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
         return true;
     }
     // The latest run, unless the worker runs again or it was a person stop: did its result
-    // reach the bot? (Without its start time a report cannot be tied to it: not judged.)
-    let unreported = fresh
+    // reach the bot?
+    let judged = fresh
         .last()
         .filter(|e| {
-            Some(&e.run_id) == latest_id.as_ref()
-                && !e.by_person
-                && card.active_run_id.is_none()
-                && e.started_at_ms.is_some()
+            Some(&e.run_id) == latest_id.as_ref() && !e.by_person && card.active_run_id.is_none()
         })
-        .and_then(|e| {
+        .map(|e| {
             let watch = work_ledger::RunWatch {
                 run_id: e.run_id.clone(),
                 started_at_ms: e.started_at_ms,
             };
             let (reported, scanned) = report_seen(host, &parent, card, Some(&watch), 0);
-            (!reported).then_some((watch, scanned))
+            (watch, reported, scanned)
         });
     work_ledger::with(host, |l| {
         for e in &fresh {
@@ -782,9 +803,19 @@ fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i64) -> bool 
                 }
             }
         }
-        if let Some((watch, scanned)) = unreported {
-            l.record_ended(&bot, &card.title, &card.id, watch, now_ms);
-            l.set_report_checked(&card.id, scanned);
+        if let Some((watch, reported, scanned)) = judged {
+            if l.entry_for_thread(&card.id).is_some() {
+                // A tracked worker: this run's end decides its entry (lane freed, done or
+                // waiting for its report).
+                l.set_run(&card.id, watch);
+                l.set_report_checked(&card.id, scanned);
+                if let Some(p) = l.ended(&card.id, reported, now_ms) {
+                    enqueue_promotion(l, p, now_ms);
+                }
+            } else if !reported {
+                l.record_ended(&bot, &card.title, &card.id, watch, now_ms);
+                l.set_report_checked(&card.id, scanned);
+            }
         }
     });
     persist(host, true);

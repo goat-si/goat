@@ -1580,3 +1580,65 @@ async fn a_held_cursor_waits_for_the_retry_and_a_reset_reconciles() {
     }
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn one_idle_card_hiding_a_stopped_run_and_a_whole_run_after_it() {
+    use goat2_contracts::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    watchdog::reconcile(&host, now);
+    let (b, _, card) = worker(&host, "Two runs");
+    watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
+    tick_ms().await;
+    // While the forwarder fell behind: the person stopped run 1, then run 2 ran and failed
+    // without a report. One idle card arrives for all of it.
+    whole_run(
+        &host,
+        &card.id,
+        "run-1",
+        finished("run-1", RunOutcome::Interrupted, true),
+    );
+    whole_run(
+        &host,
+        &card.id,
+        "run-2",
+        finished("run-2", RunOutcome::Failed, false),
+    );
+    let idle = host.store().card(&card.id).unwrap();
+    assert!(idle.active_run_id.is_none());
+    watchdog::observe(&host, &idle, now + 1);
+    work_ledger::with(&host, |l| {
+        assert!(
+            l.stopped_until(&b, "two runs", now + 1).is_some(),
+            "run 1's stop kept"
+        );
+        let e = l.entry_for_thread(&card.id).expect("run 2 is watched");
+        assert_eq!(e.state, WorkState::Ended);
+        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
+        assert!(l.run_end_seen(&card.id, "run-1") && l.run_end_seen(&card.id, "run-2"));
+    });
+    let alerts = watchdog::tick(&host, watchdog::now_ms() + 3 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &card.id),
+        "{alerts:?}"
+    );
+    host.shutdown().await;
+}
+
+#[test]
+fn a_run_whose_start_is_gone_is_bounded_by_the_run_before_it() {
+    use watchdog::{RunEnd, fill_starts};
+    let end = |id: &str, at: i64| RunEnd {
+        run_id: id.into(),
+        at_ms: at,
+        started_at_ms: None,
+        by_person: false,
+    };
+    let mut ends = vec![end("r1", T0 + 10), end("r2", T0 + 20), end("r3", T0 + 30)];
+    let starts = std::collections::HashMap::from([("r2".to_owned(), T0 + 15)]);
+    fill_starts(&mut ends, &starts, T0);
+    let got: Vec<Option<i64>> = ends.iter().map(|e| e.started_at_ms).collect();
+    // r1: no start, nothing before it -> the window; r2: its own; r3: the end of r2.
+    assert_eq!(got, [Some(T0), Some(T0 + 15), Some(T0 + 20)]);
+}
