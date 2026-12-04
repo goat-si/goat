@@ -1864,12 +1864,37 @@ pub async fn run_stacked_action_with_text(
             let generated_pr = if let Some(generator) =
                 text.filter(|_| input.pr_title.is_none() && input.pr_body.is_none())
             {
-                let remote_base = format!("refs/remotes/origin/{base_branch}");
+                // v1 GitManager.ts:1758-1769 @ 064e2b2814d: use the remote-tracking
+                // base for the branch's remote, falling back to the primary remote.
+                let branch_remote =
+                    read_config_value(git, &repo_root, &format!("branch.{branch}.remote"))
+                        .await
+                        .filter(|remote| remote != ".");
+                let remote = match branch_remote {
+                    Some(remote) => Some(remote),
+                    None => match resolve_primary_remote(git, &repo_root).await {
+                        Ok(remote) => remote,
+                        Err(err) => {
+                            pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                            return Err(fail(
+                                err,
+                                mutated,
+                                &branch_step,
+                                &commit_step,
+                                &push_step,
+                                &pr_step,
+                            ));
+                        }
+                    },
+                };
+                let remote_base =
+                    remote.map(|remote| format!("refs/remotes/{remote}/{base_branch}"));
+                let candidate = remote_base.as_deref().unwrap_or(&base_branch);
                 let exists = git
                     .run(
                         "git_actions.pr_base_ref",
                         &repo_root,
-                        &["rev-parse", "--verify", "--quiet", &remote_base],
+                        &["rev-parse", "--verify", "--quiet", candidate],
                         GitOptions {
                             allow_non_zero_exit: true,
                             env: non_interactive_env(),
@@ -1880,7 +1905,7 @@ pub async fn run_stacked_action_with_text(
                     .await
                     .map_err(map_git_error);
                 let base_ref = match exists {
-                    Ok(output) if output.success() => remote_base.as_str(),
+                    Ok(output) if output.success() => candidate,
                     Ok(_) => base_branch.as_str(),
                     Err(err) => {
                         pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());

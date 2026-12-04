@@ -12,6 +12,14 @@ fn v1_commit_sanitization_and_formatting() {
 }
 
 #[test]
+fn generated_subject_does_not_split_a_grapheme_cluster() {
+    let subject = format!("{}👩‍💻", "x".repeat(69));
+    assert_eq!(sanitize_commit_message(&subject, "").0, "x".repeat(69));
+    let combining = format!("{}e\u{301}", "x".repeat(71));
+    assert_eq!(sanitize_commit_message(&combining, "").0, "x".repeat(71));
+}
+
+#[test]
 fn v1_branch_sanitization_and_deduplication() {
     assert_eq!(
         sanitize_feature_branch_name(" Add things! "),

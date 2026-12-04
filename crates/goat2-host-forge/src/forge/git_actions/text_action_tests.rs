@@ -229,6 +229,32 @@ async fn generated_pr_receives_template() {
     assert_eq!(pr.created.lock().unwrap()[0].body, "## Checklist\n- done");
     assert!(text.prompts.lock().unwrap()[0].contains("## Checklist"));
 }
+
+#[tokio::test]
+async fn pr_context_uses_non_origin_remote_base() {
+    let (_dir, cwd) = repo();
+    git(&cwd, &["remote", "rename", "origin", "upstream"]);
+    std::fs::write(cwd.join("local-only"), "base divergence\n").unwrap();
+    git(&cwd, &["add", "local-only"]);
+    git(&cwd, &["commit", "-m", "local-only commit"]);
+    git(&cwd, &["checkout", "-b", "feature/test"]);
+    let text = FakeText::new(vec![Ok(json!({"title":"Title","body":"Body"}))]);
+    let mut action = input(cwd.clone());
+    action.action = GitStackedAction::CommitPushPr;
+    action.commit_message = Some("Commit".into());
+    run_stacked_action_with_text(&Git::default(), &FakePr::default(), Some(&text), action)
+        .await
+        .unwrap();
+    let prompts = text.prompts.lock().unwrap();
+    let commits = prompts[0]
+        .split("Commits:\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\nDiff stat:")
+        .next()
+        .unwrap();
+    assert!(commits.contains("local-only commit"));
+}
 #[tokio::test]
 async fn generation_failure_and_bad_schema_are_pre_mutation_errors() {
     for answer in [

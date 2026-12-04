@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A one-shot structured generation provider. Errors must not include prompt, output or cwd.
 /// The caller validates the returned value against the requested schema.
@@ -33,7 +34,8 @@ pub fn limit_context(value: &str, max: usize) -> String {
     format!("{prefix}\n\n[truncated]")
 }
 
-// v1 apps/server/src/git/commitMessage.ts:5-36, :68-74 @ 064e2b2814d.
+// v1 apps/server/src/git/commitMessage.ts:5-36, :68-74 and
+// packages/provider-core/src/server/textGenerationUtils.ts:52-76 @ 064e2b2814d.
 pub fn sanitize_commit_message(subject: &str, body: &str) -> (String, String) {
     let subject = subject
         .trim()
@@ -45,9 +47,9 @@ pub fn sanitize_commit_message(subject: &str, body: &str) -> (String, String) {
         .trim();
     let mut units = 0;
     let subject: String = subject
-        .chars()
-        .take_while(|c| {
-            units += c.len_utf16();
+        .graphemes(true)
+        .take_while(|cluster| {
+            units += cluster.encode_utf16().count();
             units <= 72
         })
         .collect();
