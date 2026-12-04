@@ -110,6 +110,55 @@ async fn commit_patch_is_bounded_with_v1_marker() {
 }
 
 #[tokio::test]
+async fn commit_context_rejects_unresolved_conflict_markers() {
+    let (_dir, cwd) = repo();
+    std::fs::write(cwd.join("file"), "base\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "base"]);
+    git(&cwd, &["checkout", "-b", "other"]);
+    std::fs::write(cwd.join("file"), "other\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "other"]);
+    git(&cwd, &["checkout", "main"]);
+    std::fs::write(cwd.join("file"), "main\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "main"]);
+    let merge = goat2_host_testkit::git()
+        .current_dir(&cwd)
+        .args(["merge", "other"])
+        .env("GIT_AUTHOR_NAME", "GOAT Test")
+        .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+        .env("GIT_COMMITTER_NAME", "GOAT Test")
+        .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let index_before = git(&cwd, &["ls-files", "--unmerged"]);
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+    std::fs::write(cwd.join("file"), "Heading\n=======\n").unwrap();
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+    std::fs::write(cwd.join("file"), "main\n").unwrap();
+    assert!(
+        prepare_commit_context(&Git::default(), &cwd, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(git(&cwd, &["ls-files", "--unmerged"]), index_before);
+}
+
+#[tokio::test]
 async fn pr_template_finds_mixed_case_committed_file() {
     let (_dir, cwd) = repo();
     std::fs::create_dir_all(cwd.join(".github")).unwrap();

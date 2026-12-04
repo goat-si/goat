@@ -184,6 +184,7 @@ pub(super) async fn prepare_commit_context(
         add.extend(paths.iter().map(|p| format!(":(top,literal){p}")));
         run(git, cwd, &add, &env).await?;
     } else {
+        check_conflict_markers(git, cwd, &env).await?;
         run(git, cwd, &args(&["add", "-A"]), &env).await?;
     }
     let summary = run(
@@ -202,7 +203,18 @@ pub(super) async fn prepare_commit_context(
     .trim()
     .to_owned();
     if summary.is_empty() {
-        return Ok(None);
+        // v1 GitVcsDriverCore.ts:1988-1993 @ 064e2b2814d still permits an
+        // empty staged diff when completing a merge.
+        let merge_head = run(
+            git,
+            cwd,
+            &args(&["rev-parse", "--git-path", "MERGE_HEAD"]),
+            &[],
+        )
+        .await?;
+        if !physical.join(merge_head.trim()).exists() {
+            return Ok(None);
+        }
     }
     let patch = run_limited(
         git,
@@ -478,4 +490,141 @@ pub(super) async fn read_style_examples(git: &Git, cwd: &Path) -> String {
         parts.push(format!("Local AGENTS.md:\n{}", content.trim()));
     }
     parts.join("\n\n")
+}
+
+// v1 apps/server/src/vcs/commitConflictMarkers.ts:17-117 @ 064e2b2814d. A lone
+// `=======` can be ordinary text; reject only a file with reported opening and
+// closing markers. Inspect the temporary index, never resolve the real index.
+async fn check_conflict_markers(
+    git: &Git,
+    cwd: &Path,
+    extra: &[(String, String)],
+) -> Result<(), GitActionError> {
+    let unmerged = run(
+        git,
+        cwd,
+        &args(&[
+            "-c",
+            "diff.relative=false",
+            "diff",
+            "--name-only",
+            "--diff-filter=U",
+            "-z",
+        ]),
+        extra,
+    )
+    .await?;
+    let paths: Vec<&str> = unmerged.split('\0').filter(|p| !p.is_empty()).collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut check_args = args(&[
+        "-c",
+        "diff.relative=false",
+        "diff",
+        "--check",
+        "--no-color",
+        "--",
+    ]);
+    check_args.extend(paths.iter().map(|p| format!(":(top,literal){p}")));
+    let mut env = non_interactive_env();
+    env.extend_from_slice(extra);
+    let check = git
+        .run(
+            "git_actions.conflict_markers",
+            cwd,
+            &check_args,
+            GitOptions {
+                env: env.clone(),
+                allow_non_zero_exit: true,
+                max_stdout: Some(16 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    if check.stdout_truncated || check.stdout_unfinished || !matches!(check.exit_code, Some(0 | 2))
+    {
+        return Err(GitActionError::GitFailed(
+            "Could not verify merge conflict markers.".into(),
+        ));
+    }
+    let mut empty_tree = None;
+    let mut conflicted = Vec::new();
+    for path in paths {
+        let prefix = format!("{path}:");
+        let lines: std::collections::BTreeSet<usize> = check
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter_map(|line| line.strip_suffix(": leftover conflict marker"))
+            .filter_map(|line| line.parse::<usize>().ok())
+            .filter_map(|line| line.checked_sub(1))
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let tree = match &empty_tree {
+            Some(tree) => tree,
+            None => {
+                let output = git
+                    .run(
+                        "git_actions.empty_tree",
+                        cwd,
+                        &args(&["hash-object", "-t", "tree", "--stdin"]),
+                        GitOptions {
+                            env: env.clone(),
+                            stdin: Some(String::new()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(map_git_error)?;
+                empty_tree.insert(output.stdout.trim().to_owned())
+            }
+        };
+        let diff = run(
+            git,
+            cwd,
+            &args(&[
+                "-c",
+                "diff.relative=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--text",
+                tree,
+                "--",
+                &format!(":(top,literal){path}"),
+            ]),
+            extra,
+        )
+        .await?;
+        let mut diff_lines = diff.lines();
+        if !diff_lines.by_ref().any(|line| line.starts_with("@@")) {
+            return Err(GitActionError::GitFailed(
+                "Could not verify merge conflict markers.".into(),
+            ));
+        }
+        let content: Vec<&str> = diff_lines
+            .filter_map(|line| line.strip_prefix('+'))
+            .collect();
+        let has_marker = |marker: char| {
+            content
+                .iter()
+                .enumerate()
+                .any(|(index, line)| lines.contains(&index) && line.starts_with(marker))
+        };
+        if has_marker('<') && has_marker('>') {
+            conflicted.push(path);
+        }
+    }
+    if !conflicted.is_empty() {
+        return Err(GitActionError::Precondition(format!(
+            "Cannot commit with unresolved merge conflicts in {}. Resolve them, then commit.",
+            conflicted.join(", ")
+        )));
+    }
+    Ok(())
 }
