@@ -22,6 +22,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   V1PullRequestDetailMenu,
@@ -368,6 +369,8 @@ export function V1PullRequestDetailSurface({
                 )}
               </section>
             </>
+          ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
+            <V1PullRequestTimeline key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">

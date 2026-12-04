@@ -20,6 +20,7 @@ import type {
   GitStatusResult,
   MachineRef,
   PullRequestDetail,
+  PullRequestActivity,
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
@@ -323,6 +324,8 @@ export interface ForgePort {
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
+  supportsPullRequestTimeline?(): boolean;
+  getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
@@ -448,6 +451,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const threadGeneration = new Map<string, number>();
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const timelineCache = new Map<string, CacheEntry<PullRequestActivity>>();
+  let timelineSupported = false;
+  let stopStatus: (() => void) | null = null;
   let stopCapability: (() => void) | null = null;
 
   const notify = () => {
@@ -457,6 +463,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
 
   const startWatching = () => {
     if (stopCapability !== null) return;
+    stopStatus = client.watchHostStatus((status) => {
+      const next = status?.pullRequestMethods?.includes("pull_request_timeline") === true;
+      if (timelineSupported !== next) { timelineSupported = next; timelineCache.clear(); notify(); }
+    });
     stopCapability = client.watchForgeCapability((flag) => {
       const next = flag === true;
       if (next !== enabled) {
@@ -471,6 +481,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   };
 
   const stopWatching = () => {
+    stopStatus?.();
+    stopStatus = null;
+    timelineSupported = false;
+    timelineCache.clear();
     stopCapability?.();
     stopCapability = null;
     enabled = false;
@@ -654,6 +668,23 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return result.value.pullRequestList;
       });
     },
+    supportsPullRequestTimeline: () => enabled && timelineSupported,
+    async getPullRequestTimeline(input) {
+      if (!enabled || !timelineSupported) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
+      const cached = timelineCache.get(key);
+      if (!input.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
+      return coalesced(`pull_request_timeline:${key}:${input.refresh ? 1 : 0}`, async () => {
+        const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+        const result = await client.pullRequestTimeline(request);
+        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request timeline.");
+        const activity = result.value?.pullRequestTimeline;
+        if (!activity) throw new Error("Invalid pull_request_timeline response from host.");
+        timelineCache.set(key, { value: activity, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        return activity;
+      });
+    },
     async getPullRequest(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
@@ -696,6 +727,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return client.subscribePullRequest(
         input,
         (detail) => {
+          timelineCache.delete(scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId));
           cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);
           notify();

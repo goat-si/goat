@@ -92,6 +92,31 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("gates timeline frames on host advertisement, routes and caches scoped reads", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (sub?.type !== "subscribe_host_status") throw new Error("missing subscription");
+    h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    expect(port.supportsPullRequestTimeline?.()).toBe(false);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1", machine: { nodeId: "remote", name: "Remote" } };
+    await expect(port.getPullRequestTimeline?.(input)).rejects.toThrow();
+    expect(h.sent.filter((frame) => frame.type === "pull_request_timeline")).toHaveLength(0);
+    h.emit({ type: "host_status", subId: sub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_timeline"] } as HostFrame);
+    expect(port.supportsPullRequestTimeline?.()).toBe(true);
+    const first = port.getPullRequestTimeline?.(input);
+    const frame = h.sent.find((entry) => entry.type === "pull_request_timeline");
+    if (frame?.type !== "pull_request_timeline") throw new Error("missing timeline frame");
+    expect(frame.machine?.nodeId).toBe("remote");
+    expect(frame.threadId).toBe("t1");
+    const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestTimeline: activity } });
+    await expect(first).resolves.toEqual(activity);
+    await expect(port.getPullRequestTimeline?.(input)).resolves.toEqual(activity);
+    expect(h.sent.filter((entry) => entry.type === "pull_request_timeline")).toHaveLength(1);
+    stop();
+  });
   it("a thread read that was in flight when a link change invalidated the thread neither fills the cache nor is joined", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);
