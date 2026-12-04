@@ -1229,16 +1229,54 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             // own task (the only sender of its frames, so a list never arrives
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            let git_progress: Option<crate::forge::git_actions::progress::GitActionProgressSink> =
+                                match &frame {
+                                    ClientFrame::GitRunAction { cwd, action, .. } => {
+                                        let tx = tx.clone();
+                                        let req_id = req_id.clone();
+                                        let cwd = cwd.as_str().to_owned();
+                                        let action = *action;
+                                        Some(Arc::new(move |event| {
+                                            send(
+                                                &tx,
+                                                HostFrame::GitActionProgress {
+                                                    machine: None,
+                                                    req_id: req_id.clone(),
+                                                    cwd: cwd.clone(),
+                                                    action,
+                                                    event,
+                                                },
+                                            );
+                                        }))
+                                    }
+                                    _ => None,
+                                };
                             let conn_alive = conn_alive.clone();
-                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
-                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
-                            match reply {
-                                Ok(value) => {
-                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
-                                    send(&tx,HostFrame::command_ok(req_id,value))
+                            tokio::spawn(async move {
+                                let run_cmd = async {
+                                    if let Some(trace) = send_trace {
+                                        crate::send_trace::ACTIVE
+                                            .scope(trace, host.command_from_connection(conn_id, conn_alive, frame))
+                                            .await
+                                    } else {
+                                        host.command_from_connection(conn_id, conn_alive, frame).await
+                                    }
+                                };
+                                let reply = if let Some(sink) = git_progress {
+                                    crate::forge::git_actions::progress::ACTIVE_GIT_ACTION_PROGRESS
+                                        .scope(sink, run_cmd)
+                                        .await
+                                } else {
+                                    run_cmd.await
+                                };
+                                match reply {
+                                    Ok(value) => {
+                                        if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                        send(&tx,HostFrame::command_ok(req_id,value))
+                                    }
+                                    Err(e) => send(&tx,HostFrame::command_err(req_id,e))
                                 }
-                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            });
                             continue;
                         }
                         match frame {

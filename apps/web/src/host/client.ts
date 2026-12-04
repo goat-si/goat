@@ -16,7 +16,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffFileContents, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -123,6 +123,8 @@ export interface CommandOptions {
   readonly readOnly?: boolean;
   /** Retain the pending waiter while connected (same mechanism as `fork_thread`, c443bf9c673) so slow host answers are never discarded. */
   readonly retainWhileConnected?: boolean;
+  /** Optional listener receiving live `git_action_progress` frames for this command's `reqId`. */
+  readonly onGitActionProgress?: (event: GitActionProgressEvent) => void;
 }
 
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
@@ -482,6 +484,7 @@ export class HostClient {
   commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
   private pendingReadOnly = new Set<string>();
+  private gitActionProgressListeners = new Map<string, (event: GitActionProgressEvent) => void>();
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
    * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
@@ -852,6 +855,7 @@ export class HostClient {
       }
       this.pending.clear();
       this.pendingReadOnly.clear();
+      this.gitActionProgressListeners.clear();
       this.forwardReadReqIds.clear();
       this.appearanceReqIds.clear();
       this.fleetUpdateReqIds.clear();
@@ -1264,7 +1268,12 @@ export class HostClient {
       this.previewFrameSubs.get(frame.subId)?.cb(frame.event);
       return;
     }
+    if (frame.type === "git_action_progress") {
+      this.gitActionProgressListeners.get(frame.reqId)?.(frame.event);
+      return;
+    }
     if (frame.type === "command_result") {
+      this.gitActionProgressListeners.delete(frame.reqId);
       const usageWaiter = this.usagePending.get(frame.reqId);
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
@@ -1614,6 +1623,7 @@ export class HostClient {
       const timer = retain ? null : setTimeout(() => {
         if (!this.pending.delete(reqId)) return;
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve({
           type: "command_result",
           reqId,
@@ -1624,9 +1634,13 @@ export class HostClient {
         });
       }, effectiveTimeoutMs);
       if (readOnly) this.pendingReadOnly.add(reqId);
+      if (options?.onGitActionProgress) {
+        this.gitActionProgressListeners.set(reqId, options.onGitActionProgress);
+      }
       this.pending.set(reqId, (r) => {
         if (timer !== null) clearTimeout(timer);
         this.pendingReadOnly.delete(reqId);
+        this.gitActionProgressListeners.delete(reqId);
         resolve(r);
       });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
@@ -3282,13 +3296,21 @@ export class HostClient {
     });
   }
 
-  /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
+  /** Run a stacked git commit / push / create-PR action (P3-G / S12), streaming live hook progress. */
   gitRunAction(
     input: Omit<CommandBody<"git_run_action">, "type">,
     clientRequestId = newId(),
+    options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
-    return this.command({ type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+    return this.command(
+      { type: "git_run_action", ...rest, ...this.panelThreadFields(threadId, machine) },
+      clientRequestId,
+      {
+        retainWhileConnected: true,
+        ...(options?.onProgress ? { onGitActionProgress: options.onProgress } : {}),
+      },
+    );
   }
 
   /** Read the pull request linked to a thread (P3-G / S12). */

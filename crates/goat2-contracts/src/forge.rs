@@ -605,6 +605,61 @@ pub struct GitActionResult {
     pub pr: GitPrStep,
 }
 
+/// Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressPhase {
+    Branch,
+    Commit,
+    Push,
+    Pr,
+}
+
+/// Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitActionProgressStream {
+    Stdout,
+    Stderr,
+}
+
+/// Live progress event streamed while `git_run_action` is running
+/// (v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum GitActionProgressEvent {
+    ActionStarted {
+        phases: Vec<GitActionProgressPhase>,
+    },
+    PhaseStarted {
+        phase: GitActionProgressPhase,
+        label: String,
+    },
+    HookStarted {
+        hook_name: String,
+    },
+    HookOutput {
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<String>")]
+        hook_name: Option<String>,
+        stream: GitActionProgressStream,
+        text: String,
+    },
+    HookFinished {
+        hook_name: String,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<i32>")]
+        exit_code: Option<i32>,
+        #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+        #[schemars(with = "crate::serde_util::Nullable<u32>")]
+        duration_ms: Option<u32>,
+    },
+}
+
 /// Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

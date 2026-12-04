@@ -4912,6 +4912,145 @@
       ],
       "type": "object"
     },
+    "GitActionProgressEvent": {
+      "description": "Live progress event streamed while `git_run_action` is running\n(v1 `GitActionProgressEvent`, `packages/contracts/src/git.ts:460-490` @ 9a305e95e5b).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "action_started",
+              "type": "string"
+            },
+            "phases": {
+              "items": {
+                "$ref": "#/$defs/GitActionProgressPhase"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "phases"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "phase_started",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/GitActionProgressPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "hookName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "hook_output",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/GitActionProgressStream"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "stream",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "durationMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "hookName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "hook_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hookName",
+            "exitCode",
+            "durationMs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GitActionProgressPhase": {
+      "description": "Phase of a stacked Git action (v1 `GitActionProgressPhase`, `packages/contracts/src/git.ts:27` @ 9a305e95e5b).",
+      "enum": [
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "type": "string"
+    },
+    "GitActionProgressStream": {
+      "description": "Output stream for hook progress lines (v1 `GitActionProgressStream`, `packages/contracts/src/git.ts:28` @ 9a305e95e5b).",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
     "GitActionResult": {
       "description": "Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).",
       "properties": {
@@ -21845,6 +21984,39 @@
         "reqId",
         "threadId",
         "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/GitActionProgressEvent"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "git_action_progress",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "cwd",
+        "action",
+        "event"
       ],
       "type": "object"
     },

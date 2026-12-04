@@ -37,6 +37,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,
+  git_action_progress: true,
   host_status: true,
   inbox: true,
   item_started: true,
@@ -210,12 +211,19 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   });
   const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => { const e = sendNow(frame); return e ? Effect.fail(e) : Effect.void; }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+  const command = (
+    raw: CommandBody,
+    options?: {
+      clientRequestId?: string;
+      onProgress?: (frame: Extract<HostFrame, { type: "git_action_progress" }>) => void;
+    },
+  ) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
     const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
     if (scoped instanceof Goat2CommandError) { resume(Effect.fail(scoped)); return; }
     const body = scoped;
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
+      if (frame.type === "git_action_progress") { options?.onProgress?.(frame); return; }
       if (frame.type !== "command_result" && frame.type !== "error") return;
       requests.delete(reqId);
       if (frame.type === "error") return resume(Effect.fail(new Goat2CommandError({ code: frame.code, reason: frame.code, message: frame.message })));

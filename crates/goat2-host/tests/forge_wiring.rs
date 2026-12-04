@@ -375,6 +375,13 @@ async fn send_json(ws: &mut Ws, value: Value) {
         .unwrap();
 }
 
+async fn recv_command_result(ws: &mut Ws, req_id: &str) -> Value {
+    recv_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Vec::new();
     loop {
@@ -545,7 +552,7 @@ async fn s12_commit_push_create_pr_dedupe_and_thread_pr_link_over_ws() {
         "threadId": thread_id,
     });
     send_json(&mut ws, action_frame.clone()).await;
-    let act = recv_until(&mut ws, |v| v["reqId"] == "act1").await;
+    let act = recv_command_result(&mut ws, "act1").await;
     assert_eq!(act["ok"], true, "{act}");
     let ga = &act["value"]["gitAction"];
     assert_eq!(ga["action"], "commit_push_pr");
@@ -668,7 +675,7 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
         }),
     )
     .await;
-    let setup = recv_until(&mut ws, |v| v["reqId"] == "setup").await;
+    let setup = recv_command_result(&mut ws, "setup").await;
     assert_eq!(setup["ok"], true, "{setup}");
 
     // Subscribe to PR #42 -> opens visibility lease and receives initial pending checks.
@@ -908,7 +915,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let clean = recv_until(&mut ws, |v| v["reqId"] == "clean-cp").await;
+    let clean = recv_command_result(&mut ws, "clean-cp").await;
     assert_eq!(clean["ok"], true, "{clean}");
     assert_eq!(
         clean["value"]["gitAction"]["commit"]["status"],
@@ -938,7 +945,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let sel = recv_until(&mut ws, |v| v["reqId"] == "sel").await;
+    let sel = recv_command_result(&mut ws, "sel").await;
     assert_eq!(sel["ok"], true, "{sel}");
     assert_eq!(sel["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(
@@ -981,7 +988,7 @@ async fn local_git_action_edge_cases_match_v1() {
         }),
     )
     .await;
-    let existing = recv_until(&mut ws, |v| v["reqId"] == "existing-pr").await;
+    let existing = recv_command_result(&mut ws, "existing-pr").await;
     assert_eq!(existing["ok"], true, "{existing}");
     assert_eq!(
         existing["value"]["gitAction"]["pr"]["status"],
@@ -1389,7 +1396,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
         }),
     )
     .await;
-    let res = recv_until(&mut ws, |v| v["reqId"] == "sub-sel").await;
+    let res = recv_command_result(&mut ws, "sub-sel").await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["gitAction"]["commit"]["status"], "created");
     let committed = run_git(&work, &["show", "--name-only", "--pretty=format:", "HEAD"]);
@@ -1844,7 +1851,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     let mut retry = frame;
     retry["reqId"] = json!("unauth-2");
     send_json(&mut ws, retry).await;
-    let ok = recv_until(&mut ws, |v| v["reqId"] == "unauth-2").await;
+    let ok = recv_command_result(&mut ws, "unauth-2").await;
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["value"]["gitAction"]["branch"]["status"], "created");
     assert_eq!(ok["value"]["gitAction"]["commit"]["status"], "created");
@@ -1907,7 +1914,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         }),
     )
     .await;
-    let init = recv_until(&mut ws, |v| v["reqId"] == "init-pr").await;
+    let init = recv_command_result(&mut ws, "init-pr").await;
     assert_eq!(init["ok"], true, "{init}");
 
     send_json(
@@ -1947,7 +1954,7 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "threadId": thread_id,
     });
     send_json(&mut ws, partial_frame.clone()).await;
-    let failed = recv_until(&mut ws, |v| v["reqId"] == "partial-1").await;
+    let failed = recv_command_result(&mut ws, "partial-1").await;
     assert_eq!(failed["ok"], false, "{failed}");
     let completed = &failed["error"]["details"]["completed"];
     assert_eq!(completed["commit"]["status"], "created", "{failed}");
@@ -2602,6 +2609,113 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
             .expect_err("in-process LinkThreadPullRequest must reject invalid URL");
         assert_eq!(direct.reason, "invalid_request");
     }
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_run_action_streams_live_hook_progress_before_command_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = TempDir::new().unwrap();
+    let (_repo_root, _bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // Gate files prove progress frames arrive over WS *while* the pre-commit hook is still running
+    // (AGENTS.md fake-child rule: synchronize on readiness/release files, never fixed sleeps).
+    let gate_dir = TempDir::new().unwrap();
+    let release_file = gate_dir.path().join("release");
+    let hook_path = work.join(".git").join("hooks").join("pre-commit");
+    let hook_script = format!(
+        "#!/bin/sh\nprintf 'hook-stdout-live\\n'\nprintf 'hook-stderr-live\\n' >&2\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'hook-done-line\\n'\nexit 0\n",
+        release_file.display()
+    );
+    std::fs::write(&hook_path, hook_script).unwrap();
+    let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook_path, perms).unwrap();
+
+    std::fs::write(work.join("live_hook.txt"), "streaming test\n").unwrap();
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "live-hook-1",
+            "clientRequestId": "live-hook-key-1",
+            "cwd": cwd,
+            "action": "commit",
+            "commitMessage": "feat: live hook streaming",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+
+    // Collect live progress frames BEFORE releasing the hook — command_result MUST NOT arrive yet.
+    let mut saw_phase = false;
+    let mut saw_hook_started = false;
+    let mut saw_stdout = false;
+    let mut saw_stderr = false;
+    while !(saw_phase && saw_hook_started && saw_stdout && saw_stderr) {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        assert_eq!(
+            frame["type"], "git_action_progress",
+            "expected git_action_progress while hook is blocked, got {frame}"
+        );
+        match frame["event"]["kind"].as_str() {
+            Some("phase_started") if frame["event"]["label"] == "Committing..." => saw_phase = true,
+            Some("hook_started") if frame["event"]["hookName"] == "pre-commit" => {
+                saw_hook_started = true
+            }
+            Some("hook_output") if frame["event"]["text"] == "hook-stdout-live" => {
+                saw_stdout = true
+            }
+            Some("hook_output")
+                if frame["event"]["stream"] == "stderr"
+                    && frame["event"]["text"] == "hook-stderr-live" =>
+            {
+                saw_stderr = true
+            }
+            _ => {}
+        }
+    }
+
+    // Release the hook so git commit finishes, then verify hook_finished precedes command_result.
+    std::fs::write(&release_file, "go").unwrap();
+    let mut saw_done_line = false;
+    let mut saw_hook_finished = false;
+    let result = loop {
+        let frame = recv_until(&mut ws, |v| v["reqId"] == "live-hook-1").await;
+        if frame["type"] == "command_result" {
+            break frame;
+        }
+        assert_eq!(frame["type"], "git_action_progress", "{frame}");
+        match frame["event"]["kind"].as_str() {
+            Some("hook_output") if frame["event"]["text"] == "hook-done-line" => {
+                saw_done_line = true
+            }
+            Some("hook_finished")
+                if frame["event"]["hookName"] == "pre-commit"
+                    && frame["event"]["exitCode"] == 0 =>
+            {
+                saw_hook_finished = true
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_done_line, "missed hook-done-line before command_result");
+    assert!(
+        saw_hook_finished,
+        "missed hook_finished before command_result"
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["value"]["gitAction"]["commit"]["status"], "created");
 
     host.shutdown().await;
     server.abort();

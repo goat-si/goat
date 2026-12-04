@@ -6982,6 +6982,22 @@ pub enum HostFrame {
         thread_id: ThreadId,
         contents: crate::vcs::DiffFileContents,
     },
+    /// Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.
+    GitActionProgress {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        cwd: String,
+        action: crate::GitStackedAction,
+        event: crate::GitActionProgressEvent,
+    },
     /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
     /// `payload_too_large` (C5-28): the frame for that subscription would have been over
     /// [crate::limits::HOST_FRAME_MAX_BYTES], so it was not sent; the subscription stays open.

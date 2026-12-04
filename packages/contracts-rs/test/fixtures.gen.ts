@@ -4931,6 +4931,19 @@ export const host_frame__fleet_summary = {
   "type": "fleet_summary"
 } satisfies HostFrame;
 
+export const host_frame__git_action_progress = {
+  "action": "commit",
+  "cwd": "/tmp/repo",
+  "event": {
+    "hookName": "pre-commit",
+    "kind": "hook_output",
+    "stream": "stderr",
+    "text": "Running eslint on src/app.ts"
+  },
+  "reqId": "req-git-action-1",
+  "type": "git_action_progress"
+} satisfies HostFrame;
+
 export const host_frame__host_status = {
   "admission": {
     "maxRuns": null,

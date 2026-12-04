@@ -25,14 +25,18 @@ pub use pull::pull_current_branch;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
-    GitCommitStepStatus, GitCreateBranchResult, GitDeleteBranchResult, GitPrStep, GitPrStepStatus,
-    GitPushStep, GitPushStepStatus, GitStackedAction, GitStatusFile, GitStatusResult,
-    GitWorkingTreeStatus, PullRequestSummary,
+    GitActionProgressEvent, GitActionProgressPhase, GitActionResult, GitBranchStep,
+    GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep, GitCommitStepStatus,
+    GitCreateBranchResult, GitDeleteBranchResult, GitPrStep, GitPrStepStatus, GitPushStep,
+    GitPushStepStatus, GitStackedAction, GitStatusFile, GitStatusResult, GitWorkingTreeStatus,
+    PullRequestSummary,
 };
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
+pub mod progress;
+#[cfg(test)]
+mod progress_tests;
 mod push;
 #[cfg(test)]
 mod push_tests;
@@ -44,6 +48,7 @@ mod text_context_tests;
 pub mod text_generation;
 #[cfg(test)]
 mod text_generation_tests;
+mod trace2;
 mod upstream;
 #[cfg(test)]
 mod upstream_tests;
@@ -968,6 +973,18 @@ pub async fn run_stacked_action_with_text(
         validate_ref_name(base, "base branch").map_err(GitActionFailure::pre_mutation)?;
     }
 
+    let mut action_started = false;
+    let action_kind = input.action;
+    let action_feature_branch = input.feature_branch;
+    let mut ensure_action_started = || {
+        if !action_started {
+            action_started = true;
+            progress::emit(GitActionProgressEvent::ActionStarted {
+                phases: progress::phases_for_action(action_kind, action_feature_branch),
+            });
+        }
+    };
+
     // v1 GitManager.ts:1770-1823,2746-2781 @ 064e2b2814d: resolve one suggestion
     // before checkout, and derive a branch from a custom subject without a provider.
     let needs_branch = input.feature_branch
@@ -979,6 +996,7 @@ pub async fn run_stacked_action_with_text(
         .commit_message
         .as_deref()
         .is_none_or(|s| s.trim().is_empty());
+    let mut branch_phase_announced = false;
     let mut skip_selected_commit = false;
     if wants_commit
         && initial.has_working_tree_changes
@@ -992,6 +1010,19 @@ pub async fn run_stacked_action_with_text(
         let mut preferred = None;
         if needs_message {
             if let Some(generator) = text {
+                ensure_action_started();
+                if input.feature_branch {
+                    branch_phase_announced = true;
+                    progress::emit(GitActionProgressEvent::PhaseStarted {
+                        phase: GitActionProgressPhase::Branch,
+                        label: "Preparing feature branch...".to_owned(),
+                    });
+                } else {
+                    progress::emit(GitActionProgressEvent::PhaseStarted {
+                        phase: GitActionProgressPhase::Commit,
+                        label: "Generating commit message...".to_owned(),
+                    });
+                }
                 let context = text_context::prepare_commit_context(
                     git,
                     &repo_root,
@@ -1202,6 +1233,7 @@ pub async fn run_stacked_action_with_text(
     };
 
     // -------------------- Mutating steps with partial-failure tracking --------------------
+    ensure_action_started();
     let mut mutated = false;
     let mut branch_step = GitBranchStep {
         status: GitBranchStepStatus::SkippedNotRequested,
@@ -1246,20 +1278,27 @@ pub async fn run_stacked_action_with_text(
 
     // Step 1: Optional feature branch creation (v1 GitManager.ts:3041-3060).
     if let Some(name) = validated_feature_branch {
+        if !branch_phase_announced {
+            progress::emit(GitActionProgressEvent::PhaseStarted {
+                phase: GitActionProgressPhase::Branch,
+                label: "Preparing feature branch...".to_owned(),
+            });
+        }
         mutated = true;
-        if let Err(err) = git
-            .run(
-                "git_actions.checkout_feature_branch",
-                &repo_root,
-                &["checkout", "-b", name.as_str()],
-                GitOptions {
-                    env: non_interactive_env(),
-                    timeout: Some(QUICK_TIMEOUT),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_git_error)
+        if let Err(err) = trace2::run_git_with_hook_progress(
+            git,
+            "git_actions.checkout_feature_branch",
+            &repo_root,
+            &["checkout", "-b", name.as_str()],
+            GitOptions {
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+        .map_err(map_git_error)
         {
             return Err(fail(
                 err,
@@ -1324,6 +1363,10 @@ pub async fn run_stacked_action_with_text(
                 }
             };
             mutated = true;
+            progress::emit(GitActionProgressEvent::PhaseStarted {
+                phase: GitActionProgressPhase::Commit,
+                label: "Committing...".to_owned(),
+            });
             // v1 @ 064e2b2814d GitVcsDriverCore.ts:1893-1903: a conflicted path outside the selection
             // keeps the index as it is (reset would drop its conflict stages) and the commit takes
             // only the selected paths (`commit --only`, :2041-2056).
@@ -1506,20 +1549,21 @@ pub async fn run_stacked_action_with_text(
                     commit_args.insert(0, "--literal-pathspecs");
                     commit_args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"]);
                 }
-                if let Err(err) = git
-                    .run(
-                        "git_actions.commit",
-                        &repo_root,
-                        &commit_args,
-                        GitOptions {
-                            env: non_interactive_env(),
-                            stdin: only_paths,
-                            timeout: Some(COMMIT_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_git_error)
+                if let Err(err) = trace2::run_git_with_hook_progress(
+                    git,
+                    "git_actions.commit",
+                    &repo_root,
+                    &commit_args,
+                    GitOptions {
+                        env: non_interactive_env(),
+                        stdin: only_paths,
+                        timeout: Some(COMMIT_TIMEOUT),
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .await
+                .map_err(map_git_error)
                 {
                     return Err(fail(
                         err,
@@ -1562,6 +1606,10 @@ pub async fn run_stacked_action_with_text(
 
     // Step 3: Push (v1 GitVcsDriverCore.ts:2568-2710).
     if wants_push {
+        progress::emit(GitActionProgressEvent::PhaseStarted {
+            phase: GitActionProgressPhase::Push,
+            label: "Pushing...".to_owned(),
+        });
         let details = match read_git_status(git, &repo_root).await {
             Ok(d) => d,
             Err(err) => {
@@ -1629,6 +1677,10 @@ pub async fn run_stacked_action_with_text(
 
     // Step 4: Create or open existing PR (v1 GitManager.ts:2213-2347).
     if wants_pr {
+        progress::emit(GitActionProgressEvent::PhaseStarted {
+            phase: GitActionProgressPhase::Pr,
+            label: "Preparing PR...".to_owned(),
+        });
         let details = match read_git_status(git, &repo_root).await {
             Ok(d) => d,
             Err(err) => {
@@ -1711,6 +1763,10 @@ pub async fn run_stacked_action_with_text(
             let generated_pr = if let Some(generator) =
                 text.filter(|_| input.pr_title.is_none() && input.pr_body.is_none())
             {
+                progress::emit(GitActionProgressEvent::PhaseStarted {
+                    phase: GitActionProgressPhase::Pr,
+                    label: "Generating PR content...".to_owned(),
+                });
                 // v1 GitManager.ts:1758-1769 @ 064e2b2814d: use the remote-tracking
                 // base for the branch's remote, falling back to the primary remote.
                 let branch_remote =
@@ -1843,6 +1899,10 @@ pub async fn run_stacked_action_with_text(
                 .map(|(_, body)| body)
                 .unwrap_or_else(|| input.pr_body.unwrap_or_default());
             mutated = true;
+            progress::emit(GitActionProgressEvent::PhaseStarted {
+                phase: GitActionProgressPhase::Pr,
+                label: "Creating pull request...".to_owned(),
+            });
             let created = match pr_driver
                 .create_pr(
                     &repo_root,

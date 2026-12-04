@@ -472,68 +472,99 @@ export function runGoat2GitStackedAction(
     prDraft?: boolean;
   },
 ): Stream.Stream<GitActionProgressEvent, GitManagerError> {
-  const started: GitActionProgressEvent = {
-    actionId: input.actionId,
-    cwd: input.cwd,
-    action: input.action,
-    kind: "action_started",
-    phases: phasesForAction(input),
-  };
-  const execute = wire
-    .command(
-      {
-        type: "git_run_action",
-        cwd: input.cwd,
-        action: input.action,
-        ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
-        ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
-        ...(input.branchName !== undefined ? { branchName: input.branchName } : {}),
-        ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
-        ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
-        ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
-        ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
-        ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
-        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
-        ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
-      },
-      { clientRequestId: input.actionId },
-    )
-    .pipe(
-      Effect.flatMap((value) => {
-        const result = value?.gitAction;
-        if (!result) {
-          return Effect.fail(
-            new GitManagerError({
-              operation: input.action,
-              cwd: input.cwd,
-              detail: "Host did not return a git action result",
-            }),
-          );
-        }
-        return readGitStatus(wire, input.cwd, true).pipe(
-          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
-          Effect.ignore,
-          Effect.as<GitActionProgressEvent>({
-            actionId: input.actionId,
-            cwd: input.cwd,
-            action: input.action,
-            kind: "action_finished",
-            result: toStackedActionResult(result),
-          }),
+  return Stream.callback<GitActionProgressEvent, GitManagerError>(
+    (queue) =>
+      Effect.gen(function* () {
+        Queue.offerUnsafe(queue, {
+          actionId: input.actionId,
+          cwd: input.cwd,
+          action: input.action,
+          kind: "action_started",
+          phases: phasesForAction(input),
+        });
+        yield* Effect.forkScoped(
+          wire
+            .command(
+              {
+                type: "git_run_action",
+                cwd: input.cwd,
+                action: input.action,
+                ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
+                ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
+                ...(input.branchName !== undefined ? { branchName: input.branchName } : {}),
+                ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
+                ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
+                ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
+                ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
+                ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
+                ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+                ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
+              },
+              {
+                clientRequestId: input.actionId,
+                onProgress: (frame) => {
+                  const ev = frame.event;
+                  if (ev.kind === "action_started") return;
+                  Queue.offerUnsafe(queue, {
+                    actionId: input.actionId,
+                    cwd: input.cwd,
+                    action: input.action,
+                    ...ev,
+                  });
+                },
+              },
+            )
+            .pipe(
+              Effect.flatMap((value) => {
+                const result = value?.gitAction;
+                if (!result) {
+                  return Effect.fail(
+                    new GitManagerError({
+                      operation: input.action,
+                      cwd: input.cwd,
+                      detail: "Host did not return a git action result",
+                    }),
+                  );
+                }
+                return readGitStatus(wire, input.cwd, true).pipe(
+                  Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+                  Effect.ignore,
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      Queue.offerUnsafe(queue, {
+                        actionId: input.actionId,
+                        cwd: input.cwd,
+                        action: input.action,
+                        kind: "action_finished",
+                        result: toStackedActionResult(result),
+                      });
+                      Queue.endUnsafe(queue);
+                    }),
+                  ),
+                );
+              }),
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  Queue.failCauseUnsafe(
+                    queue,
+                    Cause.fail(
+                      error instanceof GitManagerError
+                        ? error
+                        : new GitManagerError({
+                            operation: input.action,
+                            cwd: input.cwd,
+                            detail: wireDetail(error, "Git action failed"),
+                            cause: error,
+                          }),
+                    ),
+                  );
+                }),
+              ),
+            ),
         );
       }),
-      Effect.mapError((error) =>
-        error instanceof GitManagerError
-          ? error
-          : new GitManagerError({
-              operation: input.action,
-              cwd: input.cwd,
-              detail: wireDetail(error, "Git action failed"),
-              cause: error,
-            }),
-      ),
-    );
-  return Stream.concat(Stream.succeed(started), Stream.fromEffect(execute));
+    { bufferSize: Infinity },
+  );
 }
 
 function readThreadPatch(

@@ -466,4 +466,98 @@ describe("GOAT 2 git, vcs, and diff methods", () => {
       ]),
     );
   });
+
+  it("streams live git_action_progress events (phase, hook_started, hook_output, hook_finished) before action_finished", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "git_status") {
+          return { type: "command_result", ok: true, value: { gitStatus: SAMPLE_STATUS } };
+        }
+        if (frame.type === "git_run_action") {
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "action_started", phases: ["commit"] },
+          });
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "phase_started", phase: "commit", label: "Committing..." },
+          });
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "hook_started", hookName: "pre-commit" },
+          });
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "hook_output", hookName: "pre-commit", stream: "stdout", text: "lint ok" },
+          });
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "hook_output", hookName: "pre-commit", stream: "stderr", text: "1 warning" },
+          });
+          host.push({
+            type: "git_action_progress",
+            reqId: frame.reqId,
+            cwd: frame.cwd,
+            action: frame.action,
+            event: { kind: "hook_finished", hookName: "pre-commit", exitCode: 0, durationMs: 42 },
+          });
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              gitAction: {
+                action: frame.action,
+                branch: { status: "skipped_not_requested" },
+                commit: { status: "created", commitSha: "def456", subject: "Hooked commit" },
+                push: { status: "skipped_not_requested" },
+                pr: { status: "skipped_not_requested" },
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          runGoat2GitStackedAction(wire, {
+            actionId: "act-hook-1",
+            cwd: "/repo",
+            action: "commit",
+            commitMessage: "Hooked commit",
+            cwdOnlyIntent: "local_draft",
+          }).pipe(Stream.runCollect),
+        host,
+      ),
+    );
+    expect(events.map((e) => e.kind)).toEqual([
+      "action_started",
+      "phase_started",
+      "hook_started",
+      "hook_output",
+      "hook_output",
+      "hook_finished",
+      "action_finished",
+    ]);
+    expect(events[2]).toMatchObject({ actionId: "act-hook-1", kind: "hook_started", hookName: "pre-commit" });
+    expect(events[3]).toMatchObject({ kind: "hook_output", stream: "stdout", text: "lint ok" });
+    expect(events[4]).toMatchObject({ kind: "hook_output", stream: "stderr", text: "1 warning" });
+    expect(events[5]).toMatchObject({ kind: "hook_finished", hookName: "pre-commit", exitCode: 0, durationMs: 42 });
+  });
 });

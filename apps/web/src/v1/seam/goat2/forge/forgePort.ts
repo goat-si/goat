@@ -15,6 +15,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   ForgeProviderStatus,
+  GitActionProgressEvent,
   GitActionResult,
   GitStackedAction,
   GitStatusResult,
@@ -318,7 +319,10 @@ export interface ForgePort {
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
-  runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
+  runGitAction(
+    input: ForgeGitActionInput,
+    options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
+  ): Promise<GitActionResult>;
   getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
   /** Drops the cached linked PRs of one thread and notifies, after a link or unlink changed them on the host. */
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
@@ -570,10 +574,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return parsed;
       });
     },
-    async runGitAction(input) {
+    async runGitAction(input, options) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
-      const result = await client.gitRunAction(input);
+      const result = await client.gitRunAction(input, undefined, options);
       if (!result.ok) {
         throw new Error(result.error?.message ?? "Git action failed.");
       }
