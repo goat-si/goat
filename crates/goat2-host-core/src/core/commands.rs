@@ -626,16 +626,37 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
+async fn matching_thread_checkout(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    repo_root: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let card = host.inner.store.card(thread_id?)?;
+    card.workspace.as_ref()?;
+    let cwd = std::path::Path::new(card.resolved_cwd())
+        .canonicalize()
+        .ok()?;
+    let root = host
+        .inner
+        .forge
+        .git_worktree_root(&cwd)
+        .await
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    (root == repo_root?.canonicalize().ok()?).then_some(cwd)
+}
+
 fn record_git_branch(
     host: &Host,
     thread_id: Option<&ThreadId>,
-    cwd: &std::path::Path,
+    cwd: Option<&std::path::Path>,
     branch: &str,
 ) -> Result<(), StoreError> {
     let Some(id) = thread_id else {
         return Ok(());
     };
-    let Ok(cwd) = cwd.canonicalize() else {
+    let Some(cwd) = cwd else {
         return Ok(());
     };
     host.append_decided(id, |card| {
@@ -6512,6 +6533,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             } else {
                 None
             };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
             match host
                 .inner
                 .forge
@@ -6522,13 +6545,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
                         && let Some(branch) = result.branch.name.as_deref()
                     {
-                        record_git_branch(
-                            host,
-                            thread_id.as_ref(),
-                            record_root.as_deref().unwrap_or(&cwd_path),
-                            branch,
-                        )
-                        .map_err(store_error)?;
+                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), branch)
+                            .map_err(store_error)?;
                     }
                     Ok(CommandValue {
                         git_action: Some(Box::new(result)),
@@ -6547,12 +6565,8 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                         })
                         && branch.status == goat2_contracts::GitBranchStepStatus::Created
                         && let Some(name) = branch.name.as_deref()
-                        && let Err(store_err) = record_git_branch(
-                            host,
-                            thread_id.as_ref(),
-                            record_root.as_deref().unwrap_or(&cwd_path),
-                            name,
-                        )
+                        && let Err(store_err) =
+                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), name)
                     {
                         tracing::error!(error = %store_err, "failed to record branch after partial git action");
                     }
@@ -6610,13 +6624,15 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             } else {
                 None
             };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
             match host.inner.forge.git_create_branch(input).await {
                 Ok(result) => {
                     if result.checked_out {
                         record_git_branch(
                             host,
                             thread_id.as_ref(),
-                            record_root.as_deref().unwrap_or(&cwd_path),
+                            record_cwd.as_deref(),
                             &result.branch,
                         )
                         .map_err(store_error)?;
@@ -6683,12 +6699,14 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             } else {
                 None
             };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
             match host.inner.forge.git_checkout_branch(input).await {
                 Ok(result) => {
                     record_git_branch(
                         host,
                         thread_id.as_ref(),
-                        record_root.as_deref().unwrap_or(&cwd_path),
+                        record_cwd.as_deref(),
                         &result.branch,
                     )
                     .map_err(store_error)?;
