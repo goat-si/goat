@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { GOAT2_PHONE_PR_READ_METHOD_SCOPES } from "./phonePolicy.ts";
 
 describe("PR read scopes", () => {

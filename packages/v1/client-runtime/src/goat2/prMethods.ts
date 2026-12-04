@@ -837,6 +837,8 @@ export function listGoat2PullRequests(
         .command({
           type: "pull_request_list",
           cwd: target.workspaceRoot,
+          // The v1 list RPC does not carry refresh intent; the host list already uses a fresh read.
+          refresh: true,
           ...(hostFilter !== undefined ? { host: hostFilter } : {}),
           ...(query !== undefined ? { query } : {}),
           state,

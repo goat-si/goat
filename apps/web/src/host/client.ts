@@ -403,6 +403,10 @@ export class HostClient {
     "forge_providers",
     "pull_request_list",
     "pull_request_get",
+    "pull_request_timeline",
+    "pull_request_diff",
+    "pull_request_diff_file_contents",
+    "pull_request_linked_threads",
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
@@ -3246,6 +3250,26 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_get", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiff(input: Omit<CommandBody<"pull_request_diff">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestDiffFileContents(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_diff_file_contents", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestLinkedThreads(input: Omit<CommandBody<"pull_request_linked_threads">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_linked_threads", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
   /** Read discovered forge providers and auth status (P3-G / S12). */

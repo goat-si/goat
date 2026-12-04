@@ -37,12 +37,14 @@ const SAMPLE_PR_SUMMARY = {
 
 describe("GOAT 2 pull request lookup error classification", () => {
   it("skips non-repository projects without reporting lookup errors alongside valid repositories", async () => {
+    const refreshes: Array<boolean | undefined> = [];
     const result = await run(
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
             command: (frame) => {
               if (frame.type === "pull_request_list") {
+                refreshes.push(frame.refresh);
                 if (frame.cwd === "/work/notes") {
                   return {
                     type: "command_result",
@@ -87,6 +89,7 @@ describe("GOAT 2 pull request lookup error classification", () => {
     expect(result.entries[0]?.number).toBe(42);
     expect(result.providers).toHaveLength(1);
     expect(result.errors).toEqual([]);
+    expect(refreshes).toEqual([true, true]);
   });
 
   it("returns an empty non-error listing with no providers when every project is not a repository", async () => {

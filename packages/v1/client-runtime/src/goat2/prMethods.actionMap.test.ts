@@ -1,4 +1,4 @@
-import { EnvironmentId, WS_METHODS } from "@goat/contracts";
+import { EnvironmentId, ProjectId, WS_METHODS } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
@@ -7,10 +7,7 @@ import { isUnknownRequestTagError } from "../hubNodes.ts";
 import { goat2Methods, makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
-// What a paired phone can do with a pull request on a GOAT 2 host. The host serves only
-// pull_request_list / pull_request_get / thread_pull_request / subscribe_pull_request /
-// forge_providers to phones (crates/goat2-host/src/ws/phone.rs), so every other v1 method is
-// unsupported until the host gains it (docs/backlog/P1.md "Phone PR screens").
+// PR reads are enabled when host_status advertises their individual wire commands.
 const SERVED = {
   "pullRequests.list": "pull_request_list",
   "pullRequests.filterOptions": "pull_request_list",
@@ -20,6 +17,9 @@ const SERVED = {
   "pullRequests.checks": "pull_request_get",
   "pullRequests.invalidate": "refresh flag on the next pull_request_get",
   "pullRequests.subscribeRefreshes": "subscribe_pull_request",
+  "pullRequests.activity": "pull_request_timeline",
+  "pullRequests.diffFileContents": "pull_request_diff_file_contents",
+  "pullRequests.linkedThreads": "pull_request_linked_threads",
 } as const;
 
 const prMethods = Object.values(WS_METHODS).filter((method) => method.startsWith("pullRequests."));
@@ -46,10 +46,30 @@ function makePrepared(): PreparedConnection {
 }
 
 describe("phone pull request actions on a GOAT 2 host", () => {
+  it("enables a PR read only while its command is advertised", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble();
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      const client = session.client as unknown as Record<string, (input: unknown) => Effect.Effect<unknown, unknown>>;
+      const input = { projectId: ProjectId.make("missing"), host: "github.com", repository: "a/b", number: 7 };
+      const off = yield* Effect.flip(client["pullRequests.activity"]!(input));
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_timeline"] });
+      const on = yield* Effect.flip(client["pullRequests.activity"]!(input));
+      host.push({ type: "host_status", subId: "status" });
+      const removed = yield* Effect.flip(client["pullRequests.activity"]!(input));
+      return { off, on, removed };
+    })));
+    expect(isUnknownRequestTagError(result.off, "pullRequests.activity")).toBe(true);
+    expect(isUnknownRequestTagError(result.on, "pullRequests.activity")).toBe(false);
+    expect(isUnknownRequestTagError(result.removed, "pullRequests.activity")).toBe(true);
+  });
   it("serves exactly the reads the host offers phones", () => {
     const registered = prMethods.filter((method) => method in goat2Methods).toSorted();
     expect(registered).toEqual(Object.keys(SERVED).toSorted());
     expect(unsupported.length).toBeGreaterThan(0);
+    // Diff is an adapter-only tag and is not in the v1 WS_METHODS catalog.
+    expect(goat2Methods["pullRequests.diff"]).toBeDefined();
   });
 
   it("fails every other pull request method with the unknown-method error the phone screens detect", async () => {

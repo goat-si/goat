@@ -59,6 +59,7 @@ import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
+import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
@@ -681,6 +682,7 @@ export const goat2Methods: Record<
   registerGoat2MemoryMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
+  registerGoat2PrReadMethods(),
   registerGoat2ProjectMethods(),
   registerGoat2ScheduledTaskMethods(),
 );
@@ -765,12 +767,12 @@ export const makeGoat2RpcSession = (
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
-      yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
-        Effect.catch(() => Effect.void),
-        Effect.forkIn(sessionScope),
-      );
     }
+    yield* getHello.pipe(
+      Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+      Effect.catch(() => Effect.void),
+      Effect.forkIn(sessionScope),
+    );
     const liveConfigStateRef = yield* Ref.make<{
       readonly revision: number;
       readonly providers: ReadonlyArray<ServerProvider>;
@@ -978,7 +980,8 @@ export const makeGoat2RpcSession = (
           return (input: unknown) => {
             if (key === WS_METHODS.serverGetConfig) return initialConfig;
             const handler = goat2Methods[key];
-            if (handler) return handler(wire, input);
+            const readCommand = ({ "pullRequests.activity": "pull_request_timeline", "pullRequests.diff": "pull_request_diff", "pullRequests.diffFileContents": "pull_request_diff_file_contents", "pullRequests.linkedThreads": "pull_request_linked_threads" } as Record<string, string>)[key];
+            if (handler && (!readCommand || wire.supportsPullRequestMethod(readCommand))) return handler(wire, input);
             // The unknown-tag cause makes durable subscriptions wait for a new session instead of retrying.
             const reason = new Socket.SocketReadError({ cause: new Error(`Unknown request tag: ${key}`) });
             Object.defineProperty(reason, "message", {
