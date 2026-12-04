@@ -675,6 +675,17 @@ impl PinnedFolder {
         program: &Path,
         args: &[&std::ffi::OsStr],
     ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
+        self.spawn_git_on_path(program, args, std::env::var_os("PATH"))
+    }
+
+    /// [Self::spawn_git] with \`path_var\` as the PATH a bare program name is looked up in.
+    #[cfg(unix)]
+    fn spawn_git_on_path(
+        &self,
+        program: &Path,
+        args: &[&std::ffi::OsStr],
+        path_var: Option<std::ffi::OsString>,
+    ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
         use std::ffi::{CString, OsStr};
         use std::os::fd::AsRawFd;
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -682,8 +693,7 @@ impl PinnedFolder {
         let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(nul);
         // posix_spawn runs the fchdir action before exec, so the program must not depend on the cwd, and a bare name is
         // looked up in the host's PATH here, as posix_spawnp would without reading the environment unlocked.
-        let resolved = resolve_git(program, std::env::var_os("PATH"))?;
-        let path = c(resolved.as_os_str())?;
+        let candidates = resolve_git(program, path_var)?;
         let argv: Vec<CString> = std::iter::once(program.as_os_str())
             .chain(args.iter().copied())
             .map(c)
@@ -708,68 +718,97 @@ impl PinnedFolder {
         };
         let (argv_ptrs, env_ptrs) = (pointers(&argv), pointers(&env));
         let (reader, writer) = std::io::pipe()?;
-        let mut pid: libc::pid_t = 0;
-        // SAFETY: the actions and attributes are initialized before use and destroyed after; every pointer handed to
-        // posix_spawn (paths, argv, envp and their NUL-terminated arrays) outlives the call; the folder handle and the
-        // pipe's write end are open until it returns. The child gets SIGPIPE back at its default, as std gives it.
-        let rc = unsafe {
-            let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
-            let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
-            let mut defaults: libc::sigset_t = std::mem::zeroed();
-            let mut rc = libc::posix_spawn_file_actions_init(&mut actions);
-            if rc == 0 {
-                rc = libc::posix_spawnattr_init(&mut attr);
+        let spawn = |path: &CString, pid: &mut libc::pid_t| -> libc::c_int {
+            // SAFETY: the actions and attributes are initialized before use and destroyed after; every pointer handed to
+            // posix_spawn (paths, argv, envp and their NUL-terminated arrays) outlives the call; the folder handle and the
+            // pipe's write end are open until it returns. The child gets SIGPIPE back at its default, as std gives it.
+            unsafe {
+                let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+                let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+                let mut defaults: libc::sigset_t = std::mem::zeroed();
+                let mut rc = libc::posix_spawn_file_actions_init(&mut actions);
                 if rc == 0 {
-                    libc::sigemptyset(&mut defaults);
-                    libc::sigaddset(&mut defaults, libc::SIGPIPE);
-                    let flags = (libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF) as _;
-                    rc = [
-                        libc::posix_spawn_file_actions_addopen(
-                            &mut actions,
-                            0,
-                            c"/dev/null".as_ptr(),
-                            libc::O_RDONLY,
-                            0,
-                        ),
-                        libc::posix_spawn_file_actions_addopen(
-                            &mut actions,
-                            1,
-                            c"/dev/null".as_ptr(),
-                            libc::O_WRONLY,
-                            0,
-                        ),
-                        libc::posix_spawn_file_actions_adddup2(&mut actions, writer.as_raw_fd(), 2),
-                        libc::posix_spawn_file_actions_addfchdir_np(
-                            &mut actions,
-                            self.handle.as_raw_fd(),
-                        ),
-                        libc::posix_spawnattr_setpgroup(&mut attr, 0),
-                        libc::posix_spawnattr_setsigdefault(&mut attr, &defaults),
-                        libc::posix_spawnattr_setflags(&mut attr, flags),
-                    ]
-                    .into_iter()
-                    .find(|&step| step != 0)
-                    .unwrap_or_else(|| {
-                        libc::posix_spawn(
-                            &mut pid,
-                            path.as_ptr(),
-                            &actions,
-                            &attr,
-                            argv_ptrs.as_ptr(),
-                            env_ptrs.as_ptr(),
-                        )
-                    });
-                    libc::posix_spawnattr_destroy(&mut attr);
+                    rc = libc::posix_spawnattr_init(&mut attr);
+                    if rc == 0 {
+                        libc::sigemptyset(&mut defaults);
+                        libc::sigaddset(&mut defaults, libc::SIGPIPE);
+                        let flags =
+                            (libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF) as _;
+                        rc = [
+                            libc::posix_spawn_file_actions_addopen(
+                                &mut actions,
+                                0,
+                                c"/dev/null".as_ptr(),
+                                libc::O_RDONLY,
+                                0,
+                            ),
+                            libc::posix_spawn_file_actions_addopen(
+                                &mut actions,
+                                1,
+                                c"/dev/null".as_ptr(),
+                                libc::O_WRONLY,
+                                0,
+                            ),
+                            libc::posix_spawn_file_actions_adddup2(
+                                &mut actions,
+                                writer.as_raw_fd(),
+                                2,
+                            ),
+                            libc::posix_spawn_file_actions_addfchdir_np(
+                                &mut actions,
+                                self.handle.as_raw_fd(),
+                            ),
+                            libc::posix_spawnattr_setpgroup(&mut attr, 0),
+                            libc::posix_spawnattr_setsigdefault(&mut attr, &defaults),
+                            libc::posix_spawnattr_setflags(&mut attr, flags),
+                        ]
+                        .into_iter()
+                        .find(|&step| step != 0)
+                        .unwrap_or_else(|| {
+                            libc::posix_spawn(
+                                pid,
+                                path.as_ptr(),
+                                &actions,
+                                &attr,
+                                argv_ptrs.as_ptr(),
+                                env_ptrs.as_ptr(),
+                            )
+                        });
+                        libc::posix_spawnattr_destroy(&mut attr);
+                    }
+                    libc::posix_spawn_file_actions_destroy(&mut actions);
                 }
-                libc::posix_spawn_file_actions_destroy(&mut actions);
+                rc
             }
-            rc
         };
-        drop(writer);
-        if rc != 0 {
-            return Err(std::io::Error::from_raw_os_error(rc));
+        // As execvp: a candidate that cannot be run (EACCES: not executable or a noexec mount; ENOEXEC;
+        // gone meanwhile) passes the turn to the next one on PATH; when none runs, an EACCES seen on
+        // the way wins, so a git that is there but not executable is not reported as missing.
+        let mut refused = None;
+        for candidate in &candidates {
+            let mut pid: libc::pid_t = 0;
+            let rc = spawn(&c(candidate.as_os_str())?, &mut pid);
+            if rc == 0 {
+                drop(writer);
+                return Ok((GitChild(pid as u32), reader));
+            }
+            let passes = [
+                libc::EACCES,
+                libc::ENOEXEC,
+                libc::ENOENT,
+                libc::ENOTDIR,
+                libc::ELOOP,
+            ];
+            if !passes.contains(&rc) {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            if refused != Some(libc::EACCES) {
+                refused = Some(rc);
+            }
         }
-        Ok((GitChild(pid as u32), reader))
+        Err(std::io::Error::from_raw_os_error(
+            refused.unwrap_or(libc::ENOENT),
+        ))
     }
 
     /// Start git inside this folder (see the Unix version; here by path, with no process group).
@@ -796,10 +835,12 @@ impl PinnedFolder {
 /// searched in `path_var` (the host's PATH) as posix_spawnp would, with relative or empty entries taken from the
 /// host's cwd too, since the spawn changes directory before it runs the program.
 #[cfg(unix)]
-fn resolve_git(program: &Path, path_var: Option<std::ffi::OsString>) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+fn resolve_git(
+    program: &Path,
+    path_var: Option<std::ffi::OsString>,
+) -> std::io::Result<Vec<PathBuf>> {
     if program.components().count() > 1 || program.is_absolute() {
-        return std::path::absolute(program);
+        return Ok(vec![std::path::absolute(program)?]);
     }
     // With PATH unset, execvp searches confstr(_CS_PATH): /bin:/usr/bin (glibc), /usr/bin:/bin (macOS).
     let default = if cfg!(target_os = "macos") {
@@ -807,13 +848,14 @@ fn resolve_git(program: &Path, path_var: Option<std::ffi::OsString>) -> std::io:
     } else {
         "/bin:/usr/bin"
     };
-    std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
+    let found = std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
         .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
-        .find(|path| {
-            std::fs::metadata(path)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()))
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    Ok(found)
 }
 
 /// git started by [PinnedFolder::spawn_git]: on Unix only its pid, which is also its group id. Nothing reaps it but
@@ -1085,7 +1127,19 @@ async fn run_clone(
         ".",
     ]
     .map(std::ffi::OsStr::new);
-    let (child, stderr) = folder.spawn_git(&program, &args).map_err(|e| {
+    // A git written a moment ago can be "busy" (ETXTBSY) while another thread of this process forks
+    // and briefly holds the writer's descriptor: retry a few times, as the host's other Git spawns do.
+    let mut attempts = 0u64;
+    let spawned = loop {
+        match folder.spawn_git(&program, &args) {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
+            }
+            spawned => break spawned,
+        }
+    };
+    let (child, stderr) = spawned.map_err(|e| {
         let reason = if e.kind() == std::io::ErrorKind::NotFound {
             ProjectCloneFailureReason::GitUnavailable
         } else {
@@ -1844,14 +1898,73 @@ mod spawn_tests {
             .to_owned();
         let mut path_var = std::ffi::OsString::from("/nonexistent-dir:");
         path_var.push(&relative);
-        assert_eq!(resolve_git(Path::new("git"), Some(path_var)).unwrap(), git);
+        assert_eq!(
+            resolve_git(Path::new("git"), Some(path_var)).unwrap(),
+            vec![git]
+        );
         let missing = resolve_git(Path::new("git"), Some("/nonexistent-dir".into()));
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
-        let sh = resolve_git(Path::new("sh"), None).unwrap();
+        let sh = resolve_git(Path::new("sh"), None).unwrap().remove(0);
         assert!(
             sh == Path::new("/bin/sh") || sh == Path::new("/usr/bin/sh"),
             "{}",
             sh.display()
         );
+    }
+    /// As execvp: a git on PATH that cannot be run (here ENOEXEC: no interpreter line) passes the
+    /// turn to the next one, and when none runs the error says why.
+    #[tokio::test]
+    async fn an_unrunnable_git_on_path_gives_way_to_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let destination = dir.path().join("dest");
+        std::fs::create_dir(&destination).unwrap();
+        let (folder, _) = PinnedFolder::open(&destination).unwrap();
+        for (bin, body) in [
+            (&first, "\u{1}\u{2} not a program\n"),
+            (&second, "#!/bin/sh\n: > ran\n"),
+        ] {
+            let git = bin.join("git");
+            std::fs::write(&git, body).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // The fakes were just written: retry ETXTBSY as run_clone does (another test may be forking).
+        let spawn = |path_var: std::ffi::OsString| {
+            for attempt in 1.. {
+                match folder.spawn_git_on_path(Path::new("git"), &[], Some(path_var.clone())) {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempt < 10 => {
+                        std::thread::sleep(Duration::from_millis(20 * attempt));
+                    }
+                    result => return result,
+                }
+            }
+            unreachable!()
+        };
+        let path_var = std::env::join_paths([&first, &second]).unwrap();
+        let (child, _stderr) = spawn(path_var).unwrap();
+        let mut process = GitProcess {
+            child: Some(child),
+            claim: std::sync::Arc::new(Claim(u64::MAX - 1)),
+        };
+        git_exited(&mut process).await;
+        assert!(process.settle(false).await.is_some_and(|s| s.success()));
+        assert!(destination.join("ran").exists());
+        let only_first = std::env::join_paths([&first]).unwrap();
+        let error = spawn(only_first).err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+        // A git that is there but not executable is EACCES, not a missing git.
+        let third = dir.path().join("third");
+        std::fs::create_dir(&third).unwrap();
+        std::fs::write(
+            third.join("git"),
+            "#!/bin/sh
+",
+        )
+        .unwrap();
+        let only_third = std::env::join_paths([&third]).unwrap();
+        let error = spawn(only_third).err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
     }
 }

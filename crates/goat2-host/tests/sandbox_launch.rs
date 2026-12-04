@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use goat2_host::sandbox::{
     HostSandboxConfig, HostSandboxError, SandboxExecutionMode, build_workspace_policy,
-    prepare_sandboxed_std_command, prepare_sandboxed_tokio_command,
+    prepare_sandboxed_std_command, prepare_sandboxed_tokio_command, wait_for_launch,
 };
 use goat2_sandbox::{NetworkPolicy, SandboxPolicy};
 // Links the testkit's pre-main git isolation (goat2-host-testkit tests/links.rs).
@@ -336,4 +336,116 @@ fn a_concurrent_child_holds_no_launch_descriptor() {
         .unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(during, baseline);
+}
+
+/// A stray holder of the status pipe's write end (here a background child of the launcher; on
+/// macOS any child spawned in the gap before std marks a new pipe CLOEXEC) keeps the exec from being
+/// confirmed: the start fails closed. It can never make a failed exec read as started.
+#[cfg(unix)]
+#[test]
+fn a_stray_holder_of_the_status_pipe_fails_the_start_closed() {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(dir.path(), &[], &[], &cfg).unwrap();
+    let launcher = fake_launcher(
+        dir.path(),
+        "straying",
+        "sleep 5 &\nprintf 'exec\\n' >&4\nwait\n",
+    );
+    let mut prepared = prepare_sandboxed_std_command(
+        Path::new("/bin/true"),
+        Vec::<String>::new(),
+        dir.path(),
+        &[],
+        &policy,
+        Some(&launcher),
+    )
+    .unwrap();
+    prepared.command_mut().process_group(0);
+    let mut child = prepared.command_mut().spawn().unwrap();
+    let started = prepared.into_launch_status().wait(Duration::from_secs(2));
+    // SAFETY: ends the fake launcher's group (it and its background sleep), then reaps it.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = child.wait();
+    let error = started.unwrap_err();
+    assert!(error.contains("not confirmed"), "{error}");
+}
+
+/// Confirming a sandboxed start whose launcher never answers does not hold the runtime thread:
+/// another task on the same current-thread runtime keeps running during the wait.
+#[cfg(unix)]
+#[test]
+fn confirming_a_silent_launch_leaves_the_runtime_free() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let launcher = fake_launcher(
+            dir.path(),
+            "silent",
+            &format!(": > '{}'\nsleep 10\n", ready.display()),
+        );
+        let cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::Enforce,
+            ..Default::default()
+        };
+        let policy = build_workspace_policy(dir.path(), &[], &[], &cfg).unwrap();
+        let mut prepared = prepare_sandboxed_tokio_command(
+            Path::new("/bin/true"),
+            Vec::<String>::new(),
+            dir.path(),
+            &[],
+            &policy,
+            Some(&launcher),
+        )
+        .unwrap();
+        prepared.command_mut().process_group(0).kill_on_drop(true);
+        let mut child = prepared.command_mut().spawn().unwrap();
+        // The fake launcher proves it started before the wait under test begins.
+        let started = std::time::Instant::now();
+        while !ready.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "fake launcher never started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let ticker = tokio::spawn({
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        let launch = prepared.into_launch_status();
+        let result = wait_for_launch(launch, Duration::from_millis(500)).await;
+        ticker.abort();
+        if let Some(pid) = child.id() {
+            // SAFETY: signals the group of this test's own unreaped child.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+        let _ = child.wait().await;
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("did not start the program in time"),
+            "{error}"
+        );
+        let ticks = ticks.load(Ordering::SeqCst);
+        assert!(
+            ticks >= 10,
+            "the runtime thread was held: {ticks} ticks in 500 ms"
+        );
+    });
 }
