@@ -1,0 +1,1004 @@
+//! End-to-end two-host MCP integration tests for machine-scoped settings and provider tools
+//! (`environment.settings_read`, `environment.settings_update`, `provider.list`,
+//! `provider.diagnose`, `provider.addable_list`, `provider.set_enabled`, `provider.update`,
+//! `provider.set_default`, `provider.check` with `host`).
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{
+    ClientFrame, HostFrame, HostSettings, LogEvent, MachineRef, MeshHello,
+    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestKind, RequestOpened,
+    RequestOrigin, RequestOutcome, RuntimeMode, ThreadKind, TurnItem,
+};
+use goat2_host::api::{
+    BotProfile, CardUpdate, Command, CommandReply, McpHost, StreamingItem, ThreadLive, WsHost,
+};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::EngineFactory;
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::http_guard::McpChallengeStore;
+use goat2_host::mcp::remote_dispatch::{
+    OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
+};
+use goat2_host::providers::ProviderList;
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::ws::WsOptions;
+use goat2_host::ws::peer::{
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_REMOTE_SETTINGS, Peer, PeerAccess, PeerIo, PeerRole,
+    peer_io, peer_router, serve_peers,
+};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_tungstenite::tungstenite::Message;
+
+fn sample_probe(version: &str, model: &str) -> ProviderProbeResult {
+    serde_json::from_value(json!({
+        "installed": true,
+        "version": version,
+        "status": "ready",
+        "auth": { "status": "authenticated", "type": "chatgpt" },
+        "models": [{
+            "slug": model,
+            "name": model,
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": null
+        }],
+        "checkedAt": "2026-12-04T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+struct BoundHost {
+    host: Host,
+}
+
+#[async_trait]
+impl WsHost for BoundHost {
+    fn ui_token(&self) -> String {
+        self.host.ui_token()
+    }
+    fn store(&self) -> Arc<dyn ThreadStore> {
+        self.host.store().clone()
+    }
+    fn bots(&self) -> Vec<BotProfile> {
+        self.host.bots()
+    }
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.host.watch_cards()
+    }
+    fn watch_thread(
+        &self,
+        id: &goat2_contracts::ThreadId,
+    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        self.host.watch_thread(id)
+    }
+    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
+        WsHost::live_streams(&self.host, id, streams)
+    }
+    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
+        self.host.running_items(id)
+    }
+    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
+        self.host.item_is_running(id, item)
+    }
+    async fn command(&self, frame: Command) -> CommandReply {
+        self.host.command(frame).await
+    }
+    fn this_machine(&self) -> Option<MachineRef> {
+        self.host.this_machine()
+    }
+    fn watch_settings(&self) -> Option<watch::Receiver<HostSettings>> {
+        WsHost::watch_settings(&self.host)
+    }
+    fn watch_providers(&self) -> watch::Receiver<ProviderList> {
+        WsHost::watch_providers(&self.host)
+    }
+    fn current_providers(&self) -> ProviderList {
+        WsHost::current_providers(&self.host)
+    }
+    fn provider_handoff(&self) -> bool {
+        WsHost::provider_handoff(&self.host)
+    }
+    fn peer_device_id(&self, peer_node_id: &str) -> Option<String> {
+        (peer_node_id == "node-a").then(|| "device-a".to_owned())
+    }
+    async fn handle_peer_rpc(&self, peer: &Peer, request: PeerRpcRequest) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc(&self.host, peer, request).await
+    }
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &Peer,
+        request: PeerRpcRequest,
+        access: &Arc<PeerAccess>,
+    ) -> PeerRpcResponse {
+        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
+    }
+}
+
+struct LoopbackDialer {
+    streams: mpsc::Sender<(PeerIo, Peer)>,
+    online: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl PeerDialer for LoopbackDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        if device_id == "device-b" && self.online.load(std::sync::atomic::Ordering::SeqCst) {
+            Some("node-b".to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn bound_peer_identity(&self, node_id: &str) -> Option<(String, String)> {
+        if node_id == "node-b" {
+            Some(("device-b".to_owned(), "Mac B".to_owned()))
+        } else {
+            None
+        }
+    }
+
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if (host != "device-b" && host != "node-b")
+            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let (client, server) = tokio::io::duplex(1 << 16);
+        self.streams
+            .send((
+                peer_io(Vec::new(), server),
+                Peer {
+                    node_id: "node-a".into(),
+                    name: "Mac A".into(),
+                },
+            ))
+            .await
+            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+struct TestHost {
+    host: Host,
+    codex: FakeEngine,
+    _dir: tempfile::TempDir,
+}
+
+async fn open_host(device: &str, name: &str, version: &str, model: &str) -> TestHost {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        grant_wait: Duration::ZERO,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let codex = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    codex.set_probe(Ok(sample_probe(version, model)));
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+    )]);
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.set_machine(MachineRef {
+        node_id: device.to_owned(),
+        name: name.to_owned(),
+    });
+    host.start(&[]).await.unwrap();
+    host.command(ClientFrame::RefreshProviders {
+        cwd: None,
+        req_id: "init".into(),
+        client_request_id: format!("init-{device}"),
+        instance_id: None,
+        refresh_models: Some(true),
+        machine: None,
+    })
+    .await
+    .unwrap();
+    TestHost {
+        host,
+        codex,
+        _dir: dir,
+    }
+}
+
+struct McpMesh {
+    a: TestHost,
+    b: TestHost,
+    access: Arc<PeerAccess>,
+    dialer: Arc<LoopbackDialer>,
+    mcp_url: String,
+    peer_server: tokio::task::JoinHandle<()>,
+    mcp_server: tokio::task::JoinHandle<()>,
+}
+
+impl McpMesh {
+    async fn new() -> Self {
+        let a = open_host("device-a", "Mac A", "1.0.0-a", "gpt-a-model").await;
+        let b = open_host("device-b", "Mac B", "2.0.0-b", "gpt-b-model").await;
+        let bound = Arc::new(BoundHost {
+            host: b.host.clone(),
+        });
+        let access = PeerAccess::new("node-b");
+        access.set_members(
+            ["node-a".to_string(), "node-b".to_string()]
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+        );
+        let (streams, rx) = mpsc::channel(64);
+        let peer_server = tokio::spawn(serve_peers(
+            rx,
+            peer_router(bound, access.clone(), WsOptions::default()),
+        ));
+        let dialer = Arc::new(LoopbackDialer {
+            streams,
+            online: std::sync::atomic::AtomicBool::new(true),
+        });
+        a.host.set_peer_dialer(dialer.clone());
+
+        let router = goat2_host::mcp::router_with_challenge_store(
+            Arc::new(a.host.clone()),
+            Arc::new(McpChallengeStore::new()),
+            false,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mcp_url = format!("http://{addr}/mcp");
+        a.host.set_mcp_url(mcp_url.clone());
+        let mcp_server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        Self {
+            a,
+            b,
+            access,
+            dialer,
+            mcp_url,
+            peer_server,
+            mcp_server,
+        }
+    }
+
+    async fn start_thread(
+        &self,
+        title: &str,
+        mode: RuntimeMode,
+    ) -> (goat2_contracts::ThreadId, String) {
+        let reply = self
+            .a
+            .host
+            .command(ClientFrame::StartThread {
+                req_id: format!("st-{title}"),
+                client_request_id: format!("st-{title}"),
+                kind: ThreadKind::User,
+                title: Some(title.to_owned()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-a-model".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(mode),
+                cwd: Some("/tmp".into()),
+                text: Some("go".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+            })
+            .await
+            .unwrap();
+        let tid = reply.thread_id.unwrap();
+        let start = tokio::time::Instant::now();
+        let token = loop {
+            if let Some(t) = self
+                .a
+                .codex
+                .calls()
+                .into_iter()
+                .rev()
+                .find_map(|c| match c {
+                    FakeCall::Start {
+                        thread_id,
+                        mcp_token,
+                        ..
+                    } if thread_id == tid => Some(mcp_token),
+                    _ => None,
+                })
+                && let Some(grant) = self.a.host.grant(&t)
+                && self.a.host.caller(&grant).await.is_ok()
+            {
+                break t;
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "no MCP token");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        (tid, token)
+    }
+
+    async fn close(self) {
+        self.peer_server.abort();
+        self.mcp_server.abort();
+        self.a.host.shutdown().await;
+        self.b.host.shutdown().await;
+    }
+}
+
+async fn goat_call(mcp_url: &str, token: &str, path: &str, args: Value) -> Value {
+    let client = reqwest::Client::new();
+    let res = client
+        .post(mcp_url)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "goat_call",
+                "arguments": {
+                    "path": path,
+                    "args": args
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let body: Value = res.json().await.unwrap();
+    let text = body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("unexpected MCP response: {body}"));
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"))
+}
+
+#[tokio::test]
+async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate_approvals() {
+    let mesh = McpMesh::new().await;
+    let (_tid, full_token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+
+    // Seed a distinct setting on Mac B only.
+    mesh.b
+        .host
+        .command(ClientFrame::UpdateSettings {
+            req_id: "seed-b".into(),
+            client_request_id: "seed-b".into(),
+            machine: None,
+            goat_bot_alerts: None,
+            storage_cleanup: None,
+            worktree_cleanup: None,
+            snooze_presets: None,
+            snooze_limited_threads: None,
+            auto_resume_limited_threads: None,
+            keep_awake_while_agents_work: None,
+            computer_use_enabled: None,
+            show_agent_cursor: None,
+            cursor_name_label: None,
+            cursor_window_border: None,
+            new_worktrees_start_from_origin: Some(false),
+            text_generation_model_selection: None,
+            thread_title_instructions: Some("Mac B title rules".into()),
+            disabled_global_skills: None,
+            agent_tool_listing: None,
+            enable_agent_theme_writes: None,
+            disabled_built_in_skills: None,
+            memory_enabled: None,
+            memory_sync_enabled: None,
+            memory_episodic_retention: None,
+            memory_dream_enabled: None,
+            memory_dream_require_l1_approval: None,
+            memory_semantic_enabled: None,
+        })
+        .await
+        .unwrap();
+
+    // 1. Read remote settings on Mac B via MCP.
+    let read_b = goat_call(
+        &mesh.mcp_url,
+        &full_token,
+        "environment.settings_read",
+        json!({
+            "host": "device-b",
+            "keys": ["newWorktreesStartFromOrigin", "threadTitleInstructions", "computerUseEnabled"]
+        }),
+    )
+    .await;
+    assert_eq!(read_b["status"], "ok", "{read_b}");
+    assert_eq!(read_b["value"]["machine"]["nodeId"], "device-b", "{read_b}");
+    let entries = read_b["value"]["settings"].as_array().unwrap();
+    let find_val = |k: &str| {
+        entries
+            .iter()
+            .find(|e| e["key"] == k)
+            .map(|e| &e["value"])
+            .cloned()
+    };
+    assert_eq!(find_val("newWorktreesStartFromOrigin"), Some(json!(false)));
+    assert_eq!(
+        find_val("threadTitleInstructions"),
+        Some(json!("Mac B title rules"))
+    );
+    assert_eq!(find_val("computerUseEnabled"), Some(json!(true)));
+
+    // 2. Update settings on Mac B via MCP; Mac A must remain unchanged.
+    let upd_b = goat_call(
+        &mesh.mcp_url,
+        &full_token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": false },
+            "clientRequestId": "mcp-upd-b-1"
+        }),
+    )
+    .await;
+    assert_eq!(upd_b["status"], "ok", "{upd_b}");
+    assert_eq!(upd_b["value"]["machine"]["nodeId"], "device-b", "{upd_b}");
+    assert!(
+        WsHost::watch_settings(&mesh.a.host)
+            .unwrap()
+            .borrow()
+            .computer_use_enabled,
+        "Mac A must stay untouched"
+    );
+    assert!(
+        !WsHost::watch_settings(&mesh.b.host)
+            .unwrap()
+            .borrow()
+            .computer_use_enabled,
+        "Mac B must be updated"
+    );
+
+    // 3. Disallowed / unknown keys fail BEFORE approval even on remote target.
+    let (gated_tid, gated_token) = mesh
+        .start_thread("gated", RuntimeMode::ApprovalRequired)
+        .await;
+    let bad_key = goat_call(
+        &mesh.mcp_url,
+        &gated_token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "notARealKey": true },
+            "clientRequestId": "bad-key-remote"
+        }),
+    )
+    .await;
+    assert_eq!(bad_key["status"], "error", "{bad_key}");
+
+    // 4. Local "Always allow" (`AcceptForSession`) must NOT silently authorize remote Mac B.
+    let local_needs = goat_call(
+        &mesh.mcp_url,
+        &gated_token,
+        "environment.settings_update",
+        json!({
+            "patch": { "computerUseEnabled": true },
+            "clientRequestId": "gated-upd-local"
+        }),
+    )
+    .await;
+    assert_eq!(local_needs["status"], "needs_human", "{local_needs}");
+    let local_handoff = local_needs["handoff"]["handoffId"]
+        .as_str()
+        .expect("local handoffId")
+        .to_owned();
+    mesh.a
+        .host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "ans-local".into(),
+            client_request_id: "ans-local".into(),
+            thread_id: gated_tid.clone(),
+            request_id: local_handoff.into(),
+            outcome: RequestOutcome::AcceptForSession,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    let local_ok = goat_call(
+        &mesh.mcp_url,
+        &gated_token,
+        "environment.settings_update",
+        json!({
+            "patch": { "computerUseEnabled": true },
+            "clientRequestId": "gated-upd-local"
+        }),
+    )
+    .await;
+    assert_eq!(local_ok["status"], "ok", "{local_ok}");
+
+    // Outside full-access, remote update still opens a separate approval card naming Mac B.
+    let needs = goat_call(
+        &mesh.mcp_url,
+        &gated_token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "newWorktreesStartFromOrigin": true },
+            "clientRequestId": "gated-upd-b"
+        }),
+    )
+    .await;
+    assert_eq!(needs["status"], "needs_human", "{needs}");
+    let handoff_id = needs["handoff"]["handoffId"]
+        .as_str()
+        .expect("handoffId present")
+        .to_owned();
+    let opened: RequestOpened = mesh
+        .a
+        .host
+        .store()
+        .read_after(&gated_tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::RequestOpened(opened)
+                if opened.kind == RequestKind::Approval
+                    && opened.origin == Some(RequestOrigin::Engine)
+                    && opened.request_id.as_str() == handoff_id =>
+            {
+                Some(opened)
+            }
+            _ => None,
+        })
+        .next()
+        .expect("expected pending approval request");
+    let prompt_text = format!(
+        "{} {}",
+        opened.summary,
+        opened.context.as_deref().unwrap_or("")
+    );
+    assert!(
+        prompt_text.contains("device-b") || prompt_text.contains("Mac B"),
+        "approval prompt must name remote machine: {prompt_text}"
+    );
+    // Approve once and retry with the exact same clientRequestId (must not have been burned).
+    mesh.a
+        .host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "ans-1".into(),
+            client_request_id: "ans-1".into(),
+            thread_id: gated_tid,
+            request_id: handoff_id.into(),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    let approved = goat_call(
+        &mesh.mcp_url,
+        &gated_token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "newWorktreesStartFromOrigin": true },
+            "clientRequestId": "gated-upd-b"
+        }),
+    )
+    .await;
+    assert_eq!(approved["status"], "ok", "{approved}");
+    assert!(
+        WsHost::watch_settings(&mesh.b.host)
+            .unwrap()
+            .borrow()
+            .new_worktrees_start_from_origin
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh.start_thread("prov", RuntimeMode::FullAccess).await;
+
+    const SECRET_CANARY: &str = "sk-remote-mcp-canary-secret-999";
+    mesh.b
+        .codex
+        .set_probe_for("codex-b", Ok(sample_probe("2.5.0-b", "gpt-b-second")));
+    mesh.b
+        .host
+        .command(ClientFrame::SetProviderInstance {
+            req_id: "add-b".into(),
+            client_request_id: "add-b".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-b"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Remote Account B".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "REMOTE_KEY".into(),
+                value: Some(SECRET_CANARY.into()),
+                sensitive: Some(true),
+            }],
+        })
+        .await
+        .unwrap();
+    mesh.b
+        .host
+        .command(ClientFrame::RefreshProviders {
+            cwd: None,
+            req_id: "ref-b-init".into(),
+            client_request_id: "ref-b-init".into(),
+            instance_id: Some(ProviderInstanceId::new("codex-b")),
+            refresh_models: Some(true),
+            machine: None,
+        })
+        .await
+        .unwrap();
+
+    // 1. provider.list on Mac B returns Mac B's instances/models and never leaks secrets.
+    let list_b = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.list",
+        json!({ "host": "device-b" }),
+    )
+    .await;
+    assert_eq!(list_b["status"], "ok", "{list_b}");
+    assert!(!list_b.to_string().contains(SECRET_CANARY));
+    assert_eq!(list_b["value"]["machine"]["nodeId"], "device-b", "{list_b}");
+    let providers = list_b["value"]["providers"].as_array().unwrap();
+    assert!(
+        providers
+            .iter()
+            .any(|p| p["providerInstanceId"] == "codex-b"),
+        "remote provider.list must include codex-b: {list_b}"
+    );
+
+    // 2. provider.diagnose on Mac B
+    let diag_b = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.diagnose",
+        json!({ "host": "device-b", "instanceId": "codex-b" }),
+    )
+    .await;
+    assert_eq!(diag_b["status"], "ok", "{diag_b}");
+    assert!(!diag_b.to_string().contains(SECRET_CANARY));
+    assert_eq!(diag_b["value"]["machine"]["nodeId"], "device-b");
+    assert_eq!(diag_b["value"]["diagnoses"][0]["instanceId"], "codex-b");
+    assert_eq!(diag_b["value"]["diagnoses"][0]["ready"], true);
+
+    // 3. provider.addable_list on Mac B reports environmentId = device-b
+    let addable_b = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.addable_list",
+        json!({ "host": "device-b" }),
+    )
+    .await;
+    assert_eq!(addable_b["status"], "ok", "{addable_b}");
+    assert_eq!(
+        addable_b["value"]["environmentId"], "device-b",
+        "{addable_b}"
+    );
+    assert!(!addable_b.to_string().contains(SECRET_CANARY));
+
+    // 4. provider.set_enabled disables codex-b on Mac B only.
+    let dis = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_enabled",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "enabled": false,
+            "clientRequestId": "dis-b-1"
+        }),
+    )
+    .await;
+    assert_eq!(dis["status"], "ok", "{dis}");
+    let b_after_dis = mesh.b.host.current_providers().unwrap();
+    assert!(
+        !b_after_dis
+            .iter()
+            .find(|p| p.instance_id.as_str() == "codex-b")
+            .unwrap()
+            .enabled
+    );
+
+    // 5. provider.update re-enables codex-b and sets codeMode = off on Mac B (rejects binaryPath).
+    let bad_upd = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.update",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "binaryPath": "/tmp/evil",
+            "clientRequestId": "evil-bin-1"
+        }),
+    )
+    .await;
+    assert_eq!(
+        bad_upd["status"], "error",
+        "binaryPath must stay person-only: {bad_upd}"
+    );
+
+    let upd = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.update",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "enabled": true,
+            "codeMode": "off",
+            "clientRequestId": "upd-b-1"
+        }),
+    )
+    .await;
+    assert_eq!(upd["status"], "ok", "{upd}");
+    assert_eq!(upd["value"]["codeMode"], "off");
+    assert_eq!(upd["value"]["enabled"], true);
+
+    // 6. provider.set_default updates textGenerationModelSelection on Mac B only.
+    let def = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.set_default",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "model": "gpt-b-second",
+            "clientRequestId": "def-b-1"
+        }),
+    )
+    .await;
+    assert_eq!(def["status"], "ok", "{def}");
+    let b_sel = WsHost::watch_settings(&mesh.b.host)
+        .unwrap()
+        .borrow()
+        .text_generation_model_selection
+        .clone();
+    assert_eq!(b_sel.instance_id.as_str(), "codex-b");
+    assert_eq!(b_sel.model, "gpt-b-second");
+    assert_ne!(
+        WsHost::watch_settings(&mesh.a.host)
+            .unwrap()
+            .borrow()
+            .text_generation_model_selection
+            .instance_id
+            .as_str(),
+        "codex-b"
+    );
+
+    // 7. provider.check refreshes codex-b on Mac B.
+    mesh.b
+        .codex
+        .set_probe_for("codex-b", Ok(sample_probe("3.0.0-b", "gpt-b-second")));
+    let chk = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.check",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-b",
+            "clientRequestId": "chk-b-1"
+        }),
+    )
+    .await;
+    assert_eq!(chk["status"], "ok", "{chk}");
+    assert_eq!(chk["value"]["machine"]["nodeId"], "device-b");
+    assert_eq!(chk["value"]["providers"][0]["instanceId"], "codex-b");
+
+    mesh.close().await;
+}
+
+struct OutdatedOrDropDialer {
+    drop_after_receive: bool,
+}
+
+#[async_trait]
+impl PeerDialer for OutdatedOrDropDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if host != "device-b" {
+            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
+        }
+        let drop_after_receive = self.drop_after_receive;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
+                return;
+            };
+            let caps = if drop_after_receive {
+                vec![
+                    "cards".into(),
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_UI_REMOTE_SETTINGS.into(),
+                ]
+            } else {
+                vec!["cards".into(), MESH_CAP_REMOTE_DISPATCH.into()]
+            };
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: caps,
+                    host_version: "0.1.0".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            let _ = ws
+                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await;
+            if drop_after_receive {
+                let _ = ws.next().await;
+            } else {
+                while ws.next().await.is_some() {}
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_outcome() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh.start_thread("fail", RuntimeMode::FullAccess).await;
+
+    // 1. PeerRole::Worker denied fail-closed on Mac B (cannot read or mutate Mac B).
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let denied = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_read",
+        json!({ "host": "device-b" }),
+    )
+    .await;
+    assert_eq!(denied["status"], "error", "{denied}");
+    assert!(
+        matches!(
+            denied["error"]["code"].as_str(),
+            Some("permission_denied" | "unavailable")
+        ),
+        "PeerRole::Worker must fail closed on Mac B: {denied}"
+    );
+    assert!(!denied.to_string().contains("computerUseEnabled"));
+    let denied_write = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": false },
+            "clientRequestId": "worker-denied-write"
+        }),
+    )
+    .await;
+    assert_eq!(denied_write["status"], "error", "{denied_write}");
+    assert!(
+        WsHost::watch_settings(&mesh.b.host)
+            .unwrap()
+            .borrow()
+            .computer_use_enabled,
+        "Worker write must never modify Mac B"
+    );
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+
+    // 2. Offline peer returns retryable peer_unreachable and releases clientRequestId so retry succeeds.
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let offline = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": false },
+            "clientRequestId": "retry-after-offline-key"
+        }),
+    )
+    .await;
+    assert_eq!(offline["status"], "error", "{offline}");
+    assert_eq!(offline["error"]["reason"], "peer_unreachable", "{offline}");
+    mesh.dialer
+        .online
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let retried = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": false },
+            "clientRequestId": "retry-after-offline-key"
+        }),
+    )
+    .await;
+    assert_eq!(
+        retried["status"], "ok",
+        "retrying the same clientRequestId after pre-send peer_unreachable must succeed: {retried}"
+    );
+
+    // 3. Outdated peer lacking ui_remote_settings/1 returns remote_outdated before sending.
+    mesh.a.host.set_peer_dialer(Arc::new(OutdatedOrDropDialer {
+        drop_after_receive: false,
+    }));
+    let outdated = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": true },
+            "clientRequestId": "outdated-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(outdated["status"], "error", "{outdated}");
+    assert_eq!(outdated["error"]["reason"], "remote_outdated", "{outdated}");
+
+    // 4. Mid-flight socket drop during mutating write returns unknown_outcome and keeps key locked.
+    mesh.a.host.set_peer_dialer(Arc::new(OutdatedOrDropDialer {
+        drop_after_receive: true,
+    }));
+    let dropped = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": true },
+            "clientRequestId": "dropped-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(dropped["status"], "error", "{dropped}");
+    assert_eq!(dropped["error"]["reason"], "unknown_outcome", "{dropped}");
+    let replay = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": true },
+            "clientRequestId": "dropped-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(replay["status"], "error", "{replay}");
+    assert_eq!(replay["error"]["reason"], "outcome_unknown", "{replay}");
+
+    mesh.close().await;
+}

@@ -602,7 +602,11 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        _args: ProviderAddableListArgs,
+    ) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_supported",
