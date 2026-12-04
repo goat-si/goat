@@ -9,8 +9,8 @@ test first, or recorded N/A with file:line evidence. Base: `origin/goat2` `18f04
 | R1 | `docs/prd/catchup/P0.md:17` P0-01.5, GOAT 1 #3262 | FIXED (READY) | see R1 |
 | R2 | `docs/prd/catchup/P0.md:18` P0-01.6, GOAT 1 #3596 | N/A | see R2 |
 | R3 | `docs/prd/catchup/P0.md:21` P0-01.9, GOAT 1 #3917 | N/A (invariant holds) | see R3 |
-| R4 | `docs/prd/catchup/P0.md:16` P0-01.4, GOAT 1 #3236 | IN PROGRESS (with R5) | see R4 |
-| R5 | `docs/backlog/P1.md:281` hosts send no repositoryIdentity | IN PROGRESS | see R4; the card/project managed worktree root is a later contract-first slice |
+| R4 | `docs/prd/catchup/P0.md:16` P0-01.4, GOAT 1 #3236 | FIXED (in review) | see R4 |
+| R5 | `docs/backlog/P1.md:281` hosts send no repositoryIdentity | FIXED (in review) | see R4; the card/project managed worktree root is a later contract-first slice |
 
 ## R1 · remote command errors keep raw output (P0-01.5)
 
@@ -74,9 +74,27 @@ files read to run or meter that provider, never for telemetry or identity: Grok 
 
 ## R4 · repository identity (P0-01.4 with P1:281)
 
-GOAT 2 hosts never fill `Project.repository_identity` (`crates/goat2-host-projects/src/projects/commands.rs:211`), so the
-GOAT 1 leak (identity built from the insteadOf-rewritten `git remote -v` URL, carrying a credential to every client)
-cannot happen yet, and the phone picker falls back to folder names. The fix ports v1's resolver
-(`apps/server/src/project/RepositoryIdentityResolver.ts` at `origin/dev`) with the #3236 rule: the identity is built from the
-configured `remote.<name>.url`, and every URL in it loses userinfo, query and fragment. In progress.
+GOAT 2 hosts never filled `Project.repository_identity` (`crates/goat2-host-projects/src/projects/commands.rs:211`), so the
+phone picker fell back to folder names (P1:281), and the GOAT 1 leak (identity built from the insteadOf-rewritten
+`git remote -v` URL, carrying a credential to every client) had nowhere to happen yet. Filling the field is where #3236
+must hold, so both rows are one slice.
 
+Fix (`crates/goat2-host-projects/src/projects/repository_identity.rs`): a port of v1
+`apps/server/src/project/RepositoryIdentityResolver.ts` at `origin/dev` `f61f7f93a5` (remote choice gh-resolved mark /
+upstream / origin / first by name, local remotes skipped, canonical keys with the gitlab / bitbucket / azure-devops spellings,
+host recognition in v1's registry order, display path, owner and name, fork origin). #3236 rule: the identity is built from
+the configured `remote.<name>.url`; the printed URL is used only for an insteadOf shorthand (`github:o/r`) or a remote
+with no configured URL. Every URL kept loses its userinfo (an SSH login too), query and fragment, in URL and scp syntax.
+`Projects::set_repository_identity` stores it (no receipt, no `updatedAt`, only for the root it was read for; a root move
+clears it). The host starts `sync_repository_identities` (`crates/goat2-host-core/src/core/mod.rs`
+`spawn_repository_identity_sync`): every live project is read when it appears or its root moves and again after v1's TTLs
+(15 min found, 1 min none or failed), 4 at once, ending when the projects are gone. No contract change: the field exists.
+
+Red first: `host_fills_repository_identity_from_the_configured_remote_without_credentials` (goat2-host-core, test-only
+commit `79f79081e`) failed on lidge ("github identity filled", 15.6 s) before the fix; review R1's three findings each got
+a test that failed on `41bf26b68` (`every_remote_syntax_loses_userinfo_query_and_fragment`,
+`unicode_remotes_never_panic`, `a_root_move_clears_the_repository_identity`).
+
+Not ported yet (key parity only, nothing exposed): v1's `ssh -G` host alias keys (`RepositoryIdentityResolver.ts:176-213`)
+and bare repositories (`:326-369`). The card/project managed worktree root and source project id from P1:281 need a
+contract field: a later contract-first slice (capability off), out of this lane's scope.

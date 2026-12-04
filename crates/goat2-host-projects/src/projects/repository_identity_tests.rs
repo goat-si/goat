@@ -71,19 +71,40 @@ fn an_insteadof_rewrite_never_reaches_the_identity() {
     assert!(!json(&id).contains("tok777"));
 }
 
+/// Review R2 P1: a rewrite can put a secret into the path, so a remote whose configured URL is an insteadOf
+/// shorthand, or that has no configured URL, gives no identity: only a configured URL is ever kept.
 #[test]
-fn an_insteadof_shorthand_uses_the_rewrite_without_its_credential() {
+fn only_a_configured_url_is_ever_kept() {
+    // url.https://github.com/SEKRET123/.insteadOf=github: turns github:Owner/Repo into a path with the secret.
+    assert!(
+        identity(
+            &remotes(&[("origin", "https://github.com/SEKRET123/Owner/Repo")]),
+            &config(&[("remote.origin.url", "github:Owner/Repo")]),
+        )
+        .is_none()
+    );
+    // No configured URL (legacy .git/remotes, or a config read that failed): nothing is kept.
+    assert!(
+        identity(
+            &remotes(&[("origin", "https://github.com/SEKRET123/o/r")]),
+            ""
+        )
+        .is_none()
+    );
+    // Another remote with a configured URL still names the repository.
     let id = identity(
-        &remotes(&[("origin", "https://bot:SEKRET123@github.com/Owner/Repo.git")]),
-        &config(&[("remote.origin.url", "github:Owner/Repo")]),
+        &remotes(&[
+            ("origin", "https://github.com/SEKRET123/Owner/Repo"),
+            ("mirror", "https://gitlab.com/Owner/Repo.git"),
+        ]),
+        &config(&[
+            ("remote.origin.url", "github:Owner/Repo"),
+            ("remote.mirror.url", "https://gitlab.com/Owner/Repo.git"),
+        ]),
     )
     .expect("identity");
-    assert_eq!(
-        id.locator.remote_url.as_str(),
-        "https://github.com/Owner/Repo.git"
-    );
-    assert_eq!(id.canonical_key.as_str(), "github.com/owner/repo");
-    assert!(!json(&id).contains("SEKRET123") && !json(&id).contains("bot"));
+    assert_eq!(id.locator.remote_name.as_str(), "mirror");
+    assert!(!json(&id).contains("SEKRET123"), "{}", json(&id));
 }
 
 #[test]

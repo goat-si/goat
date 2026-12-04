@@ -13,9 +13,10 @@
 //! GOAT 2 differences:
 //! - GOAT 1 #3236: `git remote -v` prints URLs after `url.<base>.insteadOf` rewrites, which can put a credential
 //!   (`https://x-access-token:<token>@host/`) into the identity every client receives. GOAT 2 builds the identity from
-//!   the configured `remote.<name>.url`; the printed URL is used only for an insteadOf shorthand (`github:o/r`) the
-//!   rewrite turns into a known host, or a remote with no configured URL. Every URL kept loses its userinfo (an SSH
-//!   login name too: it cannot be told apart from a token), query and fragment, in every remote syntax.
+//!   the configured `remote.<name>.url` only and never keeps a printed URL: a remote whose configured URL is an insteadOf
+//!   shorthand (`github:o/r`; v1 took the rewrite, which can carry a secret anywhere in the URL) or that has no
+//!   configured URL gives no identity. Every URL kept loses its userinfo (an SSH login name too: it cannot be told apart
+//!   from a token), query and fragment, in every remote syntax.
 //! - Not ported yet: `ssh -G` host alias keys (v1 `sshResolvedRemoteUrl`) and bare repositories; both only change
 //!   which key a repository gets, never what it exposes.
 
@@ -148,10 +149,6 @@ fn recognize_host(remote: &RemoteHost) -> &'static str {
 /// v1 registry `recognizeRemote` (definition.ts:740-748): None when the remote names no host.
 fn recognize_remote(remote_url: &str) -> Option<&'static str> {
     parse_git_remote_host(remote_url).map(|remote| recognize_host(&remote))
-}
-
-fn is_recognized_remote(remote_url: &str) -> bool {
-    recognize_remote(remote_url).is_some_and(|kind| kind != "unknown")
 }
 
 /// azure-devops definition.ts:22-28.
@@ -443,8 +440,9 @@ fn parse_configured_remote_urls(config: &str) -> Vec<(String, String)> {
     urls
 }
 
-/// v1 `parseRemoteFetchUrls` (:76-103) with the #3236 rule: the configured URL wins unless it is an insteadOf
-/// shorthand the rewrite turns into a known host. Every URL kept is stripped of credentials.
+/// v1 `parseRemoteFetchUrls` (:76-103) with the #3236 rule: only a configured URL is ever kept. A remote whose
+/// configured URL is an insteadOf shorthand (the rewrite can put a secret anywhere in the URL, review R2) or that has
+/// no configured URL (legacy remotes, a config read that failed) is skipped. Every URL kept is stripped of credentials.
 fn parse_remote_fetch_urls(stdout: &str, configured: &[(String, String)]) -> Vec<(String, String)> {
     static LINE: LazyLock<Regex> =
         LazyLock::new(|| re(r"^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$"));
@@ -454,14 +452,13 @@ fn parse_remote_fetch_urls(stdout: &str, configured: &[(String, String)]) -> Vec
         let Some(caps) = LINE.captures(line) else {
             continue;
         };
-        let (name, fetch_url, direction) = (&caps[1], &caps[2], &caps[3]);
+        let (name, direction) = (&caps[1], &caps[3]);
         let configured_url = configured
             .iter()
             .find(|(configured_name, _)| configured_name == name)
             .map(|(_, url)| url.as_str());
-        let remote_url = match configured_url {
-            Some(url) if !(is_insteadof_shorthand(url) && is_recognized_remote(fetch_url)) => url,
-            _ => fetch_url,
+        let Some(remote_url) = configured_url.filter(|url| !is_insteadof_shorthand(url)) else {
+            continue;
         };
         if direction != "fetch"
             || name.is_empty()
