@@ -307,3 +307,66 @@ async fn a_slot_released_by_the_hold_shows_before_the_dial_ends() {
         "{d:?}"
     );
 }
+
+#[tokio::test]
+async fn pinning_an_omitted_card_wakes_an_idle_link_for_a_full_replay() {
+    let hub = RemoteCards::new(NonZeroUsize::new(1).unwrap());
+    let (source, mut opened) = fake(false, Duration::ZERO);
+    let (task, _) = start(&hub, "m", source, &DialGate::default());
+    let (_, tx) = opened.recv().await.unwrap();
+    let mut events = hub.subscribe();
+    tx.send(SourceFrame::Changed(Box::new(card(
+        "cold",
+        1,
+        "2026-01-01T00:00:00Z",
+    ))))
+    .unwrap();
+    tx.send(SourceFrame::Changed(Box::new(card("hot", 2, T))))
+        .unwrap();
+    tx.send(SourceFrame::CaughtUp {
+        epoch: Epoch::new("e"),
+        card_seq: 2,
+    })
+    .unwrap();
+    loop {
+        if matches!(
+            events.recv().await.unwrap(),
+            RemoteEvent::Changes {
+                synced: true,
+                omitted: 1,
+                ..
+            }
+        ) {
+            break;
+        }
+    }
+    assert!(hub.pin_thread("m", ThreadId::new("cold")));
+    let (after, replay) = tokio::time::timeout(Duration::from_secs(2), opened.recv())
+        .await
+        .expect("idle link must wake")
+        .unwrap();
+    assert_eq!(after, None);
+    replay
+        .send(SourceFrame::Changed(Box::new(card(
+            "cold",
+            1,
+            "2026-01-01T00:00:00Z",
+        ))))
+        .unwrap();
+    replay
+        .send(SourceFrame::Changed(Box::new(card("hot", 2, T))))
+        .unwrap();
+    replay
+        .send(SourceFrame::CaughtUp {
+            epoch: Epoch::new("e"),
+            card_seq: 2,
+        })
+        .unwrap();
+    loop {
+        if matches!(events.recv().await.unwrap(), RemoteEvent::Changes { ref changes, .. } if changes.iter().any(|c| matches!(c, CardChange::Changed(card) if card.id == ThreadId::new("cold"))))
+        {
+            break;
+        }
+    }
+    task.abort();
+}

@@ -492,3 +492,63 @@ fn a_same_seq_republish_replaces_the_held_card() {
     assert_eq!(ids(&out), ["+a@3"]);
     assert_eq!(p.cards()[0].title, "staged again");
 }
+
+#[test]
+fn pinning_an_omitted_card_requests_a_replay_and_keeps_it_above_the_cap() {
+    let mut p = MachineCards::new(machine(), cap(2));
+    p.changed(card("cold", 1, "t", "2026-01-01T00:00:00Z"));
+    p.changed(card("warm", 2, "t", "2026-11-20T00:00:00Z"));
+    p.changed(card("hot", 3, "t", "2026-11-30T00:00:00Z"));
+    p.caught_up(Epoch::new("r"), 3);
+    assert!(!p.contains_thread(&ThreadId::new("cold")));
+    p.pin(ThreadId::new("cold"));
+    assert!(p.needs_replay());
+    p.begin_replay();
+    p.changed(card("cold", 1, "t", "2026-01-01T00:00:00Z"));
+    p.changed(card("warm", 2, "t", "2026-11-20T00:00:00Z"));
+    p.changed(card("hot", 3, "t", "2026-11-30T00:00:00Z"));
+    p.caught_up(Epoch::new("r"), 3);
+    assert_eq!(p.len(), 3);
+    for name in ["cold", "warm", "hot"] {
+        assert!(p.contains_thread(&ThreadId::new(name)));
+    }
+    assert!(!p.needs_replay());
+}
+
+#[test]
+fn pinned_cards_are_never_evicted_to_make_room() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.pin(ThreadId::new("cold"));
+    p.changed(card("cold", 1, "t", "2026-01-01T00:00:00Z"));
+    p.changed(card("hot", 2, "t", "2026-11-20T00:00:00Z"));
+    p.changed(card("hotter", 3, "t", "2026-11-30T00:00:00Z"));
+    assert!(p.contains_thread(&ThreadId::new("cold")));
+    assert!(p.contains_thread(&ThreadId::new("hotter")));
+    assert_eq!(p.len(), 2);
+}
+
+#[test]
+fn pin_set_is_bounded_and_drops_the_oldest_pin() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    for n in 0..65 {
+        p.pin(ThreadId::new(format!("t{n}")));
+    }
+    p.changed(card("t64", 1, "t", "2026-01-01T00:00:00Z"));
+    p.changed(card("new", 2, "t", "2026-11-30T00:00:00Z"));
+    p.changed(card("t0", 3, "t", "2026-01-01T00:00:00Z"));
+    assert!(p.contains_thread(&ThreadId::new("t64")));
+    assert!(!p.contains_thread(&ThreadId::new("t0")));
+    assert_eq!(p.len(), 2);
+}
+
+#[test]
+fn expiring_an_old_pin_does_not_remove_its_held_card() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.pin(ThreadId::new("old"));
+    p.changed(card("old", 1, "t", T));
+    for n in 0..64 {
+        p.pin(ThreadId::new(format!("other-{n}")));
+    }
+    assert!(p.contains_thread(&ThreadId::new("old")));
+    assert_eq!(p.len(), 1);
+}

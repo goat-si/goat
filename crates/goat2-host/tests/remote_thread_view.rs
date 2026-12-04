@@ -263,9 +263,14 @@ impl Mesh {
     }
 
     async fn new_with_fleet(locate: bool) -> Self {
+        Self::new_with_fleet_cap(locate, goat2_mesh::remote::MAX_HOT_CARDS).await
+    }
+
+    async fn new_with_fleet_cap(locate: bool, card_cap: usize) -> Self {
         let a = host("device-a").await;
         let b = host("device-b").await;
-        let cards = goat2_mesh::remote::RemoteCards::with_default_cap();
+        let cards =
+            goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(card_cap).unwrap());
         let fleet_machines = Arc::new(Mutex::new(vec![MachineRef {
             node_id: "device-b".into(),
             name: "stale name".into(),
@@ -1805,5 +1810,101 @@ async fn locate_limits_inflight_requests_and_aborts_them_on_disconnect() {
     .await
     .expect("disconnect must cancel before the three-second peer timeout");
     drop(second);
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn locating_a_cold_remote_thread_refills_the_live_cards_stream() {
+    cold_card_refill(true).await;
+}
+
+#[tokio::test]
+async fn subscribing_to_a_cold_remote_thread_refills_the_live_cards_stream() {
+    cold_card_refill(false).await;
+}
+
+async fn cold_card_refill(locate_first: bool) {
+    use goat2_mesh::connect::{DialGate, DialRank};
+    use goat2_mesh::link::{LinkStats, run_link};
+    let mesh = Mesh::new_with_fleet_cap(true, 1).await;
+    let first = start_thread(&mesh.b.host).await;
+    let second = start_remote_child(&mesh.b.host, &first).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let app = router(Arc::new(mesh.b.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let source = goat2_host::remote_links::WsCardSource::new(&url, "ui-token").unwrap();
+    let feed = mesh
+        .cards
+        .attach(MachineRef {
+            node_id: "device-b".into(),
+            name: "device-b".into(),
+        })
+        .unwrap();
+    let link = tokio::spawn(run_link(
+        feed,
+        source,
+        DialGate::default(),
+        DialRank::Direct,
+        Arc::new(Mutex::new(LinkStats::default())),
+    ));
+    until("remote card link caught up with an omitted card", || {
+        let answer = mesh.cards.answer(None);
+        answer
+            .machines
+            .first()
+            .filter(|m| m.synced && m.omitted >= 1)
+            .map(|_| ())
+    })
+    .await;
+    let cold = if mesh.cards.thread_machines(&first)[0].1 {
+        second
+    } else {
+        first
+    };
+    assert!(!mesh.cards.thread_machines(&cold)[0].1);
+    let mut ws = mesh.connect().await;
+    send(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"cards","includeRemote":true}),
+    )
+    .await;
+    loop {
+        let frame = receive(&mut ws).await;
+        assert!(
+            frame["type"] != "card_changed" || frame["card"]["id"] != cold.as_str(),
+            "cold card was already present: {frame}"
+        );
+        if frame["type"] == "cards_caught_up" && frame["subId"] == "cards" {
+            break;
+        }
+    }
+    if locate_first {
+        send(&mut ws, json!({"type":"locate_thread","reqId":"locate-cold","clientRequestId":"locate-cold","threadId":cold})).await;
+    } else {
+        send(&mut ws, json!({"type":"subscribe_thread","subId":"cold-thread","threadId":cold,"machine":{"nodeId":"device-b","name":"device-b"}})).await;
+    }
+    let mut located = false;
+    let mut delivered = false;
+    while !located || !delivered {
+        let frame = receive(&mut ws).await;
+        if frame["type"] == "command_result" && frame["reqId"] == "locate-cold" {
+            assert_eq!(
+                frame["value"]["threadLocation"]["outcome"], "remote",
+                "{frame}"
+            );
+            located = true;
+        }
+        if !locate_first && frame["type"] == "thread_caught_up" && frame["subId"] == "cold-thread" {
+            located = true;
+        }
+        if frame["type"] == "card_changed" && frame["card"]["id"] == cold.as_str() {
+            assert_eq!(frame["card"]["machine"]["nodeId"], "device-b");
+            delivered = true;
+        }
+    }
+    link.abort();
+    server.abort();
+    drop(ws);
     mesh.close().await;
 }

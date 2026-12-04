@@ -27,7 +27,10 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 
 const STUDIO: MachineRef = { nodeId: "peer-b", name: "Mac Studio" };
-const ON_STUDIO = new Set(["t-lane", "t-review"]);
+const ON_STUDIO = new Set(["t-lane", "t-review", "t-cold"]);
+// A thread older than the hot cards the person's host keeps for the studio: its card comes only once the app asks
+// locate_thread (the host pins it and replays the studio's cards; goat2-mesh MachineCards::pin).
+const COLD = new Set(["t-cold"]);
 const AT = "2026-12-04T10:00:00.000Z";
 
 function world() {
@@ -48,6 +51,8 @@ function world() {
     { type: "item.completed", runId: "r1", engineLocator: null, item: item("t-lane", "r1", "created-review", AT, { type: "thread_created", targetThreadId: "t-review", targetRunId: null, targetProviderInstanceId: "codex", targetModel: "test" } as never) },
   ], false) };
   w.threads["t-review"] = { card: { ...review, appliedSeq: 4 }, lines: turn("t-review", "Review transcript: no P0 or P1.") };
+  const cold = blankCard("t-cold", "worker", "Old gate run", AT, { botId: null, parent: { threadId: "t-lane", byItemId: "call-old" }, model: "test", cwd: "/demo" });
+  w.threads["t-cold"] = { card: { ...cold, appliedSeq: 4 }, lines: turn("t-cold", "Old gate transcript: all green.") };
   return w;
 }
 
@@ -56,6 +61,7 @@ class TwoMachines implements Transport {
   readonly sent: ClientFrame[] = [];
   private cbs: Array<(frame: HostFrame) => void> = [];
   private readonly remoteSubs = new Set<string>();
+  private readonly withheld = new Map<string, HostFrame>();
   constructor(private readonly inner: FakeHost) { inner.onFrame((frame) => this.receive(frame)); }
   get state(): ConnectionState { return this.inner.state; }
   onState(cb: (state: ConnectionState) => void) { return this.inner.onState(cb); }
@@ -63,6 +69,13 @@ class TwoMachines implements Transport {
   close() { this.inner.close(); }
   send(frame: ClientFrame) {
     this.sent.push(frame);
+    if (frame.type === "locate_thread" && ON_STUDIO.has(frame.threadId)) {
+      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadLocation: { threadId: frame.threadId, outcome: "remote", machine: STUDIO } } } as HostFrame);
+      const card = this.withheld.get(frame.threadId);
+      this.withheld.delete(frame.threadId);
+      if (card) this.emit(card);
+      return;
+    }
     const named = (frame as { machine?: MachineRef | null }).machine ?? null;
     if ((frame.type === "open_machine" || frame.type === "set_machine_interest") && named?.nodeId === STUDIO.nodeId) {
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true } as HostFrame);
@@ -78,7 +91,12 @@ class TwoMachines implements Transport {
   }
   private emit(frame: HostFrame) { for (const cb of this.cbs) cb(frame); }
   private receive(frame: HostFrame) {
-    if (frame.type === "card_changed" && ON_STUDIO.has(frame.card.id)) { this.emit({ ...frame, card: { ...frame.card, machine: STUDIO } }); return; }
+    if (frame.type === "card_changed" && ON_STUDIO.has(frame.card.id)) {
+      const relayed: HostFrame = { ...frame, card: { ...frame.card, machine: STUDIO } };
+      if (COLD.has(frame.card.id)) this.withheld.set(frame.card.id, relayed);
+      else this.emit(relayed);
+      return;
+    }
     if ("subId" in frame && typeof frame.subId === "string" && this.remoteSubs.has(frame.subId) && frame.type !== "command_result") {
       this.emit({ ...frame, machine: STUDIO } as HostFrame);
       return;
@@ -187,4 +205,13 @@ it("the studio lane's Agents panel full view opens its child on the studio", asy
   await vi.waitFor(() => expect(ui().threadId).toBe(threadKey("t-review", STUDIO)));
   await vi.waitFor(() => expect(host.textContent).toContain("Review transcript: no P0 or P1."));
   expect(studioSubscription(transport.sent, "t-review")).toBe(true);
+});
+
+it("a studio thread older than the cards this app holds opens once the host is asked where it is", async () => {
+  const { host, transport, ui } = mount(threadKey("t-cold", STUDIO));
+  await vi.waitFor(() => expect(transport.sent.some((frame) => frame.type === "locate_thread" && frame.threadId === "t-cold")).toBe(true));
+  await vi.waitFor(() => expect(host.textContent).toContain("Old gate transcript: all green."));
+  expect(ui().threadId).toBe(threadKey("t-cold", STUDIO));
+  expect(host.querySelector("[data-remote-thread-pending]")).toBeNull();
+  expect(studioSubscription(transport.sent, "t-cold")).toBe(true);
 });
