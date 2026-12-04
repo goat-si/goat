@@ -333,7 +333,7 @@ pub use goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES;
 
 /// v1 textFromUnknown (toolOutputText.ts:17-63 @916b5ccc1b2): the text of a `rawOutput` of any
 /// shape (string, byte array, list, or the first text-bearing key of a record).
-fn text_from_unknown(value: &Value) -> Option<String> {
+pub(crate) fn text_from_unknown(value: &Value) -> Option<String> {
     fn bytes(value: &Value) -> Option<String> {
         let list = value.as_array().filter(|l| !l.is_empty())?;
         let bytes: Option<Vec<u8>> = list
@@ -2517,6 +2517,21 @@ impl TurnProjector {
             put_tool_output(tool, output, false);
         }
         self.write_tool(index, None, out);
+    }
+
+    /// End every registered background task that has not ended (its tool closes as completed):
+    /// nothing will report them any more (the Antigravity background command hold expired).
+    pub fn end_background_tasks(&mut self, out: &mut Vec<EngineEvent>) {
+        let tasks: Vec<String> = self
+            .background_tasks
+            .iter()
+            .map(|(task, _)| task.clone())
+            .filter(|task| !self.ended_tasks.contains(task))
+            .collect();
+        for task in tasks {
+            self.background_task(&task, BackgroundStatus::Completed, None, out);
+        }
+        self.awaiting_hydration.clear();
     }
 
     /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43) for flavors without

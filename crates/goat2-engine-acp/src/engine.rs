@@ -54,10 +54,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::approval_identity::{self, Resolution};
 use crate::elicitation::{ElicitationForm, parse_elicitation_form};
 use crate::flavor::{
-    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
-    IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
-    PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine, StdoutLine,
-    TranscriptSettlementPolicy,
+    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, BackgroundStatus, ConfigWrite, ExtAnswer,
+    ExtRequest, FlavorEvent, IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite,
+    NativeElicitationForm, PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine,
+    StdoutLine, TranscriptSettlementPolicy,
 };
 use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
@@ -118,6 +118,10 @@ impl Default for AcpTimeouts {
 /// v1 `ACP_DEFERRED_FINALIZE_DEBOUNCE` (deferredBackground.ts:45-47): Grok summaries can trail
 /// hydrated tools by over two seconds.
 pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
+/// v1 Antigravity `postSettleCommandHold.timeout` (`AntigravityAdapterV2.ts:266-271`): agy
+/// sometimes never reports a background command's end; a run held only for such commands ends
+/// after this long without any update (30 minutes still leaves long commands room).
+pub const BACKGROUND_COMMAND_HOLD: Duration = Duration::from_secs(30 * 60);
 
 /// The ACP version `initialize` offers (v1 AcpSessionRuntime.ts:1427).
 pub const OFFERED_PROTOCOL_VERSION: u16 = 2;
@@ -158,6 +162,9 @@ pub struct AcpEngineFactory {
     pub(crate) probe_config: Arc<crate::probe::ProbeConfig>,
     /// How long a deferred turn waits after its background work ended before it finishes.
     deferred_finalize: Duration,
+    /// How long a run held only for native background commands may go without any update
+    /// before it is ended anyway ([BACKGROUND_COMMAND_HOLD]).
+    background_command_hold: Duration,
     /// Optional test override for [AcpFlavor::idle_turn_settlement] (`None` uses the flavor's).
     idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
     /// Optional test override for [AcpFlavor::transcript_settlement] (`None` uses the flavor's).
@@ -184,6 +191,7 @@ impl AcpEngineFactory {
             text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             advertisement_graces: (
@@ -211,6 +219,12 @@ impl AcpEngineFactory {
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
     pub fn with_deferred_finalize(mut self, debounce: Duration) -> Self {
         self.deferred_finalize = debounce;
+        self
+    }
+
+    /// Use this hold instead of [BACKGROUND_COMMAND_HOLD] (tests).
+    pub fn with_background_command_hold(mut self, hold: Duration) -> Self {
+        self.background_command_hold = hold;
         self
     }
 
@@ -390,6 +404,10 @@ struct ActiveTurn {
     prompt_settled: Option<Result<Value, String>>,
     /// Bumped by every update during the deferral; a scheduled finalize runs only if current.
     finalize_generation: u64,
+    /// When the deferred turn last saw an update (the background command hold counts from it).
+    last_deferred_update: std::time::Instant,
+    /// The background command hold timer runs for this turn ([BACKGROUND_COMMAND_HOLD]).
+    background_hold_armed: bool,
     /// An interrupt of a settled prompt keeps the agent running (v1 settled soft interrupt).
     preserve_runtime: bool,
     /// Prompt blocks sent on negotiated ACP v2, so an echoed `user_message` / `user_message_chunk`
@@ -410,6 +428,12 @@ struct ActiveTurn {
     /// non-empty, short schedule idle settlement waits for matching `Task id "<id>" finished`
     /// notices or `manage_task(kill)`.
     background_command_tasks: HashSet<String>,
+    /// Entries of `background_command_tasks` keyed by their tool call id because the agent named
+    /// no task: no report can match them, so they never hold a finished prompt open.
+    unnamed_background_command_tasks: HashSet<String>,
+    /// The finished prompt was held open only for native background commands (a flavor that does
+    /// not defer for subagents, GOAT 1 #3822): running subagents do not hold it further.
+    background_only_deferral: bool,
     /// `manage_task(kill)` tool call ids already applied to `background_command_tasks`, so
     /// repeated terminal updates for the same call cannot pop an unrelated task.
     processed_task_kills: HashSet<String>,
@@ -698,6 +722,7 @@ struct Shared {
     /// Approved `execute` permissions that open client terminals under an asking policy.
     execute_grants: Mutex<ExecuteGrants>,
     deferred_finalize: Duration,
+    background_command_hold: Duration,
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
@@ -755,9 +780,19 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 }
 
 /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43): background tasks the turn
-/// waits for, or subagents it started that still run.
+/// waits for, subagents it started that still run, or native background commands that have not
+/// reported yet (GOAT 1 #3822).
+/// A native background command the turn can still be told has ended (one with a named task).
+fn awaits_background_command_report(turn: &ActiveTurn) -> bool {
+    turn.background_command_tasks
+        .iter()
+        .any(|task| !turn.unnamed_background_command_tasks.contains(task))
+}
+
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
-    turn.projector.has_deferred_background_work() || state.subagents.blocks_turn(&turn.turn_id)
+    turn.projector.has_deferred_background_work()
+        || awaits_background_command_report(turn)
+        || (!turn.background_only_deferral && state.subagents.blocks_turn(&turn.turn_id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1361,6 +1396,7 @@ impl Shared {
                 && turn.prompt_settled.is_some()
             {
                 turn.finalize_generation += 1;
+                turn.last_deferred_update = std::time::Instant::now();
             }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
@@ -1497,10 +1533,17 @@ impl Shared {
                     }
                 }
                 if let Some(text) = user_wake_text.as_deref() {
-                    for task_id in flavor.finished_background_command_task_ids(text) {
+                    for (task_id, status) in flavor.ended_background_command_tasks(text) {
                         active.background_command_tasks.remove(&task_id);
+                        // The command handed to this task ends with it (GOAT 1 #3822).
+                        active
+                            .projector
+                            .background_task(&task_id, status, None, &mut out);
                     }
                 }
+                // Native background tasks this tool call ended (a report or a kill): their
+                // commands end with them, so a run held open for them can finish (GOAT 1 #3822).
+                let mut ended = Vec::new();
                 if let Some(tool_id) = updated_tool_id
                     && let Some(tool) = active.projector.tool(&tool_id)
                 {
@@ -1512,6 +1555,11 @@ impl Shared {
                     }
                     if tool.is_terminal() {
                         if let Some(task_id) = flavor.background_command_task_id(tool) {
+                            if task_id == tool.tool_call_id {
+                                active
+                                    .unnamed_background_command_tasks
+                                    .insert(task_id.clone());
+                            }
                             active.background_command_tasks.insert(task_id);
                         }
                         if let Some(task_id) = flavor.cleared_background_command_task_id(tool)
@@ -1519,9 +1567,22 @@ impl Shared {
                                 .processed_task_kills
                                 .insert(tool.tool_call_id.clone())
                         {
-                            active.background_command_tasks.remove(&task_id);
+                            ended.push((task_id, BackgroundStatus::Completed));
                         }
+                        ended.extend(
+                            flavor
+                                .background_task_completions(tool)
+                                .into_iter()
+                                .filter(|c| c.status != BackgroundStatus::Running)
+                                .map(|c| (c.task_id, c.status)),
+                        );
                     }
+                }
+                for (task_id, status) in ended {
+                    active.background_command_tasks.remove(&task_id);
+                    active
+                        .projector
+                        .background_task(&task_id, status, None, &mut out);
                 }
             }
         }
@@ -2477,16 +2538,29 @@ impl Shared {
                 }
                 Err(_) => false,
             };
-            if finished
-                && !turn.interrupted
-                && self
+            if finished && !turn.interrupted {
+                let defers = self
                     .init
                     .get()
-                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init))
-                && deferred_work(state, turn)
-            {
-                state.turn.as_mut().expect("turn").prompt_settled = Some(result);
-                return true;
+                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init));
+                // GOAT 1 #3822: a command the agent handed to a native background task holds the
+                // run open after `end_turn` until the task reports, on every flavor; running
+                // subagents hold it only where the flavor defers.
+                let background_only = !defers
+                    && (turn.projector.has_deferred_background_work()
+                        || awaits_background_command_report(turn));
+                if background_only || (defers && deferred_work(state, turn)) {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_only_deferral = background_only;
+                    turn.prompt_settled = Some(result);
+                    if background_only {
+                        turn.background_hold_armed = true;
+                        turn.last_deferred_update = std::time::Instant::now();
+                        drop(guard);
+                        self.arm_background_hold(turn_id.to_owned(), prompt_seq);
+                    }
+                    return true;
+                }
             }
         }
         self.finalize(turn_id, prompt_seq, result)
@@ -2502,7 +2576,18 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return;
             };
-            if turn.prompt_settled.is_none() || turn.interrupted || deferred_work(state, turn) {
+            if turn.prompt_settled.is_none() || turn.interrupted {
+                return;
+            }
+            if deferred_work(state, turn) {
+                if turn.background_only_deferral && !turn.background_hold_armed {
+                    let turn = state.turn.as_mut().expect("turn");
+                    turn.background_hold_armed = true;
+                    turn.last_deferred_update = std::time::Instant::now();
+                    let (turn_id, prompt_seq) = (turn.turn_id.clone(), turn.prompt_seq);
+                    drop(guard);
+                    self.arm_background_hold(turn_id, prompt_seq);
+                }
                 return;
             }
             let turn = state.turn.as_mut().expect("turn");
@@ -2538,6 +2623,73 @@ impl Shared {
             };
             if let Some(result) = result {
                 shared.finalize_deferred(&turn_id, prompt_seq, generation, result);
+            }
+        });
+    }
+
+    /// v1 Antigravity `postSettleCommandHold` (`AntigravityAdapterV2.ts:266-271`,
+    /// `deferredBackground.ts:183-220`): a finished prompt held only for native background
+    /// commands ends after [Self::background_command_hold] without any update, as done, with a
+    /// notice, when agy never reports the command's end.
+    fn arm_background_hold(self: &Arc<Self>, turn_id: String, prompt_seq: u64) {
+        let shared = Arc::clone(self);
+        let hold = self.background_command_hold;
+        tokio::spawn(async move {
+            loop {
+                let wait = {
+                    let mut guard = shared.state.lock().expect("state");
+                    let state = &mut *guard;
+                    let Some(turn) = state.turn.as_mut() else {
+                        return;
+                    };
+                    if turn.turn_id != turn_id
+                        || turn.prompt_seq != prompt_seq
+                        || turn.prompt_settled.is_none()
+                        || turn.interrupted
+                    {
+                        return;
+                    }
+                    if !deferred_work(state, state.turn.as_ref().expect("turn")) {
+                        // Ended normally; the deferred finalize owns it. A later hold re-arms.
+                        state.turn.as_mut().expect("turn").background_hold_armed = false;
+                        return;
+                    }
+                    let turn = state.turn.as_mut().expect("turn");
+                    let left = hold.saturating_sub(turn.last_deferred_update.elapsed());
+                    if left.is_zero() {
+                        // Nothing will report these commands any more: end the run with them.
+                        let mut out = Vec::new();
+                        turn.projector.notice(
+                            format!(
+                                "No update for {} min while waiting for a background command to report; the turn ended without its result.",
+                                hold.as_secs().div_ceil(60)
+                            ),
+                            true,
+                            &mut out,
+                        );
+                        for task in std::mem::take(&mut turn.background_command_tasks) {
+                            turn.projector.background_task(
+                                &task,
+                                BackgroundStatus::Completed,
+                                None,
+                                &mut out,
+                            );
+                        }
+                        turn.unnamed_background_command_tasks.clear();
+                        turn.projector.end_background_tasks(&mut out);
+                        let result = turn.prompt_settled.clone();
+                        drop(guard);
+                        for event in out {
+                            emit(&shared, event);
+                        }
+                        if let Some(result) = result {
+                            shared.finalize(&turn_id, prompt_seq, result);
+                        }
+                        return;
+                    }
+                    left
+                };
+                tokio::time::sleep(wait).await;
             }
         });
     }
@@ -3936,6 +4088,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -3943,7 +4097,9 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline,
@@ -4025,6 +4181,8 @@ impl EngineSession for AcpSession {
                 work_accepted: false,
                 prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
                 finalize_generation: 0,
+                last_deferred_update: std::time::Instant::now(),
+                background_hold_armed: false,
                 preserve_runtime: false,
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
@@ -4032,7 +4190,9 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
+                background_only_deferral: false,
                 idle_generation: 0,
                 idle_timer: None,
                 transcript_baseline: None,
@@ -5366,6 +5526,7 @@ impl AcpEngineFactory {
             terminals,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: self.deferred_finalize,
+            background_command_hold: self.background_command_hold,
             idle_turn_settlement: (!self.probe)
                 .then(|| {
                     self.idle_turn_settlement
@@ -6504,6 +6665,7 @@ mod protocol_v2_tests {
             terminals: None,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: Duration::from_secs(3600),
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             cwd: String::new(),
@@ -6803,6 +6965,8 @@ mod protocol_v2_tests {
             work_accepted: false,
             prompt_settled: None,
             finalize_generation: 0,
+            last_deferred_update: std::time::Instant::now(),
+            background_hold_armed: false,
             preserve_runtime: false,
             outgoing_prompt: outgoing_v2_prompt(Some(&init), &blocks),
             consumed_prompt_message_id: None,
@@ -6810,7 +6974,9 @@ mod protocol_v2_tests {
             schedule_tool_calls: HashSet::new(),
             schedule_settle_ready: false,
             background_command_tasks: HashSet::new(),
+            unnamed_background_command_tasks: HashSet::new(),
             processed_task_kills: HashSet::new(),
+            background_only_deferral: false,
             idle_generation: 0,
             idle_timer: None,
             transcript_baseline: None,
