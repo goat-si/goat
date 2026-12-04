@@ -740,6 +740,7 @@ BUILD_VERSION_ENV="${GOAT2_BUILD_VERSION:-}"
 if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; then
   BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
 fi
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
 HOST_BIN="$REPO/target/release/goat2-host"
 # Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).

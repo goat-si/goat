@@ -64,6 +64,7 @@ import {
   COMPOSER_SKILL_CATALOG_TTL_MS,
   ensureComposerSkillCatalogLoaded,
   useComposerSkillCatalogFeed,
+  useOwnerSkillsScope,
 } from "../composerSkillCatalogFeed.ts";
 import {
   __resetComputerUseTargetsFeedForTests,
@@ -115,7 +116,6 @@ import {
   type ComposerProviderSlashCommandTriggerItem,
   type ComposerSkillCategory,
   type ComposerSkillHarnessGroupItem,
-  type ComposerSkillTriggerItem,
   type ComposerSlashCommandName,
   type ComposerSlashCommandTriggerItem,
 } from "./composerSkillSlashSources.ts";
@@ -594,7 +594,8 @@ export function useComposerTriggerSources(
     },
   });
   const globalSkillsFeed = useGlobalSkillsFeed(client);
-  const composerSkillsFeed = useComposerSkillCatalogFeed(client, localCwd);
+  const ownerSkillsScope = useOwnerSkillsScope(client, resolvedThreadMachine, threadId);
+  const composerSkillsFeed = useComposerSkillCatalogFeed(client, localCwd, ownerSkillsScope);
   const computerUseFeed = useComputerUseTargetsFeed(client, threadId);
   const mentionUsageSnapshot = useSyncExternalStore(
     subscribeMentionUsageStore,
@@ -711,10 +712,11 @@ export function useComposerTriggerSources(
   useEffect(() => {
     if (!client) return;
     if (needsSkills && globalSkillsOverride === undefined && composerSkillsOverride === undefined) {
-      // A remote thread's id is not on this host (it refuses it): ask for this machine's catalog without the thread.
+      // A remote thread: its machine's catalog (remoteSkills), else this one's without the thread (refused here).
       void ensureComposerSkillCatalogLoaded(client, localCwd, {
-        threadId: machine ? null : threadId,
+        threadId: machine && ownerSkillsScope === undefined ? null : threadId,
         maxAgeMs: COMPOSER_SKILL_CATALOG_TTL_MS,
+        ...(ownerSkillsScope !== undefined ? { scope: ownerSkillsScope, machine: resolvedThreadMachine } : {}),
       });
       void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
     }
@@ -729,16 +731,16 @@ export function useComposerTriggerSources(
     client,
     localCwd,
     threadId,
+    ownerSkillsScope,
     globalSkillsOverride,
     composerSkillsOverride,
     computerUseTargetsOverride,
   ]);
 
-  // A thread on another machine (or a new thread aimed at one) runs that machine's skills. This host's own skill files
-  // (global and project catalog) may not exist there, so they are not offered; provider skills come from the thread
-  // machine's catalog (ThreadMode reads it) and GOAT's built-in skills ship with every host, so they stay. With nothing
-  // left, the skill trigger says why (a peer route for the owner's skill files is a host gap).
-  const remoteSkillsMachine = machine;
+  // A thread on another machine (or a new thread aimed at one) runs that machine's skills, never this host's skill files.
+  // With remoteSkills its own catalog replaces this one; otherwise only provider skills (the thread machine's catalog)
+  // and GOAT's built-ins (on every host) stay, and with nothing left the skill trigger says why.
+  const remoteSkillsMachine = ownerSkillsScope !== undefined ? null : machine;
   // Overrides are the caller's catalog for this thread (tests, a future owner-catalog route): taken as given.
   const effectiveCatalogSkills =
     composerSkillsOverride !== undefined
@@ -750,23 +752,18 @@ export function useComposerTriggerSources(
           : null;
 
   const effectiveComputerUseTargets =
-    computerUseTargetsOverride !== undefined
-      ? computerUseTargetsOverride
-      : needsComputerUseTargets
-        ? computerUseFeed.targets
-        : null;
+    computerUseTargetsOverride !== undefined ? computerUseTargetsOverride : needsComputerUseTargets ? computerUseFeed.targets : null;
 
-  const effectiveGlobalSkills = globalSkillsOverride ?? (remoteSkillsMachine !== null ? NO_GLOBAL_SKILLS : globalSkillsFeed.skills);
-  const disabledGlobalSkills =
-    disabledGlobalSkillsOverride ??
-    globalSkillsFeed.disabledGlobalSkillsPatch ??
-    liveSettings?.disabledGlobalSkills ??
-    [];
-  const disabledBuiltInSkills =
-    disabledBuiltInSkillsOverride ??
-    globalSkillsFeed.disabledBuiltInSkillsPatch ??
-    liveSettings?.disabledBuiltInSkills ??
-    [];
+  // This machine's own skill files are never a remote thread's (the owner's catalog above lists its own).
+  const effectiveGlobalSkills = globalSkillsOverride ?? (machine !== null ? NO_GLOBAL_SKILLS : globalSkillsFeed.skills);
+  // These are this host's settings; an owner's catalog is already filtered by the owner's own (GOAT 1 ChatView.tsx:546).
+  const ownerFiltered = ownerSkillsScope !== undefined;
+  const disabledGlobalSkills = ownerFiltered
+    ? []
+    : (disabledGlobalSkillsOverride ?? globalSkillsFeed.disabledGlobalSkillsPatch ?? liveSettings?.disabledGlobalSkills ?? []);
+  const disabledBuiltInSkills = ownerFiltered
+    ? []
+    : (disabledBuiltInSkillsOverride ?? globalSkillsFeed.disabledBuiltInSkillsPatch ?? liveSettings?.disabledBuiltInSkills ?? []);
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
     if (!trigger || (trigger.kind === "path" && draftMachine)) return [];

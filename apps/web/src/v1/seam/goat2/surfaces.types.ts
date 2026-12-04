@@ -980,6 +980,24 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly attachedAbove?: ReactNode;
 }>;
 
+/** Attached GOAT 1 QueuedRunsControl surface docked above the composer seam via ComposerBanner.Attachment/Root. */
+export declare const V1QueuedMessagesBanner: ComponentType<{
+  readonly queued: readonly import("@goat2/contracts-rs").QueuedInput[];
+  readonly threadId: string;
+  readonly running: boolean;
+  readonly machine?: import("@goat2/contracts-rs").MachineRef | undefined;
+  readonly run: (
+    command: Parameters<import("../../../host/client.ts").HostClient["command"]>[0],
+  ) => Promise<Awaited<ReturnType<import("../../../host/client.ts").HostClient["command"]>>>;
+  readonly edit: (item: import("@goat2/contracts-rs").QueuedInput) => void;
+  readonly displayText?: ((text: string) => ReactNode) | undefined;
+  readonly editingInputId?: string | null | undefined;
+  readonly onCancelEdit?: (() => void) | undefined;
+  readonly expanded?: boolean | undefined;
+  readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
+  readonly remoteLockedReason?: string | null | undefined;
+}>;
+
 /** Collects active direct same-machine child thread targets for stopping pending background subagents. */
 export declare function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,

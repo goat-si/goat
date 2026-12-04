@@ -377,6 +377,7 @@ pub struct ScreenPause {
     /// Recently closed calls: (start, end, kinds).
     closed_calls: Vec<(i64, i64, Vec<InputKind>)>,
     paused_at: Option<i64>,
+    safety_generation: u64,
     /// When a person last resumed: events up to then never pause again.
     resumed_at: Option<i64>,
     /// Host-wide emergency stop (physical Esc / Stop all): requires explicit human resume and
@@ -469,6 +470,9 @@ impl ScreenPause {
             if covered {
                 continue;
             }
+            if self.paused_at.is_none() {
+                self.safety_generation = self.safety_generation.wrapping_add(1);
+            }
             self.paused_at.get_or_insert(at);
             return HumanInput::Paused;
         }
@@ -489,6 +493,7 @@ impl ScreenPause {
     /// Triggers host-wide emergency stop (physical Esc / Stop all), closing all open agent spans
     /// and refusing subsequent calls until an explicit human resume.
     pub fn emergency_stop(&mut self, now: i64, reason: impl Into<String>) {
+        self.safety_generation = self.safety_generation.wrapping_add(1);
         let reason = reason.into();
         let reason = if reason.trim().is_empty() {
             EMERGENCY_STOP_ESC_REASON.to_owned()
@@ -518,6 +523,10 @@ impl ScreenPause {
             self.resumed_at = Some(self.resumed_at.map_or(now, |r| r.max(now)));
         }
         was_stopped
+    }
+
+    pub fn safety_generation(&self) -> u64 {
+        self.safety_generation
     }
 
     pub fn is_emergency_stopped(&self) -> bool {

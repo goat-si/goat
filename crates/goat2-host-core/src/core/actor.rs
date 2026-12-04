@@ -597,17 +597,30 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// A bot provider reconciliation decided outside the command lock: switches (deferring while
+    /// busy, as [Msg::SwitchProvider] with `defer_if_busy`) only if, when it reaches the mailbox,
+    /// the host is not shutting down, the bot still owns this thread with `expected_profile` as
+    /// its default, the thread still runs `expected`, and the target provider is still usable.
+    ReconcileBotProvider {
+        bot_id: goat2_contracts::BotId,
+        selection: goat2_contracts::ModelSelection,
+        expected_profile: goat2_contracts::ModelSelection,
+        expected: goat2_contracts::ModelSelection,
+        reply: Reply<()>,
+    },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Option<u64>, Reply<()>),
-    /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
-    /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
-    /// `hold` the queue is held as a Stop holds it.
+    /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
+    /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
+    /// with `cascade` = false (MCP `thread.interrupt`), wait-mode children are released rather than
+    /// stopped; with `hold` the queue is held as a Stop holds it.
     Interrupt {
         run_id: Option<RunId>,
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
         reply: Reply<crate::api::InterruptOutcome>,
     },
     /// Like [`Msg::Interrupt`], enforcing `ceiling` against the target card's live `runtime_mode`
@@ -624,6 +637,11 @@ pub enum Msg {
     Stop {
         hold: bool,
         reply: Option<Reply<Option<RunId>>>,
+    },
+    /// Internal cascading stop from `stop_agents`: stops the thread and propagates `hold`
+    /// atomically to every nested wait-mode descendant without marking `StoppedBy::Person`.
+    StopCascade {
+        hold: bool,
     },
     /// `task.cancel`: cancels running, starting, slot-waiting, preparing, or unheld queued work,
     /// preserving wait-child cascade and recording `reason` on `run.finished`.
@@ -700,12 +718,18 @@ pub enum Msg {
         event: EngineEvent,
     },
     Tick,
-    /// The workspace preparation task finished (P5-W).
+    /// The workspace preparation task finished (P5-W). Carries the attempt's generation: a
+    /// stopped attempt that ends after a Retry started another is ignored.
     Prepared(
+        u64,
         Result<crate::worktree::prepare::Prepared, crate::worktree::prepare::PreparationFailure>,
     ),
     /// The running preparation made its worktree (before the setup script): record it.
-    PreparationCreated(crate::worktree::prepare::CreatedCheckout),
+    PreparationCreated(u64, crate::worktree::prepare::CreatedCheckout),
+    /// Runs a closure on the actor (unit tests of the preparation fence).
+    #[cfg(test)]
+    #[allow(private_interfaces)]
+    InspectPreparation(Box<dyn FnOnce(&mut Actor) + Send>),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
     IdleCheck(u64),
@@ -736,7 +760,8 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
-            Msg::Stop { .. } => "stop",
+            Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
+            Msg::Stop { .. } | Msg::StopCascade { .. } => "stop",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
@@ -754,8 +779,10 @@ impl std::fmt::Debug for Msg {
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
-            Msg::Prepared(_) => "prepared",
-            Msg::PreparationCreated(_) => "preparation_created",
+            Msg::Prepared(..) => "prepared",
+            Msg::PreparationCreated(..) => "preparation_created",
+            #[cfg(test)]
+            Msg::InspectPreparation(_) => "inspect_preparation",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::ProviderWaitCheck => "provider_wait_check",
@@ -902,6 +929,8 @@ struct ActiveRun {
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
     no_cascade: bool,
+    /// When `no_cascade` is false, whether automatic wait-child cascade holds each child's queue.
+    cascade_hold: bool,
     /// Why and by whom it was interrupted ([Host::interrupt_thread], or a person's Stop, which
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
     /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
@@ -1126,6 +1155,10 @@ struct Actor {
     parent: Option<ThreadId>,
     /// A workspace preparation task is running (P5-W).
     preparing: bool,
+    /// The current preparation attempt; results of earlier attempts are ignored.
+    preparation_gen: u64,
+    /// Stops the running preparation (Stop, task cancel): cooperative, see `prepare_cancellable`.
+    preparation_cancel: Option<tokio::sync::watch::Sender<bool>>,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -1257,6 +1290,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         id: card.id.clone(),
         parent,
         preparing: false,
+        preparation_gen: 0,
+        preparation_cancel: None,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -1375,6 +1410,7 @@ fn refuse_deleted(msg: Msg) {
             drop(reply.send(Err(gone())))
         }
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
@@ -1618,6 +1654,7 @@ impl Actor {
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
+            || self.preparation_failed()
         {
             return false;
         }
@@ -1828,7 +1865,13 @@ impl Actor {
         // it ends; a start already admitted (WaitingPermit, Starting) still begins.
         let window = self.not_before.is_some_and(|t| Instant::now() < t)
             && matches!(self.phase, Phase::Idle | Phase::Running(_));
-        let keep = if self.held || self.is_fenced() || resend_blocked_in(&fold) || window {
+        // A failed workspace preparation waits for Retry: its queued input is not starting.
+        let keep = if self.held
+            || self.is_fenced()
+            || resend_blocked_in(&fold)
+            || window
+            || self.preparation_failed()
+        {
             Vec::new()
         } else {
             match &self.phase {
@@ -1849,7 +1892,14 @@ impl Actor {
     }
 
     fn sync_runtime(&self) {
-        let busy = !matches!(self.phase, Phase::Idle) || !self.pending().is_empty();
+        // A queue that cannot start on its own (Stop hold, resend hold, failed preparation) is
+        // idle; a preparation in progress is busy.
+        let busy = !matches!(self.phase, Phase::Idle)
+            || self.preparing
+            || (!self.held
+                && !self.preparation_failed()
+                && !self.resend_blocked()
+                && !self.pending().is_empty());
         let running = self.active_run_id();
         let stopping = matches!(&self.phase, Phase::Running(run) if run.stopping);
         let run_slot = match &self.phase {
@@ -2095,6 +2145,38 @@ impl Actor {
                 .await;
                 let _ = reply.send(result);
             }
+            Msg::ReconcileBotProvider {
+                bot_id,
+                selection,
+                expected_profile,
+                expected,
+                reply,
+            } => {
+                #[cfg(test)]
+                super::commands::pause_test_memory(&format!("switch-pause:{}", self.id)).await;
+                let providers = &self.host.inner.providers;
+                let still_wanted = !self.host.is_shutting_down()
+                    && self.host.bot(&bot_id).is_some_and(|bot| {
+                        bot.archived_at.is_none()
+                            && bot.session_thread_id == self.id
+                            && bot.default_model_selection == expected_profile
+                    })
+                    && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                        crate::bot::registry::thread_selection(&card) == expected
+                    })
+                    && providers
+                        .instance(selection.instance_id.as_str())
+                        .is_some_and(|instance| instance.enabled)
+                    && providers
+                        .model_elsewhere(selection.instance_id.as_str(), &selection.model)
+                        .is_none();
+                let result = if still_wanted {
+                    Box::pin(self.switch_provider(selection, true, None, None)).await
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
             Msg::OpenTui(size, reply) => {
                 let result = self.open_tui(size).await;
                 let _ = reply.send(result);
@@ -2104,9 +2186,12 @@ impl Actor {
                 hold,
                 reason,
                 stopped_by,
+                cascade,
                 reply,
             } => {
-                let outcome = self.interrupt(run_id, hold, reason, stopped_by).await;
+                let outcome = self
+                    .interrupt(run_id, hold, reason, stopped_by, cascade)
+                    .await;
                 let _ = reply.send(Ok(outcome));
             }
             Msg::InterruptWithCeiling {
@@ -2149,6 +2234,15 @@ impl Actor {
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
+                }
+            }
+            Msg::StopCascade { hold } => {
+                let _ = self.stop_inner(hold, false, hold).await;
+                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
+                if let Err(error) = self.cancel_watch_wakes(None) {
+                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
                 }
             }
             Msg::CancelTask { reason, reply } => {
@@ -2329,8 +2423,16 @@ impl Actor {
                     self.stop_session("settled").await;
                 }
             }
-            Msg::Prepared(result) => self.on_prepared(result),
-            Msg::PreparationCreated(created) => self.on_preparation_created(&created),
+            Msg::Prepared(generation, result) if generation == self.preparation_gen => {
+                self.on_prepared(result);
+            }
+            Msg::PreparationCreated(generation, created) if generation == self.preparation_gen => {
+                self.on_preparation_created(&created);
+            }
+            // From an earlier, stopped attempt: the current one owns the card.
+            Msg::Prepared(..) | Msg::PreparationCreated(..) => {}
+            #[cfg(test)]
+            Msg::InspectPreparation(f) => f(self),
             Msg::RetryPreparation(skip_setup, expected_run_id, reply) => {
                 // A run the host gave up on (its provider did not recover) is retried by sending
                 // its messages again; otherwise only a failed workspace preparation is retried.
@@ -3641,6 +3743,23 @@ impl Actor {
         }
     }
 
+    /// Asks the running preparation to stop (cooperative; it settles through `Msg::Prepared`).
+    fn cancel_preparation(&self) {
+        if let Some(cancel) = &self.preparation_cancel {
+            cancel.send_replace(true);
+        }
+    }
+
+    /// Whether this thread's workspace preparation failed and waits for Retry.
+    fn preparation_failed(&self) -> bool {
+        self.host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+    }
+
     /// Whether the workspace keeps the queue from starting: it is being prepared (a task is
     /// started when none runs) or its preparation failed and waits for Retry.
     fn preparation_blocks(&mut self) -> bool {
@@ -3672,6 +3791,9 @@ impl Actor {
             crate::worktree::prepare::PreparationFailure,
         >,
     ) {
+        // A successful preparation stays ready even after a late Stop: an async setup may
+        // already run, and a Retry could launch a second copy. The Stop's hold keeps the input.
+        self.preparation_cancel = None;
         self.preparing = false;
         self.host
             .inner
@@ -3777,6 +3899,10 @@ impl Actor {
             return;
         }
         self.preparing = true;
+        self.preparation_gen += 1;
+        let generation = self.preparation_gen;
+        let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+        self.preparation_cancel = Some(cancel);
         let activity = self.host.inner.sched.preparation_activity();
         let tx = self.tx.clone();
         let id = self.id.clone();
@@ -3811,20 +3937,21 @@ impl Actor {
                         if let crate::worktree::prepare::PrepareProgress::Created(created) =
                             progress
                         {
-                            let _ = created_tx.send(Msg::PreparationCreated(created));
+                            let _ = created_tx.send(Msg::PreparationCreated(generation, created));
                         }
                         Ok(())
                     };
-                    crate::worktree::prepare::prepare_with(
+                    crate::worktree::prepare::prepare_cancellable(
                         &crate::worktree::git::Git::default(),
                         &request,
                         &on_progress,
+                        cancel_rx,
                     )
                     .await
                 }
                 Err(failure) => Err(failure),
             };
-            let _ = tx.send(Msg::Prepared(result));
+            let _ = tx.send(Msg::Prepared(generation, result));
         });
         registry.insert(self.id.clone(), task);
     }
@@ -4076,7 +4203,17 @@ impl Actor {
             .entry(self.id.clone())
             .or_default()
             .skip_setup = skip_setup;
-        self.append(vec![crate::worktree::wiring::workspace_changed(workspace)]);
+        if self
+            .append(vec![crate::worktree::wiring::workspace_changed(workspace)])
+            .is_none()
+        {
+            return Err(Refusal::new(
+                Reason::Internal,
+                "Could not record the workspace retry.",
+            ));
+        }
+        // Retry asks to continue the same queued input, also after a Stop ended the preparation.
+        self.set_held(false);
         self.maybe_start();
         Ok(())
     }
@@ -5945,6 +6082,7 @@ impl Actor {
                     steered: Vec::new(),
                     stopping: false,
                     no_cascade: false,
+                    cascade_hold: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     digest_capture: Box::new(RunDigestCapture {
@@ -6083,6 +6221,7 @@ impl Actor {
                     steered: Vec::new(),
                     stopping: false,
                     no_cascade: false,
+                    cascade_hold: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     digest_capture: Box::default(),
@@ -7560,7 +7699,7 @@ impl Actor {
             outcome,
             RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::KnownUnknown
         ) {
-            self.stop_wait_children(&run.run_id);
+            self.stop_wait_children_with_hold(&run.run_id, run.cascade_hold);
         }
         self.host.forget_wait_mode(&run.run_id);
         let run_id = run.run_id.clone();
@@ -7809,20 +7948,29 @@ impl Actor {
     // ------------------------------------------------------------------ stop / requests / queue
 
     fn stop_wait_children(&mut self, run_id: &RunId) {
-        for child in self.host.wait_mode_children(run_id) {
-            if self.host.has_live_waiter(&child) {
-                let active_run = self.host.runtime_of(&child).and_then(|rt| rt.active_run);
+        self.stop_wait_children_with_hold(run_id, false);
+    }
+
+    fn stop_wait_children_with_hold(&mut self, run_id: &RunId, hold: bool) -> Vec<ThreadId> {
+        let children = self.host.wait_mode_children(run_id);
+        for child in &children {
+            if self.host.has_live_waiter(child) {
+                let active_run = self.host.runtime_of(child).and_then(|rt| rt.active_run);
                 self.stopped_wait_children.insert(child.clone(), active_run);
             }
-            self.host.send(
-                &child,
+            let msg = if hold {
+                Msg::StopCascade { hold: true }
+            } else {
                 Msg::Stop {
                     hold: false,
                     reply: None,
-                },
-            );
+                }
+            };
+            self.host.send(child, msg);
         }
         self.host.drop_waiters_of(run_id);
+        self.host.forget_wait_mode_children(run_id, &children);
+        children
     }
 
     async fn stop_screen(&self) {
@@ -7840,6 +7988,7 @@ impl Actor {
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
     ) -> crate::api::InterruptOutcome {
         use crate::api::{InterruptOutcome, InterruptStatus};
         let active = match &self.phase {
@@ -7865,7 +8014,8 @@ impl Actor {
             };
         }
         self.stop_screen().await;
-        self.interrupt_after_screen(hold, reason, stopped_by).await
+        self.interrupt_after_screen(hold, reason, stopped_by, cascade)
+            .await
     }
 
     /// The runtime mode of the turn running now, if any.
@@ -7938,7 +8088,9 @@ impl Actor {
             self.host.runtime_update(&self.id, |rt| rt.stopping = true);
             self.host.inner.screen.cancel(self.id.as_str());
         }
-        Ok(self.interrupt_after_screen(hold, reason, stopped_by).await)
+        Ok(self
+            .interrupt_after_screen(hold, reason, stopped_by, false)
+            .await)
     }
 
     async fn interrupt_after_screen(
@@ -7946,6 +8098,7 @@ impl Actor {
         hold: bool,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        cascade: bool,
     ) -> crate::api::InterruptOutcome {
         use crate::api::{InterruptOutcome, InterruptStatus};
         if hold {
@@ -7954,7 +8107,10 @@ impl Actor {
         let Phase::Running(run) = &mut self.phase else {
             unreachable!("matched a running run");
         };
-        run.no_cascade = true;
+        run.no_cascade = !cascade;
+        if cascade {
+            run.cascade_hold = hold;
+        }
         // The first interrupt's reason and stopper win.
         if run.interrupted_by.is_none() {
             run.interrupted_by = Some(Box::new(InterruptedBy {
@@ -7963,6 +8119,14 @@ impl Actor {
             }));
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+        let children_stopped = if cascade {
+            self.stop_wait_children_with_hold(&run_id, hold)
+        } else {
+            Vec::new()
+        };
+        let Phase::Running(run) = &mut self.phase else {
+            unreachable!("matched a running run");
+        };
         // A run a Stop or an earlier interrupt already reached is not interrupted again: a
         // second engine interrupt that fails would stop the whole session.
         let already = std::mem::replace(&mut run.stopping, true);
@@ -7975,12 +8139,21 @@ impl Actor {
         InterruptOutcome {
             status: InterruptStatus::Interrupted,
             run_id: Some(run_id),
-            stop_cascade: false,
-            children_stopped: Vec::new(),
+            stop_cascade: cascade,
+            children_stopped,
         }
     }
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
+        self.stop_inner(hold, hold, false).await
+    }
+
+    async fn stop_inner(
+        &mut self,
+        hold: bool,
+        mark_person: bool,
+        cascade_hold: bool,
+    ) -> Option<RunId> {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await;
         }
@@ -8000,10 +8173,12 @@ impl Actor {
         }
         match &mut self.phase {
             // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
-            // counts preparing): hold, so the input waits once the preparation ends instead of
-            // starting; the preparation itself finishes and records its outcome.
+            // counts preparing): hold, so the input waits, and stop the preparation. A checkout
+            // being made finishes and is recorded and unlocked first; a running setup script is
+            // killed. The attempt then settles failed with Retry (or ready, if it already was).
             Phase::Idle if self.preparing => {
                 self.set_held(true);
+                self.cancel_preparation();
                 None
             }
             Phase::Idle => None,
@@ -8031,14 +8206,17 @@ impl Actor {
                 // the cascade to wait children stop without it and are not marked. The first
                 // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
                 // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
-                if hold && !already_stopping && run.interrupted_by.is_none() {
+                if mark_person && !already_stopping && run.interrupted_by.is_none() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: None,
                         stopped_by: Some(goat2_contracts::StoppedBy::Person),
                     }));
                 }
+                if cascade_hold {
+                    run.cascade_hold = true;
+                }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-                self.stop_wait_children(&run_id);
+                self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 if turn_id.is_empty() {
                     self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
                         .await;
@@ -8065,6 +8243,7 @@ impl Actor {
         match &mut self.phase {
             Phase::Idle if self.preparing => {
                 self.set_held(true);
+                self.cancel_preparation();
                 CancelTaskOutcome {
                     cancelled: true,
                     status: "cancelled_before_start",
@@ -9308,6 +9487,242 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
+}
+
+#[cfg(test)]
+mod preparation_fence_tests {
+    use super::*;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use crate::worktree::prepare::{CreatedCheckout, PreparationFailure, Prepared};
+    use goat2_contracts::{
+        PreparationFailureReason, ThreadCreated, ThreadKind, ThreadWorkspace, WorktreePreparation,
+    };
+    use std::sync::Arc;
+
+    async fn host_with_thread(dir: &std::path::Path, id: &ThreadId) -> Host {
+        let (store, _) = LaneAStore::open(dir).unwrap();
+        let fixture: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "preparation".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: fixture.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    fn preparing_workspace(dir: &std::path::Path) -> ThreadWorkspace {
+        let strategy = serde_json::from_value(serde_json::json!({
+            "type": "worktree", "baseRef": "main"
+        }))
+        .unwrap();
+        let mut workspace = crate::worktree::prepare::initial_workspace(dir, &strategy);
+        workspace.preparation = Some(WorktreePreparation::Preparing);
+        workspace
+    }
+
+    /// Puts the actor in a running preparation attempt (generation 1) without starting a task.
+    async fn begin_attempt(actor: &mpsc::UnboundedSender<Msg>, workspace: ThreadWorkspace) {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor
+                    .append(vec![crate::worktree::wiring::workspace_changed(workspace)])
+                    .unwrap();
+                actor.preparing = true;
+                actor.preparation_gen = 1;
+                actor.preparation_cancel = Some(tokio::sync::watch::channel(false).0);
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+    }
+
+    async fn stop(actor: &mpsc::UnboundedSender<Msg>) {
+        let (tx, rx) = oneshot::channel();
+        actor
+            .send(Msg::Stop {
+                hold: true,
+                reply: Some(tx),
+            })
+            .unwrap();
+        rx.await.unwrap().unwrap();
+    }
+
+    fn card_workspace(actor: &Actor) -> ThreadWorkspace {
+        actor
+            .host
+            .inner
+            .store
+            .card(&actor.id)
+            .unwrap()
+            .workspace
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_attempt_cannot_overwrite_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-generation");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        begin_attempt(&actor, preparing_workspace(dir.path())).await;
+        stop(&actor).await;
+        actor
+            .send(Msg::Prepared(
+                1,
+                Err(PreparationFailure {
+                    error: "stopped".into(),
+                    can_retry: true,
+                    reason: PreparationFailureReason::SetupScript,
+                    log: None,
+                    created: None,
+                    setup_script_approval: None,
+                }),
+            ))
+            .unwrap();
+        let (retry_tx, retry_rx) = oneshot::channel();
+        actor
+            .send(Msg::RetryPreparation(false, None, retry_tx))
+            .unwrap();
+        // The retry runs as generation 2. Its task cannot run before this mailbox yields on the
+        // current-thread runtime, so the messages below reach the actor first.
+        actor
+            .send(Msg::InspectPreparation(Box::new(|actor| {
+                assert!(actor.preparation_blocks());
+                assert_eq!(actor.preparation_gen, 2);
+            })))
+            .unwrap();
+        let current = CreatedCheckout {
+            path: "/new/checkout".into(),
+            branch: "new-branch".into(),
+        };
+        actor
+            .send(Msg::PreparationCreated(2, current.clone()))
+            .unwrap();
+        let stale = CreatedCheckout {
+            path: "/old/checkout".into(),
+            branch: "old-branch".into(),
+        };
+        actor
+            .send(Msg::PreparationCreated(1, stale.clone()))
+            .unwrap();
+        let (created_tx, created_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                created_tx.send(card_workspace(actor)).unwrap();
+            })))
+            .unwrap();
+        let mut old_workspace = preparing_workspace(dir.path());
+        old_workspace.preparation = Some(WorktreePreparation::Ready);
+        old_workspace.worktree_path = Some(stale.path);
+        old_workspace.branch = Some(stale.branch);
+        actor
+            .send(Msg::Prepared(
+                1,
+                Ok(Prepared {
+                    workspace: old_workspace,
+                }),
+            ))
+            .unwrap();
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let registered = actor
+                    .host
+                    .inner
+                    .preparations
+                    .lock()
+                    .unwrap()
+                    .contains_key(&actor.id);
+                done_tx
+                    .send((
+                        card_workspace(actor),
+                        actor.preparing,
+                        actor.preparation_cancel.is_some(),
+                        registered,
+                    ))
+                    .unwrap();
+            })))
+            .unwrap();
+        retry_rx.await.unwrap().unwrap();
+        let created = created_rx.await.unwrap();
+        assert_eq!(created.preparation, Some(WorktreePreparation::Preparing));
+        assert_eq!(
+            created.worktree_path.as_deref(),
+            Some(current.path.as_str())
+        );
+        assert_eq!(created.branch.as_deref(), Some(current.branch.as_str()));
+        // The stale attempt's late success changed nothing: generation 2 still runs.
+        let (after_stale, preparing, cancellation, registered) = done_rx.await.unwrap();
+        assert_eq!(after_stale, created);
+        assert!(preparing && cancellation && registered);
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stop_after_async_setup_handoff_keeps_workspace_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-handoff");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        let workspace = preparing_workspace(dir.path());
+        let mut ready = workspace.clone();
+        ready.preparation = Some(WorktreePreparation::Ready);
+        ready.worktree_path = Some("/checkout".into());
+        ready.branch = Some("branch".into());
+        begin_attempt(&actor, workspace).await;
+        stop(&actor).await;
+        actor
+            .send(Msg::Prepared(1, Ok(Prepared { workspace: ready })))
+            .unwrap();
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                done_tx
+                    .send((
+                        card_workspace(actor).preparation,
+                        actor.preparing,
+                        actor.held,
+                    ))
+                    .unwrap();
+            })))
+            .unwrap();
+        assert_eq!(
+            done_rx.await.unwrap(),
+            (Some(WorktreePreparation::Ready), false, true)
+        );
+        host.shutdown().await;
+    }
 }
 
 #[cfg(test)]
