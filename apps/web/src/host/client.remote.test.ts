@@ -22,20 +22,6 @@ class ScriptedTransport implements Transport {
 const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
 
 describe("remote machines' cards and thread views", () => {
-  it("sends typed PR read commands as reads", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    transport.open();
-    const base = { cwd: "/repo", pullRequest: { host: "github.com", repository: "a/b", number: 1 } };
-    for (const [method, type, extra] of [["pullRequestTimeline", "pull_request_timeline", {}], ["pullRequestDiff", "pull_request_diff", {}], ["pullRequestDiffFileContents", "pull_request_diff_file_contents", { changeType: "change", oldPath: "a", newPath: "a" }], ["pullRequestLinkedThreads", "pull_request_linked_threads", {}]] as const) {
-      const read = (client as unknown as Record<string, (input: unknown) => Promise<unknown>>)[method]!({ ...base, ...extra });
-      const frame = transport.sent.at(-1)!;
-      expect(frame).toMatchObject({ type, ...base, ...extra });
-      if (!("reqId" in frame)) throw new Error("missing request id");
-      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
-      await read;
-    }
-  });
   it("keeps same-id cards and subscriptions on different machines separate", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });

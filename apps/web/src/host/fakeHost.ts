@@ -1672,10 +1672,6 @@ export class FakeHost implements Transport {
       }
       case "forge_providers":
       case "thread_pull_request":
-      case "pull_request_timeline":
-      case "pull_request_diff":
-      case "pull_request_diff_file_contents":
-      case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
