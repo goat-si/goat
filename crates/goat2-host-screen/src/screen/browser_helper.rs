@@ -1195,7 +1195,9 @@ impl Inner {
         {
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|_| ReadyError::Unavailable)?;
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|_| ReadyError::Unavailable)?;
         let stdin = child.stdin.take().ok_or(ReadyError::Unavailable)?;
         let stdout = child.stdout.take().ok_or(ReadyError::Unavailable)?;
         let (writer, receiver) = mpsc::channel(MAX_PENDING + 4);

@@ -951,7 +951,9 @@ impl ScreenChild {
                         None => std::future::pending::<()>().await,
                     }
                 } => return Err(ChildError::StartupStopped),
-                result = spawn_retry(|| command.spawn()) => result?,
+                // Each attempt spawns under the host's spawn lock (goat2_engine_api::spawn_guard);
+                // spawn_retry's waits run outside it.
+                result = spawn_retry(|| goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())) => result?,
             };
             // Lowered from the host after the spawn, never in a pre_exec hook (it would make std fork
             // on macOS); the window before this call is described at lower_spawned_priority.

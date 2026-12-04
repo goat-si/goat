@@ -35,7 +35,8 @@ fn build() -> PathBuf {
     let helper_target = target_root.join("screen-cell-helper");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(cargo)
+    let mut build = Command::new(cargo);
+    build
         .current_dir(&workspace)
         .args([
             "build",
@@ -47,7 +48,13 @@ fn build() -> PathBuf {
         ])
         .arg("--target-dir")
         .arg(&helper_target)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard): test
+    // binaries reach this from many threads at once. The build runs outside the lock.
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| build.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .expect("start cargo to build goat2-screen-cell");
     assert!(
         output.status.success(),

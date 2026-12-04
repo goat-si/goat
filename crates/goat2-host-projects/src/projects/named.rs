@@ -269,7 +269,8 @@ fn run_git(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| {
+    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             GitRunError::MissingExecutable
         } else {
