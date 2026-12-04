@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "PullRequestDiffRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "cursor": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "path": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string"
+    },
+    "reference": {
+      "$ref": "#/$defs/PullRequestRef"
+    },
+    "revision": {
+      "$ref": "#/$defs/PullRequestDiffRevision"
+    }
+  },
+  "required": [
+    "reference"
+  ],
+  "title": "PullRequestDiffArgs",
+  "type": "object"
+}

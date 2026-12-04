@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "thumbs-up",
+    "thumbs-down",
+    "laugh",
+    "hooray",
+    "confused",
+    "heart",
+    "rocket",
+    "eyes"
+  ],
+  "title": "PullRequestReactionContent",
+  "type": "string"
+}

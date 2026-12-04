@@ -662,7 +662,7 @@
     "path": "thread.send",
     "name": "goat_thread_send",
     "summary": "Send to a GOAT thread",
-    "description": "Send a message to a thread on this machine, your child or any other, starting or steering a turn.",
+    "description": "Send a message to a thread on this machine, your child or any other, starting or steering a turn. mode interrupt stops the running turn and then starts a new turn with this message; to only stop a thread, use goat_thread_stop or goat_thread_interrupt.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -717,7 +717,8 @@
     },
     "parameters": {
       "threadId": "The thread to message. With host, the id that host returned.",
-      "text": "The message, up to 64 KB. message is accepted as its alias."
+      "text": "The message, up to 64 KB. message is accepted as its alias.",
+      "mode": "steer adds it to the running turn, followup and collect queue it for the next turn, interrupt stops the running turn and starts a new one with this message (it never only stops)."
     }
   },
   {
@@ -1021,8 +1022,8 @@
     "path": "thread.interrupt",
     "name": "goat_thread_interrupt",
     "summary": "Interrupt a GOAT thread",
-    "description": "Interrupt a GOAT thread’s running turn on this machine. runId is required: read the child's active run with goat_thread_read first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
-    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread.",
+    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on. runId is required: read the child's active run with goat_thread_read or goat_thread_status first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
+    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread, or with host a thread this thread launched on that machine. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -1040,6 +1041,9 @@
           "minLength": 1,
           "maxLength": 256,
           "pattern": "\\S"
+        },
+        "host": {
+          "type": "string"
         },
         "reason": {
           "type": "string",
@@ -1072,6 +1076,17 @@
           "stopCascade": false,
           "clientRequestId": "interrupt-1"
         }
+      },
+      {
+        "title": "Interrupt a thread launched on another machine",
+        "args": {
+          "threadId": "thread-2",
+          "host": "studio",
+          "runId": "run-2",
+          "reason": "Wrong branch",
+          "stopCascade": false,
+          "clientRequestId": "interrupt-remote-1"
+        }
       }
     ],
     "idempotency": "key",
@@ -1085,6 +1100,7 @@
     "parameters": {
       "threadId": "The thread whose turn to interrupt.",
       "runId": "The run to interrupt (required; read it with goat_thread_read).",
+      "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine.",
       "reason": "Why it stops, recorded with the interruption.",
       "stopCascade": "Not available yet.",
       "clientRequestId": "Required key for idempotent retries."
@@ -1094,7 +1110,7 @@
     "path": "thread.stop",
     "name": "goat_thread_stop",
     "summary": "Interrupt a GOAT thread",
-    "description": "Interrupt a child thread’s running turn.",
+    "description": "Stop a child thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "thread",
@@ -1102,6 +1118,9 @@
       "type": "object",
       "properties": {
         "threadId": {
+          "type": "string"
+        },
+        "host": {
           "type": "string"
         }
       },
@@ -1116,17 +1135,25 @@
         "args": {
           "threadId": "thread-1"
         }
+      },
+      {
+        "title": "Stop a thread launched on another machine",
+        "args": {
+          "threadId": "thread-2",
+          "host": "studio"
+        }
       }
     ],
     "idempotencyReason": "Each call stops the current run; a repeat can stop a later run.",
-    "guide": "The target must be a child of the calling thread.",
+    "guide": "The target must be a child of the calling thread, or with host a thread this thread launched on that machine. Its queue is not held and no message is sent. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
     "annotations": {
       "title": "Interrupt a GOAT thread",
       "idempotentHint": false,
       "openWorldHint": true
     },
     "parameters": {
-      "threadId": "The thread whose turn to interrupt."
+      "threadId": "The thread whose turn to interrupt.",
+      "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine."
     }
   },
   {

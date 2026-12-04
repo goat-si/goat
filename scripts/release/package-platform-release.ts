@@ -371,6 +371,8 @@ async function buildPlatformHostArchive(
     readonly repoRoot: string;
     readonly outputDir: string;
     readonly serverRuntimeDir: string;
+    /** Normalized Ed25519 release public key (the desktop bundle's), shipped beside goat2-host. */
+    readonly releasePublicKeyPem: string | undefined;
   },
   runner: CommandRunner,
 ): Promise<string> {
@@ -415,6 +417,13 @@ async function buildPlatformHostArchive(
       `${JSON.stringify(runtimeManifest, null, 2)}\n`,
       "utf8",
     );
+    // The host's updater checks SHA256SUMS.sig with this key (the desktop app ships the same one in resources/).
+    if (options.releasePublicKeyPem === undefined) {
+      throw new Error(
+        "The server archive needs the release public key: pass --public-key-file (or add apps/desktop/resources/release-public-key.pem).",
+      );
+    }
+    await writeFile(join(stageDir, "release-public-key.pem"), `${options.releasePublicKeyPem}\n`, "utf8");
 
     await stageServerPieces(stageDir, options);
 
@@ -465,8 +474,21 @@ export async function packagePlatformRelease(
   const builtAt = options.builtAt ?? new Date().toISOString();
   const branch = options.branch ?? "goat2";
 
+  const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
+  const pubKeySrc =
+    options.publicKeyFile !== undefined
+      ? resolve(options.publicKeyFile)
+      : (await pathExists(defaultPubKey))
+        ? defaultPubKey
+        : undefined;
+  const releasePublicKeyPem =
+    pubKeySrc === undefined ? undefined : rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
+
   const hostArchivePath = await buildPlatformHostArchive(
-    { platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir, serverRuntimeDir: options.serverRuntimeDir },
+    {
+      platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir,
+      serverRuntimeDir: options.serverRuntimeDir, releasePublicKeyPem,
+    },
     runner,
   );
   if (options.hostOnly === true) return { platform, arch, shortSha, hostArchivePath, desktopPackagePath: null };
@@ -542,16 +564,8 @@ export async function packagePlatformRelease(
       materializeHelperSymlinks,
     );
 
-    const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
-    const pubKeySrc =
-      options.publicKeyFile !== undefined
-        ? resolve(options.publicKeyFile)
-        : (await pathExists(defaultPubKey))
-          ? defaultPubKey
-          : undefined;
-    if (pubKeySrc !== undefined) {
-      const normalized = rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
-      await writeFile(join(resourcesDir, "release-public-key.pem"), `${normalized}\n`, "utf8");
+    if (releasePublicKeyPem !== undefined) {
+      await writeFile(join(resourcesDir, "release-public-key.pem"), `${releasePublicKeyPem}\n`, "utf8");
     }
 
     const dsyms = await rt.findDsymEntries(appDir);

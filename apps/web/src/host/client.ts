@@ -5,6 +5,7 @@ import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import type { ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
@@ -1518,6 +1519,22 @@ export class HostClient {
     return this.remotePanelsOutdatedError(machine);
   }
 
+  /**
+   * A thread-scoped command the host does not forward, for a thread on another machine (REMOTE_THREAD_OPS in
+   * @goat2/contracts-rs): refused with its reason before it reaches this host, which does not have the thread and would
+   * refuse it (thread_not_found) or act on a local thread with the same id. A local thread with that id wins, as in
+   * findThreadCard; a machine-scoped key (threadKey) or an explicit machine always names the remote thread.
+   */
+  private remoteThreadOpBlock(body: CommandBody): CommandError | null {
+    const threadId = (body as { threadId?: unknown }).threadId;
+    if (typeof threadId !== "string") return null;
+    const op = remoteThreadOp(body.type);
+    if (op?.remote !== "unsupported") return null;
+    const { machine } = this.resolveThreadTarget(threadId, (body as { machine?: MachineRef }).machine);
+    if (!machine) return null;
+    return { code: "failed_precondition", reason: "remote_unsupported", message: remoteThreadOpRefusal(op, machine.name || machine.nodeId), retryable: false };
+  }
+
   private syncDeferredRemotePanelWatches() {
     for (const watch of this.workspaceWatches) {
       if (watch.subId !== null) continue;
@@ -1563,6 +1580,10 @@ export class HostClient {
     const capabilityBlock = this.remotePanelCapabilityBlock(body);
     if (capabilityBlock) {
       return Promise.resolve({ type: "command_result", reqId, ok: false, error: capabilityBlock });
+    }
+    const remoteBlock = this.remoteThreadOpBlock(body);
+    if (remoteBlock) {
+      return Promise.resolve({ type: "command_result", reqId, ok: false, error: remoteBlock });
     }
     const retain = options?.retainWhileConnected === true || body.type === "fork_thread" || body.type === "start_thread";
     // This read also goes through the generic command path in the thread details panel.
@@ -1694,13 +1715,15 @@ export class HostClient {
     threadId: string,
     explicitMachine?: MachineRef,
   ): { readonly threadId: string; readonly machine?: MachineRef } {
+    // Cards not yet published (a frame batch in flight) count too: a just-arrived remote card routes to its machine.
+    const cards = this.cardDraft?.cards ?? this.snapshot.state.cards;
     const parts = threadKeyParts(threadId);
     if (parts) {
-      const card = this.snapshot.state.cards[threadId];
+      const card = cards[threadId];
       const machine = explicitMachine ?? card?.machine ?? { nodeId: parts.nodeId, name: parts.nodeId };
       return { threadId: card?.id ?? parts.threadId, machine };
     }
-    const card = findThreadCard(this.snapshot.state.cards, threadId);
+    const card = findThreadCard(cards, threadId);
     const machine = explicitMachine ?? card?.machine;
     return { threadId: card?.id ?? threadId, ...(machine ? { machine } : {}) };
   }
@@ -2665,6 +2688,9 @@ export class HostClient {
     cb: (event: import("@goat2/contracts-rs").PreviewFrameEvent) => void,
     onDisconnect?: () => void,
   ): () => void {
+    // A thread on another machine: the host has no stream route for its preview frames (REMOTE_THREAD_OPS
+    // subscribe_preview_frames), and this host would answer for its own desktop. No subscription, no frames.
+    if (remoteThreadOp("subscribe_preview_frames")?.remote !== "owner" && this.resolveThreadTarget(input.threadId).machine) return () => {};
     const watch: PreviewFrameWatch = {
       threadId: input.threadId,
       ...(input.bundleId !== undefined ? { bundleId: input.bundleId } : {}),

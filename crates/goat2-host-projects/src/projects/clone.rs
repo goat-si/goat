@@ -1129,16 +1129,22 @@ async fn run_clone(
     .map(std::ffi::OsStr::new);
     // A git written a moment ago can be "busy" (ETXTBSY) while another thread of this process forks
     // and briefly holds the writer's descriptor: retry a few times, as the host's other Git spawns do.
-    let mut attempts = 0u64;
-    let spawned = loop {
-        match folder.spawn_git(&program, &args) {
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
-                attempts += 1;
-                tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
+    // ETXTBSY is a Unix errno (libc is a Unix-only dependency here); Windows spawns once.
+    #[cfg(unix)]
+    let spawned = {
+        let mut attempts = 0u64;
+        loop {
+            match folder.spawn_git(&program, &args) {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
+                }
+                spawned => break spawned,
             }
-            spawned => break spawned,
         }
     };
+    #[cfg(not(unix))]
+    let spawned = folder.spawn_git(&program, &args);
     let (child, stderr) = spawned.map_err(|e| {
         let reason = if e.kind() == std::io::ErrorKind::NotFound {
             ProjectCloneFailureReason::GitUnavailable

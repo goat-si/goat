@@ -586,6 +586,10 @@ export async function verifyPlatformArtifacts(
           });
           await checkServerPieces({
             rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks,
+            expectedKeys: [
+              ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
+              ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
+            ],
           });
         }
       } finally {

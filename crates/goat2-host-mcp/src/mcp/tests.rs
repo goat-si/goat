@@ -962,6 +962,7 @@ impl McpHost for Fake {
             caller,
             &api::ThreadInterruptArgs {
                 thread_id: "child".into(),
+                host: None,
                 run_id: "run".into(),
                 reason: None,
                 stop_cascade: false,
@@ -2019,6 +2020,63 @@ fn registry_examples_decode() {
     }
 }
 
+/// thread.send names only the modes this build knows: an unknown one (`queue`, P0 "An invalid
+/// send argument locks a thread until GOAT restarts") is `invalid_params` naming the argument,
+/// never reaches the host and never quotes the value back.
+#[tokio::test]
+async fn thread_send_refuses_an_unknown_mode_before_dispatch() {
+    let (url, host) = serve().await;
+    for mode in [json!("queue"), json!("Steer"), json!(""), json!(1)] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.send", "args": {"threadId": "t", "text": "hi", "mode": mode}}),
+        )
+        .await;
+        assert_eq!(
+            result["error"]["reason"], "invalid_params",
+            "{mode}: {result}"
+        );
+        assert_eq!(
+            result["error"]["details"]["argument"], "mode",
+            "{mode}: {result}"
+        );
+        assert!(
+            !result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("queue"),
+            "{result}"
+        );
+        assert_eq!(
+            host.routes.lock().unwrap().len(),
+            before,
+            "{mode} reached the host"
+        );
+    }
+    for mode in ["steer", "followup", "collect", "interrupt"] {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": "thread.send", "args": {"threadId": "t", "text": "hi", "mode": mode}}),
+        )
+        .await;
+        assert!(result.get("error").is_none(), "{mode}: {result}");
+    }
+    assert_eq!(
+        host.routes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| **r == "thread.send")
+            .count(),
+        4
+    );
+}
+
 /// Local-only project reads refuse host and out-of-range pages before the host runs.
 #[tokio::test]
 async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
@@ -2200,8 +2258,11 @@ fn registry_schema_fields_match_structs() {
             "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
-            "thread.stop" => fields::<api::ThreadStopArgs>(e),
-            "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
+            // The second example names a host, so every optional field is set.
+            "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
+            "thread.interrupt" => {
+                fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
+            }
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
             "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),

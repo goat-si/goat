@@ -8,6 +8,8 @@ use goat2_host_testkit as _;
 mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
+#[path = "core_behaviour/invalid_send.rs"]
+mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]
 mod launch_placement;
 #[path = "core_behaviour/queued_start.rs"]
@@ -9889,6 +9891,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
             &me,
             goat2_host::api::ThreadStopArgs {
                 thread_id: child.clone(),
+                host: None,
             },
         )
         .await;
@@ -10105,6 +10108,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
             &me,
             goat2_host::api::ThreadStopArgs {
                 thread_id: child.clone(),
+                host: None,
             },
         )
         .await;

@@ -1320,7 +1320,6 @@
   "settings.voice.transcribeAfterStopDescription": "녹음을 멈추면 오디오를 바로 텍스트로 변환해요.",
   "settings.voice.toggleOn": "켜짐",
   "settings.voice.toggleOff": "꺼짐",
-  "composer.attachments.remoteUnavailable": "{machine}에서 실행 중인 스레드에는 아직 첨부 파일을 보낼 수 없어요.",
   "composer.voice.ariaLabel": "음성 입력",
   "composer.voice.readyTooltip": "음성 입력 시작",
   "composer.voice.unavailableTooltip": "로컬 음성 인식 엔진이 아직 설치되지 않았어요. 설정 › 음성에서 확인할 수 있어요.",
