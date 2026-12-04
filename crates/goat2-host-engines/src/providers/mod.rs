@@ -2258,7 +2258,8 @@ impl Providers {
             let mut probe = probe.clone();
             let own_skills = probe.skills.take();
             let machine_skills = state.host_skills.get(&instance.instance_id);
-            probe.skills = merge_provider_skills(
+            probe.skills = row_skills(
+                &instance.driver,
                 machine_skills.cloned().unwrap_or_default(),
                 own_skills.clone(),
             );
@@ -2320,9 +2321,12 @@ impl Providers {
                                 } else {
                                     Some(snapshot.skills)
                                 };
-                                snapshot.skills =
-                                    merge_provider_skills(inventory.host_skills.clone(), own)
-                                        .unwrap_or_default();
+                                snapshot.skills = row_skills(
+                                    &instance.driver,
+                                    inventory.host_skills.clone(),
+                                    own,
+                                )
+                                .unwrap_or_default();
                                 snapshot
                             })
                             .collect()
@@ -2539,6 +2543,26 @@ pub fn invalidate_probes(state: &mut State, instance_id: &str) {
     forget_usage(state, instance_id);
 }
 
+/// Drivers whose engine runs a `$name` from its own list natively (Claude, v1
+/// ClaudeSkillDispatch.ts:23-35 over the provider's skills), so their own skills win a name on
+/// the row as on the send path; for every other driver the host's skills win, as on theirs.
+const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent"];
+
+/// A row's (or workspace snapshot's) skills: the host's and the driver's own, with the side that
+/// owns a name on this driver's send path first.
+fn row_skills(
+    driver: &str,
+    host: Vec<goat2_contracts::ServerProviderSkill>,
+    own: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    match own {
+        Some(own) if NATIVE_SKILL_DRIVERS.contains(&driver) => {
+            merge_provider_skills(own, Some(host))
+        }
+        own => merge_provider_skills(host, own),
+    }
+}
+
 fn retain_missing_inventory(next: &mut ProviderProbeResult, previous: &ProviderProbeResult) {
     if next.slash_commands.is_none() {
         next.slash_commands.clone_from(&previous.slash_commands);
@@ -2572,6 +2596,29 @@ mod retain_inventory_tests {
             user_invocation_only: None,
             user_invocable: None,
         }
+    }
+
+    #[test]
+    fn claude_rows_let_their_own_skill_win_a_name_and_others_let_the_host_win() {
+        let mut host = skill("review");
+        host.path = "/host/review".into();
+        let mut own = skill("review");
+        own.path = "/claude/review".into();
+        let claude = row_skills(
+            "claudeAgent",
+            vec![host.clone(), skill("host-only")],
+            Some(vec![own.clone()]),
+        )
+        .unwrap();
+        assert_eq!(claude, vec![own.clone(), skill("host-only")]);
+        let codex = row_skills("codex", vec![host.clone()], Some(vec![own.clone()])).unwrap();
+        assert_eq!(codex, vec![host.clone()]);
+        // No list of its own (a failed or unsupported discovery): the host's skills only.
+        assert_eq!(
+            row_skills("claudeAgent", vec![host.clone()], None),
+            Some(vec![host])
+        );
+        assert_eq!(row_skills("claudeAgent", vec![], None), None);
     }
 
     #[test]

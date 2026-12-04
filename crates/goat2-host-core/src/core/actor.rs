@@ -1015,6 +1015,9 @@ mod compact_input_classification_tests {
     }
 }
 
+/// How long a turn waits for the engine's native skill list before it goes out as written.
+const NATIVE_SKILL_DISCOVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 enum Phase {
     Idle,
     WaitingPermit,
@@ -5344,12 +5347,16 @@ impl Actor {
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
         let snapshot = if let Some(session) = self.session.as_ref() {
-            // Discovery failing leaves the input as written (no native dispatch).
-            session
-                .session
-                .native_skill_snapshot()
-                .await
-                .unwrap_or_default()
+            // Discovery failing or stalling (a hung network folder) leaves the input as written,
+            // with no native dispatch: the turn never waits on it past the deadline.
+            tokio::time::timeout(
+                NATIVE_SKILL_DISCOVERY_DEADLINE,
+                session.session.native_skill_snapshot(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
         } else {
             None
         };
