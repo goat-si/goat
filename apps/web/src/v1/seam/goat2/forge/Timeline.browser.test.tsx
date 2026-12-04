@@ -46,3 +46,12 @@ it("shows a retryable error", async () => {
   await page.getByRole("button", { name: "Retry" }).click();
   await expect.element(page.getByRole("button", { name: /1 comment.*1 author/i })).toBeVisible();
 });
+
+it("renders GitHub emoji and PR reference links in timeline Markdown", async () => {
+  const markdownActivity = { ...activity, comments: [{ ...comment, body: "Thanks :rocket: see #123" }] };
+  const getPullRequestTimeline = vi.fn(async () => markdownActivity);
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("button", { name: /1 comment.*1 author/i }).click();
+  await expect.element(page.getByText(/Thanks 🚀 see/)).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "#123" })).toHaveAttribute("href", "https://github.com/goat-si/goat/issues/123");
+});

@@ -451,7 +451,7 @@ function CommitEvent({
 }) {
   return (
     <div
-      className="group relative mb-5 block w-full cursor-pointer rounded-sm pl-12 text-left outline-none [contain-intrinsic-block-size:48px] [content-visibility:auto] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="relative mb-5 block w-full pl-12 text-left [contain-intrinsic-block-size:48px] [content-visibility:auto]"
     >
       <ActorTimelineMarker
         actors={event.commitAuthors}
@@ -459,7 +459,7 @@ function CommitEvent({
       />
       <div className="flex min-w-0 items-center gap-2.5 py-1.5">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-semibold text-foreground transition-colors group-hover:text-primary">
+          <div className="truncate text-xs font-semibold text-foreground">
             {event.body ?? "Untitled commit"}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-3xs text-muted-foreground">

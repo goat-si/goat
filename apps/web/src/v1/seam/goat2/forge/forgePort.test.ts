@@ -92,6 +92,34 @@ function makeHarness() {
 }
 
 describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("does not join or cache a timeline read invalidated by a PR update", async () => {
+    const h = makeHarness(); h.open();
+    const port = createHostForgePort(h.client);
+    const stop = port.subscribe(() => {});
+    const statusSub = h.sent.find((frame) => frame.type === "subscribe_host_status");
+    if (statusSub?.type !== "subscribe_host_status") throw new Error("missing host status subscription");
+    h.emit({ type: "host_status", subId: statusSub.subId, forge: true, pullRequestMethods: ["pull_request_timeline"] } as HostFrame);
+    const input = { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1" };
+    const stopPr = port.subscribePullRequest(input, () => {});
+    const sub = h.sent.find((frame) => frame.type === "subscribe_pull_request");
+    if (sub?.type !== "subscribe_pull_request") throw new Error("missing PR subscription");
+    const before = port.getPullRequestTimeline?.(input);
+    h.emit({ type: "pull_request_changed", subId: sub.subId, detail: SAMPLE_DETAIL });
+    const after = port.getPullRequestTimeline?.(input);
+    const frames = h.sent.filter((frame) => frame.type === "pull_request_timeline");
+    expect(frames).toHaveLength(2);
+    const oldFrame = frames[0], newFrame = frames[1];
+    if (oldFrame?.type !== "pull_request_timeline" || newFrame?.type !== "pull_request_timeline") throw new Error("missing timeline frames");
+    const oldActivity = { comments: [], commentCount: 1, commentsTruncated: false, reviewThreads: [], commits: [] };
+    const newActivity = { ...oldActivity, commentCount: 2 };
+    h.emit({ type: "command_result", reqId: newFrame.reqId, ok: true, value: { pullRequestTimeline: newActivity } });
+    await expect(after).resolves.toEqual(newActivity);
+    h.emit({ type: "command_result", reqId: oldFrame.reqId, ok: true, value: { pullRequestTimeline: oldActivity } });
+    await expect(before).resolves.toEqual(oldActivity);
+    await expect(port.getPullRequestTimeline?.(input)).resolves.toEqual(newActivity);
+    expect(h.sent.filter((frame) => frame.type === "pull_request_timeline")).toHaveLength(2);
+    stopPr(); stop();
+  });
   it("gates timeline frames on host advertisement, routes and caches scoped reads", async () => {
     const h = makeHarness(); h.open();
     const port = createHostForgePort(h.client);

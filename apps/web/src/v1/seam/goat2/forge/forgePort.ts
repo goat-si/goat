@@ -452,6 +452,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
   const inflight = new Map<string, Promise<unknown>>();
   const timelineCache = new Map<string, CacheEntry<PullRequestActivity>>();
+  const timelineGeneration = new Map<string, number>();
+  let timelineEpoch = 0;
   let timelineSupported = false;
   let stopStatus: (() => void) | null = null;
   let stopCapability: (() => void) | null = null;
@@ -465,7 +467,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     if (stopCapability !== null) return;
     stopStatus = client.watchHostStatus((status) => {
       const next = status?.pullRequestMethods?.includes("pull_request_timeline") === true;
-      if (timelineSupported !== next) { timelineSupported = next; timelineCache.clear(); notify(); }
+      if (timelineSupported !== next) { timelineSupported = next; timelineCache.clear(); timelineEpoch++; notify(); }
     });
     stopCapability = client.watchForgeCapability((flag) => {
       const next = flag === true;
@@ -474,6 +476,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         if (!next) {
           threadCache.clear();
           prCache.clear();
+          timelineCache.clear();
+          timelineEpoch++;
         }
         notify();
       }
@@ -485,6 +489,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     stopStatus = null;
     timelineSupported = false;
     timelineCache.clear();
+    timelineEpoch++;
     stopCapability?.();
     stopCapability = null;
     enabled = false;
@@ -675,13 +680,17 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
       const cached = timelineCache.get(key);
       if (!input.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
-      return coalesced(`pull_request_timeline:${key}:${input.refresh ? 1 : 0}`, async () => {
+      const generation = timelineGeneration.get(key) ?? 0;
+      const epoch = timelineEpoch;
+      return coalesced(`pull_request_timeline:${key}:${epoch}:${generation}:${input.refresh ? 1 : 0}`, async () => {
         const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
         const result = await client.pullRequestTimeline(request);
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request timeline.");
         const activity = result.value?.pullRequestTimeline;
         if (!activity) throw new Error("Invalid pull_request_timeline response from host.");
-        timelineCache.set(key, { value: activity, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        if (timelineEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
+          timelineCache.set(key, { value: activity, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
+        }
         return activity;
       });
     },
@@ -727,7 +736,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return client.subscribePullRequest(
         input,
         (detail) => {
-          timelineCache.delete(scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId));
+          const key = scopedPrCacheKey(pullRequestKey(summaryToRef(detail.summary)), machineNodeId);
+          timelineCache.delete(key);
+          timelineGeneration.set(key, (timelineGeneration.get(key) ?? 0) + 1);
           cachePrDetail(detail, undefined, machineNodeId);
           cb(detail);
           notify();

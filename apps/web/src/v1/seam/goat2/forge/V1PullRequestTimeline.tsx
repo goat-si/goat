@@ -2,6 +2,9 @@
 import { useEffect, useState } from "react";
 import type { PullRequestActivity, PullRequestDetail, PullRequestRef } from "@goat2/contracts-rs";
 import { Button } from "../../../components/ui/button";
+import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { PullRequestMarkdownContext } from "../../../components/pullRequest/PullRequestMarkdown";
+import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { PullRequestTimelineTab } from "../../../components/pullRequest/PullRequestTimelineTab";
 import type { ForgePort } from "./forgePort.ts";
 export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, refreshTick, version }: { port: ForgePort; cwd: string; threadId: string | null; reference: PullRequestRef; detail: PullRequestDetail; refreshTick: number; version: number }) {
@@ -17,5 +20,12 @@ export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, 
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, refreshTick, retry, version]);
   if (error) return <div className="space-y-2 text-center"><p className="text-destructive text-xs">{error}</p><Button size="xs" variant="outline" onClick={() => setRetry((value) => value + 1)}>Retry</Button></div>;
   if (!activity) return <p role="status" className="text-xs text-muted-foreground">Loading timeline…</p>;
-  return <PullRequestTimelineTab activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} />;
+  const definition = sourceControlClients.findByChangeRequestUrl(detail.summary.url);
+  const markdownContext = {
+    remarkPlugins: pullRequestMarkdownPlugins(definition ? { provider: definition.kind, url: detail.summary.url } : null),
+    lineBreaks: definition?.hardLineBreaks ?? false,
+    threadRef: null,
+    repository: detail.summary.repository,
+  };
+  return <PullRequestMarkdownContext value={markdownContext}><PullRequestTimelineTab activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} /></PullRequestMarkdownContext>;
 }
