@@ -11,21 +11,21 @@
 //! (including a card security code). The model, screenshot and phone surfaces are not wired to
 //! this module yet; the canary covers each when it is.
 
+pub mod approval_values;
 pub mod authenticator;
 pub mod blocked_hosts;
 pub mod one_password;
 pub mod passkeys;
 mod public_suffix;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
-pub use goat2_secret_redaction as redact;
-pub mod approval_values;
+pub mod redact;
 pub mod requests;
 pub mod store;
 pub mod vault;
 
 // Moved out of goat2-host (PART_HOT Wave 1a): the old in-crate paths `crate::secrets::...` and
-// `crate::test_self_exe` keep resolving in this crate's tests.
-#[cfg(test)]
+// `crate::test_self_exe` keep resolving in this crate's tests and in
+// `redact`'s walkers moved from goat2-host `control/mod.rs` (Wave 2 W2-ports).
 use crate as secrets;
 #[cfg(all(test, unix))]
 use goat2_host_testkit::test_self_exe;

@@ -1,2 +1,53 @@
-//! GOAT 2 host: host ports: traits, shared MCP model and API args. Planned home of that code from `crates/goat2-host/src` (PART_HOT Wave 2,
-//! `docs/lanes/PART_HOT_W2.md`); empty until its lane moves it.
+//! GOAT 2 host: host ports (PART_HOT Wave 2 W2-ports, `docs/lanes/PART_HOT_W2.md` §2). What the
+//! host's core, its WebSocket router and its MCP router all name, moved down out of goat2-host so
+//! those three can live in separate crates: the shared MCP model (the keyed-record store and its
+//! domains, Code Mode probes, cell recovery, workspace paths, outbound caps) and the pure helpers the
+//! routers and core share. goat2-host re-exports every item at its old path.
+//!
+//! Modules keep goat2-host's layout (`mcp`, `core`, ...) so moved files are git renames and their
+//! `crate::...` paths still resolve.
+
+pub mod api;
+pub mod bot;
+pub mod control;
+pub mod core;
+pub mod forge;
+pub mod mcp;
+pub mod scheduled_tasks;
+pub mod terminal;
+pub mod vcs_refs;
+pub mod ws;
+
+// Path aliases for the moved bodies: `crate::screen::...`, `crate::worktree::wiring::...`,
+// `crate::server::make_staging_private` and the rest name what goat2-host re-exports at those paths.
+pub(crate) use goat2_host_assets::{assets, files, html_render};
+pub(crate) use goat2_host_checkpoint as checkpoint;
+pub(crate) use goat2_host_cua as cua;
+pub(crate) use goat2_host_diagnostics as diagnostics;
+pub(crate) use goat2_host_engines::providers;
+pub(crate) use goat2_host_gateway::mcp_servers;
+pub(crate) use goat2_host_kit::{auth, util};
+pub(crate) use goat2_host_memory as memory;
+pub(crate) use goat2_host_mesh::{pen_links, phones, remote_update, remote_update_dispatch};
+pub(crate) use goat2_host_projects as projects;
+pub(crate) use goat2_host_screen::screen;
+pub(crate) use goat2_host_search as search;
+pub(crate) use goat2_host_secrets as secrets;
+pub(crate) use goat2_host_store as store;
+
+pub(crate) mod worktree {
+    pub(crate) use goat2_host_worktree::*;
+
+    pub(crate) mod wiring {
+        pub(crate) use goat2_host_worktree::thread_cwd::resolve_existing_thread_cwd;
+    }
+}
+
+pub(crate) mod server {
+    pub(crate) use goat2_host_kit::staging::make_staging_private;
+
+    #[cfg(test)]
+    pub(crate) mod test_support {
+        pub(crate) use goat2_host_testkit::private_tempdir;
+    }
+}

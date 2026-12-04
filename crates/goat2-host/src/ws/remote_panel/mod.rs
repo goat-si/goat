@@ -9,7 +9,9 @@
 //!   filesystem, git, and terminal operations to that thread's workspace or terminals. Never bounces two hops.
 
 mod stream;
-mod validate;
+// The peer workspace and terminal checks live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP remote
+// dispatch and the host functions below both validate with them.
+use goat2_host_ports::ws::remote_panel::validate;
 
 use goat2_contracts::{ClientFrame, CommandError, CommandValue, ThreadId};
 use serde_json::Value;
@@ -37,64 +39,9 @@ static PEER_VCS_READS: Semaphore = Semaphore::const_new(4);
 // The closed peer panel-frame deserializer and its allowlist live in goat2-host-peer (PART_HOT Wave 0b).
 pub(crate) use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
 
-pub(crate) fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
-    match frame {
-        ClientFrame::WorkspaceListEntries { machine, .. }
-        | ClientFrame::WorkspaceReadFile { machine, .. }
-        | ClientFrame::WorkspaceWriteFile { machine, .. }
-        | ClientFrame::WorkspaceAssetUrl { machine, .. }
-        | ClientFrame::WorkspaceGitStatus { machine, .. }
-        | ClientFrame::WorkspaceSearchEntries { machine, .. }
-        | ClientFrame::WorkspaceSearchContents { machine, .. }
-        | ClientFrame::SubscribeWorkspace { machine, .. }
-        | ClientFrame::TerminalOpen { machine, .. }
-        | ClientFrame::TerminalOpenTui { machine, .. }
-        | ClientFrame::TerminalList { machine, .. }
-        | ClientFrame::TerminalClose { machine, .. }
-        | ClientFrame::TerminalClear { machine, .. }
-        | ClientFrame::TerminalRestart { machine, .. }
-        | ClientFrame::SubscribeTerminal { machine, .. }
-        | ClientFrame::TerminalInput { machine, .. }
-        | ClientFrame::TerminalResize { machine, .. }
-        | ClientFrame::VcsDiff { machine, .. }
-        | ClientFrame::VcsPatch { machine, .. }
-        | ClientFrame::ListRefs { machine, .. }
-        | ClientFrame::GitStatus { machine, .. }
-        | ClientFrame::GitRunAction { machine, .. }
-        | ClientFrame::GitCreateBranch { machine, .. }
-        | ClientFrame::GitCheckoutBranch { machine, .. }
-        | ClientFrame::GitDeleteBranch { machine, .. }
-        | ClientFrame::ForgeProviders { machine, .. }
-        | ClientFrame::PullRequestList { machine, .. }
-        | ClientFrame::PullRequestGet { machine, .. }
-        | ClientFrame::ThreadPullRequest { machine, .. }
-        | ClientFrame::LinkThreadPullRequest { machine, .. }
-        | ClientFrame::UnlinkThreadPullRequest { machine, .. }
-        | ClientFrame::SubscribePullRequest { machine, .. } => {
-            *machine = None;
-            true
-        }
-        _ => false,
-    }
-}
-
-pub(crate) fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
-    matches!(
-        frame,
-        ClientFrame::WorkspaceWriteFile { .. }
-            | ClientFrame::TerminalOpen { .. }
-            | ClientFrame::TerminalOpenTui { .. }
-            | ClientFrame::TerminalRestart { .. }
-            | ClientFrame::TerminalInput { .. }
-            | ClientFrame::TerminalResize { .. }
-            | ClientFrame::GitRunAction { .. }
-            | ClientFrame::GitCreateBranch { .. }
-            | ClientFrame::GitCheckoutBranch { .. }
-            | ClientFrame::GitDeleteBranch { .. }
-            | ClientFrame::LinkThreadPullRequest { .. }
-            | ClientFrame::UnlinkThreadPullRequest { .. }
-    )
-}
+// `clear_panel_machine` and `is_mutating_panel_frame` live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP
+// remote dispatch and the host functions below both use them.
+pub(crate) use goat2_host_ports::ws::remote_panel::{clear_panel_machine, is_mutating_panel_frame};
 
 fn frame_read_args(frame: &ClientFrame) -> Value {
     let mut args = serde_json::to_value(frame).unwrap_or(Value::Null);

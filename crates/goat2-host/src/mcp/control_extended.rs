@@ -172,24 +172,8 @@ pub struct ChannelStatusArgs {
 
 // ------------------------------------------------------------------ Public Router Entrypoints
 
-/// Returns `true` when `path` is handled by this module.
-pub(crate) fn handles(path: &str) -> bool {
-    matches!(
-        path,
-        "environment.settings_schema"
-            | "bot.list"
-            | "bot.read"
-            | "bot.create"
-            | "bot.update"
-            | "mcp_server.list"
-            | "mcp_server.status"
-            | "skill.list"
-            | "skill.set_enabled"
-            | "secret.list"
-            | "channel.list"
-            | "channel.status"
-    )
-}
+// `handles` lives in goat2-host-ports (the router and core both route by it).
+pub use goat2_host_ports::mcp::control_extended::*;
 
 /// Returns `true` for control-plane write paths handled by this module.
 pub(super) fn is_write_path(path: &str) -> bool {

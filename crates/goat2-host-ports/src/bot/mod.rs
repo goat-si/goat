@@ -1,0 +1,5 @@
+//! The parts of goat2-host `bot/` the MCP router names without the host (PART_HOT Wave 2 W2-ports).
+
+pub mod alerts;
+pub mod asks;
+pub mod decisions;

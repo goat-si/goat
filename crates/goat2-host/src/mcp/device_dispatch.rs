@@ -24,16 +24,8 @@ pub const AGENT_DEVICE_ACCESS_OFF: &str = "Agent device access is off for this t
 
 const DEVICE_SUPPORT_OFF: &str = "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.";
 
-pub const DEVICE_PATHS: &[&str] = &[
-    "device.list",
-    "device.open",
-    "device.screenshot",
-    "device.close",
-];
-
-pub(crate) fn handles(path: &str) -> bool {
-    DEVICE_PATHS.contains(&path)
-}
+// `DEVICE_PATHS` and `handles` live in goat2-host-ports (the router and core both route by them).
+pub use goat2_host_ports::mcp::device_dispatch::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

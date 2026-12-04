@@ -1,0 +1,352 @@
+//! Argument types and decoders of the extra MCP paths (pull requests, review findings, computer
+//! use, queues, SSH, remote update), moved from goat2-host `mcp/extra_dispatch.rs` (PART_HOT Wave 2
+//! W2-ports). The router validates with them; the host handlers decode with them.
+
+use std::path::PathBuf;
+
+use goat2_contracts::{InputId, ThreadId};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::SurfaceResult;
+
+// ------------------------------------------------------------------ Typed Input Structs
+
+/// `pull_request.link` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestLinkArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `pull_request.watch` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestWatchArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `pull_request.unwatch` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestUnwatchArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `pull_request.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestListArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub states: Option<Vec<String>>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// `pull_request.read` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestReadArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub repository: Option<String>,
+}
+
+/// `pull_request.checks` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestChecksArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub repository: Option<String>,
+}
+
+/// `pull_request.activity` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestActivityArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub repository: Option<String>,
+}
+
+/// `review_findings.export` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewFindingsExportArgs {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
+/// `computer_use.request` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseRequestArgs {
+    pub purpose: String,
+    #[serde(default)]
+    pub apps: Option<Vec<String>>,
+    #[serde(default)]
+    pub foreground: Option<bool>,
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `computer_use.update` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseUpdateArgs {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub apps: Option<Vec<String>>,
+    #[serde(default)]
+    pub revoke_apps: Option<Vec<String>>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `queue.list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueListArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+}
+
+/// `queue.read` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueReadArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    pub queued_run_id: InputId,
+}
+
+/// `queue.edit` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueEditArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    pub queued_run_id: InputId,
+    pub text: String,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `queue.cancel` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueCancelArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    pub queued_run_id: InputId,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `queue.reorder` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueReorderArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub queued_run_id: Option<InputId>,
+    #[serde(default)]
+    pub before_run_id: Option<InputId>,
+    #[serde(default)]
+    pub queued_run_ids: Option<Vec<InputId>>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `queue.resume` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueResumeArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `ssh.thread_launch` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshThreadLaunchArgs {
+    pub host: String,
+    pub cwd: String,
+    pub title: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `ssh.host_list` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostListArgs {}
+
+/// `ssh.host_status` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostStatusArgs {
+    pub host: String,
+}
+
+/// `ssh.host_prepare` arguments.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostPrepareArgs {
+    pub host: String,
+    #[serde(default)]
+    pub archive: Option<String>,
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    #[serde(default)]
+    pub join_code: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub force_upgrade: Option<bool>,
+    pub client_request_id: String,
+}
+
+impl std::fmt::Debug for SshHostPrepareArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshHostPrepareArgs")
+            .field("host", &self.host)
+            .field("archive", &self.archive)
+            .field("binary", &self.binary)
+            .field("sha256", &self.sha256)
+            .field("base_url", &self.base_url)
+            .field("version", &self.version)
+            .field("data_dir", &self.data_dir)
+            .field("join_code", &self.join_code.as_ref().map(|_| "[REDACTED]"))
+            .field("port", &self.port)
+            .field("force_upgrade", &self.force_upgrade)
+            .field("client_request_id", &self.client_request_id)
+            .finish()
+    }
+}
+
+/// `remote_update.status` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateStatusArgs {
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// `remote_update.pre_stage` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdatePreStageArgs {
+    pub target: String,
+    pub version: String,
+    pub transfer_mode: crate::remote_update::TransferMode,
+    pub staged_path: PathBuf,
+    pub checksum_sha256: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.apply_staged_restart` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateApplyStagedRestartArgs {
+    pub target: String,
+    pub expected_version: String,
+    pub client_request_id: String,
+}
+
+/// `remote_update.rollback` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUpdateRollbackArgs {
+    pub target: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub client_request_id: String,
+}
+
+// ------------------------------------------------------------------ Router Entrypoints
+
+pub fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
+    serde_json::from_value::<T>(args.clone()).map(|_| ())
+}
+
+pub fn decode_arg<T: DeserializeOwned>(
+    args: Value,
+    entry: &Value,
+) -> Result<T, Box<SurfaceResult>> {
+    serde_json::from_value::<T>(args)
+        .map_err(|err| Box::new(super::invalid(entry, err.to_string())))
+}
+
+/// Paths handled by `extra_dispatch` (or `task.cancel`) whose write capabilities must be gated
+/// behind explicit person approval when the calling thread is in `RuntimeMode::ApprovalRequired`
+/// (or `RuntimeMode::Unknown(_)`).
+pub fn is_approval_gated_write_path(path: &str) -> bool {
+    matches!(
+        path,
+        "pull_request.link"
+            | "queue.edit"
+            | "queue.cancel"
+            | "queue.reorder"
+            | "queue.resume"
+            | "review_findings.record"
+            | "task.cancel"
+            | "ssh.host_prepare"
+    )
+}

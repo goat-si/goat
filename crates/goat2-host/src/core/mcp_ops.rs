@@ -69,16 +69,11 @@ impl Drop for CloseSecretOnDrop<'_> {
     }
 }
 
-/// Return the active external MCP client grant when both the `ACTIVE_OUTSIDE_CLIENT` task-local
-/// is set and `caller.thread_id` matches `client:<token_id>` (defense in depth).
-pub(crate) fn outside_client_for_caller(caller: &Caller) -> Option<crate::auth::ClientTokenGrant> {
-    let client = crate::auth::active_outside_client()?;
-    if caller.thread_id.as_str() == format!("client:{}", client.token_id) {
-        Some(client)
-    } else {
-        None
-    }
-}
+// `outside_client_for_caller`, `is_plan_mode_key` and `is_plan_mode_option_id` live in goat2-host-ports (PART_HOT
+// Wave 2 W2-ports): the MCP router checks external clients and Plan mode with them.
+#[cfg(test)]
+pub(crate) use goat2_host_ports::core::mcp_ops::is_plan_mode_key;
+pub(crate) use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::access::BotMemoryScope {
     let Some(card) = host.inner.store.card(&caller.thread_id) else {
@@ -511,20 +506,6 @@ fn normalize_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> goat2_contract
         RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
         other => other.clone(),
     }
-}
-
-pub(crate) use goat2_host_engines::providers::is_plan_mode_key;
-
-pub(crate) fn is_plan_mode_option_id(id: &str) -> bool {
-    let key: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    matches!(
-        key.as_str(),
-        "interactionmode" | "mode" | "permissionmode" | "collaborationmode"
-    )
 }
 
 impl Host {
