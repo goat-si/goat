@@ -3938,3 +3938,12 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 ## PR detail header, reviewers row and actions menu (lane goat2_pr_detail, 2026-12-04)
 
 `apps/web/src/v1/seam/goat2/forge/V1PullRequestDetailHeader.tsx` adapts GOAT 1 `apps/web/src/components/pullRequest/PullRequestDetailLayout.tsx:9-57` (header body), `PullRequestCopyableCode.tsx` (verbatim apart from imports), `pullRequestPresentation.tsx` `PullRequestActorAvatar` / `PullRequestActorLabel` (no profile link: GOAT 2 has no profile URL), `apps/web/src/components/RelativeTime.tsx`, `PullRequestSummarySection.tsx:83-101` `MetaRow` with the Reviewers row of `PullRequestSummaryTab.tsx:716-765` (no verdict rings: they need `pull_request_activity` over WS), and `PullRequestActionsMenu.tsx:401-420` with the copy toasts of `PullRequestDetailPanel.tsx:395-404` (Open on host, Copy link, Copy PR number). Read from the GOAT 1 dev source copy at `~/Developer/goat_v1_ref` (no git metadata on that host). Merge, state, review and checkout controls are left out until the host has the methods (docs/backlog/P1.md "PR detail parity").
+
+## Git pull contracts and host operation
+
+| GOAT 2 | GOAT 1 @ `064e2b2814d` | Treatment |
+|---|---|---|
+| `crates/goat2-contracts/src/git_sync.rs` | `packages/contracts/src/git.ts:129-132,358-363` | Adapted request payload and pull result. |
+| `crates/goat2-host-forge/src/forge/git_actions/pull.rs` | `apps/server/src/vcs/GitVcsDriverCore.ts:2348-2515`, `apps/server/src/vcs/gitRemoteParsing.ts:71-116` | Ported to Rust using the Git runner. |
+| `apps/web/src/v1/seam/goat2/forge/gitActions.logic.ts`, `apps/mobile/src/features/threads/ThreadGitControls.tsx` | `apps/web/src/components/GitActionsControl.logic.ts:318-322` @ `064e2b2814d` | Adapted quick actions: pull is gated on host capability until wiring is available. |
+| `packages/v1/client-runtime/src/goat2/gitMethods.ts` | `packages/contracts/src/git.ts:129-132,358-363`, `packages/contracts/src/rpc.ts:585` @ `064e2b2814d` | Adapted v1 pull RPC to the host capability and command protocol. |

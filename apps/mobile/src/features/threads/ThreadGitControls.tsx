@@ -81,12 +81,23 @@ export type ThreadGitMenuProps = {
   readonly gitStatus: VcsStatusResult | null;
   readonly gitOperationLabel: string | null;
   readonly gitWriteDisabledReason?: string;
+  readonly gitPullSupported?: boolean;
   readonly onOpenFilesInspector?: () => void;
   readonly onOpenGitInspector?: () => void;
   readonly onMergeBack?: () => void;
   readonly onPull: () => Promise<void>;
   readonly onRunAction: (input: GitActionRequestInput) => Promise<GitRunStackedActionResult | null>;
 };
+
+/** Until the host advertises gitPull, match the web's disabled Pull hint. */
+export function gatePullQuickAction(
+  action: ReturnType<typeof resolveQuickAction>,
+  gitPullSupported: boolean,
+): ReturnType<typeof resolveQuickAction> {
+  return action.kind === "run_pull" && !gitPullSupported
+    ? { ...action, disabled: true, hint: "Branch is behind upstream. Pull or rebase in a terminal first." }
+    : action;
+}
 
 type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly auxiliaryPaneControl?: {
@@ -132,7 +143,10 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
         hint: "This workspace is not a git repository.",
       };
     }
-    const action = resolveQuickAction(gitStatus, busy, isDefaultRef, hasPrimaryRemote);
+    const action = gatePullQuickAction(
+      resolveQuickAction(gitStatus, busy, isDefaultRef, hasPrimaryRemote),
+      props.gitPullSupported === true,
+    );
     const disabledReason = props.gitWriteDisabledReason ?? (!canWriteSourceControl
       ? "This connection cannot change source control."
       : undefined);

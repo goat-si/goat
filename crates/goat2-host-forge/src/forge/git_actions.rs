@@ -18,6 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod pull;
+#[cfg(test)]
+mod pull_tests;
+pub use pull::pull_current_branch;
+
 use async_trait::async_trait;
 use goat2_contracts::{
     GitActionResult, GitBranchStep, GitBranchStepStatus, GitCheckoutBranchResult, GitCommitStep,
