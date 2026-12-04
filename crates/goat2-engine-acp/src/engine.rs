@@ -512,6 +512,8 @@ struct State {
     turn: Option<ActiveTurn>,
     wake: Option<HeldWake>,
     stopped_wake_quarantine: bool,
+    root_foreground_running: Option<bool>,
+    root_foreground_awakened: bool,
     turn_counter: u64,
     prompt_counter: u64,
     request_counter: u64,
@@ -1123,6 +1125,24 @@ impl Shared {
                 }
                 let settle = {
                     let mut state = self.state.lock().expect("state");
+                    if !state.stopped_wake_quarantine {
+                        if running
+                            && state.root_foreground_running == Some(false)
+                            && state.turn.is_none()
+                        {
+                            state.root_foreground_awakened = true;
+                        }
+                        state.root_foreground_running = Some(running);
+                        if !running
+                            && self.flavor.requires_foreground_wake_transition()
+                            && state.root_foreground_awakened
+                            && state.turn.is_none()
+                            && !state.wake.as_ref().is_some_and(|wake| wake.offered)
+                        {
+                            state.root_foreground_awakened = false;
+                            state.wake = None;
+                        }
+                    }
                     match state.turn.as_mut() {
                         Some(turn) if !turn.interrupted => {
                             if running {
@@ -1235,6 +1255,11 @@ impl Shared {
             )
         };
         let is_wake = self.flavor.is_wake_notification(params);
+        let generic_wake = (idle || finish.is_some())
+            && self
+                .init
+                .get()
+                .is_some_and(|init| self.flavor.enables_post_settle_continuation(init));
         if !replay
             && is_wake
             && quarantined
@@ -1246,13 +1271,19 @@ impl Shared {
         if !replay
             && !continuation
             && child.is_none()
-            && (is_wake || held && idle)
+            && (is_wake || held && idle || generic_wake)
             && session.as_deref() == self.session_id.get().map(String::as_str)
         {
             if let Some((turn_id, seq, Some(result))) = finish {
                 self.finalize(&turn_id, seq, result);
             }
             let mut state = self.state.lock().expect("state");
+            if state.stopped_wake_quarantine
+                || (self.flavor.requires_foreground_wake_transition()
+                    && !state.root_foreground_awakened)
+            {
+                return false;
+            }
             let background_running = state
                 .turn
                 .as_ref()
@@ -2431,7 +2462,10 @@ impl Shared {
             };
             if finished
                 && !turn.interrupted
-                && self.flavor.defers_finalize_for_background_work()
+                && self
+                    .init
+                    .get()
+                    .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init))
                 && deferred_work(state, turn)
             {
                 state.turn.as_mut().expect("turn").prompt_settled = Some(result);
@@ -3859,6 +3893,9 @@ impl EngineSession for AcpSession {
             state.turn_counter += 1;
             state.prompt_counter += 1;
             state.stopped_wake_quarantine = false;
+            if !state.wake.as_ref().is_some_and(|wake| wake.offered) {
+                state.root_foreground_awakened = false;
+            }
             let turn_id = turn_id_of(
                 &shared.session_id(),
                 &shared.launch_nonce,
@@ -3946,6 +3983,7 @@ impl EngineSession for AcpSession {
                 };
             }
             let wake = state.wake.take().expect("wake");
+            state.root_foreground_awakened = false;
             state.turn_counter += 1;
             state.prompt_counter += 1;
             let turn_id = turn_id_of(

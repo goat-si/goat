@@ -107,6 +107,18 @@ impl RegistryAgentFlavor {
 }
 
 impl AcpFlavor for RegistryAgentFlavor {
+    fn enables_post_settle_continuation(&self, init: &crate::wire::InitializeInfo) -> bool {
+        self.kind() == AgentKind::AntigravityCli
+            || self.is_copilot()
+            || init.agent_name.as_deref() == Some("hermes-agent")
+    }
+    fn requires_foreground_wake_transition(&self) -> bool {
+        self.is_copilot()
+    }
+    fn defers_finalize_for_initialized_agent(&self, init: &crate::wire::InitializeInfo) -> bool {
+        self.kind() == AgentKind::AntigravityCli
+            || init.agent_name.as_deref() == Some("hermes-agent")
+    }
     fn driver(&self) -> &str {
         "acpRegistry"
     }
