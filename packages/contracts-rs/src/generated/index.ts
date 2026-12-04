@@ -529,6 +529,7 @@ export type * from "./PullRequestDiffResult.ts";
 export type * from "./PullRequestDiffRevision.ts";
 export type * from "./PullRequestDiffSide.ts";
 export type * from "./PullRequestInvolvement.ts";
+export type * from "./PullRequestLinkedThread.ts";
 export type * from "./PullRequestLinkedThreads.ts";
 export type * from "./PullRequestListCursor.ts";
 export type * from "./PullRequestListResult.ts";

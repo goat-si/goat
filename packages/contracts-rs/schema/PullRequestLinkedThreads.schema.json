@@ -1,11 +1,50 @@
 {
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "PullRequestLinkedThread": {
+      "additionalProperties": false,
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "archivedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
     "threads": {
       "items": {
-        "minLength": 1,
-        "type": "string"
+        "$ref": "#/$defs/PullRequestLinkedThread"
       },
       "type": "array"
     }

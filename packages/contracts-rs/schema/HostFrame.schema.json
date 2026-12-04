@@ -1950,8 +1950,20 @@
           "$ref": "#/$defs/PullRequestDetail",
           "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
         },
+        "pullRequestDiff": {
+          "$ref": "#/$defs/PullRequestDiffResult"
+        },
+        "pullRequestDiffFileContents": {
+          "$ref": "#/$defs/PullRequestDiffFileContentsResult"
+        },
+        "pullRequestLinkedThreads": {
+          "$ref": "#/$defs/PullRequestLinkedThreads"
+        },
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
+        },
+        "pullRequestTimeline": {
+          "$ref": "#/$defs/PullRequestActivity"
         },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
@@ -11587,6 +11599,108 @@
       ],
       "type": "object"
     },
+    "PullRequestActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestComment"
+          },
+          "type": "array"
+        },
+        "commentsTruncated": {
+          "type": "boolean"
+        },
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/PullRequestCommit"
+          },
+          "type": "array"
+        },
+        "overviewThreads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestOverviewThread"
+          },
+          "type": "array"
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewThreads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReviewThread"
+          },
+          "type": "array"
+        },
+        "reviewThreadsTruncated": {
+          "type": "boolean"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActivityActor"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "comments",
+        "commentCount",
+        "commentsTruncated",
+        "reviewThreads",
+        "commits"
+      ],
+      "type": "object"
+    },
+    "PullRequestActivityActor": {
+      "additionalProperties": false,
+      "description": "Actor as required by v1 activity: both nullable fields must be present.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": "boolean"
+        },
+        "login": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "name",
+        "avatarUrl"
+      ],
+      "type": "object"
+    },
     "PullRequestActor": {
       "description": "v1 `PullRequestActor`.",
       "properties": {
@@ -11686,6 +11800,125 @@
         }
       ]
     },
+    "PullRequestComment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "editedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestCommentKind"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewState": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "author",
+        "body",
+        "createdAt",
+        "url",
+        "path",
+        "reviewState"
+      ],
+      "type": "object"
+    },
+    "PullRequestCommentKind": {
+      "enum": [
+        "issue-comment",
+        "review-comment",
+        "review"
+      ],
+      "type": "string"
+    },
+    "PullRequestCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "authors": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActivityActor"
+          },
+          "type": "array"
+        },
+        "committedDate": {
+          "type": "string"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messageHeadline": {
+          "type": "string"
+        },
+        "oid": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "oid",
+        "messageHeadline",
+        "committedDate"
+      ],
+      "type": "object"
+    },
     "PullRequestDetail": {
       "properties": {
         "body": {
@@ -11715,6 +11948,128 @@
       },
       "required": [
         "summary"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffFileContentsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "newContents": {
+          "type": "string"
+        },
+        "oldContents": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oldContents",
+        "newContents"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffResult": {
+      "additionalProperties": false,
+      "properties": {
+        "nextCursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "omittedFileStats": {
+          "items": {
+            "$ref": "#/$defs/PullRequestOmittedFileStat"
+          },
+          "type": "array"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/PullRequestDiffRevision"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "withheldFilesReadable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "patch",
+        "truncated",
+        "nextCursor"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "baseSha": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "PullRequestDiffSide": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "PullRequestLinkedThread": {
+      "additionalProperties": false,
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "archivedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestLinkedThreads": {
+      "additionalProperties": false,
+      "properties": {
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/PullRequestLinkedThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "threads"
       ],
       "type": "object"
     },
@@ -11811,6 +12166,125 @@
         }
       ]
     },
+    "PullRequestOmittedFileStat": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "format": "double",
+          "type": "number"
+        },
+        "deletions": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "PullRequestOverviewThread": {
+      "additionalProperties": false,
+      "properties": {
+        "canResolve": {
+          "type": "boolean"
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestThreadComment"
+          },
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "isOutdated": {
+          "type": "boolean"
+        },
+        "isResolved": {
+          "type": "boolean"
+        },
+        "line": {
+          "type": "null"
+        },
+        "nextCommentsCursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "type": "null"
+        },
+        "side": {
+          "$ref": "#/$defs/PullRequestDiffSide"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "line",
+        "side",
+        "isResolved",
+        "isOutdated",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "PullRequestReaction": {
+      "additionalProperties": false,
+      "properties": {
+        "actors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "content": {
+          "$ref": "#/$defs/PullRequestReactionContent"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "viewerHasReacted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "content",
+        "count",
+        "actors",
+        "viewerHasReacted"
+      ],
+      "type": "object"
+    },
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    },
     "PullRequestReviewDecision": {
       "anyOf": [
         {
@@ -11825,6 +12299,66 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestReviewThread": {
+      "additionalProperties": false,
+      "properties": {
+        "canResolve": {
+          "type": "boolean"
+        },
+        "commentCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/PullRequestThreadComment"
+          },
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "isOutdated": {
+          "type": "boolean"
+        },
+        "isResolved": {
+          "type": "boolean"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nextCommentsCursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/PullRequestDiffSide"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "line",
+        "side",
+        "isResolved",
+        "isOutdated",
+        "comments"
+      ],
+      "type": "object"
     },
     "PullRequestState": {
       "anyOf": [
@@ -11970,6 +12504,66 @@
         "baseBranch",
         "isDraft",
         "syncedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestThreadComment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActivityActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "editedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "reactions": {
+          "items": {
+            "$ref": "#/$defs/PullRequestReaction"
+          },
+          "type": "array"
+        },
+        "reviewUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body",
+        "createdAt",
+        "url"
       ],
       "type": "object"
     },

@@ -142,6 +142,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_diff_file_contents_result" => {
             roundtrip::<PullRequestDiffFileContentsResult>(value)
         }
+        "pull_request_linked_thread" => roundtrip::<PullRequestLinkedThread>(value),
         "pull_request_linked_threads" => roundtrip::<PullRequestLinkedThreads>(value),
         "merge_capabilities" => roundtrip::<MergeCapabilities>(value),
         "forge_provider_status" => roundtrip::<ForgeProviderStatus>(value),
@@ -384,6 +385,7 @@ fn schema(root: &str) -> Value {
         "pull_request_diff_result" => s!(PullRequestDiffResult),
         "pull_request_diff_file_contents_args" => s!(PullRequestDiffFileContentsArgs),
         "pull_request_diff_file_contents_result" => s!(PullRequestDiffFileContentsResult),
+        "pull_request_linked_thread" => s!(PullRequestLinkedThread),
         "pull_request_linked_threads" => s!(PullRequestLinkedThreads),
         "merge_capabilities" => s!(MergeCapabilities),
         "forge_provider_status" => s!(ForgeProviderStatus),

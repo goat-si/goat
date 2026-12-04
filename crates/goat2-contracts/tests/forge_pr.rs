@@ -57,3 +57,10 @@ fn linked_threads_reject_empty_ids() {
         .is_err()
     );
 }
+#[test]
+fn linked_threads_carry_thread_metadata() {
+    let value = serde_json::json!({"threads":[{"id":"t1","projectId":"p1","title":"Thread","archivedAt":null,"settled":false}]});
+    let result: goat2_contracts::PullRequestLinkedThreads =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), value);
+}

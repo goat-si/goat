@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 224] = [
+pub const ROOTS: [&str; 225] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -157,6 +157,7 @@ pub const ROOTS: [&str; 224] = [
     "PullRequestDiffResult",
     "PullRequestDiffFileContentsArgs",
     "PullRequestDiffFileContentsResult",
+    "PullRequestLinkedThread",
     "PullRequestLinkedThreads",
     "MergeCapabilities",
     "ForgeProviderStatus",
@@ -447,6 +448,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestDiffResult>(&cfg)?;
         export::<PullRequestDiffFileContentsArgs>(&cfg)?;
         export::<PullRequestDiffFileContentsResult>(&cfg)?;
+        export::<PullRequestLinkedThread>(&cfg)?;
         export::<PullRequestLinkedThreads>(&cfg)?;
         export::<MergeCapabilities>(&cfg)?;
         export::<ForgeProviderStatus>(&cfg)?;
@@ -917,6 +919,7 @@ pub fn render_json_schemas() -> Files {
         &mut files,
         "PullRequestDiffFileContentsResult",
     );
+    schema_file::<PullRequestLinkedThread>(&mut files, "PullRequestLinkedThread");
     schema_file::<PullRequestLinkedThreads>(&mut files, "PullRequestLinkedThreads");
     schema_file::<MergeCapabilities>(&mut files, "MergeCapabilities");
     schema_file::<ForgeProviderStatus>(&mut files, "ForgeProviderStatus");
@@ -1191,6 +1194,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_diff_result",
         "pull_request_diff_file_contents_args",
         "pull_request_diff_file_contents_result",
+        "pull_request_linked_thread",
         "pull_request_linked_threads",
         "merge_capabilities",
         "forge_provider_status",
