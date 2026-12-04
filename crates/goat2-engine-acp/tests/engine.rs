@@ -1887,6 +1887,220 @@ fn script(dir: &std::path::Path, steps: &[Value]) -> std::path::PathBuf {
     path
 }
 
+async fn held_grok_wake() -> (tempfile::TempDir, EngineHandle, String) {
+    use goat2_engine_acp::agents::grok::Grok;
+    use goat2_engine_api::{LaunchSpec, ProviderTarget};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release-wake");
+    let steps = script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {"command": "build"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "bg-1", "status": "completed", "rawOutput": {"type": "BackgroundTaskStarted", "task_id": "call-1-0"}}}),
+            json!({"notify": "_x.ai/session/prompt_complete", "params": {"sessionId": "$SESSION", "stopReason": "end_turn"}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+            json!({"notify": "x.ai/task_completed", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": "call-1-0", "output": "done", "exit_code": 0, "kind": "bash"}}}}),
+            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-0"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "wake answer"}}}}),
+            json!({"waitFor": dir.path().join("release-live").to_str().unwrap()}),
+            json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "_meta": {"promptId": "task-completed-call-1-1"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " live"}}}}),
+            json!({"appendFile": dir.path().join("live-sent").to_str().unwrap(), "lines": ["ready"]}),
+            json!({"waitFor": dir.path().join("release-exit").to_str().unwrap()}),
+            json!({"exit": 3}),
+        ],
+    );
+    let mut session_spec = spec(dir.path(), RuntimeMode::FullAccess);
+    session_spec.instance = Some(ProviderTarget {
+        instance_id: "mock".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into()),
+            args: vec![],
+            env: BTreeMap::from([(
+                "GOAT_ACP_SCRIPT".into(),
+                steps.to_string_lossy().into_owned(),
+            )]),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    });
+    let mut handle = AcpEngineFactory::new(Arc::new(Grok::default()))
+        .with_mcp_bridge(McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()))
+        .with_deferred_finalize(Duration::from_millis(200))
+        .start(session_spec)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    // The child proves it started by emitting the tool before the release is written.
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::ItemStarted { .. }) {
+            break;
+        }
+    }
+    std::fs::write(release, "go").unwrap();
+    let (_, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("wake continuation requested");
+    (dir, handle, key)
+}
+
+#[tokio::test]
+async fn grok_post_settle_wake_is_replayed_as_a_continuation() {
+    let (dir, mut handle, key) = held_grok_wake().await;
+    let turn_id = match handle
+        .session
+        .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+        .await
+    {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("continuation declined: {other:?}"),
+    };
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::TextDelta {
+                turn_id: id, text, ..
+            } if id == &turn_id => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer live");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ContinuationRequested { .. }))
+    );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn grok_held_wake_is_withdrawn_when_agent_exits() {
+    let (dir, mut handle, mut key) = held_grok_wake().await;
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
+    std::fs::write(dir.path().join("release-exit"), "go").unwrap();
+    loop {
+        match next(&mut handle).await {
+            EngineEvent::ContinuationRequested { key: next, .. } => key = next,
+            EngineEvent::ContinuationWithdrawn { key: withdrawn } => {
+                assert_eq!(withdrawn, key);
+                break;
+            }
+            EngineEvent::Exited { .. } => panic!("exited without withdrawing wake"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn grok_user_turn_preserves_a_queued_wake() {
+    use serde_json::json;
+    let (dir, mut handle, key) = held_grok_wake().await;
+    // v1 adapter.ts:7306-7308: a user turn starting first leaves the wake buffer intact.
+    script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "user answer"}}}),
+        ],
+    );
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("next"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ContinuationWithdrawn { .. }))
+    );
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&key, input("continue"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer");
+    handle.session.shutdown().await;
+}
+
+/// A new result replaces an unconsumed offer so the host can re-queue a cancelled wake.
+#[tokio::test]
+async fn grok_new_result_reoffers_a_held_wake() {
+    let (dir, mut handle, old_key) = held_grok_wake().await;
+    std::fs::write(dir.path().join("release-live"), "go").unwrap();
+    let new_key = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("second continuation offer");
+    assert_ne!(old_key, new_key);
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&old_key, input("stale"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Declined { .. }
+    ));
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(
+                &new_key,
+                input("continue"),
+                &settings(RuntimeMode::FullAccess)
+            )
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "wake answer live");
+    handle.session.shutdown().await;
+}
+
 fn started_items(events: &[EngineEvent]) -> Vec<(usize, goat2_contracts::TurnItem)> {
     events
         .iter()

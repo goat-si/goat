@@ -72,6 +72,7 @@
 //!   appended to `log` and echoed as `<method>: <answer>` in a message chunk;
 //!   `{"appendFile": "<file>", "lines": [..]}` append JSON lines to a file (an agent's own log);
 //!   `{"error": {"code", "message", "data"?}}` answer the prompt with this error and stop;
+//!   `{"exit": <code>}` exit the process;
 //!   `{"hang": true}` stop and answer only `session/cancel`.
 //!
 //! Provider probe scenarios (GOAT 2, for `src/probe*.rs`):
@@ -1230,6 +1231,8 @@ fn play_script(
                     let _ = writeln!(out, "{entry}");
                 }
             }
+        } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
+            std::process::exit(code as i32);
         } else if let Some(error) = step.get("error") {
             agent.cancelled.lock().unwrap().remove(session);
             agent.write(json!({"jsonrpc": "2.0", "id": id, "error": error}));
