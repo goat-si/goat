@@ -592,6 +592,23 @@ type Acquiring = std::pin::Pin<
 /// permitted, a gated request is written only if its caller still waits for it (a call that
 /// reached its deadline while it waited already answered Unknown: writing it now would start a
 /// turn nobody waits for), under the permit, which is dropped after the flush.
+///
+/// Order: an ungated frame queued after a gated request can now be written before it. That is
+/// safe because no ungated frame targets a turn whose `turn/start` has not been answered yet: an
+/// interrupt and an ordinary steer name the turn id, which comes only from that answer (or from
+/// a `turn/started` notification Codex sends after it read the request), and approval answers
+/// reply to server requests that a turn Codex already runs sent. Keep it so: a new ungated frame
+/// that refers to a gated request's turn must wait for that request's answer.
+///
+/// Deadline race: the call's deadline can fire after [still_waiting] said yes and before
+/// [write_line] finishes. The frame is then written, and the call has already answered
+/// [CallError::Deadline] (Unknown), exactly as for any request written just before its deadline:
+/// [Connection::past_deadline] turned the slot `Late`, so the answer arrives as
+/// [Inbound::LateResponse], and the engine stops a `turn/start` it does not own
+/// (`Actor::on_late_turn_start`, engine.rs, v1 CodexAdapterV2.ts:6611-6640). A late
+/// adopting `turn/steer` gets no such stop (its input lands in a turn the engine does not own),
+/// and with [MAX_LATE_SLOTS] kept slots already in use the answer is only a diagnostic. The permit
+/// was held across that write, so a memory pause still waited for it.
 async fn write_frames<W: AsyncWrite + Unpin>(
     mut stdin: W,
     mut outbox: mpsc::UnboundedReceiver<Out>,

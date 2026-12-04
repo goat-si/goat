@@ -85,6 +85,15 @@ which goes out only as turn/start additionalContext, under the gate. Codex keeps
 in its thread history and goal continuations: memory sent before a pause stays there until the session restarts (the
 host restarts a withdrawn session before its next turn).
 
+Writer order invariants (coordinator fix forward, written beside `write_frames`): an ungated frame queued after a
+gated request can be written before it; this is safe because no ungated frame targets a turn whose `turn/start` is
+unanswered (an interrupt or an ordinary steer needs the turn id from that answer; an approval answer replies to a
+request from a turn Codex already runs). A deadline that fires between the writer's still-waiting check and the write
+leaves the frame written under its permit while the call answers Unknown, as for any request written just before its
+deadline: the slot is kept `Late`, the answer arrives as `Inbound::LateResponse` and the engine stops a `turn/start`
+it does not own (`on_late_turn_start`). A late adopting `turn/steer` has no such stop, and with all 1024 late slots
+in use the answer is only a diagnostic.
+
 Fix forward (Codex review R1 P2/P3): the Dev import holds the exclusive fence for the whole import (narrow it to the
 revocation and settings write); engine tests for a stop during a gate wait and for a refused adopting steer with a
 stop pending; a refusal after the call's deadline is reported as Unknown (safe side).
