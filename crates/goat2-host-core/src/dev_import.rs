@@ -871,6 +871,17 @@ pub fn run_import(
                 sanitized.memory_dream_require_l1_approval,
                 sanitized.memory_semantic_enabled,
             );
+            // P0-01.8: an import that turns memory off revokes the frozen session memory
+            // durably first, as the settings change does; when that cannot be recorded nothing
+            // is imported.
+            if !mem_cfg.0
+                && host.inner.memory.is_enabled()
+                && let Err(why) = host.inner.memory.revoke_frozen_memory()
+            {
+                return Err(DevImportError::Internal(format!(
+                    "Could not turn memory off for the imported settings: {why}."
+                )));
+            }
             let wrote = host
                 .inner
                 .settings

@@ -44,6 +44,11 @@ would keep sending memory after the person turned it off. That rule is replaced 
   a revocation removes the old record before anything else, a missing or unreadable record reads as fresh stamps,
   and when the old record cannot be removed the memory-off or ceiling change is refused. This holds when no session
   was live at the change (idle stop, crash, host restart, a failed replacement start).
+- Every production path that sets the memory service's settings revokes first where it can turn memory off
+  (the settings change under the send fence, the Dev import before it writes) and refuses when the revocation cannot
+  be recorded; `every_memory_turn_off_path_revokes_first` (`goat2-host-core` `dev_import.rs`) lists them, so a new
+  path fails until it is added with its revocation. The Dev import is not under the send fence (it runs synchronously
+  on a host without a settings file).
 - In the send window (`begin_run`, after `run.started`): the actor checks the turn's memory, then the session's (a
   change between the two is seen by the second), and for supporting engines passes a gate over every policy still in
   play (the turn's if its memory is still in, the session's always). A withdrawn session never takes the turn: the run ends unsent
