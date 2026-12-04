@@ -644,7 +644,8 @@ pub fn setup_command_preview(command: &str) -> &str {
 /// shown (so a person sees which script asks for approval), anything else is hidden whole. Not
 /// plain: an assignment (`=`), more than one line, an escape, longer than 200 bytes, a name that
 /// names a credential (the shared secret-name vocabulary, the log's credential words, `auth`,
-/// `pwd`), or text either redactor would change (token shapes such as `glpat-`).
+/// `pwd`), or text the log's line redaction would change (token shapes such as `glpat-`, a
+/// password flag such as `redis-cli -a`).
 pub fn setup_name_preview(name: &str) -> &str {
     static TOKEN_SHAPE: LazyLock<Regex> = LazyLock::new(|| re(r"\bglpat-[A-Za-z0-9_-]{10,}"));
     let form = detection_form(name);
@@ -657,7 +658,7 @@ pub fn setup_name_preview(name: &str) -> &str {
             .chain(&["auth", "pwd"])
             .any(|w| form.contains(w))
         && !TOKEN_SHAPE.is_match(name)
-        && redact_log_text(name) == name;
+        && redact_preview(name) == name;
     if plain { name } else { MASK }
 }
 
@@ -923,17 +924,19 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
 const MAX_CONTINUED: usize = 4_096;
 
 /// A command line that passes a credential to a common tool in a way that names no credential
-/// word: a password flag (`mysql -p...`, `docker login -p`, `redis-cli -a`), a credential
-/// variable without one (`MYSQL_PWD=`, `REDISCLI_AUTH=`), or an npm `_auth` setting. Seen in
-/// setup output when a script echoes or traces (`set -x`) its commands.
+/// word: a password flag (`mysql -p...` and the other `mysql*` / `mariadb*` tools, `docker
+/// login -p`, `redis-cli -a` or `--pass`), also quoted as xtrace prints it (`'-p...'`), a
+/// credential variable without one (`MYSQL_PWD=`, `REDISCLI_AUTH=`), or an npm `_auth` setting,
+/// scoped or not. Seen in setup output when a script echoes or traces (`set -x`) its commands.
 fn shell_credential(text: &str) -> bool {
     static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
         re(concat!(
-            r"(?i)\b(?:mysql|mariadb|mysqldump|mysqladmin)\b[^\r\n;|&]*[ \t](?-i:-p)[ \t]*\S",
-            r"|\bdocker\b[^\r\n;|&]*\blogin\b[^\r\n;|&]*[ \t](?-i:-p)[ \t=]*\S",
-            r"|\bredis-cli\b[^\r\n;|&]*[ \t](?-i:-a)[ \t]+\S",
+            // xtrace quotes a whole word holding $, a space or !, so a flag may follow a quote.
+            r#"(?i)\b(?:mysql[a-z]*|mariadb[a-z-]*)\b[^\r\n;|&]*[ \t]['"]?(?-i:-p)[ \t]*\S"#,
+            r#"|\bdocker\b[^\r\n;|&]*\blogin\b[^\r\n;|&]*[ \t]['"]?(?-i:-p)[ \t=]*\S"#,
+            r#"|\bredis-cli\b[^\r\n;|&]*[ \t]['"]?(?:(?-i:-a)['"]?[ \t]+|--pass(?:['"]?[ \t]+|=))\S"#,
             r"|\b(?:MYSQL_PWD|REDISCLI_AUTH)[ \t]*=",
-            r"|:_auth\b|(?:^|[\s/:])_auth[ \t]*=",
+            r#"|(?:^|[\s/:'"])_auth(?:token)?\b"#,
         ))
     });
     SHELL_CREDENTIAL.is_match(text)
@@ -1140,6 +1143,71 @@ mod shared_ruleset_tests {
             redact_log_line("ordinary output", &mut state),
             "ordinary output"
         );
+    }
+
+    #[test]
+    fn xtrace_quoted_and_other_password_flags_are_hidden() {
+        // bash xtrace quotes a whole word that holds $, a space or !: the flag is inside the quote.
+        for (line, secret) in [
+            ("+ mysql -u root '-psynth$val' db", "synth$val"),
+            ("+ mysql -u root \"-psynth val\" db", "synth val"),
+            ("+ mysqldump -u root '-psynth!val' db", "synth!val"),
+            (
+                "+ mysqlsh -u root -psynth-mysqlsh-value",
+                "synth-mysqlsh-value",
+            ),
+            (
+                "+ mariadb -u root '-p synth-maria-value' db",
+                "synth-maria-value",
+            ),
+            (
+                "+ docker login -u user '-psynth$docker' registry",
+                "synth$docker",
+            ),
+            (
+                "+ redis-cli -h cache '-a' 'synth$redis' ping",
+                "synth$redis",
+            ),
+            (
+                "+ redis-cli -h cache --pass synth-redis-pass ping",
+                "synth-redis-pass",
+            ),
+            (
+                "+ redis-cli -h cache '--pass=synth$redis' ping",
+                "synth$redis",
+            ),
+            ("+ npm config set _auth synth-npm-auth", "synth-npm-auth"),
+            ("+ npm config set '_auth' 'synth$npm'", "synth$npm"),
+        ] {
+            let mut state = LineState::default();
+            let shown = redact_log_line(line, &mut state);
+            assert!(!shown.contains(secret), "{line:?}");
+            assert_eq!(
+                redact_log_line("synth-next-line", &mut state),
+                MASK,
+                "{line:?}"
+            );
+        }
+        for line in [
+            "+ mysql -u root -P 3306 db",
+            "+ redis-cli -h cache --pipe",
+            "+ npm config set authors-file x",
+        ] {
+            let mut state = LineState::default();
+            assert_eq!(redact_log_line(line, &mut state), line);
+        }
+    }
+
+    #[test]
+    fn setup_name_preview_hides_names_the_log_would_hide() {
+        for name in [
+            "redis-cli -a synth-name-value ping",
+            "docker login -u u -p synth-name-value",
+            "mysql -psynth-name-value",
+        ] {
+            assert_eq!(setup_name_preview(name), MASK, "{name:?}");
+        }
+        assert_eq!(setup_name_preview("Setup Worktree"), "Setup Worktree");
     }
 
     #[test]
