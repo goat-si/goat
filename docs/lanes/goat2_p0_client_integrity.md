@@ -8,7 +8,7 @@ Rows are listed in the order the lane works them (rows outside the bot coordinat
 |---|---|---|---|
 | R1 | `docs/prd/catchup/P0.md:42` P0-03.1, GOAT 1 #3302 | FIXED, LANDED goat2 `83298b56dfe` | see R1 |
 | R2 | `docs/prd/catchup/P0.md:29` P0-02.1, GOAT 1 #3585 | N/A | see R2 |
-| R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | FIXED on mobile (landing); web N/A | see R3 |
+| R3 | `docs/prd/catchup/P0.md:30` P0-02.2, GOAT 1 #3633 | FIXED on mobile, LANDED goat2 `13ba2b11709`; web N/A | see R3 |
 | R4 | `docs/backlog/P1.md:116` composer banners: goal, interrupt, start hold | TS part FIXED, LANDED goat2 `6d0c6dd1f85`; goal feed, start hold and Stop hold state need host + contract work | see R4 |
 | R5 | `docs/prd/catchup/P1.md:61` P1-04.3 desktop updater UX | DEFERRED until `goat2_update_auto` lands on origin/goat2 | see R5 |
 | R6 | `docs/prd/catchup/P1.md:62` P1-04.4 item 4 | Already on GOAT 2 / N/A | see R6 |
@@ -104,7 +104,13 @@ Split by what GOAT 2 can show today.
 
 ## R5 · desktop updater UX (P1-04.3)
 
-DEFERRED: waits for `goat2_update_auto` (READY at Desk A, not on origin/goat2 at `2e2b10bf5`).
+DEFERRED: waits for `goat2_update_auto` (READY at Desk A; not on origin/goat2 at `13ba2b11709`, branch head
+`aee0f18ef9e`). That branch rewrites the same surfaces (`apps/web/src/v1/seam/goat2/updates/*`,
+`apps/web/src/host/fleetUpdateRpc.ts`, `crates/goat2-fleet/src/auto_update.rs`), so this row starts after it lands.
+Notes for that slice: GOAT 1 never shipped this UX; PRs #3989, #3991, #3992 and #3993 were all closed unmerged, so there
+is nothing to lift. #3992 (two-phase `awaiting-workspace` confirmation) and #3993 (install failure diagnostics) change
+`apps/desktop` (`DesktopUpdates.ts`, IPC, preload), outside this lane's listed scope; #3989 (manual check toast) and
+#3991 (release notes dialog) are web-side.
 
 ## R6 · mobile tail, anchoring, Pen batching, Swift self-capture (P1-04.4 item 4)
 
