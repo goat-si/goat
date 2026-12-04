@@ -789,6 +789,29 @@ fn build_unified_diff_section(
     ))
 }
 
+/// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER, then the other agents' names:
+/// the first present (non-null) string wins, so PascalCase beats its short and snake aliases.
+const EDIT_OLD_KEYS: &[&str] = &[
+    "TargetContent",
+    "Target",
+    "target_content",
+    "target",
+    "old_string",
+    "oldString",
+    "old_text",
+    "oldText",
+];
+const EDIT_NEW_KEYS: &[&str] = &[
+    "ReplacementContent",
+    "Replacement",
+    "replacement_content",
+    "replacement",
+    "new_string",
+    "newString",
+    "new_text",
+    "newText",
+];
+
 fn raw_input_str<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
     let map = input.as_object()?;
     for key in keys {
@@ -1018,28 +1041,8 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                 {
                     let mut parsed_chunks: Vec<(usize, &str, &str)> = Vec::new();
                     for chunk in chunks {
-                        let old = raw_input_str(
-                            chunk,
-                            &[
-                                "TargetContent",
-                                "Target",
-                                "old_string",
-                                "oldString",
-                                "old_text",
-                                "oldText",
-                            ],
-                        );
-                        let new = raw_input_str(
-                            chunk,
-                            &[
-                                "ReplacementContent",
-                                "Replacement",
-                                "new_string",
-                                "newString",
-                                "new_text",
-                                "newText",
-                            ],
-                        );
+                        let old = raw_input_str(chunk, EDIT_OLD_KEYS);
+                        let new = raw_input_str(chunk, EDIT_NEW_KEYS);
                         if old.is_none() && new.is_none() {
                             continue;
                         }
@@ -1095,28 +1098,8 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                         }
                     }
                 } else {
-                    let old = raw_input_str(
-                        input,
-                        &[
-                            "Target",
-                            "TargetContent",
-                            "old_string",
-                            "oldString",
-                            "old_text",
-                            "oldText",
-                        ],
-                    );
-                    let new = raw_input_str(
-                        input,
-                        &[
-                            "Replacement",
-                            "ReplacementContent",
-                            "new_string",
-                            "newString",
-                            "new_text",
-                            "newText",
-                        ],
-                    );
+                    let old = raw_input_str(input, EDIT_OLD_KEYS);
+                    let new = raw_input_str(input, EDIT_NEW_KEYS);
                     if old.is_some() || new.is_some() {
                         let old_text = old.unwrap_or("");
                         let new_text = new.unwrap_or("");
