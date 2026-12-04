@@ -131,3 +131,42 @@ fn bad_provider_routes_are_refused() {
         MAX_PROVIDER_ROUTES
     );
 }
+
+/// The host can never write what its own reader refuses: duplicate instances and an over-long list.
+#[test]
+fn the_writer_refuses_what_the_reader_refuses() {
+    let frame: HostFrame = serde_json::from_str(WITH_ROUTES).unwrap();
+    let HostFrame::HostStatus {
+        provider_routes, ..
+    } = &frame
+    else {
+        panic!("host_status")
+    };
+    let mut duplicate = frame.clone();
+    if let HostFrame::HostStatus {
+        provider_routes: r, ..
+    } = &mut duplicate
+    {
+        r.push(provider_routes[0].clone());
+    }
+    assert!(
+        serde_json::to_value(&duplicate).is_err(),
+        "duplicate instance must not serialize"
+    );
+    let mut too_many = frame.clone();
+    if let HostFrame::HostStatus {
+        provider_routes: r, ..
+    } = &mut too_many
+    {
+        *r = (0..=MAX_PROVIDER_ROUTES)
+            .map(|i| ProviderRouteHealth {
+                provider_instance_id: ProviderInstanceId::from(format!("p{i}")),
+                ..provider_routes[1].clone()
+            })
+            .collect();
+    }
+    assert!(
+        serde_json::to_value(&too_many).is_err(),
+        "65 routes must not serialize"
+    );
+}

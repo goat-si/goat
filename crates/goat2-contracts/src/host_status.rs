@@ -159,6 +159,10 @@ pub(crate) fn serialize_provider_routes<S: Serializer>(
     if value.len() > MAX_PROVIDER_ROUTES {
         return Err(ser::Error::custom("too many provider routes"));
     }
+    let mut seen = std::collections::HashSet::new();
+    if !value.iter().all(|r| seen.insert(&r.provider_instance_id)) {
+        return Err(ser::Error::custom("duplicate provider route"));
+    }
     value.serialize(s)
 }
 fn reasons<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HostPressureReason>, D::Error> {
