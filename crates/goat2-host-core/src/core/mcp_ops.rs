@@ -797,7 +797,8 @@ impl Host {
     }
 
     /// Any local thread: reads (`thread.read/status/wait/turn_diff`) reach every thread on this host as
-    /// in GOAT 1 (docs/lanes/MCP-T3.md section 1); writes keep [Self::own_child_or_launch].
+    /// in GOAT 1 (docs/lanes/MCP-T3.md section 1), and so does `thread.send` within the caller's
+    /// runtime mode; other writes keep [Self::own_child_or_launch].
     pub(crate) fn readable_local_thread(
         &self,
         target: &ThreadId,
@@ -4687,6 +4688,50 @@ impl McpHost for Host {
             }));
         }
         let child_busy = self.runtime_of(&child.id).is_some_and(|rt| rt.busy);
+        // GOAT 1 checks the target's runtime mode on every send, a parent's to its own child
+        // included (OrchestratorMcpService.ts:3457, resolveRuntimeMode :410-421 @9a305e95e5b): a
+        // thread never messages a thread whose mode is broader than its own. Checked on the current
+        // card before anything below registers a child round; the target's actor checks it again
+        // under its own lock, against the card and the mode its running turn started with.
+        let caller_ceiling = if outside_client.is_some() {
+            None
+        } else {
+            let Some(mine) = self.inner.store.card(&caller.thread_id) else {
+                return err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "calling thread not found",
+                );
+            };
+            let ceiling = mine.engine.runtime_mode;
+            let current = self
+                .inner
+                .store
+                .card(&child.id)
+                .unwrap_or_else(|| child.clone());
+            if crate::bot::routing::exceeds(&ceiling, &current.engine.runtime_mode) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_escalation_denied",
+                    format!(
+                        "Thread {} runs in {} mode, above this thread's {} mode.",
+                        current.id,
+                        current.engine.runtime_mode.as_str(),
+                        ceiling.as_str()
+                    ),
+                );
+            }
+            // An agent's send never reaches an archived thread, its own child included (GOAT 1
+            // ThreadManagementService.ts:1326-1327 @9a305e95e5b); refused here too, before a child
+            // round is registered.
+            if current.archived_at.is_some() {
+                return thread_send_refusal(crate::core::actor::Refusal::new(
+                    crate::api::Reason::NotAllowed,
+                    "the thread is archived",
+                ));
+            }
+            Some(ceiling)
+        };
         let _reservation = if child_busy || outside_client.is_some() || foreign {
             None
         } else {
@@ -4797,36 +4842,29 @@ impl McpHost for Host {
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
         };
-        let admit = if let Some(ref client) = outside_client {
-            let Some(ceiling) = client.runtime_mode_ceiling() else {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "capability_denied",
-                    "This tool changes the environment, and this MCP client was approved for read-only access.",
-                    false,
-                );
-            };
-            ask(self, &child.id, |tx| {
-                Msg::InputWithCeiling(input, ceiling, tx)
-            })
-            .await
-        } else if foreign {
-            // The target actor rechecks the caller's runtime mode under its own lock.
-            let Some(mine) = self.inner.store.card(&caller.thread_id) else {
-                return err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    "calling thread not found",
-                );
-            };
-            let ceiling = mine.engine.runtime_mode;
-            ask(self, &child.id, |tx| {
-                Msg::InputWithCeiling(input, ceiling, tx)
-            })
-            .await
-        } else {
-            ask(self, &child.id, |tx| Msg::Input(input, tx)).await
+        // Every sender carries a ceiling the target actor checks under its own lock: a thread its
+        // own runtime mode, an outside client its token's (none for a read-only token).
+        let ceiling = match caller_ceiling {
+            Some(ceiling) => ceiling,
+            None => {
+                let Some(ceiling) = outside_client
+                    .as_ref()
+                    .and_then(|client| client.runtime_mode_ceiling())
+                else {
+                    return SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "capability_denied",
+                        "This tool changes the environment, and this MCP client was approved for read-only access.",
+                        false,
+                    );
+                };
+                ceiling
+            }
         };
+        let admit = ask(self, &child.id, |tx| {
+            Msg::InputWithCeiling(input, ceiling, tx)
+        })
+        .await;
         match admit {
             Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
                 "threadId": child.id,

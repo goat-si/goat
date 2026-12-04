@@ -25,6 +25,7 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 | File | Covers |
 |---|---|
 | [remote-thread-ops.md](remote-thread-ops.md) | threads on another machine: which host serves each thread operation (web, phone), what this host forwards, what the clients refuse, host gaps |
+| [cross-thread-messaging.md](cross-thread-messaging.md) | any thread reads, checks and messages any thread, here or on another machine: GOAT 1's rule (live caller, no mode escalation, worker limits) and what GOAT 2 keeps differently |
 | [worktree-removal.md](worktree-removal.md) | removing a worktree for cleanup: snapshot gate, rename to trash, prune, re-hash, residual risks |
 | [follow-up-modes.md](follow-up-modes.md) | messages that arrive while a run is active: steer, queue, interrupt, refusal, provider decline |
 | [queue.md](queue.md) | queued messages and queue edit / cancel / reorder / promote_to_steer |
