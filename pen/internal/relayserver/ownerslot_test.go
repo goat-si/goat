@@ -306,6 +306,14 @@ func TestOwnerSlotConnectionEnforcementTransferKickAndHTTP(t *testing.T) {
 	}
 	waitCloseCode(t, cLin1.closed, int(relayserver.CodeOwnerConflict))
 	waitCloseCode(t, up.closed, int(relayserver.CodeOwnerConflict))
+	// The 4409 close reaches the clients before the relay's handlers release the lin-1 sockets; until they do, a
+	// lin-2 handshake still sees a competing lineage on acct-1 and gets 409 (full CI run 47355687446). Wait, bounded.
+	for deadline := time.Now().Add(10 * time.Second); rs.Relay.OwnerLineageSocks("acct-1", "lin-1") != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("relay still holds %d lin-1 sockets 10s after the transfer kicked them", rs.Relay.OwnerLineageSocks("acct-1", "lin-1"))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// Old lineage lin-1 is now rejected with 409, while new lineage lin-2 connects cleanly!
 	if _, res, err := dialWithHeader(t, uClient, authHeader(cLin1Tok)); err == nil || res == nil || res.StatusCode != http.StatusConflict {
