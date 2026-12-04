@@ -37,7 +37,9 @@ import type {
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -306,16 +308,19 @@ function toV1PullRequestDetail(
 }
 
 const refreshStates = new WeakMap<Goat2Wire, { all: boolean; keys: Set<string> }>();
+// Other reads of a reference wait for its refreshing read, so none answers from the cache it replaces.
+const refreshingReads = new WeakMap<Goat2Wire, Map<string, Deferred.Deferred<void>>>();
 const MAX_REFRESH_KEYS = 512;
 
 function refreshKey(ref: PullRequestRef): string {
-  return JSON.stringify([ref.projectId, ref.host ?? "github.com", ref.repository, ref.number]);
+  // Routing matches host and repository without case (state/pullRequestRouting.ts matchesReference).
+  const host = (ref.host ?? "github.com").toLowerCase();
+  return JSON.stringify([ref.projectId, host, ref.repository.toLowerCase(), ref.number]);
 }
 
-function takeRefresh(wire: Goat2Wire, ref: PullRequestRef): boolean {
+function takeRefresh(wire: Goat2Wire, key: string): boolean {
   const state = refreshStates.get(wire);
   if (!state) return false;
-  const key = refreshKey(ref);
   if (!state.all) return state.keys.delete(key);
   if (state.keys.has(key)) return false;
   // A full memory ends the refresh-everything request; clearing it would refresh every reference again.
@@ -324,20 +329,57 @@ function takeRefresh(wire: Goat2Wire, ref: PullRequestRef): boolean {
   return true;
 }
 
+function restoreRefresh(wire: Goat2Wire, key: string): void {
+  const state = refreshStates.get(wire);
+  if (!state) refreshStates.set(wire, { all: false, keys: new Set([key]) });
+  else if (state.all) state.keys.delete(key);
+  else state.keys.add(key);
+}
+
+/** Runs one summary/detail read, asking the host to refresh when an invalidation is pending for it. */
+function withRefresh<A, E>(
+  wire: Goat2Wire,
+  ref: PullRequestRef,
+  read: (refresh: boolean) => Effect.Effect<A, E>,
+): Effect.Effect<A, E> {
+  return Effect.suspend(() => {
+    const key = refreshKey(ref);
+    let reads = refreshingReads.get(wire);
+    const pending = reads?.get(key);
+    if (pending) return Deferred.await(pending).pipe(Effect.andThen(withRefresh(wire, ref, read)));
+    if (!takeRefresh(wire, key)) return read(false);
+    if (!reads) refreshingReads.set(wire, (reads = new Map()));
+    const done = Deferred.makeUnsafe<void>();
+    reads.set(key, done);
+    const settled = reads;
+    return read(true).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          settled.delete(key);
+          // A refresh that did not reach an answer stays owed to the next read.
+          if (Exit.isFailure(exit)) restoreRefresh(wire, key);
+          Deferred.doneUnsafe(done, Effect.void);
+        }),
+      ),
+    );
+  });
+}
+
 export function getGoat2PullRequestSummary(
   wire: Goat2Wire,
   input: PullRequestRef,
 ): Effect.Effect<PullRequestSummary, PullRequestOperationError | PullRequestUnavailableError> {
   return resolveProjectCwd(wire, input, "summary").pipe(
     Effect.flatMap((cwd) =>
-      wire
-        .command({
+      withRefresh(wire, input, (refresh) =>
+        wire.command({
           type: "pull_request_get",
           cwd,
           pullRequest: toWirePullRequestRef(input),
           includeDetail: false,
-          ...(takeRefresh(wire, input) ? { refresh: true } : {}),
-        })
+          ...(refresh ? { refresh: true } : {}),
+        }),
+      )
         .pipe(
           Effect.flatMap((value) => {
             const summary = value?.pullRequest ?? value?.pullRequestDetail?.summary;
@@ -364,14 +406,15 @@ export function getGoat2PullRequestDetail(
 ): Effect.Effect<PullRequestDetail, PullRequestOperationError | PullRequestUnavailableError> {
   return resolveProjectCwd(wire, input, "detail").pipe(
     Effect.flatMap((cwd) =>
-      wire
-        .command({
+      withRefresh(wire, input, (refresh) =>
+        wire.command({
           type: "pull_request_get",
           cwd,
           pullRequest: toWirePullRequestRef(input),
           includeDetail: true,
-          ...(takeRefresh(wire, input) ? { refresh: true } : {}),
-        })
+          ...(refresh ? { refresh: true } : {}),
+        }),
+      )
         .pipe(
           Effect.flatMap((value) => {
             const detail =

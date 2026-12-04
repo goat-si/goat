@@ -1343,19 +1343,9 @@ async fn meta_discovery_and_direct_calls() {
         json!({"path":"no.such.path"}),
     )
     .await;
-    assert_eq!(missing["error"]["reason"], "unknown_path");
-    assert!(
-        missing["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no.such.path")
-    );
-    assert!(
-        !missing["error"]["details"]["nearest"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    // MCP-T3 S4: a name that is no path or resource is searched (GOAT 1 describe.ts:316-327).
+    assert_eq!(missing["value"]["depth"], "search", "{missing}");
+    assert_eq!(missing["value"]["query"], "no.such.path", "{missing}");
     let args = json!({"threadId":"child"});
     assert_eq!(
         call(&url, "good", "goat_thread_read", args.clone()).await,
@@ -4656,11 +4646,12 @@ async fn goat_describe_parity_stop_words_tfidf_multi_tier_nearest_availability_c
         json!({"path": "thred.send"}),
     )
     .await;
-    assert_eq!(typo_path["error"]["code"], "not_found");
-    assert_eq!(typo_path["error"]["reason"], "unknown_path");
-    assert_eq!(
-        typo_path["error"]["details"]["nearest"][0],
-        json!("thread.send")
+    assert_eq!(typo_path["value"]["depth"], "search", "{typo_path}");
+    assert!(
+        typo_path["value"]["entries"]
+            .as_array()
+            .is_some_and(|e| e.iter().any(|e| e["path"] == "thread.send")),
+        "{typo_path}"
     );
 
     let typo_paths = call(

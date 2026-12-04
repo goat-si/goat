@@ -1213,7 +1213,13 @@ async fn tools_list_and_describe_follow_two_layer_probe_and_freeze() {
     let desc_claude = describe(&json!({"path": "code.run"}), &caller, true, true);
     assert!(desc_claude.is_ok());
     let desc_codex = describe(&json!({"path": "code.run"}), &caller, true, false);
-    assert!(!desc_codex.is_ok());
+    // A hidden path is searched like any unknown name (MCP-T3 S4); the search never shows it.
+    let shown = serde_json::to_value(&desc_codex).unwrap()["value"]["entries"].clone();
+    assert!(
+        shown
+            .as_array()
+            .is_some_and(|e| e.iter().all(|e| e["path"] != "code.run"))
+    );
 
     let SurfaceResult::Ok {
         value: upd_desc, ..
@@ -1731,11 +1737,8 @@ async fn goat_call_code_run_respects_antigravity_8kib_outbound_cap_and_hides_rec
                 "name": "goat_run",
                 "arguments": {
                     "code": r#"
-let codeMissing = false;
-let screenMissing = false;
-try { await goat.describe({ path: "code.run" }); } catch (e) { codeMissing = true; }
-try { await goat.describe({ path: "screen.run" }); } catch (e) { screenMissing = true; }
-return { codeMissing, screenMissing };
+const hidden = async (p) => { try { const r = await goat.describe({ path: p }); return !r.entry && !(r.entries || []).some((e) => e.path === p); } catch (e) { return true; } };
+return { codeMissing: await hidden("code.run"), screenMissing: await hidden("screen.run") };
 "#
                 }
             }
