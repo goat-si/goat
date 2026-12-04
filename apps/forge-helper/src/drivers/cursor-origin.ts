@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
 import { driver } from "../../v1/packages/source-control-cursor-origin/src/server/driver.ts";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
@@ -43,8 +44,12 @@ export const createCursorOriginAdapter: ProviderAdapterFactory = async (runtime:
     catch (error) { return failed(signal, error); }
   };
   const input = (key: PullRequestKey, credential: CredentialSnapshot) => { validate(credential, key.host); return key; };
+  const reads = prReaders(provider, (effect, key, credential, signal) => { input(key, credential); return invoke(effect, credential, signal); });
   return {
     kind: "cursor-origin",
+    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
+    getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async status(request, signal) {
       if (request.credential) validate(request.credential, request.credential.origin);
       const probe = Effect.gen(function* () {

@@ -61,6 +61,8 @@ test("pinned driver binds simultaneous accounts and destination, bypasses caches
   assert.equal(one.body, "A description"); assert.equal(one.headSha, "abc123");
   assert.equal(one.reviewers?.[0]?.login, "reviewer"); assert.equal(one.summary.author?.login, "author");
   const summary = await adapter.getPullRequest(key(f.repo), a, signal()); assert.equal(summary.title, "Title A");
+  const diff = await adapter.getPullRequestDiff!(key(f.repo), a, signal());
+  assert.match(diff.patch, /src\/a\.ts/);
   const launched = (await f.calls()).filter((call) => call.args[0] === "api");
   assert.ok(launched.some((x) => x.token === a.value)); assert.ok(launched.some((x) => x.token === b.value));
   for (const c of launched) {
