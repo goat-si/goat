@@ -134,6 +134,18 @@ struct Shared {
     all_turn_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// start_turn calls waiting on that hold now.
     turn_starts_held_by_all: usize,
+    /// While set and not yet opened, an ungated start_turn waits before its gate
+    /// ([FakeEngine::hold_ungated_turns]).
+    ungated_turn_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Ungated start_turn calls waiting on that hold now.
+    ungated_turns_held: usize,
+    /// An ungated start_turn goes through the gate its session was started with, as ACP does
+    /// for a first prompt that carries the session's preamble
+    /// ([FakeEngine::ungated_turns_use_the_session_gate]).
+    ungated_turns_use_session_gate: bool,
+    /// The next gated start_turn calls answer as if their gate refused them (the turn's own
+    /// memory was withdrawn; [FakeEngine::refuse_next_gated_turn]).
+    refuse_gated_turns: usize,
     /// Starts and turns a [SendGate] refused (nothing recorded for them).
     refused_sends: usize,
     calls: Vec<FakeCall>,
@@ -304,6 +316,34 @@ impl FakeEngine {
 
     pub fn turn_starts_held_by_all(&self) -> usize {
         self.shared.lock().expect("fake").turn_starts_held_by_all
+    }
+
+    /// From now on an ungated start_turn waits, before its gate, until the returned hold is
+    /// released (or dropped).
+    pub fn hold_ungated_turns(&self) -> ProbeHold {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").ungated_turn_hold = Some(rx);
+        ProbeHold(tx)
+    }
+
+    /// Ungated start_turn calls waiting on [FakeEngine::hold_ungated_turns] now.
+    pub fn ungated_turns_held(&self) -> usize {
+        self.shared.lock().expect("fake").ungated_turns_held
+    }
+
+    /// From now on an ungated start_turn goes through the gate its session was started with
+    /// (ACP passes a first prompt that carries the session's preamble through it).
+    pub fn ungated_turns_use_the_session_gate(&self) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .ungated_turns_use_session_gate = true;
+    }
+
+    /// The next gated start_turn answers `Declined(SEND_REFUSED_MEMORY_WITHDRAWN)` as if its
+    /// gate refused it, without asking the gate (the turn's own memory was withdrawn).
+    pub fn refuse_next_gated_turn(&self) {
+        self.shared.lock().expect("fake").refuse_gated_turns += 1;
     }
 
     pub fn new(script: FakeScript) -> Self {
@@ -892,6 +932,8 @@ struct FakeSession {
     thread_id: ThreadId,
     engine: FakeEngine,
     tx: mpsc::UnboundedSender<EngineEvent>,
+    /// The gate the session was started with ([FakeEngine::ungated_turns_use_the_session_gate]).
+    session_gate: Option<Arc<dyn SendGate>>,
 }
 
 impl FakeSession {
@@ -1202,6 +1244,7 @@ impl EngineFactory for FakeEngine {
         if let Some(reason) = script.fail_start {
             return Err(EngineError::StartFailed(reason));
         }
+        let session_gate = gate.clone();
         let _permit = match gate {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
@@ -1249,6 +1292,7 @@ impl EngineFactory for FakeEngine {
                 thread_id: spec.thread_id,
                 engine: self.clone(),
                 tx,
+                session_gate,
             }),
             events: rx,
             engine_ref: EngineRef {
@@ -1320,6 +1364,39 @@ impl EngineSession for FakeSession {
             let _held = HeldTurnStart(self.engine.shared.clone());
             wait_for_release(hold).await;
         }
+        let gate = match gate {
+            Some(gate) => {
+                let mut shared = self.engine.shared.lock().expect("fake");
+                if shared.refuse_gated_turns > 0 {
+                    shared.refuse_gated_turns -= 1;
+                    shared.refused_sends += 1;
+                    return TurnStartResult::Declined {
+                        reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                    };
+                }
+                Some(gate)
+            }
+            None => {
+                let (hold, use_session_gate) = {
+                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let hold = shared
+                        .ungated_turn_hold
+                        .clone()
+                        .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+                    if hold.is_some() {
+                        shared.ungated_turns_held += 1;
+                    }
+                    (hold, shared.ungated_turns_use_session_gate)
+                };
+                if hold.is_some() {
+                    let _held = HeldUngatedTurn(self.engine.shared.clone());
+                    wait_for_release(hold).await;
+                }
+                use_session_gate
+                    .then(|| self.session_gate.clone())
+                    .flatten()
+            }
+        };
         let _permit = match gate {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
@@ -1716,6 +1793,18 @@ impl Drop for HeldTurnStart {
     fn drop(&mut self) {
         if let Ok(mut shared) = self.0.lock() {
             shared.turn_starts_held_by_all -= 1;
+        }
+    }
+}
+
+/// One ungated start_turn waiting on [FakeEngine::hold_ungated_turns]; counts it down when it
+/// ends.
+struct HeldUngatedTurn(Arc<Mutex<Shared>>);
+
+impl Drop for HeldUngatedTurn {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.0.lock() {
+            shared.ungated_turns_held -= 1;
         }
     }
 }
