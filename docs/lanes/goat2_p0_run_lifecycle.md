@@ -9,7 +9,7 @@ Rows from `docs/prd/catchup/P0.md`: line 43 (P0-03.2, GOAT 1 #3444), line 44 (P0
 | Row | GOAT 1 | Verdict |
 |---|---|---|
 | P0-03.2 | #3444 | DONE 2b40bee6a (squash of goat2_p0_run_lifecycle_memory@022672d2611; fix commits c002ed13b, 06e1b2001, 8eab2321e) |
-| P0-03.3 | #3595 | DONE 2b40bee6a for the panic case (fix 1a9b0b290); the live orphan watchdog is DEFERRED: it depends on how core/mcp_ops.rs admits and replays a child (not this lane's file); built and reviewed on goat2_p0_run_lifecycle_orphan@a761bb7ab, root cause routed to goat2_p1_delegation_delivery |
+| P0-03.3 | #3595 | DONE 2b40bee6a for the panic case (fix 1a9b0b290); the root cause of orphaned children (a refused first input in mcp_ops.rs thread_start) is fixed by goat2_p1_delegation_delivery (41e1337e2); the live orphan watchdog is DEFERRED as a P2 safety net (coordinator 2026-12-04), kept on goat2_p0_run_lifecycle_orphan@a761bb7ab, see below |
 | P0-01.8 | #3973 | DEFERRED: the engine-side send fence (and restarting a live session whose frozen memory was withdrawn) is the providers lane's (cc-09: goat2_p0_send_gate, goat2_p0_send_gate_withdraw), per the coordinator. The actor half landed in 2b40bee6a (fix commits 202989edf, 9f316230b, f9ef5604d, 022672d26): memory turned off or a ceiling changed after gathering is not sent, and bot standing notes follow the memory switch |
 
 Landed: 2b40bee6a on goat2 (Desk A train 24, 2026-12-04), carrying both review-approved slices. Reporting a delegated child's
@@ -67,6 +67,16 @@ fails them with Retry). While the host runs, two cases leave a card `preparing` 
   how mcp_ops.rs admits and replays a child; GOAT 1 records a failed attempt/run per delegation instead
   (Orchestrator.ts:9160-9253). A client cancel or disconnect does not cause this on GOAT 2: rmcp 3.12 runs each
   handler in its own task and GOAT 2 does not read the cancel token.
+
+  Coordinator decision (2026-12-04): goat2_p1_delegation_delivery's 41e1337e2 (with 827c2588b) fixed the root cause
+  (a refused first input reports the child to its parent as not_started; thread_start holds the parent's child
+  reservation from before it reads the child state until the first input landed, and a keyed replay never sends into
+  a child settled not_started). The watchdog is therefore only a P2 safety net, revived only if an orphaned
+  preparing child is seen again. Two conditions for reviving it: (1) one hold of the child_reservations mutex across
+  the admitting check, a re-read of the card and fold, and the settle (prepared_events Err append), so a replay's
+  reserve_child waits until the failure is in the child log; (2) the parent hears of it through
+  core/child_preparation.rs (notice / ParentNotice::send, the P1-01.7 hook) or by routing the settle through
+  on_prepared, never the branch's own Msg::ChildResult(NotStarted), which writes child.reported.
 
 ## P0-01.8: memory paused before the provider send
 
