@@ -36,6 +36,14 @@ use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV
 mod push;
 #[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod text_action_tests;
+mod text_context;
+#[cfg(test)]
+mod text_context_tests;
+pub mod text_generation;
+#[cfg(test)]
+mod text_generation_tests;
 mod upstream;
 #[cfg(test)]
 mod upstream_tests;
@@ -875,6 +883,15 @@ pub async fn run_stacked_action(
     pr_driver: &dyn ForgePrDriver,
     input: StackedActionInput,
 ) -> Result<GitActionResult, GitActionFailure> {
+    run_stacked_action_with_text(git, pr_driver, None, input).await
+}
+
+pub async fn run_stacked_action_with_text(
+    git: &Git,
+    pr_driver: &dyn ForgePrDriver,
+    text: Option<&dyn text_generation::GitTextGenerator>,
+    mut input: StackedActionInput,
+) -> Result<GitActionResult, GitActionFailure> {
     let cwd = &input.cwd;
     if !cwd.is_absolute() {
         return Err(GitActionFailure::pre_mutation(
@@ -951,6 +968,103 @@ pub async fn run_stacked_action(
         validate_ref_name(base, "base branch").map_err(GitActionFailure::pre_mutation)?;
     }
 
+    // v1 GitManager.ts:1770-1823,2746-2781 @ 064e2b2814d: resolve one suggestion
+    // before checkout, and derive a branch from a custom subject without a provider.
+    let needs_branch = input.feature_branch
+        && input
+            .branch_name
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty());
+    let needs_message = input
+        .commit_message
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty());
+    let mut skip_selected_commit = false;
+    if wants_commit
+        && initial.has_working_tree_changes
+        && (needs_branch || (needs_message && text.is_some()))
+    {
+        if input.file_paths.is_some() {
+            check_no_partial_commit_conflict_state(git, &repo_root)
+                .await
+                .map_err(GitActionFailure::pre_mutation)?;
+        }
+        let mut preferred = None;
+        if needs_message {
+            if let Some(generator) = text {
+                let context = text_context::prepare_commit_context(
+                    git,
+                    &repo_root,
+                    input.file_paths.as_deref(),
+                )
+                .await
+                .map_err(GitActionFailure::pre_mutation)?;
+                if let Some(context) = context {
+                    let examples = text_context::read_style_examples(git, &repo_root).await;
+                    let suggestion = text_generation::generate_commit(
+                        generator,
+                        &repo_root,
+                        initial.ref_name.as_deref(),
+                        &context.summary,
+                        &context.patch,
+                        needs_branch,
+                        &examples,
+                    )
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+                    preferred = suggestion.branch;
+                    input.commit_message = Some(text_generation::format_commit_message(
+                        &suggestion.subject,
+                        &suggestion.body,
+                    ));
+                } else if input.feature_branch {
+                    return Err(GitActionFailure::pre_mutation(
+                        GitActionError::Precondition("No selected changes to commit.".into()),
+                    ));
+                } else {
+                    // v1 GitManager.ts:1854-1863: no selected changes skips the commit.
+                    skip_selected_commit = true;
+                }
+            }
+        } else if needs_branch {
+            text_context::prepare_commit_context(git, &repo_root, input.file_paths.as_deref())
+                .await
+                .map_err(GitActionFailure::pre_mutation)?
+                .ok_or_else(|| {
+                    GitActionFailure::pre_mutation(GitActionError::Precondition(
+                        "No selected changes to commit.".into(),
+                    ))
+                })?;
+            let (subject, _) =
+                parse_commit_message(input.commit_message.as_deref().unwrap_or_default())
+                    .map_err(GitActionFailure::pre_mutation)?;
+            preferred = Some(text_generation::sanitize_feature_branch_name(&subject));
+        }
+        if needs_branch && let Some(preferred) = preferred {
+            let output = git
+                .run(
+                    "git_actions.local_branches",
+                    &repo_root,
+                    &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
+                    GitOptions {
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_git_error)
+                .map_err(GitActionFailure::pre_mutation)?;
+            crate::worktree::git::complete("git_actions.local_branches", &repo_root, &output)
+                .map_err(map_git_error)
+                .map_err(GitActionFailure::pre_mutation)?;
+            let existing = output.stdout.lines().map(str::to_owned).collect::<Vec<_>>();
+            input.branch_name = Some(text_generation::resolve_auto_feature_branch_name(
+                &existing, &preferred,
+            ));
+        }
+    }
+
     // Validate feature-branch preconditions before mutating.
     let validated_feature_branch = if input.feature_branch {
         if !initial.has_working_tree_changes {
@@ -1022,22 +1136,23 @@ pub async fn run_stacked_action(
     };
 
     // Validate commit message & selective-staging merge/cherry-pick/revert state BEFORE mutating.
-    let parsed_commit_message = if wants_commit && initial.has_working_tree_changes {
-        let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
-            GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
-                "commitMessage is required when committing working tree changes.".to_owned(),
-            ))
-        })?;
-        let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
-        if input.file_paths.is_some() {
-            check_no_partial_commit_conflict_state(git, &repo_root)
-                .await
-                .map_err(GitActionFailure::pre_mutation)?;
-        }
-        Some(parsed)
-    } else {
-        None
-    };
+    let parsed_commit_message =
+        if wants_commit && initial.has_working_tree_changes && !skip_selected_commit {
+            let raw_msg = input.commit_message.as_deref().ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
+                    "commitMessage is required when committing working tree changes.".to_owned(),
+                ))
+            })?;
+            let parsed = parse_commit_message(raw_msg).map_err(GitActionFailure::pre_mutation)?;
+            if input.file_paths.is_some() {
+                check_no_partial_commit_conflict_state(git, &repo_root)
+                    .await
+                    .map_err(GitActionFailure::pre_mutation)?;
+            }
+            Some(parsed)
+        } else {
+            None
+        };
 
     // Validate remote availability before mutating when a push will be required.
     if wants_push && (!initial.has_upstream || input.feature_branch) {
@@ -1162,7 +1277,13 @@ pub async fn run_stacked_action(
     }
 
     // Step 2: Commit (v1 GitVcsDriverCore.ts:2361-2430,2518-2553, GitManager.ts:2102-2211).
-    if wants_commit {
+    if wants_commit && skip_selected_commit {
+        commit_step = GitCommitStep {
+            status: GitCommitStepStatus::SkippedNoChanges,
+            commit_sha: None,
+            subject: None,
+        };
+    } else if wants_commit {
         let current = match read_git_status(git, &repo_root).await {
             Ok(s) => s,
             Err(err) => {
@@ -1585,7 +1706,125 @@ pub async fn run_stacked_action(
             };
         } else {
             let base_branch = resolved_pr_base.unwrap_or_else(|| "main".to_owned());
-            let title = if let Some(t) = input.pr_title {
+            // v1 GitManager.ts:2022-2048 @ 064e2b2814d: use range and template
+            // context when writing a new change request; generation errors propagate.
+            let generated_pr = if let Some(generator) =
+                text.filter(|_| input.pr_title.is_none() && input.pr_body.is_none())
+            {
+                // v1 GitManager.ts:1758-1769 @ 064e2b2814d: use the remote-tracking
+                // base for the branch's remote, falling back to the primary remote.
+                let branch_remote =
+                    read_config_value(git, &repo_root, &format!("branch.{branch}.remote"))
+                        .await
+                        .filter(|remote| remote != ".");
+                let remote = match branch_remote {
+                    Some(remote) => Some(remote),
+                    None => match resolve_primary_remote(git, &repo_root).await {
+                        Ok(remote) => remote,
+                        Err(err) => {
+                            pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                            return Err(fail(
+                                err,
+                                mutated,
+                                &branch_step,
+                                &commit_step,
+                                &push_step,
+                                &pr_step,
+                            ));
+                        }
+                    },
+                };
+                let remote_base =
+                    remote.map(|remote| format!("refs/remotes/{remote}/{base_branch}"));
+                let candidate = remote_base.as_deref().unwrap_or(&base_branch);
+                let exists = git
+                    .run(
+                        "git_actions.pr_base_ref",
+                        &repo_root,
+                        &["rev-parse", "--verify", "--quiet", candidate],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            env: non_interactive_env(),
+                            timeout: Some(QUICK_TIMEOUT),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(map_git_error);
+                let base_ref = match exists {
+                    Ok(output) if output.success() => candidate,
+                    Ok(_) => base_branch.as_str(),
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                };
+                let range = match text_context::read_range_context(git, &repo_root, base_ref).await
+                {
+                    Ok(context) => context,
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                };
+                let template = text_context::read_pr_template(git, &repo_root, base_ref).await;
+                let (mut prompt, schema) = text_generation::pr_prompt(
+                    &base_branch,
+                    &branch,
+                    &text_generation::limit_context(&range.commits, 20_000),
+                    &text_generation::limit_context(&range.stat, 20_000),
+                    &text_generation::limit_context(&range.patch, 60_000),
+                    template.as_deref(),
+                    None,
+                );
+                let examples = text_context::read_style_examples(git, &repo_root).await;
+                let policy = text_generation::repository_policy(
+                    "Follow the repository's established change request title and body style when examples are available.",
+                    &examples,
+                );
+                text_generation::insert_policy(
+                    &mut prompt,
+                    &[
+                        "\n\nRepository change request template:",
+                        "\n\nBEGIN THREAD REFERENCE",
+                        "\n\nBase branch:",
+                    ],
+                    &policy,
+                );
+                match text_generation::generate_pr(generator, &repo_root, prompt, schema).await {
+                    Ok(result) => Some(result),
+                    Err(err) => {
+                        pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
+                        return Err(fail(
+                            err,
+                            mutated,
+                            &branch_step,
+                            &commit_step,
+                            &push_step,
+                            &pr_step,
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            let title = if let Some((title, _)) = &generated_pr {
+                title.clone()
+            } else if let Some(t) = input.pr_title {
                 t
             } else if let Some(subject) = &commit_step.subject {
                 subject.clone()
@@ -1600,7 +1839,9 @@ pub async fn run_stacked_action(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| branch.clone())
             };
-            let body = input.pr_body.unwrap_or_default();
+            let body = generated_pr
+                .map(|(_, body)| body)
+                .unwrap_or_else(|| input.pr_body.unwrap_or_default());
             mutated = true;
             let created = match pr_driver
                 .create_pr(
