@@ -720,9 +720,10 @@ async fn remote_pen_node(
     args.extend(options.iter().cloned());
     args.extend(["--".into(), alias.to_owned()]);
     args.push(if windows {
-        super::host_prepare::windows_pen_identity_command().ok()?
+        super::host_prepare::windows_pen_identity_command(super::host_prepare::DEFAULT_DATA_DIR).ok()?
     } else {
-        r#"PATH="$HOME/.local/bin:$PATH" goat2-pen identity --json"#.into()
+        // The node goat2-host supervises (<data dir>/pen, default data dir), never an inherited GOAT2_PEN_HOME.
+        r#"PATH="$HOME/.local/bin:$PATH" GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#.into()
     });
     let out = runner
         .ssh(args, super::host_key::PROBE_TIMEOUT)

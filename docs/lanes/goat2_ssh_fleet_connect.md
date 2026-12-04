@@ -42,7 +42,7 @@ Verdicts are for GOAT 2 against GOAT 1. "v1" anchors are `916b5ccc1b2`; GOAT 2 a
 | 1.4 | Key and ssh-agent auth | `packages/ssh/src/tunnel.ts:2309-2400` | Key/agent only, BatchMode (`host_prepare.rs:176-190`) | present |
 | 1.5 | Password / keyboard-interactive auth | desktop only, SSH_ASKPASS prompt (`DesktopSshPasswordPrompts.ts:226-484`) | Out of scope: the owner asked for key or agent auth; GOAT says "GOAT signs in with your SSH keys or ssh-agent only" and offers `ssh-copy-id` | n/a |
 | 1.6 | Linux and macOS targets | `packages/ssh/src/preflight.ts:22-48` | `host_prepare.rs:1250-1310` | present |
-| 1.7 | Windows OpenSSH targets | `packages/ssh/src/runtimeWindows.ts:42-127`, `sshRuntimeGitBash.ts:7-90` | In progress on `goat2_ssh_connect_windows` (PowerShell probe + `install-goat2-server.ps1`); POSIX only on this branch | missing |
+| 1.7 | Windows OpenSSH targets | `packages/ssh/src/runtimeWindows.ts:42-127`, `sshRuntimeGitBash.ts:7-90` | PowerShell probe after a failed POSIX probe (cmd.exe, PowerShell or Git Bash DefaultShell), `install-goat2-server.ps1` uploaded and run through `-EncodedCommand`, PowerShell health, provider diagnosis, Pen join and identity (`crates/goat2-host-service/src/ssh/host_prepare_windows.rs`); not run against a real Windows host | present |
 | 1.8 | Pen-provided aliases (`goat2-pen-<name>`, pinned by Pen) | `apps/pen/internal/cli/sshconfig.go:16-171` | Listed through Pen's Include (source `pen`); connect attaches without a new invite and finds the member by its Pen node id (`connect.rs`) | present |
 | 1.9 | Host-key floor: unknown key reviewed and pinned, changed key refused | inventory (b), `hostKey.ts:74-134`, `managedTrust.ts:17-155` | Unknown key collected without sign-in and shown only to the person; single-use token bound to request, endpoint and key; pin under `~/.ssh/goat2-hosts` checked and passed on every use; changed key refused, never re-pinned; `StrictHostKeyChecking=yes`, no shared connections (`host_key.rs`, `pin.rs`, `connect.rs`, `host_prepare.rs`) | present |
 
@@ -110,4 +110,8 @@ Verdicts are for GOAT 2 against GOAT 1. "v1" anchors are `916b5ccc1b2`; GOAT 2 a
   (pin on every use, strict jump hops, no multiplexing, transactional pin writes); R2 two P1s fixed red-first after
   the last round (shadowing stanza: `an_earlier_user_stanza_cannot_take_over_a_goat_alias` failed before; cross-process
   pin lock: `PinLock` file lock + tests), not re-reviewed.
-- After cycle 3: 28 rows: 23 present, 3 partial (2.3, 2.8, 3.2), 1 missing (1.7, Windows, in progress), 1 n/a (1.5).
+- Cycle 4b (S6 Windows, branch `goat2_ssh_connect_windows`, merged): 10 red-first tests; terra review R1 P1 (encoded
+  join command could reach errors) and P2 (identity read Pen home) fixed red-first (3 tests failed before), not
+  re-reviewed.
+- After cycle 4: 28 rows: 24 present, 3 partial (2.3 checklist, 2.8 forget leaves the server running, 3.2 no probe),
+  1 n/a (1.5 password auth, out of scope). No row in scope is missing.

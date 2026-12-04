@@ -296,10 +296,12 @@ exit $LASTEXITCODE",
     ))
 }
 
-/// The Pen node identity of a prepared Windows host (connect.rs reads its node id from it).
-pub(crate) fn pen_identity_command() -> Result<String, String> {
+/// The Pen node identity of a prepared Windows host (connect.rs reads its node id from it): the node goat2-host
+/// supervises at <data dir>\\pen, never one an inherited GOAT2_PEN_HOME names.
+pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
-        "{FIND_PEN}if(-not $pen){{exit 1}}\n& $pen identity --json\nexit $LASTEXITCODE"
+        "{FIND_PEN}if(-not $pen){{exit 1}}\n$env:GOAT2_PEN_HOME=Join-Path {} 'pen'\n& $pen identity --json\nexit $LASTEXITCODE",
+        ps_path(data_dir)
     ))
 }
 

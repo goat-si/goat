@@ -59,6 +59,11 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("PEM private key regex is valid")
 });
 
+/// A long base64 run, such as a PowerShell -EncodedCommand payload that holds a join code in reversible UTF-16LE:
+/// removed from any output whenever a join code is in play (review of the Windows slice, P1).
+static LONG_BASE64_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/]{80,}={0,2}").expect("long base64 regex is valid"));
+
 static JOIN_ARG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(--join(?:=|[ \t]+))(?:'[^']*'|"[^"]*"|[^\s]+)"#)
         .expect("--join redaction regex is valid")
@@ -438,11 +443,14 @@ pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {
     let mut out = if let Some(code) = join_code.filter(|s| !s.is_empty()) {
         let quoted = shell_quote(code);
         let ps_quoted = windows::ps_quote(code);
-        redact_exact_needles(
+        let plain = redact_exact_needles(
             text,
             &[code, quoted.as_str(), ps_quoted.as_str()],
             REDACTED_MARKER,
-        )
+        );
+        LONG_BASE64_RE
+            .replace_all(&plain, REDACTED_MARKER)
+            .into_owned()
     } else {
         text.to_owned()
     };

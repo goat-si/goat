@@ -768,3 +768,10 @@ async fn a_windows_host_is_found_by_its_pen_identity_read_through_powershell() {
         "the POSIX identity command never runs on a Windows host"
     );
 }
+
+/// The POSIX Pen identity read names the node at the default data dir, whatever GOAT2_PEN_HOME the login inherits.
+#[test]
+fn the_posix_identity_read_sets_the_default_pen_home() {
+    let src = include_str!("connect.rs");
+    assert!(src.contains(r#"GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#));
+}

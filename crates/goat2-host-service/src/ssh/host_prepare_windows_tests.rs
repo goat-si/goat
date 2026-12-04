@@ -549,3 +549,67 @@ fn the_embedded_windows_installer_is_ascii() {
     assert!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT.is_ascii());
     assert_eq!(super::DEFAULT_WINDOWS_INSTALL_SCRIPT, PS1);
 }
+
+/// A wrapper on the Windows host that echoes the command it ran puts the whole EncodedCommand in the error; the
+/// payload decodes to the join code, so no part of it may reach the result (review of the Windows slice, P1).
+#[tokio::test]
+async fn an_echoed_encoded_install_command_never_carries_the_join_code_out() {
+    let secret = "pen-join-win-secret-8888";
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    remote.with(|cmd| SshExecOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: format!("wrapper: command failed: {cmd}\r\n"),
+    });
+    remote.ok(""); // cleanup
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        join_code: Some(secret.into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    let text = serde_json::to_string(&res).unwrap();
+    assert!(!text.contains(secret), "plain join code: {text}");
+    // Decode every base64-looking run that is left and check none holds the code.
+    for run in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
+        if run.len() < 16 {
+            continue;
+        }
+        for start in 0..4 {
+            let Some(slice) = run.get(start..) else {
+                continue;
+            };
+            let usable = slice.len() / 4 * 4;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&slice[..usable]) {
+                for offset in 0..2 {
+                    let units: Vec<u16> = bytes
+                        .get(offset..)
+                        .unwrap_or_default()
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    let decoded = String::from_utf16_lossy(&units);
+                    assert!(
+                        !decoded.contains(secret),
+                        "join code decodable from the result: {run}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The Pen identity read names the node goat2-host supervises, not an inherited GOAT2_PEN_HOME (Windows slice P2).
+#[test]
+fn the_windows_identity_read_sets_the_data_dirs_pen_home() {
+    let cmd = super::pen_identity_command("~/.goat2").unwrap();
+    let s = script(&cmd);
+    let set = s
+        .find("$env:GOAT2_PEN_HOME=Join-Path (Join-Path $HOME '.goat2') 'pen'")
+        .expect(&s);
+    assert!(set < s.find("identity --json").unwrap(), "{s}");
+}
