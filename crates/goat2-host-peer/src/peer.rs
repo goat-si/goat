@@ -50,7 +50,7 @@ pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 19] = [
+pub const MESH_CAPABILITIES: [&str; 20] = [
     "cards",
     "host_status",
     "usage",
