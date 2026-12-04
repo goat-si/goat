@@ -182,7 +182,7 @@ export const CARD_PUBLISH_MS = 16;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage", "agent_cursor"]);
+const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor"]);
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -1028,8 +1028,8 @@ export class HostClient {
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
     // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
     // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
-    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
-    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "text_append")) {
+    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
+    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append")) {
       this.cardDraft!.clearEnded.delete(frame.threadId);
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
@@ -1331,6 +1331,10 @@ export class HostClient {
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
     }
+    if (frame.type === "thread_event_batch") {
+      const accepted = frame.lines.flatMap((line) => line.type === "input.accepted" ? [(line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId] : []);
+      if (accepted.length > 0) this.outbox.onAccepted(new Set(accepted));
+    }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       this.replayKnownUnfenced.clear();
@@ -1459,7 +1463,8 @@ export class HostClient {
     const parts = threadKeyParts(next.threadId);
     const machine = parts ? this.snapshot.state.cards[next.threadId]?.machine : undefined;
     if (parts && !machine) return { ...next, subscriptionError: "Remote machine is unavailable." };
-    this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, ...(machine ? { machine } : {}) });
+    // Replay in batches (up to 128 lines a frame): one store update per batch instead of one per line.
+    this.send({ type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, ...(machine ? { machine } : {}) });
     return next;
   }
 

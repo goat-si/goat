@@ -579,6 +579,17 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (line.type === "run.finished" && !lateFinish) return none(finishToolOutput(updated, frame.threadId, line.runId));
       return none(updated);
     }
+    case "thread_event_batch": {
+      // Replay lines in one frame (acceptBatches): the same as their thread_event frames in order, one state change.
+      let next = state;
+      const outgoing: ClientFrame[] = [];
+      for (const line of frame.lines) {
+        const applied = apply(next, { type: "thread_event", subId: frame.subId, threadId: frame.threadId, line });
+        next = applied.state;
+        outgoing.push(...applied.outgoing);
+      }
+      return { state: next, outgoing };
+    }
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);

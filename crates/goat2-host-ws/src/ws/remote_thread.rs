@@ -1,8 +1,7 @@
 //! Read-only thread subscriptions forwarded over authenticated, bound Pen peers.
-use super::{Tx, WsHost, error, send};
-use crate::mcp::remote_dispatch::PeerDialer;
-use crate::remote_links::{HelloCheck, read_hello, ws_config};
-use crate::ws::peer::{MESH_CAP_UI_THREAD_VIEW, PEER_CARDS_PATH, PEER_THREAD_PATH};
+use super::peer_open::{CapableStream, OpenRefusal, open_capable};
+use super::{Tx, WsHost, error, send, warm_thread};
+use crate::ws::peer::{MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef};
 use std::{sync::Arc, time::Duration};
@@ -14,43 +13,6 @@ pub(super) fn is_remote(host: &dyn WsHost, machine: Option<&MachineRef>) -> bool
         host.this_machine()
             .is_none_or(|local| local.node_id != m.node_id)
     })
-}
-
-async fn open(
-    dialer: &dyn PeerDialer,
-    machine: &MachineRef,
-    path: &str,
-) -> Result<
-    (
-        WebSocketStream<crate::ws::peer::PeerIo>,
-        crate::remote_links::PeerHello,
-    ),
-    (),
-> {
-    let opened = dialer
-        .open_rpc_stream(&machine.node_id)
-        .await
-        .map_err(|_| ())?;
-    // A peer must already be bound to exactly this device; never bind from a request or hello.
-    if opened.expect_device.as_deref() != Some(machine.node_id.as_str()) {
-        return Err(());
-    }
-    let (mut socket, _) = tokio_tungstenite::client_async_with_config(
-        format!("ws://goat2{path}"),
-        opened.stream,
-        Some(ws_config()),
-    )
-    .await
-    .map_err(|_| ())?;
-    let hello = read_hello(
-        &mut socket,
-        &HelloCheck {
-            expect_device: opened.expect_device,
-        },
-    )
-    .await
-    .map_err(|_| ())?;
-    Ok((socket, hello))
 }
 
 async fn write(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>, text: String) -> bool {
@@ -88,94 +50,138 @@ pub(super) async fn forward(
         fail("remote_unreachable", offline());
         return;
     };
-    // Query the established cards endpoint first: an older host has no thread endpoint to
-    // upgrade, but its hello still tells us whether an update is needed.
-    let setup = async {
-        let (cards, hello) = open(&*dialer, &machine, PEER_CARDS_PATH)
-            .await
-            .map_err(|_| false)?;
-        drop(cards);
-        if !hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_UI_THREAD_VIEW)
-        {
-            return Err(true);
-        }
-        open(&*dialer, &machine, PEER_THREAD_PATH)
-            .await
-            .map_err(|_| false)
-    };
-    let (mut socket, hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await {
-        Ok(Ok(result))
-            if result
-                .1
-                .hello
-                .capabilities
-                .iter()
-                .any(|c| c == MESH_CAP_UI_THREAD_VIEW) =>
-        {
-            result
-        }
-        Ok(Err(true)) => {
-            fail(
-                "remote_outdated",
-                format!(
-                    "{} runs an older GOAT 2; update it to open its threads",
-                    machine.name
-                ),
-            );
-            return;
-        }
-        _ => {
-            fail("remote_unreachable", offline());
-            return;
-        }
-    };
     let Ok(encoded) = serde_json::to_string(&frame) else {
         fail("remote_unreachable", offline());
         return;
     };
-    if !write(&mut socket, encoded).await {
-        fail("remote_unreachable", offline());
-        return;
+    let want = Want {
+        sub: sub.as_deref(),
+        req: req.as_deref(),
+        thread: &thread,
+    };
+    // A warm stream first (one round trip to the owner, warm_thread.rs). One that turns out dead before the owner
+    // answered is replaced by a fresh stream.
+    let mut spare = warm_thread::take(&dialer, &machine).await;
+    loop {
+        let from_spare = spare.is_some();
+        let opened = match spare.take() {
+            Some(opened) => opened,
+            // One dial: the thread stream's own hello says whether the owner serves thread views.
+            None => match tokio::time::timeout(
+                Duration::from_secs(10),
+                open_capable(
+                    &*dialer,
+                    &machine,
+                    PEER_THREAD_PATH,
+                    MESH_CAP_UI_THREAD_VIEW,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(opened)) => opened,
+                Ok(Err(OpenRefusal::Outdated)) => {
+                    fail(
+                        "remote_outdated",
+                        format!(
+                            "{} runs an older GOAT 2; update it to open its threads",
+                            machine.name
+                        ),
+                    );
+                    return;
+                }
+                _ => {
+                    fail("remote_unreachable", offline());
+                    return;
+                }
+            },
+        };
+        match relay(&tx, opened, &encoded, &want, &mut resync, from_spare).await {
+            Relayed::Ended => return,
+            Relayed::Lost { answered: false } if from_spare => continue,
+            Relayed::Lost { .. } => {
+                fail("remote_unreachable", offline());
+                return;
+            }
+        }
+    }
+}
+
+/// Which owner frames belong to this forward.
+struct Want<'a> {
+    sub: Option<&'a str>,
+    req: Option<&'a str>,
+    thread: &'a str,
+}
+
+enum Relayed {
+    /// The page arrived, or the owner ended the subscription.
+    Ended,
+    /// The stream failed; answered: after the owner had sent a frame for this request.
+    Lost { answered: bool },
+}
+
+/// A spare whose owner does not answer within this is replaced by a fresh stream (a healthy owner answers in about
+/// 0.3 s over the relay).
+const SPARE_ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+async fn relay(
+    tx: &Tx,
+    opened: CapableStream,
+    encoded: &str,
+    want: &Want<'_>,
+    resync: &mut Option<mpsc::UnboundedReceiver<ItemId>>,
+    from_spare: bool,
+) -> Relayed {
+    let CapableStream {
+        mut socket, hello, ..
+    } = opened;
+    let lost = |answered| Relayed::Lost { answered };
+    if !write(&mut socket, encoded.to_owned()).await {
+        return lost(false);
     }
     let actual_machine = hello.machine;
-    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    let deadline = tokio::time::sleep(if from_spare {
+        SPARE_ANSWER_WAIT
+    } else {
+        Duration::from_secs(10)
+    });
     tokio::pin!(deadline);
+    let mut answered = false;
     let mut got_first = false;
     loop {
         tokio::select! {
-            _ = &mut deadline => { fail("remote_unreachable", offline()); break; }
-            requested = async { match &mut resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if resync.is_some() => {
-                let Some(item_id) = requested else { resync = None; continue };
-                let message = ClientFrame::ResyncItem { sub_id: sub.clone().expect("subscription"), item_id };
+            _ = &mut deadline => return lost(answered),
+            // Resync requests wait in their channel until the owner answered: a spare that fails first leaves
+            // them for the fresh stream.
+            requested = async { match resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if answered && resync.is_some() => {
+                let Some(item_id) = requested else { *resync = None; continue };
+                let message = ClientFrame::ResyncItem { sub_id: want.sub.expect("subscription").to_owned(), item_id };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
-                if !write(&mut socket, text).await { fail("remote_unreachable", offline()); break; }
+                if !write(&mut socket, text).await { return lost(answered); }
             }
             incoming = socket.next() => {
-                let Some(Ok(Message::Text(text))) = incoming else { fail("remote_unreachable", offline()); break };
-                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { fail("remote_unreachable", offline()); break };
+                let Some(Ok(Message::Text(text))) = incoming else { return lost(answered) };
+                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {
                     let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                    if !write(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await { fail("remote_unreachable", offline()); break; }
+                    if !write(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await { return lost(answered); }
                     if got_first { deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75)); }
                     continue;
                 }
                 let valid = if kind == "error" {
-                    value.get("subId").and_then(|v| v.as_str()) == sub.as_deref() && value.get("reqId").and_then(|v| v.as_str()) == req.as_deref()
-                } else if req.is_some() {
-                    kind == "page" && value.get("reqId").and_then(|v| v.as_str()) == req.as_deref() && value.get("threadId").and_then(|v| v.as_str()) == Some(thread.as_str())
+                    value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("reqId").and_then(|v| v.as_str()) == want.req
+                } else if want.req.is_some() {
+                    kind == "page" && value.get("reqId").and_then(|v| v.as_str()) == want.req && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
                 } else {
                     matches!(kind.as_str(), "thread_reset" | "thread_event" | "thread_event_batch" | "thread_caught_up" | "thread_usage" | "text_append" | "item_started" | "agent_cursor")
-                        && value.get("subId").and_then(|v| v.as_str()) == sub.as_deref() && value.get("threadId").and_then(|v| v.as_str()) == Some(thread.as_str())
+                        && value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
                 };
-                if !valid { fail("remote_unreachable", offline()); break; }
+                if !valid { return lost(answered); }
+                answered = true;
                 // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
                 let terminal_error = kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
-                let done = req.is_some() || terminal_error || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
+                let done = want.req.is_some() || terminal_error || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
                 if kind != "error" { value["machine"] = serde_json::to_value(&actual_machine).expect("machine serializes"); }
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));
@@ -183,7 +189,7 @@ pub(super) async fn forward(
                 tx.wait_drained().await;
                 send(&tx.unbounded(), value);
                 tx.burst_done();
-                if done { break; }
+                if done { return Relayed::Ended; }
             }
         }
     }
