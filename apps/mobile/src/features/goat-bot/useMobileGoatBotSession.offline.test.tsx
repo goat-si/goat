@@ -19,6 +19,34 @@ afterEach(unmountSession);
 
 const hasTaskCard = () => view.session.rows.some((row) => row.kind === "task");
 
+it("says the conversation is loading only while its connected history has not arrived, never over rows or offline (UX-STATE-01)", async () => {
+  const a = EnvironmentId.make("env");
+  harness.botRef = bot(a);
+  harness.environments = [environment("env")];
+  for (const status of ["empty", "synchronizing"]) {
+    harness.historyStatus = status;
+    await render();
+    expect(view.session.historyLoading, status).toBe(true);
+  }
+  // An empty history that has arrived, live or from the cache, is an empty chat.
+  for (const status of ["live", "cached"]) {
+    harness.historyStatus = status;
+    await render();
+    expect(view.session.historyLoading, status).toBe(false);
+  }
+  // Rows already shown are never hidden behind a loading line.
+  harness.historyStatus = "synchronizing";
+  harness.items = conversation({ environmentId: "env", threadId: "worker-1" });
+  await render();
+  expect(view.session.historyLoading).toBe(false);
+  // Offline, nothing more is on its way: the chat is offline, not loading.
+  harness.items = [];
+  harness.environments = [environment("env", false)];
+  await render();
+  expect(view.session.historyLoading).toBe(false);
+  await botSessions.disposeMobileGoatBotEnvironment(a);
+});
+
 it("a task card the work list opens stays out of the chat while the computer is offline, for that computer and bot only (#3322)", async () => {
   const a = EnvironmentId.make("env");
   const b = EnvironmentId.make("env-b");

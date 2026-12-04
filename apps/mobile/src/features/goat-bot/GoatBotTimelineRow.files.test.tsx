@@ -1,6 +1,11 @@
 import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+// The chat reads Reduce Motion for its jump to unread; the native harness has no AccessibilityInfo seed.
+vi.mock("../../lib/appState", () => ({
+  useAppActive: () => true,
+  useReduceMotionEnabled: () => false,
+}));
 import {
   createNativeMemoryHarness,
   renderNative,

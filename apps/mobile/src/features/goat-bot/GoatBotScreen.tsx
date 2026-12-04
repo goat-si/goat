@@ -42,8 +42,10 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
+import { useReduceMotionEnabled } from "../../lib/appState";
 import { GoatBotAttachButton, GoatBotAttachmentStrip } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
+import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
@@ -124,9 +126,6 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly onRetry: (key: string) => void;
   readonly onDiscard?: (key: string) => void;
   readonly onSelectThread: (thread: ThreadSelection) => void;
-  readonly onSelectTask?: (taskId: ChannelTaskId) => void;
-  /** The bot's computer is offline: a card's Open task stays listed but closed. */
-  readonly taskOffline?: boolean;
   readonly resolveProposal?: Parameters<typeof GoatBotProposalCard>[0]["resolve"];
   /** Where an event line's routine or task opens; undefined leaves the line plain. */
   readonly onOpenEvent?: ((subject: GoatBotEventSubject) => (() => void) | undefined) | undefined;
@@ -136,7 +135,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly botName?: string;
   /** The bot's profile avatar, shown beside its name. */
   readonly botEmoji?: string | null | undefined;
-  /** A member bot's color for the person's messages; the theme's without one. */
+  /** A member bot's color, on its avatar beside an update; messages and controls stay neutral. */
   readonly accent?: GoatBotAccent | null | undefined;
 }) {
   const { row } = props;
@@ -179,34 +178,26 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   }
   const marginTop = goatBotRowGap(row.groupPosition);
   if (row.kind === "task") {
-    const onSelectTask = props.onSelectTask;
+    // Only a server without task threads keeps work cards in the chat: nothing else lists them.
     return (
       <View className="gap-1.5" style={{ marginTop }}>
-        <GoatBotTaskRow
-          card={row.card}
-          onSelectThread={props.onSelectThread}
-          onOpenTask={
-            onSelectTask ? () => onSelectTask(ChannelTaskId.make(row.card.key)) : undefined
-          }
-          offline={props.taskOffline}
-        />
+        <GoatBotTaskRow card={row.card} onSelectThread={props.onSelectThread} />
         <GoatBotBotCaption at={row.createdAt} groupPosition={row.groupPosition} />
       </View>
     );
   }
   if (row.kind === "user") {
     const time = goatBotTime(row.createdAt);
-    const onAccent = props.accent ? { color: props.accent.foreground } : null;
     return (
       <View className="items-end gap-1" style={{ marginTop }}>
-        <GoatBotPersonPill accent={props.accent}>
+        <GoatBotPersonPill>
           <View className="gap-1">
             {row.text ? (
               <Text
                 selectable
                 accessibilityLabel={time ? `You, ${time}: ${row.text}` : `You: ${row.text}`}
                 className="text-goat-person-message-foreground"
-                style={{ ...bodyText, ...onAccent }}
+                style={bodyText}
               >
                 {row.text}
               </Text>
@@ -216,8 +207,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
                 key={file.id}
                 numberOfLines={1}
                 className="text-goat-person-message-foreground"
-                // The text colour was chosen for the opaque accent; dimming it would lose contrast.
-                style={{ ...(onAccent ? {} : { opacity: 0.85 }), ...bodyText, ...onAccent }}
+                style={{ opacity: 0.85, ...bodyText }}
               >
                 {(file.type === "image" ? "Photo · " : "File · ") + file.name}
               </Text>
@@ -269,7 +259,6 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         <GoatBotQuestionCard
           row={row}
           canAnswer={props.canSend}
-          accent={props.accent}
           onPick={(answer) =>
             props.onSend(
               answer,
@@ -320,7 +309,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const editing = useMobileBotEditing(member, mainName);
   const copy = availabilityCopy(mainName, title);
   const botEmoji = member ? mobileGoatBotMemberPicture(member) : props.main?.avatar;
-  // A member bot's color carries the person's messages and Send; the main bot keeps the theme's.
+  // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
+  // messages, Send and picked answers stay in the theme's neutrals in every chat.
   // Kept while the role and colour stay the same, so the list redraws its rows only when they change.
   const accentRole = member?.role;
   const accentColor = member?.color?.toUpperCase();
@@ -430,9 +420,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     Object.assign(listMetrics.current, next);
     setFooterInView(goatBotFooterInView(listMetrics.current));
   }, []);
-  // The shared rows decide which work cards the main chat keeps (conversationOnly): only work the
-  // home lists and whose ending the chat told leaves it. A task's own view has its card above.
-  const hidesTaskCards = taskId !== undefined;
+  // The main chat holds messages and decisions, as the web's bot chat does (owner D3): work cards
+  // leave it wherever Home lists the chat's work (chatTasks below). A server without task threads
+  // has no such list, so its cards stay as the only way to that work. A task's own view has its
+  // card above.
+  const hidesTaskCards = taskId !== undefined || session.supportsTaskThreads;
   const visibleRows = useMemo(
     () =>
       hidesTaskCards ? goatBotChatRows(session.rows, (row) => row.kind === "task") : session.rows,
@@ -454,9 +446,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     chat: session,
     taskId: taskId ?? null,
     rows: visibleRows,
-    reading: props.visible && props.foreground !== false && !opener.covered,
+    // Steps lines belong to a task's own view, like the web's thread view; the main chat shows
+    // only the live progress line, and reads no session's steps at all.
+    reading: taskId !== undefined && props.visible && props.foreground !== false && !opener.covered,
   });
   const listRef = useRef<LegendListRef>(null);
+  const reducedMotion = useReduceMotionEnabled();
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
@@ -487,10 +482,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const inputMaxHeight = goatBotInputMaxHeight(useWindowDimensions().height);
   const eventsKey = events.key;
   const focusDivider = unread.focusDivider;
-  const taskOffline = !session.homeConnected;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, placement, opened, taskOffline }),
-    [accent, eventsKey, focusDivider, placement, opened, taskOffline],
+    () => ({ accent, eventsKey, focusDivider, placement, opened }),
+    [accent, eventsKey, focusDivider, placement, opened],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -512,8 +506,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             onRetry={session.onRetryInput}
             onDiscard={session.onDiscardInput}
             onSelectThread={onSelectThread}
-            onSelectTask={!taskId && session.supportsTaskThreads ? onSelectTask : undefined}
-            taskOffline={taskOffline}
             resolveProposal={session.resolveProposal}
             onOpenEvent={onOpenEvent}
             environmentId={session.historyEnvironmentId}
@@ -536,11 +528,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       session.onRetryInput,
       session.onDiscardInput,
       onSelectThread,
-      onSelectTask,
-      taskId,
-      taskOffline,
       onOpenEvent,
-      session.supportsTaskThreads,
       session.resolveProposal,
       session.historyEnvironmentId,
       title,
@@ -792,9 +780,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               unread.onViewable(viewableItems.map((entry) => entry.index))
             }
             renderItem={renderItem}
-            // Rows are memoized by key, data and this: a new accent must reach the pills already shown,
+            // Rows are memoized by key, data and this: a new accent must reach the avatars already shown,
             // the "New" line must learn when to take VoiceOver focus, and an event line where its
-            // routine or task now opens, and a card's Open task as the bot's computer comes and goes.
+            // routine or task now opens.
             extraData={listExtraData}
             initialScrollAtEnd
             maintainScrollAtEnd
@@ -816,13 +804,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             onContentSizeChange={(_width, height) => measureList({ contentHeight: height })}
             onLayout={(event) => measureList({ viewportHeight: event.nativeEvent.layout.height })}
             ListEmptyComponent={
-              <Text className="py-6 text-center text-foreground-muted">
-                {taskId
-                  ? "Messages for this task will appear here."
-                  : session.refusedBy !== null
-                    ? `Pair this device with ${session.refusedBy} again to send messages.`
-                    : `Ask ${title} for anything. It answers here and starts work in its own threads.`}
-              </Text>
+              <GoatBotEmptyChat
+                title={title}
+                taskView={taskId !== undefined}
+                availability={session.availability}
+                historyLoading={session.historyLoading}
+                refusedBy={session.refusedBy}
+              />
             }
             ListFooterComponent={
               placement.trailing || (!taskId && session.activity) ? (
@@ -868,7 +856,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                     index: unread.dividerIndex,
                     viewPosition: 0,
                     viewOffset: topInset,
-                    animated: true,
+                    animated: !reducedMotion,
                   });
                 }}
                 onDismiss={unread.settle}
@@ -951,24 +939,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 }}
               >
                 <View
-                  className={
-                    accent
-                      ? "items-center justify-center"
-                      : "items-center justify-center bg-composer-send"
-                  }
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 14,
-                    ...(accent ? { backgroundColor: accent.background } : {}),
-                  }}
+                  className="items-center justify-center bg-composer-send"
+                  style={{ width: 28, height: 28, borderRadius: 14 }}
                 >
-                  <Text
-                    className="text-xl font-semibold text-primary-foreground"
-                    style={accent ? { color: accent.foreground } : undefined}
-                  >
-                    ↑
-                  </Text>
+                  <Text className="text-xl font-semibold text-primary-foreground">↑</Text>
                 </View>
               </Pressable>
             ) : null}

@@ -92,40 +92,39 @@ export function GoatBotCard(props: { readonly children: ReactNode }) {
   );
 }
 
-/** The person's own words: a tailless, high-contrast neutral pill on the right. */
-export function GoatBotPersonPill(props: {
-  readonly children: ReactNode;
-  /** A member bot's color; the theme's person color without one. */
-  readonly accent?: GoatBotAccent | null | undefined;
-}) {
+/**
+ * The person's own words: a tailless, high-contrast neutral pill on the right. It stays in the
+ * theme's person color in every chat; a member bot's color marks who speaks, on its avatar only.
+ */
+export function GoatBotPersonPill(props: { readonly children: ReactNode }) {
   return (
     <View
-      className={props.accent ? undefined : "bg-goat-person-message"}
-      style={{
-        borderRadius: 20,
-        paddingHorizontal: 14,
-        paddingVertical: 9,
-        maxWidth: "80%",
-        ...(props.accent ? { backgroundColor: props.accent.background } : {}),
-      }}
+      className="bg-goat-person-message"
+      style={{ borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9, maxWidth: "80%" }}
     >
       {props.children}
     </View>
   );
 }
 
-/** The message this one answers, quoted the same way wherever a reply appears. */
+/**
+ * The message this one answers, quoted the same way wherever a reply appears: a small outlined
+ * card led by a reply arrow, so the quote reads as one without a bar down one side.
+ */
 export function GoatBotReplyQuote(props: { readonly text: string }) {
   const label = useScaledTextRole("label");
   return (
-    <Text
-      numberOfLines={2}
+    <View
+      accessible
       accessibilityLabel={`In reply to: ${props.text}`}
-      className="border-l-2 border-border pl-2 text-foreground-muted"
-      style={{ ...label, marginLeft: 14 }}
+      className="self-start rounded-xl border border-border px-2.5 py-1.5"
+      style={{ marginLeft: 14, maxWidth: "88%" }}
     >
-      {props.text}
-    </Text>
+      <Text numberOfLines={2} className="text-foreground-muted" style={label}>
+        {"↩ "}
+        {props.text}
+      </Text>
+    </View>
   );
 }
 
@@ -277,37 +276,26 @@ export function GoatBotActivityLine(props: {
 }
 
 /**
- * A round letter for one choice; filled in the person's colours once it is their answer, a member
- * bot's colour in its chat.
+ * A round letter for one choice; filled in the person's neutral colours once it is their answer,
+ * in every chat.
  */
-function GoatBotChoiceBadge(props: {
-  readonly letter: string;
-  readonly chosen?: boolean;
-  readonly accent?: GoatBotAccent | null | undefined;
-}) {
-  const accent = props.chosen ? (props.accent ?? null) : null;
+function GoatBotChoiceBadge(props: { readonly letter: string; readonly chosen?: boolean }) {
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       className={
-        accent
-          ? "h-[26px] w-[26px] items-center justify-center rounded-full"
-          : props.chosen
-            ? "h-[26px] w-[26px] items-center justify-center rounded-full bg-goat-person-message"
-            : "h-[26px] w-[26px] items-center justify-center rounded-full border border-foreground-muted"
+        props.chosen
+          ? "h-[26px] w-[26px] items-center justify-center rounded-full bg-goat-person-message"
+          : "h-[26px] w-[26px] items-center justify-center rounded-full border border-foreground-muted"
       }
-      style={accent ? { backgroundColor: accent.background } : undefined}
     >
       <Text
         className={
-          accent
-            ? "text-xs font-semibold"
-            : props.chosen
-              ? "text-xs font-semibold text-goat-person-message-foreground"
-              : "text-xs font-semibold text-foreground-muted"
+          props.chosen
+            ? "text-xs font-semibold text-goat-person-message-foreground"
+            : "text-xs font-semibold text-foreground-muted"
         }
-        style={accent ? { color: accent.foreground } : undefined}
       >
         {props.letter}
       </Text>
@@ -326,8 +314,6 @@ export function GoatBotQuestionCard(props: {
   readonly canAnswer: boolean;
   readonly onPick: (answer: string) => void;
   readonly onSomethingElse?: (() => void) | undefined;
-  /** A member bot's colour for the picked answer's badge. */
-  readonly accent?: GoatBotAccent | null | undefined;
 }) {
   const { row } = props;
   const label = useScaledTextRole("label");
@@ -385,11 +371,7 @@ export function GoatBotQuestionCard(props: {
           className="mt-1.5 min-h-[44px] flex-row items-center gap-2.5"
           style={{ marginHorizontal: -6, paddingHorizontal: 6 }}
         >
-          <GoatBotChoiceBadge
-            letter={goatBotChoiceLetter(row.answerIndex)}
-            chosen
-            accent={props.accent}
-          />
+          <GoatBotChoiceBadge letter={goatBotChoiceLetter(row.answerIndex)} chosen />
           <Text className="shrink text-foreground" style={label}>
             {picked}
           </Text>
