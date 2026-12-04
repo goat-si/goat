@@ -127,6 +127,29 @@ describe("composer capability entries", () => {
     });
   });
 
+  it("shows the owning host's unavailability reason when platform is other", () => {
+    const withReason = status({
+      platform: "other" as const,
+      failure: "computer use permissions are not available on this host",
+      display: {
+        capability: "unavailable" as const,
+        reason: "computer use permissions are not available on this host",
+      },
+    });
+    expect(turnCapabilityAvailability("computer-use", withReason)).toEqual({
+      state: "unavailable",
+      reason: "computer use permissions are not available on this host",
+      setup: false,
+    });
+    expect(
+      turnCapabilityAvailability("computer-use", status({ platform: "other" as const })),
+    ).toEqual({
+      state: "unavailable",
+      reason: "Computer use isn't available on this host.",
+      setup: false,
+    });
+  });
+
   it("judges a fanout by every target and says when only some can use it", () => {
     expect(
       turnCapabilityAvailability("computer-use", {

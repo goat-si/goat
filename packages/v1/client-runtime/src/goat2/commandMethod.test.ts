@@ -1268,4 +1268,66 @@ describe("GOAT 2 command methods", () => {
       "unsupported",
     );
   });
+
+  it("falls back cleanly from whitespace-only mention titles/names and preserves remote host machine names", async () => {
+    const envId = EnvironmentId.make("env-1");
+    const remoteThreadCtxId = ComposerContextId.make("ctx-remote-thread");
+    const appRecord = {
+      ...appCapabilityContextRecord({ id: "com.apple.Safari", name: "   " }),
+      label: "Safari Browser",
+    };
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-ctx-fallback"),
+              text:
+                `See [Fallback Thread](goat-context://v1/thread/${remoteThreadCtxId}) ` +
+                `and [Safari Browser](goat-context://v1/capability/${appRecord.contextId})`,
+              context: {
+                version: 1,
+                records: [
+                  {
+                    version: 1,
+                    kind: "thread",
+                    contextId: remoteThreadCtxId,
+                    label: "Fallback Thread",
+                    environmentId: envId,
+                    threadId: ThreadId.make("goat2-remote:cc-02:thr_remote_9"),
+                    title: "   ",
+                    host: "Mac Studio",
+                  },
+                  appRecord,
+                ],
+              },
+            }),
+          );
+          return host.sent[0];
+        }),
+      ),
+    );
+
+    expect(result?.type).toBe("send_input");
+    if (result?.type === "send_input") {
+      expect(result.contextRecords).toEqual([
+        {
+          kind: "thread",
+          mentionId: "ctx-remote-thread",
+          threadId: "thr_remote_9",
+          title: "Fallback Thread",
+          machine: { nodeId: "cc-02", name: "Mac Studio" },
+        },
+        {
+          kind: "app",
+          mentionId: appRecord.contextId,
+          appBundleId: "com.apple.Safari",
+          name: "Safari Browser",
+        },
+      ]);
+      expect(result.text).toContain("[Thread: Fallback Thread](thread:Mac%20Studio:thr_remote_9)");
+      expect(result.text).toContain("[@Safari Browser](app:com.apple.Safari)");
+    }
+  });
 });

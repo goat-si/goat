@@ -35,7 +35,6 @@ import type {
   PullRequestSummary as Goat2PullRequestSummary,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -118,28 +117,60 @@ function mapCheckStatus(
   }
 }
 
+function isNoRepositoryWireError(error: unknown): error is Goat2CommandError {
+  if (!(error instanceof Goat2CommandError)) return false;
+  const reason = error.reason.trim().toLowerCase();
+  const code = error.code.trim().toLowerCase();
+  return reason === "no_repository" || reason === "not_a_repository" || code === "no_repository";
+}
+
 function mapPullRequestError(
   operation: string,
   error: unknown,
+  listResult?: PullRequestListResult,
 ): PullRequestOperationError | PullRequestUnavailableError {
   if (error instanceof PullRequestOperationError || error instanceof PullRequestUnavailableError) {
     return error;
   }
+  const attachList = listResult !== undefined ? { listResult } : {};
   if (error instanceof Goat2CommandError) {
-    if (error.reason === "cli_missing") {
-      return new PullRequestUnavailableError({ reason: "cli-missing", cause: error });
+    const reason = error.reason.trim().toLowerCase();
+    const code = error.code.trim().toLowerCase();
+    const message = error.message.trim();
+    if (reason === "cli_missing") {
+      return new PullRequestUnavailableError({
+        reason: "cli-missing",
+        ...(message.length > 0 ? { requirement: message } : {}),
+        ...attachList,
+        cause: error,
+      });
     }
-    if (error.reason === "cli_unauthenticated" || error.code === "permission_denied") {
-      return new PullRequestUnavailableError({ reason: "cli-unauthenticated", cause: error });
+    if (
+      reason === "cli_unauthenticated" ||
+      reason === "authentication_required" ||
+      reason === "unauthenticated" ||
+      code === "unauthenticated"
+    ) {
+      return new PullRequestUnavailableError({
+        reason: "cli-unauthenticated",
+        ...(message.length > 0 ? { requirement: message } : {}),
+        ...attachList,
+        cause: error,
+      });
     }
-    if (error.reason === "forge_disabled" || error.code === "unavailable") {
-      return new PullRequestUnavailableError({ reason: "provider-unsupported", cause: error });
+    if (reason === "forge_disabled") {
+      return new PullRequestUnavailableError({
+        reason: "provider-unsupported",
+        ...attachList,
+        cause: error,
+      });
     }
-    if (error.code === "not_found") {
+    if (code === "not_found" || reason === "not_found" || reason === "pull_request_not_found") {
       return new PullRequestOperationError({
         operation,
-        detail: error.message || "Pull request not found",
+        detail: message || "Pull request not found",
         reason: "not-found",
+        ...attachList,
         cause: error,
       });
     }
@@ -147,6 +178,7 @@ function mapPullRequestError(
   return new PullRequestOperationError({
     operation,
     detail: wireDetail(error, `Pull request ${operation} failed`),
+    ...attachList,
     cause: error,
   });
 }
@@ -388,6 +420,7 @@ export function getGoat2ThreadPullRequest(
     })
     .pipe(
       Effect.map((value) => value?.threadPullRequest ?? null),
+      Effect.catchIf(isNoRepositoryWireError, () => Effect.succeed(null)),
       Effect.mapError((error) => mapPullRequestError("thread_pull_request", error)),
     );
 }
@@ -729,6 +762,8 @@ export function listGoat2PullRequests(
     );
     const providersByHost = new Map<string, { kind: SourceControlProviderKind; projectIds: Set<string> }>();
     const nextCursors: Record<string, string> = {};
+    const lookupFailures: Array<{ readonly failure: unknown; readonly message: string }> = [];
+    let succeededTargets = 0;
     let truncated = false;
 
     for (const target of targets) {
@@ -747,18 +782,34 @@ export function listGoat2PullRequests(
         .pipe(Effect.result);
 
       if (result._tag === "Failure") {
+        // A project folder with no supported git remote is not a lookup failure.
+        if (isNoRepositoryWireError(result.failure)) continue;
         const projectTitle =
           target.workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || target.projectId;
+        const message = wireDetail(result.failure, "Failed to list pull requests");
+        lookupFailures.push({ failure: result.failure, message });
         errors.push({
           projectId: ProjectId.make(target.projectId),
           projectTitle,
-          message: wireDetail(result.failure, "Failed to list pull requests"),
+          message,
         } as PullRequestListProjectError);
         continue;
       }
 
       const list = result.success?.pullRequestList;
-      if (!list) continue;
+      if (!list) {
+        const projectTitle =
+          target.workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || target.projectId;
+        const message = "Host did not return a pull request list.";
+        lookupFailures.push({ failure: new Error(message), message });
+        errors.push({
+          projectId: ProjectId.make(target.projectId),
+          projectTitle,
+          message,
+        } as PullRequestListProjectError);
+        continue;
+      }
+      succeededTargets += 1;
       if (list.truncated || list.continues) truncated = true;
       if (list.nextCursor !== undefined) {
         nextCursors[target.projectId] = JSON.stringify(list.nextCursor);
@@ -789,7 +840,7 @@ export function listGoat2PullRequests(
         }) as PullRequestProviderSummary,
     );
 
-    return Schema.decodeUnknownSync(PullRequestListResult)({
+    const listResult = Schema.decodeUnknownSync(PullRequestListResult)({
       viewers: {},
       providers,
       entries,
@@ -797,6 +848,26 @@ export function listGoat2PullRequests(
       truncated,
       nextCursors,
     });
+
+    if (succeededTargets === 0 && errors.length > 0) {
+      const uniqueMessages = new Set(errors.map((entry) => entry.message));
+      if (lookupFailures.length > 0 && uniqueMessages.size === 1) {
+        return yield* Effect.fail(mapPullRequestError("list", lookupFailures[0]!.failure, listResult));
+      }
+      return yield* Effect.fail(
+        new PullRequestOperationError({
+          operation: "list",
+          detail: errors
+            .map((entry) =>
+              entry.projectTitle ? `${entry.projectTitle}: ${entry.message}` : entry.message,
+            )
+            .join("; "),
+          listResult,
+        }),
+      );
+    }
+
+    return listResult;
   }).pipe(Effect.mapError((error) => mapPullRequestError("list", error)));
 }
 

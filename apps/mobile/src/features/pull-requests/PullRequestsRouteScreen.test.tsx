@@ -13,6 +13,24 @@ const mocks = vi.hoisted(() => ({
     type: "PUSH",
     payload: { name, params },
   })),
+  environments: [] as Array<{
+    environmentId: EnvironmentId;
+    environmentLabel: string;
+    connectionState: string;
+  }>,
+  configs: new Map<EnvironmentId, { environment: { capabilities: { pullRequests: boolean } } }>(),
+  projectId: null as string | null,
+  listState: {
+    entries: [] as EnvironmentPullRequestListEntry[],
+    data: {
+      viewers: {},
+      localSearchHosts: new Set<string>(),
+      errors: [] as Array<{ environmentId: EnvironmentId; projectTitle: string; message: string }>,
+      hasProviders: true as boolean | undefined,
+      loadedSourceCount: 1 as number | undefined,
+    },
+    error: null as string | null,
+  },
   entry: {
     environmentId: "env-1" as EnvironmentId,
     environmentLabel: "mac-studio",
@@ -63,17 +81,20 @@ vi.mock("@effect/atom-react", () => ({
   RegistryContext: {
     Provider: (props: { children?: ReactNode }) => props.children,
   },
-  useAtomValue: () => new Map(),
+  useAtomValue: () => mocks.configs,
 }));
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: (props: {
     data: readonly EnvironmentPullRequestListEntry[];
     renderItem: (info: { item: EnvironmentPullRequestListEntry }) => ReactNode;
+    ListEmptyComponent?: ReactNode;
   }) => (
     <div>
-      {props.data.map((item) => (
-        <div key={`${item.repository}#${item.number}`}>{props.renderItem({ item })}</div>
-      ))}
+      {props.data.length > 0
+        ? props.data.map((item) => (
+            <div key={`${item.repository}#${item.number}`}>{props.renderItem({ item })}</div>
+          ))
+        : props.ListEmptyComponent}
     </div>
   ),
 }));
@@ -85,7 +106,14 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
 }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
-vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
+vi.mock("../../components/ui/EmptyState", () => ({
+  EmptyState: (props: { title: string; detail?: string }) => (
+    <div data-testid="empty-state">
+      <span>{props.title}</span>
+      {props.detail ? <span>{props.detail}</span> : null}
+    </div>
+  ),
+}));
 vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollViewMarker: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
@@ -94,7 +122,7 @@ vi.mock("../../native/v5-workspace-context", async () => {
   return { NativePrimaryColumnContext: createContext(null) };
 });
 vi.mock("../../state/workspace", () => ({
-  useWorkspaceState: () => ({ environments: [] }),
+  useWorkspaceState: () => ({ environments: mocks.environments }),
 }));
 vi.mock("../../state/entities", () => ({ useProjects: () => [] }));
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: Symbol("configs") }));
@@ -133,8 +161,8 @@ vi.mock("./usePullRequestListControls", () => ({
       involvement: "all",
       sort: "updated",
       filters: {},
-      projectId: null,
-      projectEnvironmentId: null,
+      projectId: mocks.projectId,
+      projectEnvironmentId: mocks.projectId ? "env-1" : null,
     }),
     setControls: vi.fn(),
     applyView: vi.fn(),
@@ -142,10 +170,10 @@ vi.mock("./usePullRequestListControls", () => ({
 }));
 vi.mock("./usePullRequestList", () => ({
   usePullRequestList: () => ({
-    entries: [mocks.entry],
-    data: { viewers: {}, localSearchHosts: new Set(), errors: [] },
+    entries: mocks.listState.entries,
+    data: mocks.listState.data,
     isPending: false,
-    error: null,
+    error: mocks.listState.error,
     refreshing: false,
     continued: false,
     hasMore: false,
@@ -206,6 +234,20 @@ describe("PullRequestsRouteScreen", () => {
     mocks.navigate.mockReset();
     mocks.selectDetail.mockReset();
     mocks.pushAction.mockClear();
+    mocks.environments = [];
+    mocks.configs = new Map();
+    mocks.projectId = null;
+    mocks.listState = {
+      entries: [mocks.entry],
+      data: {
+        viewers: {},
+        localSearchHosts: new Set(),
+        errors: [],
+        hasProviders: true,
+        loadedSourceCount: 1,
+      },
+      error: null,
+    };
   });
 
   it("pushes PullRequest on top of the pushed PullRequests list instead of resetting via selectDetail", () => {
@@ -246,5 +288,84 @@ describe("PullRequestsRouteScreen", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  it("distinguishes non-repository projects from lookup failures and empty repositories", () => {
+    const envId = "env-1" as EnvironmentId;
+    mocks.environments = [
+      { environmentId: envId, environmentLabel: "mac-studio", connectionState: "connected" },
+    ];
+    mocks.configs = new Map([[envId, { environment: { capabilities: { pullRequests: true } } }]]);
+
+    const renderText = () => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      try {
+        act(() => {
+          root.render(<PullRequestsRouteScreen />);
+        });
+        return host.textContent ?? "";
+      } finally {
+        act(() => {
+          root.unmount();
+        });
+      }
+    };
+
+    // 1. Scoped to a non-repository project -> not a repository, not a lookup failure.
+    mocks.projectId = "proj-notes";
+    mocks.listState = {
+      entries: [],
+      data: {
+        viewers: {},
+        localSearchHosts: new Set(),
+        errors: [],
+        hasProviders: false,
+        loadedSourceCount: 1,
+      },
+      error: null,
+    };
+    const nonRepoText = renderText();
+    expect(nonRepoText).toContain("Pull requests are unavailable for this project.");
+    expect(nonRepoText).not.toContain("Couldn't load pull requests");
+
+    // 2. Lookup failure via project-level errors -> shows failure title and reason.
+    mocks.projectId = null;
+    mocks.listState = {
+      entries: [],
+      data: {
+        viewers: {},
+        localSearchHosts: new Set(),
+        errors: [
+          {
+            environmentId: envId,
+            projectTitle: "app",
+            message: "Forge rate limit reached",
+          },
+        ],
+        hasProviders: false,
+        loadedSourceCount: 1,
+      },
+      error: null,
+    };
+    const failedText = renderText();
+    expect(failedText).toContain("Couldn't load pull requests");
+    expect(failedText).toContain("Forge rate limit reached");
+
+    // 3. Valid repository with 0 PRs -> "No matching pull requests".
+    mocks.listState = {
+      entries: [],
+      data: {
+        viewers: {},
+        localSearchHosts: new Set(),
+        errors: [],
+        hasProviders: true,
+        loadedSourceCount: 1,
+      },
+      error: null,
+    };
+    const emptyRepoText = renderText();
+    expect(emptyRepoText).toContain("No matching pull requests");
+    expect(emptyRepoText).not.toContain("Couldn't load pull requests");
   });
 });

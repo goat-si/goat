@@ -211,11 +211,26 @@ export function useComposerPullRequestSearch(input: {
       limit: 20,
     });
   })();
+  const exactIsNotFound =
+    typeof exact.cause === "object" &&
+    exact.cause !== null &&
+    "_tag" in exact.cause &&
+    exact.cause._tag === "PullRequestOperationError" &&
+    "reason" in exact.cause &&
+    exact.cause.reason === "not-found";
+  const exactError = exactIsNotFound ? null : exact.error;
+  const noRepository =
+    list.isSuccess &&
+    list.data !== null &&
+    list.data.entries.length === 0 &&
+    list.data.providers.length === 0 &&
+    list.data.errors.length === 0;
   return {
     repository,
     entries,
     isPending: input.query !== null && (query !== input.query || list.isPending || exact.isPending),
-    error: list.error ?? list.data?.errors[0]?.message ?? exact.error,
+    error: list.error ?? list.data?.errors[0]?.message ?? exactError,
+    noRepository,
   };
 }
 

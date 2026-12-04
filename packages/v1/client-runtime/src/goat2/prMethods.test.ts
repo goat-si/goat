@@ -1,0 +1,366 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  ProjectId,
+  PullRequestOperationError,
+  PullRequestUnavailableError,
+} from "@goat/contracts";
+import type { AgentSurfaceErrorCode } from "@goat2/contracts-rs";
+import * as Effect from "effect/Effect";
+import {
+  getGoat2PullRequestDetail,
+  getGoat2PullRequestFilterOptions,
+  getGoat2PullRequestSummary,
+  getGoat2ThreadPullRequest,
+  listGoat2PullRequests,
+} from "./prMethods.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import { recordGoat2ProjectRoot } from "./threadRegistry.ts";
+import { makeGoat2Wire } from "./wire.ts";
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+
+const SAMPLE_PR_SUMMARY = {
+  host: "github.com",
+  repository: "acme/app",
+  number: 42,
+  url: "https://github.com/acme/app/pull/42",
+  state: "open",
+  title: "Add feature",
+  headBranch: "feat/x",
+  baseBranch: "main",
+  isDraft: false,
+  updatedAt: "2026-12-03T12:00:00Z",
+  syncedAt: "2026-12-03T12:00:00Z",
+  author: { login: "alice", name: "Alice", avatarUrl: null },
+} as const;
+
+describe("GOAT 2 pull request lookup error classification", () => {
+  it("skips non-repository projects without reporting lookup errors alongside valid repositories", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "pull_request_list") {
+                if (frame.cwd === "/work/notes") {
+                  return {
+                    type: "command_result",
+                    ok: false,
+                    error: {
+                      code: "unavailable",
+                      reason: "no_repository",
+                      message: "No supported repository origin found.",
+                      retryable: false,
+                    },
+                  };
+                }
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: {
+                    pullRequestList: {
+                      scopeId: "scope-1",
+                      host: "github.com",
+                      repository: "acme/app",
+                      items: [SAMPLE_PR_SUMMARY],
+                      truncated: false,
+                      continues: false,
+                    },
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
+          recordGoat2ProjectRoot(wire, "proj-notes", "/work/notes");
+
+          return yield* listGoat2PullRequests(wire, { state: "open" });
+        }),
+      ),
+    );
+
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]?.number).toBe(42);
+    expect(result.providers).toHaveLength(1);
+    expect(result.errors).toEqual([]);
+  });
+
+  it("returns an empty non-error listing with no providers when every project is not a repository", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "pull_request_list") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "unavailable",
+                    reason: "no_repository",
+                    message: "No supported repository origin found.",
+                    retryable: false,
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-notes", "/work/notes");
+
+          const list = yield* listGoat2PullRequests(wire, {
+            state: "all",
+            projectId: ProjectId.make("proj-notes"),
+          });
+          const filters = yield* getGoat2PullRequestFilterOptions(wire, {
+            kind: "references",
+            projectId: ProjectId.make("proj-notes"),
+          });
+          return { list, filters };
+        }),
+      ),
+    );
+
+    expect(result.list.entries).toEqual([]);
+    expect(result.list.providers).toEqual([]);
+    expect(result.list.errors).toEqual([]);
+    expect(result.filters.references).toEqual([]);
+  });
+
+  it("fails with the host reason when all repository lookups fail instead of returning an empty state", async () => {
+    const checkFailure = (error: {
+      readonly code: AgentSurfaceErrorCode;
+      readonly reason: string;
+      readonly message: string;
+    }) =>
+      run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const host = makeHostDouble({
+              command: (frame) =>
+                frame.type === "pull_request_list"
+                  ? {
+                      type: "command_result",
+                      ok: false,
+                      error: { ...error, retryable: false },
+                    }
+                  : undefined,
+            });
+            const wire = yield* makeGoat2Wire(host.socket);
+            yield* wire.hello;
+            recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
+            const listErr = yield* Effect.flip(listGoat2PullRequests(wire, { state: "open" }));
+            const filterErr = yield* Effect.flip(
+              getGoat2PullRequestFilterOptions(wire, { kind: "authors" }),
+            );
+            return { listErr, filterErr };
+          }),
+        ),
+      );
+
+    const unauth = await checkFailure({
+      code: "unauthenticated",
+      reason: "authentication_required",
+      message: "Forge authentication required",
+    });
+    expect(unauth.listErr).toBeInstanceOf(PullRequestUnavailableError);
+    expect(unauth.listErr).toMatchObject({
+      reason: "cli-unauthenticated",
+      requirement: "Forge authentication required",
+    });
+    expect(unauth.listErr.message).toBe("Forge authentication required");
+    expect(unauth.filterErr).toBeInstanceOf(PullRequestUnavailableError);
+
+    const rateLimited = await checkFailure({
+      code: "resource_exhausted",
+      reason: "rate_limited",
+      message: "Forge rate limit reached",
+    });
+    expect(rateLimited.listErr).toBeInstanceOf(PullRequestOperationError);
+    expect(rateLimited.listErr.message).toContain("Forge rate limit reached");
+    expect(rateLimited.filterErr).toBeInstanceOf(PullRequestOperationError);
+
+    const forbidden = await checkFailure({
+      code: "permission_denied",
+      reason: "forbidden",
+      message: "Forge access forbidden",
+    });
+    expect(forbidden.listErr).toBeInstanceOf(PullRequestOperationError);
+    expect(forbidden.listErr.message).toContain("Forge access forbidden");
+  });
+
+  it("treats a missing pullRequestList payload as a lookup failure instead of an empty repository", async () => {
+    const err = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) =>
+              frame.type === "pull_request_list"
+                ? { type: "command_result", ok: true, value: {} }
+                : undefined,
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-repo", "/work/app");
+          return yield* Effect.flip(listGoat2PullRequests(wire, { state: "open" }));
+        }),
+      ),
+    );
+    expect(err).toBeInstanceOf(PullRequestOperationError);
+    expect(err.message).toContain("Host did not return a pull request list");
+  });
+
+  it("keeps partial lookup errors alongside healthy repos while still dropping no_repository", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type !== "pull_request_list") return undefined;
+              if (frame.cwd === "/work/notes") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "unavailable",
+                    reason: "no_repository",
+                    message: "No supported repository origin found.",
+                    retryable: false,
+                  },
+                };
+              }
+              if (frame.cwd === "/work/private") {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "resource_exhausted",
+                    reason: "rate_limited",
+                    message: "Forge rate limit reached",
+                    retryable: true,
+                  },
+                };
+              }
+              return {
+                type: "command_result",
+                ok: true,
+                value: {
+                  pullRequestList: {
+                    scopeId: "scope-1",
+                    host: "github.com",
+                    repository: "acme/app",
+                    items: [],
+                    truncated: false,
+                    continues: false,
+                  },
+                },
+              };
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-empty-repo", "/work/app");
+          recordGoat2ProjectRoot(wire, "proj-notes", "/work/notes");
+          recordGoat2ProjectRoot(wire, "proj-private", "/work/private");
+          return yield* listGoat2PullRequests(wire, { state: "open" });
+        }),
+      ),
+    );
+
+    expect(result.providers).toHaveLength(1);
+    expect(result.entries).toEqual([]);
+    expect(result.errors).toEqual([
+      {
+        projectId: ProjectId.make("proj-private"),
+        projectTitle: "private",
+        message: "Forge rate limit reached",
+      },
+    ]);
+  });
+
+  it("preserves host failure reasons on PR summary/detail/thread reads and treats thread no_repository as no PR", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "pull_request_get" && frame.includeDetail) {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "unavailable",
+                    reason: "not_available",
+                    message: "Workspace folder is unavailable.",
+                    retryable: false,
+                  },
+                };
+              }
+              if (frame.type === "pull_request_get" && !frame.includeDetail) {
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "permission_denied",
+                    reason: "forbidden",
+                    message: "Forge access forbidden",
+                    retryable: false,
+                  },
+                };
+              }
+              if (frame.type === "thread_pull_request") {
+                if (frame.threadId === "t-non-repo") {
+                  return {
+                    type: "command_result",
+                    ok: false,
+                    error: {
+                      code: "unavailable",
+                      reason: "no_repository",
+                      message: "No supported repository origin found.",
+                      retryable: false,
+                    },
+                  };
+                }
+                return {
+                  type: "command_result",
+                  ok: false,
+                  error: {
+                    code: "timeout",
+                    reason: "timeout",
+                    message: "Forge lookup timed out",
+                    retryable: true,
+                  },
+                };
+              }
+              return undefined;
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+          const ref = { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 7 };
+          const detailErr = yield* Effect.flip(getGoat2PullRequestDetail(wire, ref));
+          const summaryErr = yield* Effect.flip(getGoat2PullRequestSummary(wire, ref));
+          const nonRepoThread = yield* getGoat2ThreadPullRequest(wire, { threadId: "t-non-repo" });
+          const failedThread = yield* Effect.flip(
+            getGoat2ThreadPullRequest(wire, { threadId: "t-failed" }),
+          );
+          return { detailErr, summaryErr, nonRepoThread, failedThread };
+        }),
+      ),
+    );
+
+    expect(result.detailErr).toBeInstanceOf(PullRequestOperationError);
+    expect(result.detailErr.message).toContain("Workspace folder is unavailable.");
+    expect(result.summaryErr).toBeInstanceOf(PullRequestOperationError);
+    expect(result.summaryErr.message).toContain("Forge access forbidden");
+    expect(result.nonRepoThread).toBeNull();
+    expect(result.failedThread).toBeInstanceOf(PullRequestOperationError);
+    expect(result.failedThread.message).toContain("Forge lookup timed out");
+  });
+});
