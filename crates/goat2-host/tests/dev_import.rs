@@ -1428,3 +1428,44 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     assert_eq!(git(&["rev-parse", "--verify", &dev_snapshot_ref]), head_oid);
     with_dev.stop().await;
 }
+
+/// P0-01.8 (coordinator P2): an import that turns memory off revokes the frozen session memory
+/// durably first (MemoryService::revoke_frozen_memory); when that cannot be recorded the import
+/// is refused before it writes anything, and memory stays on.
+#[tokio::test]
+async fn an_import_that_turns_memory_off_is_refused_when_its_revocation_cannot_be_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let dev_dir = root.path().join(".goat2-dev");
+    let nightly_dir = root.path().join(".goat2");
+    std::fs::create_dir_all(&dev_dir).unwrap();
+    std::fs::create_dir_all(&nightly_dir).unwrap();
+    std::fs::write(
+        dev_dir.join("settings.json"),
+        serde_json::to_vec(&HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings: HostSettings {
+                memory_enabled: false,
+                ..Default::default()
+            },
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
+    assert!(running.host.memory().is_enabled());
+    // The revocation record cannot be replaced: a non-empty directory sits where it goes.
+    let record = nightly_dir.join("memory_policy_stamps.json");
+    let _ = std::fs::remove_file(&record);
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(record.join("x"), "x").unwrap();
+    assert!(matches!(
+        running.host.import_from_dev(),
+        Err(goat2_host::dev_import::DevImportError::Internal(_))
+    ));
+    assert!(running.host.memory().is_enabled(), "memory stays on");
+    assert!(
+        !nightly_dir.join("settings.json").exists(),
+        "nothing imported"
+    );
+    running.stop().await;
+}
