@@ -15,7 +15,7 @@ import { hubRelayWarnings, hubSnapshot } from "@goat/client-runtime/state/hub-fl
 import type { EnvironmentId, ServerEventLoopStall } from "@goat/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { ChevronDownIcon } from "~/components/solar";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -562,8 +562,8 @@ function FleetConsoleExpanded(props: {
     const link = row.entry?.metrics?.opencodex?.link;
     return link?.role === "child" ? (link.homeName ?? null) : undefined;
   };
-  const quotas = quota.quotas.slice(0, 3);
-  const hiddenQuotas = quota.quotas.slice(quotas.length);
+  const [showAllQuotas, setShowAllQuotas] = useState(false);
+  const quotas = showAllQuotas ? quota.quotas : quota.quotas.slice(0, 4);
   const { totals } = snapshot;
   const hostCount = fleetHostCount({ rows, machines: snapshot.machines, connections });
   const boatByMachine = new Map(
@@ -691,22 +691,18 @@ function FleetConsoleExpanded(props: {
             <div className="flex flex-col gap-1.5">
               <span className="flex items-baseline justify-between gap-2">
                 <Label>{gt("Quota")}</Label>
-                {quota.quotas.some((row) => row.detail !== undefined) && hiddenQuotas.length > 0 ? (
-                  <span className="text-2xs text-muted-foreground">
-                    <QuotaDetails
-                      label={gt("Show {count} more quota entries", { count: hiddenQuotas.length })}
-                      detail={hiddenQuotas
-                        .map(
-                          (row) =>
-                            row.detail ??
-                            `${row.label}${row.host === null ? "" : ` · ${row.host}`}`,
-                        )
-                        .join("\n")}
-                    >
-                      {gt("+{count} more", { count: hiddenQuotas.length })}
-                    </QuotaDetails>
-                  </span>
-                ) : null}
+                {quota.quotas.length > 4 && (
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:underline"
+                    aria-expanded={showAllQuotas}
+                    onClick={() => setShowAllQuotas(!showAllQuotas)}
+                  >
+                    {showAllQuotas
+                      ? gt("Hide")
+                      : gt("+{count} more", { count: quota.quotas.length - 4 })}
+                  </button>
+                )}
               </span>
               {quotas.map((quota) => (
                 <div key={quota.key} data-fleet-quota className="flex flex-col gap-0.5">
@@ -733,7 +729,9 @@ function FleetConsoleExpanded(props: {
                       {quota.windows
                         .map(
                           (window) =>
-                            (window.label === "Weekly" ? gt("Weekly") : window.label) +
+                            gt("{label} quota used", {
+                              label: window.label === "Weekly" ? gt("Weekly") : window.label,
+                            }) +
                             " " +
                             Math.round(window.usedPercent) +
                             "%",
@@ -764,7 +762,7 @@ function FleetConsoleExpanded(props: {
                           "block h-full rounded-full",
                           TONE_BAR[tone("quota", quota.peak)],
                         )}
-                        style={{ width: Math.max(2, quota.peak) + "%" }}
+                        style={{ width: quota.peak + "%" }}
                       />
                     </span>
                   )}
