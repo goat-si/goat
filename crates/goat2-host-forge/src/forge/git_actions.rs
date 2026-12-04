@@ -334,45 +334,16 @@ async fn resolve_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, GitActionEr
 }
 
 /// Reject partial commits while a merge, cherry-pick, or revert is in progress
-/// (v1 `GitVcsDriverCore.ts:2385-2411`).
+/// (v1 @ 064e2b2814d `GitVcsDriverCore.ts:1840-1892`: state files, reftable operation refs and an
+/// open `sequencer/`, see [`partial_commit::in_progress_operation`]).
 async fn check_no_partial_commit_conflict_state(
     git: &Git,
     cwd: &Path,
 ) -> Result<(), GitActionError> {
-    for (sentinel, label) in [
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        let out = git
-            .run(
-                "git_actions.check_operation_state",
-                cwd,
-                &["rev-parse", "--git-path", sentinel],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    env: non_interactive_env(),
-                    timeout: Some(QUICK_TIMEOUT),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_git_error)?;
-        if out.success() {
-            let raw = out.stdout.trim_end_matches(['\r', '\n']);
-            if !raw.is_empty() {
-                let path = if Path::new(raw).is_absolute() {
-                    PathBuf::from(raw)
-                } else {
-                    cwd.join(raw)
-                };
-                if path.exists() {
-                    return Err(GitActionError::Precondition(format!(
-                        "Cannot commit selected files during a {label}. Commit all files to finish the {label}."
-                    )));
-                }
-            }
-        }
+    if let Some(label) = partial_commit::in_progress_operation(git, cwd).await? {
+        return Err(GitActionError::Precondition(format!(
+            "Cannot commit selected files during a {label}. Commit all files to finish the {label}."
+        )));
     }
     Ok(())
 }
@@ -1227,8 +1198,26 @@ pub async fn run_stacked_action(
                 }
             };
             mutated = true;
+            // v1 @ 064e2b2814d GitVcsDriverCore.ts:1893-1903: a conflicted path outside the selection
+            // keeps the index as it is (reset would drop its conflict stages) and the commit takes
+            // only the selected paths (`commit --only`, :2041-2056).
+            let mut keep_unselected_conflicts = false;
             if let Some(paths) = &input.file_paths {
                 // Isolate selected paths from pre-staged index entries (v1 GitVcsDriverCore.ts:2412-2420).
+                keep_unselected_conflicts =
+                    match partial_commit::has_unselected_conflicts(git, &repo_root, paths).await {
+                        Ok(keep) => keep,
+                        Err(err) => {
+                            return Err(fail(
+                                err,
+                                mutated,
+                                &branch_step,
+                                &commit_step,
+                                &push_step,
+                                &pr_step,
+                            ));
+                        }
+                    };
                 let has_head = git
                     .run(
                         "git_actions.has_head",
@@ -1262,19 +1251,20 @@ pub async fn run_stacked_action(
                 } else {
                     &["read-tree", "--empty"]
                 };
-                if let Err(err) = git
-                    .run(
-                        "git_actions.reset_index_for_selected",
-                        &repo_root,
-                        reset_args,
-                        GitOptions {
-                            env: non_interactive_env(),
-                            timeout: Some(QUICK_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_git_error)
+                if !keep_unselected_conflicts
+                    && let Err(err) = git
+                        .run(
+                            "git_actions.reset_index_for_selected",
+                            &repo_root,
+                            reset_args,
+                            GitOptions {
+                                env: non_interactive_env(),
+                                timeout: Some(QUICK_TIMEOUT),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(map_git_error)
                 {
                     return Err(fail(
                         err,
@@ -1380,6 +1370,16 @@ pub async fn run_stacked_action(
                     commit_args.push("-m");
                     commit_args.push(body.as_str());
                 }
+                // v1 GitVcsDriverCore.ts:2041-2056: `--only` with NUL-delimited literal pathspecs.
+                let only_paths = input
+                    .file_paths
+                    .as_ref()
+                    .filter(|_| keep_unselected_conflicts)
+                    .map(|paths| paths.join("\0"));
+                if only_paths.is_some() {
+                    commit_args.insert(0, "--literal-pathspecs");
+                    commit_args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+                }
                 if let Err(err) = git
                     .run(
                         "git_actions.commit",
@@ -1387,6 +1387,7 @@ pub async fn run_stacked_action(
                         &commit_args,
                         GitOptions {
                             env: non_interactive_env(),
+                            stdin: only_paths,
                             timeout: Some(COMMIT_TIMEOUT),
                             ..Default::default()
                         },
@@ -2284,3 +2285,7 @@ pub async fn delete_branch(
         deleted_sha,
     })
 }
+
+mod partial_commit;
+#[cfg(test)]
+mod partial_commit_tests;
