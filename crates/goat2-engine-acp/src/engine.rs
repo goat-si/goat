@@ -54,10 +54,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::approval_identity::{self, Resolution};
 use crate::elicitation::{ElicitationForm, parse_elicitation_form};
 use crate::flavor::{
-    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
-    IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
-    PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine, StdoutLine,
-    TranscriptSettlementPolicy,
+    AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, BackgroundStatus, ConfigWrite, ExtAnswer,
+    ExtRequest, FlavorEvent, IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite,
+    NativeElicitationForm, PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine,
+    StdoutLine, TranscriptSettlementPolicy,
 };
 use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
@@ -410,6 +410,9 @@ struct ActiveTurn {
     /// non-empty, short schedule idle settlement waits for matching `Task id "<id>" finished`
     /// notices or `manage_task(kill)`.
     background_command_tasks: HashSet<String>,
+    /// Entries of `background_command_tasks` keyed by their tool call id because the agent named
+    /// no task: no report can match them, so they never hold a finished prompt open.
+    unnamed_background_command_tasks: HashSet<String>,
     /// The finished prompt was held open only for native background commands (a flavor that does
     /// not defer for subagents, GOAT 1 #3822): running subagents do not hold it further.
     background_only_deferral: bool,
@@ -760,9 +763,16 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 /// v1 `hasAcpDeferredBackgroundWork` (deferredBackground.ts:13-43): background tasks the turn
 /// waits for, subagents it started that still run, or native background commands that have not
 /// reported yet (GOAT 1 #3822).
+/// A native background command the turn can still be told has ended (one with a named task).
+fn awaits_background_command_report(turn: &ActiveTurn) -> bool {
+    turn.background_command_tasks
+        .iter()
+        .any(|task| !turn.unnamed_background_command_tasks.contains(task))
+}
+
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
     turn.projector.has_deferred_background_work()
-        || !turn.background_command_tasks.is_empty()
+        || awaits_background_command_report(turn)
         || (!turn.background_only_deferral && state.subagents.blocks_turn(&turn.turn_id))
 }
 
@@ -1511,6 +1521,9 @@ impl Shared {
                             .background_task(&task_id, status, None, &mut out);
                     }
                 }
+                // Native background tasks this tool call ended (a report or a kill): their
+                // commands end with them, so a run held open for them can finish (GOAT 1 #3822).
+                let mut ended = Vec::new();
                 if let Some(tool_id) = updated_tool_id
                     && let Some(tool) = active.projector.tool(&tool_id)
                 {
@@ -1522,6 +1535,11 @@ impl Shared {
                     }
                     if tool.is_terminal() {
                         if let Some(task_id) = flavor.background_command_task_id(tool) {
+                            if task_id == tool.tool_call_id {
+                                active
+                                    .unnamed_background_command_tasks
+                                    .insert(task_id.clone());
+                            }
                             active.background_command_tasks.insert(task_id);
                         }
                         if let Some(task_id) = flavor.cleared_background_command_task_id(tool)
@@ -1529,9 +1547,22 @@ impl Shared {
                                 .processed_task_kills
                                 .insert(tool.tool_call_id.clone())
                         {
-                            active.background_command_tasks.remove(&task_id);
+                            ended.push((task_id, BackgroundStatus::Completed));
                         }
+                        ended.extend(
+                            flavor
+                                .background_task_completions(tool)
+                                .into_iter()
+                                .filter(|c| c.status != BackgroundStatus::Running)
+                                .map(|c| (c.task_id, c.status)),
+                        );
                     }
+                }
+                for (task_id, status) in ended {
+                    active.background_command_tasks.remove(&task_id);
+                    active
+                        .projector
+                        .background_task(&task_id, status, None, &mut out);
                 }
             }
         }
@@ -2497,7 +2528,7 @@ impl Shared {
                 // subagents hold it only where the flavor defers.
                 let background_only = !defers
                     && (turn.projector.has_deferred_background_work()
-                        || !turn.background_command_tasks.is_empty());
+                        || awaits_background_command_report(turn));
                 if background_only || (defers && deferred_work(state, turn)) {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_only_deferral = background_only;
@@ -3960,6 +3991,7 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
                 background_only_deferral: false,
                 idle_generation: 0,
@@ -4050,6 +4082,7 @@ impl EngineSession for AcpSession {
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
+                unnamed_background_command_tasks: HashSet::new(),
                 processed_task_kills: HashSet::new(),
                 background_only_deferral: false,
                 idle_generation: 0,
@@ -6828,6 +6861,7 @@ mod protocol_v2_tests {
             schedule_tool_calls: HashSet::new(),
             schedule_settle_ready: false,
             background_command_tasks: HashSet::new(),
+            unnamed_background_command_tasks: HashSet::new(),
             processed_task_kills: HashSet::new(),
             background_only_deferral: false,
             idle_generation: 0,
