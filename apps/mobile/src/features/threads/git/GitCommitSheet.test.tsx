@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   finishCommit: null as ((result: object | null) => void) | null,
   failureRenders: 0,
   serverConfig: null as null | { settings: object; providers: unknown[] },
+  environmentId: "environment",
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -86,7 +87,7 @@ vi.mock("../../../state/query", () => ({
   }),
 }));
 vi.mock("../../../state/use-thread-selection", () => ({
-  useThreadSelection: () => ({ selectedThread: { environmentId: "environment" } }),
+  useThreadSelection: () => ({ selectedThread: { environmentId: state.environmentId } }),
 }));
 vi.mock("../../../state/use-selected-thread-worktree", () => ({
   useSelectedThreadWorktree: () => ({ selectedThreadCwd: "/repo" }),
@@ -135,11 +136,30 @@ it("requires a message until the selected host reports text generation ready", a
 });
 
 it("keeps GOAT 1 provider-based availability when no GOAT 2 capability exists", async () => {
+  // An environment no GOAT 2 session has ever reported on (a GOAT 1 host).
+  state.environmentId = "goat1-environment";
   state.serverConfig = { settings: {}, providers: [] };
   const root = createRoot(document.createElement("div"));
   try {
     await act(async () => root.render(<GitCommitSheet {...({} as Parameters<typeof GitCommitSheet>[0])} />));
     expect(state.buttons.get("Commit changes")!.disabled).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    state.serverConfig = null;
+    state.environmentId = "environment";
+  }
+});
+
+it("requires a message after the GOAT 2 session ends even if GOAT 1 config says ready", async () => {
+  const owner = {};
+  beginGitTextGeneration("environment", owner);
+  setGitTextGeneration("environment", owner, true);
+  clearGitTextGeneration("environment", owner);
+  state.serverConfig = { settings: {}, providers: [] };
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<GitCommitSheet {...({} as Parameters<typeof GitCommitSheet>[0])} />));
+    expect(state.buttons.get("Commit changes")!.disabled).toBe(true);
   } finally {
     act(() => root.unmount());
     state.serverConfig = null;
