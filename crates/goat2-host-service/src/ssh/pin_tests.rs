@@ -502,3 +502,55 @@ fn concurrent_publishers_of_one_alias_leave_exactly_one_whole_pin() {
         );
     }
 }
+
+/// A reader that checks a GOAT alias while another writer publishes it sees either no usable pin (and refuses) or the
+/// whole published key, never a torn pin, another key or a pass without its settings (coordinator P2 (a)).
+#[test]
+fn reads_during_a_publish_refuse_or_see_the_whole_pin() {
+    for _round in 0..20 {
+        let home = tempfile::tempdir().unwrap();
+        let alias = "goat2-10-0-0-5-1a2b3c4d";
+        let pin = hosts_dir(home.path()).join(format!("{alias}.known_hosts"));
+        let effective = ResolvedSsh {
+            host_key_alias: Some(alias.into()),
+            user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
+            global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
+            strict_host_key_checking: "true".into(),
+            update_host_keys: "false".into(),
+            ..resolved()
+        };
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let home = home.path().to_path_buf();
+            let done = done.clone();
+            let effective = effective.clone();
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    seen.push((
+                        pinned_key(&home, alias),
+                        verify_managed(&home, alias, &effective),
+                    ));
+                }
+                seen
+            })
+        };
+        let (lock, _txn) = publish_pin(home.path(), alias, &resolved(), &key()).unwrap();
+        drop(lock);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        for (read, verified) in reader.join().unwrap() {
+            assert!(
+                read.is_none() || read == Some(key()),
+                "torn or foreign pin: {read:?}"
+            );
+            match verified {
+                Ok(k) => assert_eq!(k, key()),
+                Err(PinError::Conflict(_)) => {}
+                Err(other) => {
+                    panic!("a read during publish must refuse as a conflict, not {other:?}")
+                }
+            }
+        }
+        assert_eq!(verify_managed(home.path(), alias, &effective), Ok(key()));
+    }
+}
