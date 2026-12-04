@@ -219,7 +219,7 @@
     "path": "thread.status",
     "name": "goat_thread_status",
     "summary": "Check a GOAT thread's status locally or on a remote host",
-    "description": "Read a thread's run phase, busy state, active run, and recent activity locally or on a remote Pen 2 peer without waiting.",
+    "description": "Read a thread's run phase, busy state, active run, and recent activity on this machine or with host on another machine, without waiting.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -246,7 +246,7 @@
         }
       }
     ],
-    "guide": "Read run phase and activity for any thread on this machine, or for your own, child or launched thread on a remote Pen 2 peer. Remote hosts enforce strict caller scope.",
+    "guide": "Read run phase and activity for any thread, on this machine or with host on another machine, not only your children or launches. On another machine, a worker member of the mesh reads only the threads it launched there.",
     "annotations": {
       "title": "Check a GOAT thread's status",
       "idempotentHint": true,

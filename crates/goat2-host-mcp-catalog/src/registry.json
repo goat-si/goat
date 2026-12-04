@@ -662,7 +662,7 @@
     "path": "thread.send",
     "name": "goat_thread_send",
     "summary": "Send to a GOAT thread",
-    "description": "Send a message to a thread on this machine, your child or any other, starting or steering a turn. mode interrupt stops the running turn and then starts a new turn with this message; to only stop a thread, use goat_thread_stop or goat_thread_interrupt.",
+    "description": "Send a message to any thread, on this machine or with host on another machine, starting or steering a turn. mode interrupt stops the running turn and then starts a new turn with this message; to only stop a thread, use goat_thread_stop or goat_thread_interrupt.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -709,7 +709,7 @@
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "Use clientRequestId for idempotent retries. Any thread on this machine can be messaged: your children and launches as their parent, any other thread when its runtime mode is not above yours (runtime_mode_escalation_denied otherwise). The message shows your thread as its sender. Archived threads, threads a person stopped (until their owner or the person resumes them) and your own thread are refused, and a thread in Plan mode cannot send. Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you.",
+    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you.",
     "annotations": {
       "title": "Send to a GOAT thread",
       "idempotentHint": false,
@@ -780,7 +780,7 @@
     "path": "thread.read",
     "name": "goat_thread_read",
     "summary": "Read a GOAT thread",
-    "description": "Read any thread's durable state and paginated messages: on this machine any thread, on another host what it allows.",
+    "description": "Read any thread's durable state and paginated messages, on this machine or with host on another machine.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -837,7 +837,7 @@
         }
       }
     ],
-    "guide": "Pass before to read a page before a sequence number, afterPosition for items after one. limit (or tail) takes the newest items, 20 by default and at most 100. view messages keeps the conversation, activity the tool work, summary returns the thread's status, open questions and result without lines. Any thread on this machine can be read, not only your children; writes such as thread.send and thread.interrupt stay with the thread's parent or launcher.",
+    "guide": "Pass before to read a page before a sequence number, afterPosition for items after one. limit (or tail) takes the newest items, 20 by default and at most 100. view messages keeps the conversation, activity the tool work, summary returns the thread's status, open questions and result without lines. Any thread can be read, here or with host on another machine, not only your children or launches; on another machine, a worker member of the mesh reads only the threads it launched there. Any thread can also be messaged with thread.send; thread.interrupt and thread.stop stay with the thread's parent or launcher.",
     "annotations": {
       "title": "Read a GOAT thread",
       "idempotentHint": true,

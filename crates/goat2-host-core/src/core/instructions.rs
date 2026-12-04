@@ -92,6 +92,11 @@ const RULE_SECRETS: &str = "- Secrets: request them with `handoff.create`, never
 
 const RULE_THREADS: &str = "- Threads: settle any thread, including this one, with `thread.organize` when asked. Links: `[title](goat-thread://v1/<threadId>)` with the exact id.";
 
+/// Owner 2026-12-04: agents were unsure whether they may message a thread they did not start.
+/// GOAT 1's rule (OrchestratorMcpService.ts:3453-3458 @9a305e95e5b): any thread, here or on another
+/// machine, within the caller's runtime mode.
+const RULE_MESSAGING: &str = "- Messaging: read or message any other thread, here or on another machine with `host`, not only your children or launches. A send is refused when the target's runtime mode is above yours; a worker member of the mesh reaches only the threads it launched there.";
+
 const RULE_LANES_ORIGIN_ASK: &str = "- Lanes: a parent's concurrent child-lane cap (default 32 busy children) bounds dispatched tasks, and some providers cannot cap their own native subagents to it. A dispatched lane ends with `thread.report_result`, a launched one reports with `origin.report`; raise decisions you cannot make with `request.ask`.";
 
 const RULE_LANES_ORIGIN_DECISION: &str = "- Lanes: a parent's concurrent child-lane cap (default 32 busy children) bounds dispatched tasks, and some providers cannot cap their own native subagents to it. A dispatched lane ends with `thread.report_result`, a launched one reports with `origin.report`; raise decisions you cannot make with `decision.request`.";
@@ -216,6 +221,10 @@ pub fn orchestration_with_options(listed: impl Fn(&str) -> bool, native_subagent
 
     if listed("thread.organize") {
         push_rule(&mut out, RULE_THREADS);
+    }
+
+    if listed("thread.send") && listed("thread.read") {
+        push_rule(&mut out, RULE_MESSAGING);
     }
 
     if listed("thread.report_result") {
