@@ -20,6 +20,7 @@ import {
 } from "./verify-binary-format.ts";
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
+import { removeTempTree } from "./temp-cleanup.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -346,7 +347,7 @@ export async function verifyMacArtifacts(
         const detach = await runner("hdiutil", ["detach", mountPoint]);
         if (detach.exitCode !== 0) problems.push(`${dmgName}: hdiutil detach failed: ${(detach.stderr || detach.stdout).trim()}`);
       }
-      await rm(tempMount, { recursive: true, force: true });
+      await removeTempTree(tempMount);
     }
   }
 
@@ -388,7 +389,7 @@ export async function verifyMacArtifacts(
           }
         }
       } finally {
-        await rm(tempZip, { recursive: true, force: true });
+        await removeTempTree(tempZip);
       }
     }
   }
@@ -446,7 +447,7 @@ export async function verifyMacArtifacts(
           });
         }
       } finally {
-        await rm(tempExtract, { recursive: true, force: true });
+        await removeTempTree(tempExtract);
       }
     }
   }
@@ -545,7 +546,7 @@ export async function verifyPlatformArtifacts(
             }
           }
         } finally {
-          await rm(tempDesktop, { recursive: true, force: true });
+          await removeTempTree(tempDesktop);
         }
       }
     } else {
@@ -620,7 +621,7 @@ export async function verifyPlatformArtifacts(
           }
         }
       } finally {
-        await rm(tempExtract, { recursive: true, force: true });
+        await removeTempTree(tempExtract);
       }
     }
   }
