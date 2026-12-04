@@ -1478,6 +1478,136 @@ async fn a_late_turn_start_answer_stops_that_turn() {
     finish(h).await;
 }
 
+/// P0-03.2 (v1 #3444): a turn Codex starts after GOAT already settled its start (here the
+/// turn/start answer came after its deadline, so the run ended Unknown) is interrupted; when
+/// Codex accepts the interrupt and the turn keeps running, GOAT ends the process after the stop
+/// grace, as it does for a stopped turn it owns. Nothing else would stop that turn: the thread
+/// is idle, so no Stop reaches it, and only a next start's guard would notice it.
+#[tokio::test]
+async fn a_late_turn_that_ignores_its_interrupt_ends_the_process_after_the_stop_grace() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    // Codex accepts the interrupt, but the turn keeps running and never completes.
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    entries.push(emit(json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": "late-turn", "itemId": "old-msg", "delta": "still here"}})));
+    let t = synthetic("late-start-ignores-interrupt", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    // The grace counts from the late answer, which the running fake sends, so no fixed sleep
+    // decides this: wait (bounded by next()'s 10 s) for the process to be ended.
+    let reason = loop {
+        match next(&mut h).await {
+            EngineEvent::Exited { reason } => break reason,
+            EngineEvent::TurnFinished { .. } | EngineEvent::TurnStarted { .. } => {
+                panic!("the late turn never belonged to a run")
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(
+        reason,
+        "the stop did not finish within the grace period; GOAT ended the Codex process"
+    );
+}
+
+/// P0-03.2: a late turn that ends after its interrupt clears its stop grace; the process stays.
+#[tokio::test]
+async fn a_late_turn_that_ends_after_its_interrupt_keeps_the_process() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    entries.push(emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": late("interrupted")}})));
+    let t = synthetic("late-start-ends", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.stop_grace = Duration::from_millis(400);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Unknown { .. }),
+        "{result:?}"
+    );
+    // Well past the late answer (600 ms) plus the grace (400 ms): no stop-timer exit.
+    let quiet = tokio::time::timeout(Duration::from_millis(2000), async {
+        loop {
+            if let EngineEvent::Exited { reason } = next(&mut h).await {
+                return reason;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "no stop-timer exit: {quiet:?}");
+    finish(h).await;
+}
+
 #[tokio::test]
 async fn idle_process_stops() {
     let t = load("codex-0.167.0/basic.json");

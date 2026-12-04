@@ -879,6 +879,7 @@ async fn start_launched(
         steers: HashMap::new(),
         next_steer: 0,
         stop_deadline: None,
+        late_stops: HashMap::new(),
         idle_deadline: None,
         native_code_mode_reported: native_code_mode,
         exited: false,
@@ -1804,6 +1805,11 @@ struct Actor {
     steers: HashMap<u64, WaitingSteer>,
     next_steer: u64,
     stop_deadline: Option<Instant>,
+    /// P0-03.2 (v1 #3444): turns Codex started after GOAT had settled their start (a late
+    /// turn/start answer), each with the end of its stop grace. GOAT interrupted them; one still
+    /// running at its deadline ends the process, as an owned turn's stop does ([Self::stop_deadline]).
+    /// Only these turns, never a foreign turn GOAT did not start (its stop kills nothing).
+    late_stops: HashMap<String, Instant>,
     idle_deadline: Option<Instant>,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
@@ -1901,6 +1907,9 @@ impl Actor {
             }
         };
         take(self.stop_deadline);
+        for at in self.late_stops.values() {
+            take(Some(*at));
+        }
         take(self.idle_deadline);
         if let Some(Dispatch {
             phase: DispatchPhase::CompactWaiting { deadline: at, .. },
@@ -2960,6 +2969,10 @@ impl Actor {
             return;
         }
         self.stopped_turns.insert(turn.clone());
+        // v1 #3444: Codex may accept the interrupt and keep the turn running. No run owns it and
+        // the thread reads idle, so no Stop can reach it: bound it with the stop grace.
+        self.late_stops
+            .insert(turn.clone(), Instant::now() + self.options.stop_grace);
         self.spawn_interrupt(&turn);
     }
 
@@ -3007,6 +3020,8 @@ impl Actor {
                 self.thread_active = status.is_active();
                 if matches!(status, ThreadStatusWire::Idle | ThreadStatusWire::NotLoaded) {
                     self.native_running = None;
+                    // An idle thread runs no turn: a late turn GOAT stopped has ended.
+                    self.late_stops.clear();
                 }
                 self.after_quiet().await;
             }
@@ -3157,6 +3172,7 @@ impl Actor {
                     }
                     self.stopped_turns.remove(&turn);
                 }
+                self.late_stops.remove(&turn);
                 self.after_quiet().await;
             }
             Notification::ItemStarted(n) => {
@@ -4811,6 +4827,15 @@ impl Actor {
         }
         if self.stop_deadline.is_some_and(|at| now >= at) {
             self.stop_deadline = None;
+            self.exit(
+                "the stop did not finish within the grace period; GOAT ended the Codex process",
+                false,
+            )
+            .await;
+            return;
+        }
+        if self.late_stops.values().any(|at| now >= *at) {
+            self.late_stops.clear();
             self.exit(
                 "the stop did not finish within the grace period; GOAT ended the Codex process",
                 false,
