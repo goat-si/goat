@@ -90,6 +90,7 @@ export const reserveProxyCall = Effect.fn("ComputerUseLeaseProxy.reserveCall")(f
     ...(selectedForeground === undefined
       ? {}
       : { foregroundGrantId: selectedForeground.handoffId }),
+    supportsSpaceCheck: true,
     name,
     args,
     ...(app === undefined ? {} : { app }),

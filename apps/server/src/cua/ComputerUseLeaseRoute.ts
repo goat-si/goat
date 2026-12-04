@@ -57,6 +57,8 @@ import {
 } from "./ComputerUseLeaseThreadStream.ts";
 import { watchClaimChanges } from "./ComputerUseLeaseClaimChanges.ts";
 import { LEASE_HEARTBEAT_HEADER, LEASE_HEARTBEAT_MS } from "./ComputerUseLeaseStreamFollower.ts";
+import * as SpaceApprovalHandoffs from "../handoffs/ApprovalHandoffs.ts";
+import { approveSpaceSwitch } from "./ComputerUseSpaceApproval.ts";
 import { movesPersonPointer } from "./ComputerUsePointerPolicy.ts";
 import { makeComputerUseHistory } from "./ComputerUseHistory.ts";
 import { recordAdmittedCall } from "./ComputerUseHistoryAdmission.ts";
@@ -655,6 +657,24 @@ const makeCallLayer = (serverScope: Scope.Scope) =>
             };
           }
         }
+        if (call.value.action === "validate" && call.value.spaceSwitch !== undefined) {
+          const original = leases.reservedCall?.(threadId, call.value);
+          if (result.status === "admitted" && original === undefined) {
+            result = { status: "refused", detail: "space_switch_blocked" };
+          } else if (result.status === "admitted" && original !== undefined) {
+            result = yield* approveSpaceSwitch(
+              threadId,
+              original,
+              call.value.spaceSwitch,
+              result,
+              true,
+            ).pipe(
+              Effect.orElseSucceed(
+                () => ({ status: "refused", detail: "space_switch_blocked" }) as const,
+              ),
+            );
+          }
+        }
         const stamp = historyStamp(yield* Clock.currentTimeMillis);
         if (call.value.action === "reserve" && result.status === "refused") {
           const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
@@ -812,4 +832,8 @@ export const layer = Layer.unwrap(
       controlCutoffLayer,
     );
   }),
+);
+
+export const layerWithApprovals = layer.pipe(
+  HttpRouter.provideRequest(SpaceApprovalHandoffs.layer),
 );

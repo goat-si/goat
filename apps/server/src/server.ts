@@ -955,7 +955,7 @@ const layerMakeRoutes = Layer.mergeAll(
         ),
       ),
     ).pipe(Layer.provide(Layer.mergeAll(layerFleetHealth, layerFleetPressure))),
-    ComputerUseLeaseRoute.layer,
+    ComputerUseLeaseRoute.layerWithApprovals,
     HandoffExpiry.layer,
   ).pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),

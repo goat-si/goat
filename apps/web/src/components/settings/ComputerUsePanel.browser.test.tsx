@@ -128,6 +128,7 @@ function Harness({ f }: { f: Fixture }) {
       localMac={f.localMac}
       localCheck={f.localCheck}
       disabledSkills={f.disabledSkills}
+      keepCurrentSpace={false}
       movePointer={f.movePointer}
       strictInputGuards={false}
       keepTypedText={false}
@@ -435,6 +436,29 @@ it.each([
     expect(f.save).toHaveBeenLastCalledWith({ disabledBuiltInSkills: [skill] });
   },
 );
+it("saves Space protection on a Mac independently of strict input guards", async () => {
+  const name = "Keep my current Space";
+  const f = setup({ enabled: true });
+  state.searchTargetId = "computer-use-keep-current-space";
+  await using screen = await render(panel(f));
+  await expect.element(screen.getByRole("switch", { name })).not.toBeChecked();
+  await clickSwitch(name);
+  expect(f.save).toHaveBeenLastCalledWith({ cuaKeepCurrentSpace: true });
+});
+it("does not offer Mac Space protection on Windows", async () => {
+  const f = setup({
+    enabled: true,
+    status: { platform: "win32", running: false, tools: "unavailable" },
+  });
+  state.searchTargetId = "computer-use-keep-current-space";
+  await using screen = await render(panel(f));
+  await expect
+    .element(screen.getByRole("switch", { name: "Strict input guards" }))
+    .toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("switch", { name: "Keep my current Space" }))
+    .not.toBeInTheDocument();
+});
 it("the pointer switch is off by default and saves the host's pointer choice", async () => {
   const name = "Let agents move my pointer";
   const f = setup({ enabled: true });

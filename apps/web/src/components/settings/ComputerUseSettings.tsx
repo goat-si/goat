@@ -28,6 +28,10 @@ export function useComputerUseHost(environmentId: EnvironmentId, local: boolean)
     environmentId,
     (settings) => settings.cuaStrictInputGuards,
   );
+  const keepCurrentSpace = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.cuaKeepCurrentSpace,
+  );
   const movePointer = useEnvironmentSettings(environmentId, (settings) => settings.cuaMovePointer);
   const keepTypedText = useEnvironmentSettings(
     environmentId,
@@ -88,6 +92,7 @@ export function useComputerUseHost(environmentId: EnvironmentId, local: boolean)
   return {
     enabled,
     disabledSkills,
+    keepCurrentSpace,
     movePointer,
     strictInputGuards,
     keepTypedText,
@@ -198,6 +203,7 @@ function ComputerUseControls({
         localMac={host.localMac}
         localCheck={host.localCheck}
         disabledSkills={host.disabledSkills}
+        keepCurrentSpace={host.keepCurrentSpace}
         movePointer={host.movePointer}
         strictInputGuards={host.strictInputGuards}
         keepTypedText={host.keepTypedText}

@@ -96,6 +96,9 @@ export const SETTINGS_ACCESS = {
   computerUseKeepTypedText: person("It stores typed text in the computer use history."),
   disabledBuiltInSkills: agent,
   cuaFullAccessAutoAdmit: person(GRANTS_AGENTS),
+  cuaKeepCurrentSpace: person(
+    "A person chooses when agents may bring windows from another macOS Space forward.",
+  ),
   cuaMovePointer: person(GRANTS_AGENTS),
   cuaStrictInputGuards: person("A person chooses whether input guards restrict agents."),
   cuaAllowedApps: person(GRANTS_AGENTS),

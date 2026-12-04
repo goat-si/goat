@@ -11,11 +11,11 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { proxyCallAdmission } from "./ComputerUseLeaseCallPermissions.ts";
 import { makeTokenFirst } from "./ComputerUseTokenFirst.ts";
 import { makeLeaseFlags } from "./ComputerUseLeaseProxyFlags.ts";
 import { typeAutomationRefusal } from "./ComputerUseAutomationRefusal.ts";
 import { typeManifestRefusal } from "./ComputerUseManifestRefusal.ts";
+import { makeProxySpaceGuard } from "./ComputerUseProxySpaceGuard.ts";
 import * as Admission from "./ComputerUseLeaseProxyAdmission.ts";
 import { makeLeaseProxyLifecycle, type Running } from "./ComputerUseLeaseProxyLifecycle.ts";
 import { makeLeaseProxyHandshake } from "./ComputerUseLeaseProxyHandshake.ts";
@@ -594,7 +594,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     Effect.catchCause(() => end("lost")),
     Effect.forkScoped,
   );
-  const { proveDisplay, refuseCall } = makeProxyChecks({
+  const { proveDisplay, refuseCall, readSpace } = makeProxyChecks({
     current: () => lifecycle.current,
     ownAnswers,
     ended,
@@ -629,6 +629,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     deadline: () => deadline,
     expire: end("expired"),
   });
+  const confirmDispatch = makeProxySpaceGuard(options, readSpace);
   const refreshManifest = refreshDriverManifest({
     stamp: options.manifestStamp,
     current: () => lifecycle.current,
@@ -858,6 +859,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
     }
     let reservationId: string | undefined;
     let permissionDeadline = Infinity;
+    let checkCurrentSpace = false;
     if (isRequest && message?.method === "tools/call") {
       const admission = yield* Admission.reserveProxyCall(options, {
         id,
@@ -875,6 +877,7 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
       reservationId = admission.reservationId;
       if (reservationId !== undefined) sink.setReservation?.(reservationId);
       permissionDeadline = admission.deadline;
+      checkCurrentSpace = admission.checkCurrentSpace === true;
       if (!stillCurrent() || admission.refused !== undefined) {
         if (reservationId !== undefined)
           yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
@@ -916,33 +919,26 @@ export const runLeaseProxy = Effect.fn("ComputerUseLeaseProxy.run")(function* <E
         return yield* sink.answer(notSent(id));
       }
     }
-    if (
-      isRequest &&
-      message?.method === "tools/call" &&
-      kinds.length > 0 &&
-      options.onAgentInput !== undefined &&
-      reservationId !== undefined
-    ) {
-      const decision = yield* options.reservation({
-        action: "validate",
-        controlId: options.controlId,
-        connectionId: current.connectionId,
-        reservationId,
-      });
-      const confirmation = proxyCallAdmission(
+    if (isRequest && message?.method === "tools/call") {
+      const confirmation = yield* confirmDispatch({
         id,
         message,
-        decision,
-        listed,
-        options.bundleIds,
+        current,
         reservationId,
-      );
+        listed,
+        stillCurrent,
+        checkCurrentSpace,
+        requireConfirmation: kinds.length > 0 && options.onAgentInput !== undefined,
+      });
       permissionDeadline = Math.min(permissionDeadline, confirmation.deadline);
       if (!stillCurrent() || confirmation.refused !== undefined) {
-        yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
+        if (reservationId !== undefined)
+          yield* release({ reservationId, connectionId: current.connectionId }, undefined, true);
         yield* agentInput.ended(JSON.stringify(id));
         yield* drawOverlay({ type: "reply", id: JSON.stringify(id), failed: true });
-        return yield* sink.answer(confirmation.refused ?? notSent(id));
+        return yield* sink.answer(
+          stillCurrent() ? (confirmation.refused ?? notSent(id)) : notSent(id),
+        );
       }
     }
     // The last checks, the call's registration and the write run as one step with no scheduler

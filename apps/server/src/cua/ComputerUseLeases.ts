@@ -213,6 +213,7 @@ export class ComputerUseLeases extends Context.Service<
       threadId: ThreadId,
       controlId: string,
     ) => Effect.Effect<ComputerUseControlState, ComputerUseLeaseError>;
+    readonly reservedCall?: ReturnType<typeof makeCallReservations>["lookup"];
     readonly callReservation: (
       threadId: ThreadId,
       call: ComputerUseCallReservation,
@@ -814,6 +815,7 @@ const make = Effect.gen(function* () {
       changed,
       settle,
     }),
+    reservedCall: reservations.lookup,
     callReservation: calls.reserve,
     releaseApps: calls.releaseApps,
     streamOpened: calls.streamOpened,

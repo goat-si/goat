@@ -12,6 +12,12 @@ export const COMPUTER_USE_SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "computer-use-keep-current-space",
+    title: msg("Keep my current Space"),
+    to: "/settings/integrations",
+    searchTerms: ["computer use macOS desktop space foreground window focus advanced"],
+  },
+  {
     id: "computer-use-move-pointer",
     title: msg("Let agents move my pointer"),
     to: "/settings/integrations",

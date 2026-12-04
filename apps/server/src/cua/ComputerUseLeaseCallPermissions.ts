@@ -37,6 +37,7 @@ export const withCallPermissions = (
     readonly validUntil?: number;
   },
   strict = true,
+  checkCurrentSpace = false,
 ): ComputerUseCallAdmission =>
   decision.status === "admitted"
     ? {
@@ -44,6 +45,7 @@ export const withCallPermissions = (
         permissions: {
           ...(state.apps === undefined ? {} : { apps: state.apps }),
           validUntilMillis: state.validUntil ?? state.wakeAt,
+          ...(checkCurrentSpace ? { checkCurrentSpace: true as const } : {}),
           ...(strict ? {} : { strictInputGuards: false as const }),
         },
       }
@@ -114,6 +116,7 @@ export const proxyCallAdmission = (
   }
   return {
     refused: admissionScopeRefusal(id, message, decision.permissions, listed, bundleIds),
+    checkCurrentSpace: decision.permissions?.checkCurrentSpace === true,
     reservationId: decision.reservationId ?? undefined,
     deadline: decision.permissions?.validUntilMillis ?? Infinity,
   };
