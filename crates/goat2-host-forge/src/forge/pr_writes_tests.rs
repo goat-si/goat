@@ -55,7 +55,7 @@ fn comment_requires_both_provider_and_viewer_permission() {
 }
 
 #[test]
-fn merge_requires_an_expected_head_and_an_advertised_strategy() {
+fn merge_checks_advertised_strategy_and_supported_expected_head() {
     let capability = json!({"diff":true,"comment":true,"actions":["merge"],"mergeMethods":["squash"],"expectedHeadMergeMethods":["squash"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
     let viewer = json!({"actions":["merge"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
     let caps = serde_json::from_value(capability).unwrap();
@@ -74,7 +74,7 @@ fn merge_requires_an_expected_head_and_an_advertised_strategy() {
             &viewer,
             Some(&merge)
         )
-        .is_err()
+        .is_ok()
     );
     assert!(
         authorize(
@@ -113,6 +113,40 @@ fn default_merge_method_comes_from_actual_merge_capabilities() {
     let mut input = json!({"action":"merge","headSha":"abc"});
     select_default_method("pr.run_action", &mut input, &caps, &viewer, Some(&merge)).unwrap();
     assert_eq!(input["mergeMethod"], "squash");
+}
+
+#[test]
+fn v1_merge_without_an_expected_head_remains_available() {
+    let capability = json!({"diff":true,"comment":true,"actions":["merge"],"mergeMethods":["merge"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let viewer = json!({"actions":["merge"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps = serde_json::from_value(capability).unwrap();
+    let viewer = serde_json::from_value(viewer).unwrap();
+    let merge = MergeCapabilities {
+        merge: true,
+        squash: false,
+        rebase: false,
+        fast_forward: None,
+    };
+    assert!(
+        authorize(
+            "pr.run_action",
+            &json!({"action":"merge","mergeMethod":"merge"}),
+            &caps,
+            &viewer,
+            Some(&merge)
+        )
+        .is_ok()
+    );
+    assert!(
+        authorize(
+            "pr.run_action",
+            &json!({"action":"merge","mergeMethod":"merge","headSha":"abc"}),
+            &caps,
+            &viewer,
+            Some(&merge)
+        )
+        .is_err()
+    );
 }
 
 #[test]

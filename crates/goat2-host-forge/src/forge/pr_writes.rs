@@ -707,14 +707,6 @@ fn authorize(
                     .get("mergeMethod")
                     .and_then(Value::as_str)
                     .unwrap_or("merge");
-                if action == "merge"
-                    && input
-                        .get("headSha")
-                        .and_then(Value::as_str)
-                        .is_none_or(str::is_empty)
-                {
-                    return Err(deny());
-                }
                 let available = merge.is_some_and(|m| match strategy {
                     "merge" => m.merge,
                     "squash" => m.squash,
