@@ -1125,3 +1125,565 @@ async fn stale_rpc_cannot_evict_replace_or_mark_legacy_newer_generation_mux_conn
 
     pen.stop();
 }
+
+fn sample_peer_status(device: &str, collected_at: &str) -> PeerHostStatus {
+    serde_json::from_value(serde_json::json!({
+        "machine": { "nodeId": device, "name": "Peer Worker" },
+        "serverVersion": "1",
+        "platform": "macos",
+        "arch": "aarch64",
+        "collectedAt": collected_at,
+        "protocolVersion": 1,
+        "minProtocolVersion": 1,
+        "capabilities": ["cards", "host_status"],
+        "threads": { "running": 0, "waiting": 0, "queued": 0, "subagentsRunning": 0 },
+        "providers": []
+    }))
+    .unwrap()
+}
+
+struct ScriptedCall {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    outcome: Option<PeerHostStatus>,
+}
+
+struct ScriptedStatusTransport {
+    device: String,
+    calls: Mutex<std::collections::VecDeque<ScriptedCall>>,
+    fallback_outcome: Option<PeerHostStatus>,
+}
+
+impl PeerTransport for ScriptedStatusTransport {
+    fn open(&self, _target: ServiceTarget) -> TransportFuture {
+        let scripted = self.calls.lock().unwrap().pop_front();
+        let fallback = self.fallback_outcome.clone();
+        let device = self.device.clone();
+        Box::pin(async move {
+            let outcome = match scripted {
+                Some(call) => {
+                    call.entered.notify_one();
+                    call.release.notified().await;
+                    call.outcome
+                }
+                None => fallback,
+            };
+            let Some(status) = outcome else {
+                return Err(LinkError::Refused);
+            };
+            let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server_io)
+                    .await
+                    .expect("accept scripted status ws");
+                let h = hello(&device);
+                let hello_frame = HostFrame::MeshHello {
+                    hello: h.hello,
+                    machine: h.machine,
+                };
+                ws.send(Message::Text(
+                    serde_json::to_string(&hello_frame).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+                ws.send(Message::Text(
+                    serde_json::to_string(&status).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+                let _ = ws.close(None).await;
+            });
+            Ok(Box::pin(client_io) as PeerIo)
+        })
+    }
+}
+
+fn state_of(pen: &PenLinks, device: &str) -> MachineState {
+    pen.fleet_machines()
+        .into_iter()
+        .find(|m| m.status.machine.node_id == device)
+        .expect("machine row")
+        .status
+        .state
+}
+
+#[tokio::test]
+async fn stale_ok_status_cannot_clear_newer_link_disconnect_after_detach() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let transport = Arc::new(ScriptedStatusTransport {
+        device: "device-a".into(),
+        calls: Mutex::new(std::collections::VecDeque::from([ScriptedCall {
+            entered: entered.clone(),
+            release: release.clone(),
+            outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:01Z")),
+        }])),
+        fallback_outcome: None,
+    });
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        transport,
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    // Force legacy single-shot status path so the call hits `ScriptedStatusTransport::open` once.
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .legacy_no_mux
+        .insert(A.to_owned());
+
+    // Start an in-flight status RPC before the active link drops.
+    let pen_rpc = pen.clone();
+    let rpc =
+        tokio::spawn(async move { pen_rpc.fetch_host_status_for_member(A, "device-a").await });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("status RPC should enter transport");
+
+    // While the RPC is in flight: link connects, then drops (host_unreachable = true), then detaches.
+    let link_gen = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().link_gen
+    };
+    let conn_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .expect("link connected");
+    pen.on_link_disconnected(A, link_gen, conn_gen);
+    assert_eq!(state_of(&pen, "device-a"), MachineState::GoatOff);
+
+    // Now release the earlier pre-disconnect `Ok(status)` reply.
+    release.notify_one();
+    let res = rpc.await.unwrap();
+    assert!(
+        res.is_ok(),
+        "superseded status RPC should still return Ok to its caller, got {res:?}"
+    );
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::GoatOff,
+        "stale pre-disconnect Ok status must NOT clear host_unreachable back to Online"
+    );
+    assert!(
+        pen.cached_status(A).is_none(),
+        "stale pre-disconnect Ok status must NOT overwrite member last_status"
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn stale_unreachable_status_cannot_override_newer_link_connect_and_clean_detach() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let transport = Arc::new(ScriptedStatusTransport {
+        device: "device-a".into(),
+        calls: Mutex::new(std::collections::VecDeque::from([ScriptedCall {
+            entered: entered.clone(),
+            release: release.clone(),
+            outcome: None,
+        }])),
+        fallback_outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:02Z")),
+    });
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        transport,
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .legacy_no_mux
+        .insert(A.to_owned());
+
+    // Start an in-flight status RPC that will eventually fail with Unreachable.
+    let pen_rpc = pen.clone();
+    let rpc =
+        tokio::spawn(async move { pen_rpc.fetch_host_status_for_member(A, "device-a").await });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("status RPC should enter transport");
+
+    // While the RPC is in flight: peer recovers, link connects, then detaches cleanly (Summary/LRU).
+    let link_gen = {
+        let held = pen.members.lock().unwrap();
+        held.get(A).unwrap().link_gen
+    };
+    let _conn_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .expect("link connected");
+    // Wait for `on_link_connected`'s follow-up status fetch to settle BEFORE detaching, so the
+    // stale pre-connect Unreachable reply below is deterministically the last event to arrive.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while pen.cached_status(A).is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "on_link_connected status fetch did not settle"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    {
+        let mut held = pen.members.lock().unwrap();
+        let m = held.get_mut(A).unwrap();
+        m.connected = false;
+        m.link_gen = pen.next_gen();
+    }
+    assert_eq!(state_of(&pen, "device-a"), MachineState::Online);
+
+    // Now release the earlier pre-connect Unreachable failure.
+    release.notify_one();
+    let err = rpc.await.unwrap().unwrap_err();
+    assert!(matches!(err, PeerStatusError::Unreachable(_)), "{err:?}");
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::Online,
+        "stale pre-connect Unreachable failure must NOT flip a healthy detached machine to GoatOff"
+    );
+    pen.stop();
+}
+
+#[tokio::test]
+async fn out_of_order_concurrent_status_rpcs_keep_newer_observation() {
+    let entered_1 = Arc::new(tokio::sync::Notify::new());
+    let release_1 = Arc::new(tokio::sync::Notify::new());
+    let entered_2 = Arc::new(tokio::sync::Notify::new());
+    let release_2 = Arc::new(tokio::sync::Notify::new());
+    let entered_3 = Arc::new(tokio::sync::Notify::new());
+    let release_3 = Arc::new(tokio::sync::Notify::new());
+    let entered_4 = Arc::new(tokio::sync::Notify::new());
+    let release_4 = Arc::new(tokio::sync::Notify::new());
+    release_2.notify_one();
+    release_4.notify_one();
+
+    let transport = Arc::new(ScriptedStatusTransport {
+        device: "device-a".into(),
+        calls: Mutex::new(std::collections::VecDeque::from([
+            ScriptedCall {
+                entered: entered_1.clone(),
+                release: release_1.clone(),
+                outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:01Z")),
+            },
+            ScriptedCall {
+                entered: entered_2.clone(),
+                release: release_2,
+                outcome: None,
+            },
+            ScriptedCall {
+                entered: entered_3.clone(),
+                release: release_3.clone(),
+                outcome: None,
+            },
+            ScriptedCall {
+                entered: entered_4.clone(),
+                release: release_4,
+                outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:04Z")),
+            },
+        ])),
+        fallback_outcome: None,
+    });
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        transport,
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .legacy_no_mux
+        .insert(A.to_owned());
+
+    // Direction 1: older RPC #1 (Ok) starts first, newer RPC #2 (Unreachable) finishes first -> GoatOff must hold.
+    let pen_1 = pen.clone();
+    let rpc_1 =
+        tokio::spawn(async move { pen_1.fetch_host_status_for_member(A, "device-a").await });
+    tokio::time::timeout(Duration::from_secs(2), entered_1.notified())
+        .await
+        .unwrap();
+    let res_2 = pen.fetch_host_status_for_member(A, "device-a").await;
+    assert!(matches!(res_2, Err(PeerStatusError::Unreachable(_))));
+    assert_eq!(state_of(&pen, "device-a"), MachineState::GoatOff);
+
+    release_1.notify_one();
+    assert!(rpc_1.await.unwrap().is_ok());
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::GoatOff,
+        "older Ok RPC finishing after newer Unreachable must not clear GoatOff"
+    );
+
+    // Direction 2: older RPC #3 (Unreachable) starts first, newer RPC #4 (Ok) finishes first -> Online must hold.
+    let pen_3 = pen.clone();
+    let rpc_3 =
+        tokio::spawn(async move { pen_3.fetch_host_status_for_member(A, "device-a").await });
+    tokio::time::timeout(Duration::from_secs(2), entered_3.notified())
+        .await
+        .unwrap();
+    let res_4 = pen.fetch_host_status_for_member(A, "device-a").await;
+    assert!(res_4.is_ok(), "{res_4:?}");
+    assert_eq!(state_of(&pen, "device-a"), MachineState::Online);
+
+    release_3.notify_one();
+    assert!(matches!(
+        rpc_3.await.unwrap(),
+        Err(PeerStatusError::Unreachable(_))
+    ));
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::Online,
+        "older Unreachable RPC finishing after newer Ok must not regress Online to GoatOff"
+    );
+
+    pen.stop();
+}
+
+#[tokio::test]
+async fn saturated_dial_gate_does_not_poison_healthy_unlinked_peer_to_goat_off() {
+    struct CountingRefusingTransport {
+        opens: Arc<AtomicU64>,
+    }
+    impl PeerTransport for CountingRefusingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+
+    let opens = Arc::new(AtomicU64::new(0));
+    let remote_links = RemoteLinks::new();
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingRefusingTransport {
+            opens: opens.clone(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .legacy_no_mux
+        .insert(A.to_owned());
+
+    // Occupy all 4 shared DialGate slots (DIAL_HOLD is 5s > HOST_STATUS_RPC_TIMEOUT 3s).
+    let mut held_slots = Vec::new();
+    for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+        held_slots.push(remote_links.gate().admit(DialRank::Direct).await);
+    }
+
+    // 1. Periodic unlinked probe hitting local gate saturation must NOT dial and must NOT poison
+    // the healthy peer into GoatOff.
+    pen.probe_unlinked_host_status(A, "device-a").await;
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        0,
+        "probe must not have dialed while all DialGate slots are held"
+    );
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::Online,
+        "local DialGate saturation must NOT mark a healthy unlinked peer GoatOff"
+    );
+
+    // 2. Re-acquire fresh slots and verify explicit status RPC also bounds caller wait without
+    // poisoning reachability when no remote dial was ever attempted.
+    drop(held_slots);
+    let mut held_slots_2 = Vec::new();
+    for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+        held_slots_2.push(remote_links.gate().admit(DialRank::Direct).await);
+    }
+    let err = pen
+        .fetch_host_status_for_member(A, "device-a")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PeerStatusError::Unreachable(_)), "{err:?}");
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::Online,
+        "explicit status RPC timing out in local DialGate must NOT mark peer GoatOff"
+    );
+
+    // 3. Release gate slots: an actual remote refusal DOES transition to GoatOff.
+    drop(held_slots_2);
+    pen.probe_unlinked_host_status(A, "device-a").await;
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(state_of(&pen, "device-a"), MachineState::GoatOff);
+
+    pen.stop();
+}
+
+#[tokio::test]
+async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
+    struct ConcurrencyTrackingTransport {
+        in_flight: Arc<AtomicU64>,
+        max_in_flight: Arc<AtomicU64>,
+        total_opens: Arc<AtomicU64>,
+    }
+    impl PeerTransport for ConcurrencyTrackingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let in_flight = self.in_flight.clone();
+            let max_in_flight = self.max_in_flight.clone();
+            let total_opens = self.total_opens.clone();
+            Box::pin(async move {
+                total_opens.fetch_add(1, Ordering::SeqCst);
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_in_flight.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Err(LinkError::Refused)
+            })
+        }
+    }
+
+    let in_flight = Arc::new(AtomicU64::new(0));
+    let max_in_flight = Arc::new(AtomicU64::new(0));
+    let total_opens = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    let mut online_members = Vec::new();
+    let mut offline_members = Vec::new();
+    for i in 0..8usize {
+        let ch = (b'a' + i as u8) as char;
+        let node: String = std::iter::repeat_n(ch, 26).collect();
+        let dev = format!("dev-{i}");
+        bindings.check_and_bind(&dev, &node, T).unwrap();
+        online_members.push(SnapshotMember {
+            node_id: node.clone(),
+            noise_pub: "k".into(),
+            name: format!("Worker {i}"),
+            online: true,
+        });
+        offline_members.push(SnapshotMember {
+            node_id: node,
+            noise_pub: "k".into(),
+            name: format!("Worker {i}"),
+            online: false,
+        });
+    }
+
+    let pen = PenLinks::with_transport(
+        Arc::new(ConcurrencyTrackingTransport {
+            in_flight: in_flight.clone(),
+            max_in_flight: max_in_flight.clone(),
+            total_opens: total_opens.clone(),
+        }),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&online_members);
+    // Mark all 8 members unreachable so offline -> online triggers reboot rechecks.
+    {
+        let mut held = pen.members.lock().unwrap();
+        for m in held.values_mut() {
+            m.host_unreachable = true;
+        }
+    }
+
+    // Flap all 8 members offline -> online three times rapidly.
+    for _ in 0..3 {
+        pen.sync(&offline_members);
+        pen.sync(&online_members);
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while total_opens.load(Ordering::SeqCst) < 8 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected bounded reboot rechecks to probe all 8 members, saw {}",
+            total_opens.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        max_in_flight.load(Ordering::SeqCst) <= 4,
+        "reboot rechecks must stay bounded to <= 4 concurrent probes, saw {}",
+        max_in_flight.load(Ordering::SeqCst)
+    );
+
+    pen.stop();
+}
+
+#[tokio::test]
+async fn delayed_gate_release_before_deadline_does_not_mark_healthy_remote_goat_off() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let transport = Arc::new(ScriptedStatusTransport {
+        device: "device-a".into(),
+        calls: Mutex::new(std::collections::VecDeque::from([ScriptedCall {
+            entered: entered.clone(),
+            release: release.clone(),
+            outcome: Some(sample_peer_status("device-a", "2026-12-04T00:00:05Z")),
+        }])),
+        fallback_outcome: None,
+    });
+    let remote_links = RemoteLinks::new();
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        transport,
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .legacy_no_mux
+        .insert(A.to_owned());
+
+    // Occupy all 4 DialGate slots, start an explicit status RPC, then release the gate shortly
+    // before the 3s caller deadline so the healthy remote only gets ~300ms to answer.
+    let mut held_slots = Vec::new();
+    for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
+        held_slots.push(remote_links.gate().admit(DialRank::Direct).await);
+    }
+    let pen_rpc = pen.clone();
+    let rpc =
+        tokio::spawn(async move { pen_rpc.fetch_host_status_for_member(A, "device-a").await });
+
+    tokio::time::sleep(Duration::from_millis(2700)).await;
+    drop(held_slots);
+
+    // Deterministically wait until the RPC actually passed DialGate and entered `transport.open`.
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("RPC should enter transport right after gate release");
+
+    // Let the 3s caller deadline expire while the healthy remote is still answering (~300ms left).
+    let err = rpc.await.unwrap().unwrap_err();
+    assert!(matches!(err, PeerStatusError::Unreachable(_)), "{err:?}");
+    assert_eq!(
+        state_of(&pen, "device-a"),
+        MachineState::Online,
+        "caller timeout after local DialGate consumed most of the budget must NOT mark healthy remote GoatOff"
+    );
+
+    release.notify_one();
+    pen.stop();
+}
