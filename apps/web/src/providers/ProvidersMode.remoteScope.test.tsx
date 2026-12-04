@@ -202,12 +202,16 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function flush(): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  });
+async function waitForUi<T>(fn: () => T, timeout = 5000): Promise<T> {
+  return vi.waitFor(
+    async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return fn();
+    },
+    { timeout, interval: 10 },
+  );
 }
 
 function makeProviders(suffix: string): ServerProviderEntry[] {
@@ -283,6 +287,7 @@ function mountProviders(opts: {
   cleanups.push(() => {
     act(() => root.unmount());
     localPort.dispose();
+    client.close();
     container.remove();
   });
   return { container, transport, client };
@@ -291,21 +296,21 @@ function mountProviders(opts: {
 describe("Settings > Providers machine scope", () => {
   it("hides the scope picker when connected to an older host without remoteSettings", async () => {
     const { container } = mountProviders({ remoteSettings: false });
-    await flush();
-
+    await waitForUi(() => {
+      expect(container.textContent).toContain("Local A");
+    });
     expect(container.querySelector("[data-settings-scope-sentence]")).toBeNull();
-    expect(container.textContent).toContain("Local A");
   });
 
   it("switches to Mac B, loads Mac B providers, routes refresh and edits strictly to Mac B, and omits All environments", async () => {
     const { container, transport } = mountProviders({ remoteSettings: true });
-    await flush();
-
-    const scopeBar = container.querySelector("[data-settings-scope-sentence]");
-    expect(scopeBar).not.toBeNull();
-    expect(scopeBar?.textContent).toContain("Applying settings on");
-    expect(scopeBar?.textContent).toContain("Mac A");
-    expect(container.textContent).toContain("Local A");
+    await waitForUi(() => {
+      const scopeBar = container.querySelector("[data-settings-scope-sentence]");
+      expect(scopeBar).not.toBeNull();
+      expect(scopeBar?.textContent).toContain("Applying settings on");
+      expect(scopeBar?.textContent).toContain("Mac A");
+      expect(container.textContent).toContain("Local A");
+    });
 
     // Open menu: Providers is single-environment-only so "All environments" is NOT offered.
     const trigger = container.querySelector<HTMLButtonElement>("[data-settings-scope-trigger]");
@@ -313,42 +318,47 @@ describe("Settings > Providers machine scope", () => {
     act(() => {
       trigger?.click();
     });
-    expect(container.querySelector('[data-settings-scope-option="all"]')).toBeNull();
-    expect(container.textContent).toContain("Mac Offline");
-    expect(container.textContent).toContain("Offline");
+    const macBOption = await waitForUi(() => {
+      expect(container.querySelector('[data-settings-scope-option="all"]')).toBeNull();
+      expect(container.textContent).toContain("Mac Offline");
+      expect(container.textContent).toContain("Offline");
+      const opt = container.querySelector<HTMLButtonElement>(
+        `[data-settings-scope-option="${MAC_B.nodeId}"]`,
+      );
+      expect(opt).not.toBeNull();
+      return opt;
+    });
 
     // Select Mac B.
-    const macBOption = container.querySelector<HTMLButtonElement>(
-      `[data-settings-scope-option="${MAC_B.nodeId}"]`,
-    );
-    expect(macBOption).not.toBeNull();
     act(() => {
       macBOption?.click();
     });
-    await flush();
-
-    expect(container.textContent).toContain("Remote B");
-    expect(container.textContent).not.toContain("Local A");
-    expect(
-      transport.sent.some(
-        (frame) => frame.type === "subscribe_providers" && frame.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    const refreshBtn = await waitForUi(() => {
+      expect(container.textContent).toContain("Remote B");
+      expect(container.textContent).not.toContain("Local A");
+      expect(
+        transport.sent.some(
+          (frame) => frame.type === "subscribe_providers" && frame.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+      const btn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Check all providers again"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn;
+    });
 
     // Click "Check all providers again": routes refresh_providers to Mac B only.
-    const refreshBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Check all providers again"]',
-    );
-    expect(refreshBtn).not.toBeNull();
     act(() => {
       refreshBtn?.click();
     });
-    await flush();
-    expect(
-      transport.sent.some(
-        (frame) => frame.type === "refresh_providers" && frame.machine?.nodeId === MAC_B.nodeId,
-      ),
-    ).toBe(true);
+    await waitForUi(() => {
+      expect(
+        transport.sent.some(
+          (frame) => frame.type === "refresh_providers" && frame.machine?.nodeId === MAC_B.nodeId,
+        ),
+      ).toBe(true);
+    });
 
     // Toggle the selected provider off on Mac B: set_provider_instance names Mac B only.
     const enabledToggle = container.querySelector<HTMLButtonElement>('button[role="switch"]');
@@ -356,13 +366,14 @@ describe("Settings > Providers machine scope", () => {
     act(() => {
       enabledToggle?.click();
     });
-    await flush();
-    const setFrames = transport.sent.filter((frame) => frame.type === "set_provider_instance");
-    expect(setFrames).toHaveLength(1);
-    expect(setFrames[0]).toMatchObject({
-      type: "set_provider_instance",
-      machine: MAC_B,
-      enabled: false,
+    await waitForUi(() => {
+      const setFrames = transport.sent.filter((frame) => frame.type === "set_provider_instance");
+      expect(setFrames).toHaveLength(1);
+      expect(setFrames[0]).toMatchObject({
+        type: "set_provider_instance",
+        machine: MAC_B,
+        enabled: false,
+      });
     });
   });
 
@@ -371,9 +382,9 @@ describe("Settings > Providers machine scope", () => {
       remoteSettings: true,
       initialScopeMachine: MAC_OFFLINE.nodeId,
     });
-    await flush();
-
-    expect(container.textContent).toContain("Reconnect Mac Offline to set up its providers.");
+    await waitForUi(() => {
+      expect(container.textContent).toContain("Reconnect Mac Offline to set up its providers.");
+    });
 
     // Remove the selected machine from the fleet snapshot.
     act(() => {
@@ -383,8 +394,8 @@ describe("Settings > Providers machine scope", () => {
         ),
       });
     });
-    await flush();
-
-    expect(container.textContent).toContain("This environment is no longer available.");
+    await waitForUi(() => {
+      expect(container.textContent).toContain("This environment is no longer available.");
+    });
   });
 });
