@@ -79,12 +79,15 @@ final class AgentOverlayView: NSView {
 }
 
 /// Thread-safe window-server visibility check using CoreGraphics only (safe off the main thread).
-func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool {
-  guard windowId != kCGNullWindowID,
-    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
-    let info = list.first
-  else { return false }
-  return HelperSafety.isOnScreen(info)
+/// Returns `nil` when visibility cannot be confirmed (caller fails closed).
+func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool? {
+  guard windowId != kCGNullWindowID else { return nil }
+  let including =
+    CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]]
+  let onScreen =
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+  return HelperSafety.overlayPanelVisible(
+    windowId: windowId, including: including, onScreen: onScreen)
 }
 
 /// The window server's frame of a window, in Cocoa screen coordinates. Bounds need no Screen
@@ -136,6 +139,9 @@ final class AgentOverlay {
   private var settledPoint: CGPoint?
   private var reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   private var motionObserver: NSObjectProtocol?
+  /// Set before the panel is first ordered on screen; from then on a null panel window id in
+  /// confirmHidden fails closed as visible.
+  private var everOrderedOnScreen = false
   private lazy var follow = OverlayFollowController(
     scheduler: OverlayTimerScheduler(),
     frame: { overlayWindowFrame($0) },
@@ -384,31 +390,36 @@ final class AgentOverlay {
   /// Flushes AppKit / CoreAnimation transactions on the main thread, then confirms window-server
   /// removal asynchronously on `queue` (never blocking or sleeping on the main thread).
   /// Calls `completion(true)` only when both AppKit and the window server confirm the panel is
-  /// off screen; calls `completion(false)` if it remains visible past the bounded deadline.
+  /// off screen and no newer overlay command superseded this hide; calls `completion(false)` if
+  /// it remains visible, visibility is unknown, or a newer command superseded the hide.
   func confirmHidden(
     on queue: DispatchQueue,
     isCancelled: @escaping () -> Bool = { false },
+    isSuperseded: @escaping () -> Bool = { false },
     completion: @escaping (Bool) -> Void
   ) {
     CATransaction.flush()
     NSApplication.shared.updateWindows()
     let appKitVisible = panel.isVisible
     let panelWindowId = panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : kCGNullWindowID
+    let wasShown = everOrderedOnScreen
     queue.async {
       guard !isCancelled() else { return }
-      if appKitVisible {
+      if appKitVisible || isSuperseded() {
         completion(false)
         return
       }
       let confirmed = OverlayHideSync.waitUntilHidden(
         isStillVisible: {
-          guard panelWindowId != kCGNullWindowID else { return false }
-          return overlayWindowIsOnScreen(panelWindowId)
+          // A deferred NSPanel that was never ordered on screen has no WindowServer window yet;
+          // once it has ever been shown, a null window id fails closed as visible.
+          if panelWindowId == kCGNullWindowID { return wasShown }
+          return overlayWindowIsOnScreen(panelWindowId) ?? true
         },
-        shouldCancel: isCancelled,
+        shouldCancel: { isCancelled() || isSuperseded() },
         sleep: { Thread.sleep(forTimeInterval: $0) })
       guard !isCancelled() else { return }
-      completion(confirmed)
+      completion(confirmed && !isSuperseded())
     }
   }
 
@@ -544,6 +555,7 @@ final class AgentOverlay {
     }
     // Ordered relative to another app's window number: the window server accepts any window
     // number here, whatever process owns it.
+    everOrderedOnScreen = true
     panel.order(.above, relativeTo: Int(plan.windowId))
     if OverlayOrder.raisesToFront(
       target: plan.windowId,
@@ -564,13 +576,25 @@ final class OverlayChannel: SessionOverlay {
   private let closesChannel: Bool
   private let writes = DispatchQueue(label: "si.goat.goat2.computer-use.overlay-writes")
   private var closed = false
-  /// Guards closed and ended across the reader, the writer queue, main and end().
+  /// Guards closed, ended and showGeneration across the reader, the writer queue, main and end().
   private let state = NSLock()
   private var ended = false
+  private var showGeneration: UInt64 = 0
   private let overlay: AgentOverlay
   private var input: InputActivity?
 
   private var isEnded: Bool { state.lock(); defer { state.unlock() }; return ended }
+  private var currentShowGeneration: UInt64 {
+    state.lock()
+    defer { state.unlock() }
+    return showGeneration
+  }
+  private func nextShowGeneration() -> UInt64 {
+    state.lock()
+    defer { state.unlock() }
+    showGeneration &+= 1
+    return showGeneration
+  }
 
   /// Call on the main thread. native names the session whose work a pausing hide interrupts.
   init(channel: Int32, closesChannel: Bool, native: @escaping () -> McpNativeSession?) {
@@ -611,11 +635,20 @@ final class OverlayChannel: SessionOverlay {
           if isEnded { continue }
           DispatchQueue.main.async {
             guard !self.isEnded else { return }
+            let op = command["op"] as? String
+            if op == "show" {
+              _ = self.nextShowGeneration()
+            }
+            let gen = self.currentShowGeneration
             let didHide = overlay.apply(command)
+            if !didHide {
+              _ = self.nextShowGeneration()
+            }
             if didHide {
               overlay.confirmHidden(
                 on: self.writes,
                 isCancelled: { self.isEnded },
+                isSuperseded: { self.currentShowGeneration != gen },
                 completion: { confirmed in
                   guard !self.closed, !self.isEnded else { return }
                   let line = OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: confirmed)

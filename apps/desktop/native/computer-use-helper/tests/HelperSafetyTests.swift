@@ -52,6 +52,21 @@ struct HelperSafetyTests {
     check("a window marked on screen is on screen", HelperSafety.isOnScreen([kCGWindowIsOnscreen as String: true]))
     check("a minimized or other-Space window (no on-screen key) is not on screen", !HelperSafety.isOnScreen([:]))
     check("a window marked off screen is not on screen", !HelperSafety.isOnScreen([kCGWindowIsOnscreen as String: false]))
+    check("missing window record is unknown", HelperSafety.windowVisibility(nil) == nil)
+    check("missing on-screen key is unknown", HelperSafety.windowVisibility([:]) == nil)
+    check("explicit false is off screen", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: false]) == false)
+    check("explicit true is on screen", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: true]) == true)
+    check("malformed on-screen value is unknown", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: "false"]) == nil)
+    check("numeric on-screen value is unknown", HelperSafety.windowVisibility([kCGWindowIsOnscreen as String: 0]) == nil)
+
+    check("overlayPanelVisible fails closed on null windowId", HelperSafety.overlayPanelVisible(windowId: kCGNullWindowID, including: [], onScreen: []) == nil)
+    check("overlayPanelVisible fails closed when including query fails", HelperSafety.overlayPanelVisible(windowId: 7, including: nil, onScreen: []) == nil)
+    check("overlayPanelVisible fails closed when onScreen query fails", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: nil) == nil)
+    check("overlayPanelVisible fails closed when record omits kCGWindowIsOnscreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowNumber as String: 7]], onScreen: []) == nil)
+    check("overlayPanelVisible reports visible when record says true", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowIsOnscreen as String: true]], onScreen: []) == true)
+    check("overlayPanelVisible reports visible when present in onScreen list", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: [[kCGWindowNumber as String: 7]]) == true)
+    check("overlayPanelVisible confirms hidden when ordered out and absent from onScreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [], onScreen: [[kCGWindowNumber as String: 9]]) == false)
+    check("overlayPanelVisible confirms hidden when record says false and absent from onScreen", HelperSafety.overlayPanelVisible(windowId: 7, including: [[kCGWindowIsOnscreen as String: false]], onScreen: [[kCGWindowNumber as String: 9]]) == false)
 
     check(
       "post-capture check refuses a missing window as windowGone",

@@ -97,6 +97,8 @@ pub struct ObserveOutcome {
     pub receipt: ReadReceipt,
     /// A screenshot's picture and its metadata (v1 reply.image / imageMetadata).
     pub image: Option<(SizedImage, Value)>,
+    /// Observed window title carried alongside screenshot metadata for privacy gating.
+    pub window_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +301,7 @@ fn observe_page(
         value: with_timing(observation, &timing, raw_budget.min(128 * 1024)),
         receipt: read_receipt(reason),
         image: None,
+        window_title: None,
     })
 }
 
@@ -408,10 +411,14 @@ fn observe_within(
     let reason = kept.reason.or_else(|| {
         (observation.get("truncated") == Some(&Value::Bool(true))).then_some(DesktopReadReason::Cut)
     });
+    let window_title = string(state.get("window_title"))
+        .or_else(|| string(state.get("title")))
+        .map(str::to_owned);
     Ok(ObserveOutcome {
         value: with_timing(observation, &timing, raw_budget.min(128 * 1024)),
         receipt: read_receipt(reason),
         image: None,
+        window_title,
     })
 }
 
@@ -1137,10 +1144,14 @@ pub async fn run_observe(
             if !other_windows.is_empty() {
                 value.insert("otherWindows".into(), Value::Array(other_windows));
             }
+            let window_title = string(state.get("window_title"))
+                .or_else(|| string(state.get("title")))
+                .map(str::to_owned);
             return Ok(ObserveOutcome {
                 value: with_timing(Value::Object(value), &timing, raw_budget.min(128 * 1024)),
                 receipt: read_receipt(reason),
                 image: None,
+                window_title,
             });
         }
     }
@@ -1222,9 +1233,13 @@ pub async fn run_observe(
     bound.points_stale = None;
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
     let picture = picture.expect("a capture was built from it");
+    let window_title = string(state.get("window_title"))
+        .or_else(|| string(state.get("title")))
+        .map(str::to_owned);
     Ok(ObserveOutcome {
         value: with_timing(metadata.clone(), &timing, call.return_bytes),
         receipt: read_receipt(None),
         image: Some((picture, metadata)),
+        window_title,
     })
 }
