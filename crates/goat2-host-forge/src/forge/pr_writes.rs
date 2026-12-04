@@ -228,6 +228,13 @@ impl ForgeHost {
             .as_ref()
             .and_then(|d| d.merge_capabilities.clone())
             .map(Into::into);
+        select_default_method(
+            method,
+            &mut input,
+            &permissions.capabilities,
+            &permissions.viewer_permissions,
+            merge.as_ref(),
+        )?;
         authorize(
             method,
             &input,
@@ -324,6 +331,63 @@ impl ForgeHost {
         }
         Ok(result)
     }
+}
+
+fn select_default_method(
+    method: &str,
+    input: &mut Value,
+    caps: &PullRequestCapabilities,
+    viewer: &PullRequestViewerPermissions,
+    merge: Option<&MergeCapabilities>,
+) -> Result<(), ForgeHostError> {
+    if method != "pr.run_action" {
+        return Ok(());
+    }
+    let action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if matches!(action.as_str(), "merge" | "enable-auto-merge")
+        && input.get("mergeMethod").is_none()
+    {
+        let selected = ["merge", "squash", "rebase", "fast-forward"]
+            .into_iter()
+            .find(|strategy| {
+                caps.merge_methods.iter().any(|value| value == strategy)
+                    && (input.get("headSha").is_none()
+                        || caps
+                            .expected_head_merge_methods
+                            .as_ref()
+                            .is_some_and(|v| v.iter().any(|value| value == strategy)))
+                    && merge.is_some_and(|m| match *strategy {
+                        "merge" => m.merge,
+                        "squash" => m.squash,
+                        "rebase" => m.rebase,
+                        _ => m.fast_forward == Some(true),
+                    })
+            })
+            .ok_or_else(|| ForgeHostError::Precondition("No merge method is available.".into()))?;
+        input["mergeMethod"] = Value::String(selected.into());
+    }
+    if action == "update-branch" && input.get("updateMethod").is_none() {
+        let selected = ["merge", "rebase"]
+            .into_iter()
+            .find(|strategy| {
+                caps.update_methods
+                    .as_ref()
+                    .is_some_and(|v| v.iter().any(|x| x == strategy))
+                    && viewer
+                        .update_methods
+                        .as_ref()
+                        .is_some_and(|v| v.iter().any(|x| x == strategy))
+            })
+            .ok_or_else(|| {
+                ForgeHostError::Precondition("No branch update method is available.".into())
+            })?;
+        input["updateMethod"] = Value::String(selected.into());
+    }
+    Ok(())
 }
 
 fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool {

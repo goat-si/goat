@@ -7,6 +7,16 @@ use crate::forge::{
     ScopedForgeBackend,
 };
 use crate::secrets::SecretValue;
+
+fn scratch() -> tempfile::TempDir {
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/forge");
+    std::fs::create_dir_all(&path).unwrap();
+    tempfile::Builder::new()
+        .prefix("pr-writes-")
+        .tempdir_in(path)
+        .unwrap()
+}
 use futures_util::future::{BoxFuture, FutureExt};
 use serde_json::json;
 use std::sync::Arc;
@@ -83,6 +93,23 @@ fn merge_requires_an_expected_head_and_an_advertised_strategy() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn default_merge_method_comes_from_actual_merge_capabilities() {
+    let capability = json!({"diff":true,"comment":true,"actions":["merge"],"mergeMethods":["merge","squash"],"expectedHeadMergeMethods":["merge","squash"],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let viewer = json!({"actions":["merge"],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps = serde_json::from_value(capability).unwrap();
+    let viewer = serde_json::from_value(viewer).unwrap();
+    let merge = MergeCapabilities {
+        merge: false,
+        squash: true,
+        rebase: false,
+        fast_forward: None,
+    };
+    let mut input = json!({"action":"merge","headSha":"abc"});
+    select_default_method("pr.run_action", &mut input, &caps, &viewer, Some(&merge)).unwrap();
+    assert_eq!(input["mergeMethod"], "squash");
 }
 
 #[test]
@@ -270,13 +297,7 @@ impl ScopedForgeBackend for AllowedWrites {
 
 #[tokio::test]
 async fn concurrent_identical_writes_are_independent_and_publish_invalidations() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let backend = Arc::new(AllowedWrites {
         writes: AtomicUsize::new(0),
         reads: AtomicUsize::new(0),
@@ -324,13 +345,7 @@ async fn concurrent_identical_writes_are_independent_and_publish_invalidations()
 
 #[tokio::test]
 async fn successful_write_invalidates_cached_read() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let backend = Arc::new(AllowedWrites {
         writes: AtomicUsize::new(0),
         reads: AtomicUsize::new(0),
@@ -391,13 +406,7 @@ async fn successful_write_invalidates_cached_read() {
 
 #[tokio::test]
 async fn unknown_write_invalidates_and_is_never_retried() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let backend = Arc::new(AllowedWrites {
         writes: AtomicUsize::new(0),
         reads: AtomicUsize::new(0),
@@ -475,13 +484,7 @@ impl ScopedForgeBackend for HeldWrite {
 
 #[tokio::test]
 async fn cancelling_a_dispatched_write_invalidates_its_pr() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let started = Arc::new(tokio::sync::Notify::new());
     let backend = Arc::new(HeldWrite(started.clone()));
     let snapshot = CredentialSnapshot::external(
@@ -595,13 +598,7 @@ impl ScopedForgeBackend for HeldMerge {
 
 #[tokio::test]
 async fn merge_on_hold_is_refused_before_mutation() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let backend = Arc::new(HeldMerge {
         writes: AtomicUsize::new(0),
     });
@@ -643,13 +640,7 @@ async fn merge_on_hold_is_refused_before_mutation() {
 
 #[tokio::test]
 async fn host_refusal_never_dispatches_a_mutation() {
-    let dir = tempfile::Builder::new()
-        .prefix("pr-writes-")
-        .tempdir_in(
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".cache/goat2/scratch/forge"),
-        )
-        .unwrap();
+    let dir = scratch();
     let backend = Arc::new(FakeWrites(AtomicUsize::new(0)));
     let snapshot = CredentialSnapshot::external(
         CredentialMetadata {
