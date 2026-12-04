@@ -869,7 +869,7 @@ impl ScheduledTaskService {
     }
 
     /// Drain the durable gateway outbox. The host owns this task and restarts it on startup.
-    pub(crate) fn start_webhook_consumer(
+    pub fn start_webhook_consumer(
         self: &Arc<Self>,
         host: &Host,
         gateway: Arc<crate::gateway::store::GatewayStore>,

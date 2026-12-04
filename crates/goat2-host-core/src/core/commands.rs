@@ -8212,7 +8212,7 @@ impl WsHost for Host {
         });
         let mut snapshot = goat2_fleet::this_device(
             machine.clone(),
-            &crate::server::version(),
+            &goat2_host_kit::build_info::version(),
             sample,
             self.fleet_work(),
         );
@@ -8680,9 +8680,9 @@ impl Host {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Host {
-    pub(crate) fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
+    pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
         let _ = self.inner.machine.set(Ok(machine));
     }
 }
@@ -9466,7 +9466,7 @@ mod dedupe_tests {
         std::fs::create_dir_all(&thread_dir).unwrap();
         std::fs::write(
             thread_dir.join("goat.jsonl"),
-            include_str!("../../tests/fixtures/legacy_plan_runtime.jsonl"),
+            include_str!("../../../goat2-host/tests/fixtures/legacy_plan_runtime.jsonl"),
         )
         .unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();

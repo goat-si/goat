@@ -395,7 +395,7 @@ static HOST_DRAIN_REGISTRIES: OnceLock<Mutex<HashMap<PathBuf, Arc<MachineDrainRe
     OnceLock::new();
 
 /// Obtain the [MachineDrainRegistry] associated with `host`.
-pub(crate) fn drain_registry_for_host(host: &Host) -> Arc<MachineDrainRegistry> {
+pub fn drain_registry_for_host(host: &Host) -> Arc<MachineDrainRegistry> {
     let registries = HOST_DRAIN_REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = registries.lock().unwrap_or_else(|p| p.into_inner());
     map.entry(host.inner.opts.data_dir.clone())

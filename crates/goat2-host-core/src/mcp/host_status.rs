@@ -34,7 +34,7 @@ const FANOUT_TOTAL_BUDGET: Duration = Duration::from_secs(5);
 const MAX_PROVIDERS_PER_HOST: usize = 16;
 
 /// Execute `host.status` for local, single remote (`host`), or mesh fan-out, with optional placement ranking.
-pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
+pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     if args.local == Some(true) && args.host.is_some() {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -377,7 +377,7 @@ fn entry_from_peer_status(
     );
     if let Some(compat) = compatibility {
         obj.insert("compatibility".into(), json!(compat));
-        if status.server_version != crate::server::version() {
+        if status.server_version != goat2_host_kit::build_info::version() {
             obj.insert("versionMismatch".into(), json!(true));
         }
     }

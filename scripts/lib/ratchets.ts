@@ -693,23 +693,23 @@ const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;
 export const ENGINE_CWD_ALLOWLIST: Readonly<
   Record<string, { readonly maxMatches: number; readonly reason: string }>
 > = {
-  "crates/goat2-host/src/worktree/wiring.rs": {
+  "crates/goat2-host-core/src/worktree/wiring.rs": {
     maxMatches: 3,
     reason: "resolver engine_in_workspace, initial workspace creation, and cleanup project-root discovery",
   },
-  "crates/goat2-host/src/core/actor.rs": {
+  "crates/goat2-host-core/src/core/actor.rs": {
     maxMatches: 6,
     reason: "reads resolved EngineConfig produced by engine_in_workspace(&card), never raw card.engine.cwd",
   },
-  "crates/goat2-host/src/core/commands.rs": {
+  "crates/goat2-host-core/src/core/commands.rs": {
     maxMatches: 1,
     reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
   },
-  "crates/goat2-host/src/core/mcp_ops.rs": {
+  "crates/goat2-host-core/src/core/mcp_ops.rs": {
     maxMatches: 1,
     reason: "memory_remember keys shared project memory by project root rather than transient worktree",
   },
-  "crates/goat2-host/src/mcp/part5_ops.rs": {
+  "crates/goat2-host-core/src/mcp/part5_ops.rs": {
     maxMatches: 4,
     reason: "worktree inventory/creation/cleanup explicitly resolve the repository root (w.root fallback engine.cwd)",
   },

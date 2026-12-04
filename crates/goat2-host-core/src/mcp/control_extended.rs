@@ -33,7 +33,7 @@ const DEFAULT_BOT_FACE_COLOR: &str = "zinc";
 pub use goat2_host_ports::mcp::control_extended::*;
 // The router half (`validate`, `prevalidate`, `dispatch`, `is_write_path`, `write_gate_target`) lives in
 // goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
-pub use goat2_host_mcp::control_extended::*;
+// goat2-host re-exports it beside this half at `goat2_host::mcp::control_extended` (PART_HOT Wave 2 W2-core).
 
 /// Host-dependent pre-authorization validation for extended control-plane write paths.
 /// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
