@@ -77,6 +77,7 @@ import IconGitPullRequest from "@tabler/icons-react-native/IconGitPullRequest";
 import IconHammer from "@tabler/icons-react-native/IconHammer";
 import IconHelpCircle from "@tabler/icons-react-native/IconHelpCircle";
 import IconHome from "@tabler/icons-react-native/IconHome";
+import IconHourglass from "@tabler/icons-react-native/IconHourglass";
 import IconInbox from "@tabler/icons-react-native/IconInbox";
 import IconInfoCircle from "@tabler/icons-react-native/IconInfoCircle";
 import IconKeyboard from "@tabler/icons-react-native/IconKeyboard";
@@ -219,6 +220,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   hammer: IconHammer,
   headphones: IconHeadphones,
   house: IconHome,
+  hourglass: IconHourglass,
   "info.circle": IconInfoCircle,
   internaldrive: IconDatabase,
   iphone: IconDeviceMobile,

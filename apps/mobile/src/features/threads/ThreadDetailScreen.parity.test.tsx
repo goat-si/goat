@@ -11,7 +11,17 @@ const mocks = vi.hoisted(() => ({
   floatingStatus: null as { readonly kind: string; readonly label?: string } | null,
   onBannerGoalCommand: null as ((text: string, failureMessage: string) => void) | null,
   hasBlockingTopDrawer: undefined as boolean | undefined,
+  offlineSnapshotAge: null as string | null,
+  composerMaxWidth: undefined as number | undefined,
 }));
+
+type NativeViewProps = {
+  readonly children?: ReactNode;
+  readonly accessibilityLabel?: string;
+  readonly className?: string;
+  readonly style?: unknown;
+  readonly testID?: string;
+};
 
 vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => {} }) },
@@ -19,7 +29,20 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios", isPad: false },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFill: {} },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
-  View: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
+  View: (props: NativeViewProps) =>
+    createElement(
+      "div",
+      {
+        "aria-label": props.accessibilityLabel,
+        className: props.className,
+        "data-testid": props.testID,
+        "data-style":
+          props.style !== null && typeof props.style === "object" && !Array.isArray(props.style)
+            ? JSON.stringify(props.style)
+            : undefined,
+      },
+      props.children,
+    ),
 }));
 
 vi.mock("react-native-keyboard-controller", () => ({
@@ -139,7 +162,8 @@ vi.mock("../../state/thread-composer-error", () => ({
 vi.mock("../../state/edit-pending-thread-message", () => ({ editPendingThreadMessage: vi.fn() }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: { readonly children?: ReactNode }) => createElement("span", null, props.children),
+  AppText: (props: { readonly children?: ReactNode }) =>
+    createElement("span", null, props.children),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../components/RenderErrorBoundary", () => ({
@@ -166,7 +190,17 @@ vi.mock("../workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => nu
 vi.mock("../voice-input/VoiceInputProvider", () => ({
   useGlobalVoiceInput: () => ({ session: { cancel: vi.fn() } }),
 }));
-vi.mock("../connection/useOfflineSnapshotAge", () => ({ useOfflineSnapshotAge: () => null }));
+vi.mock("../connection/useOfflineSnapshotAge", () => ({
+  useOfflineSnapshotAge: (_environmentId: unknown, hidden: boolean) =>
+    hidden ? null : mocks.offlineSnapshotAge,
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { readonly name: string }) =>
+    createElement("span", { "data-symbol": props.name }),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => createElement("span", { "data-spinner": "true" }),
+}));
 vi.mock("./thread-inspector-navigation", () => ({ useOpenThreadInspector: () => () => false }));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
 vi.mock("./useThreadMessageJumpLoading", () => ({
@@ -188,7 +222,9 @@ vi.mock("./floating-working-status", async (importOriginal) => {
 });
 vi.mock("./floating-working-control", () => ({
   FLOATING_WORKING_CONTROL_COVERAGE: 48,
-  FloatingWorkingControl: (props: { readonly status: { readonly kind: string; readonly label?: string } | null }) => {
+  FloatingWorkingControl: (props: {
+    readonly status: { readonly kind: string; readonly label?: string } | null;
+  }) => {
     mocks.floatingStatus = props.status;
     return createElement(
       "div",
@@ -208,8 +244,10 @@ vi.mock("./ComposerStatusBanners", () => ({
   },
 }));
 vi.mock("./ComposerSlot", () => ({
-  ComposerCards: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
-  ComposerSlot: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
+  ComposerCards: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
+  ComposerSlot: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
   useSettledComposerHeight: () => ({
     height: 60,
     heightBesidePending: 60,
@@ -248,8 +286,12 @@ vi.mock("../browser/ThreadBrowserFloat", () => ({ ThreadBrowserFloat: () => null
 vi.mock("./ThreadComposer", () => ({
   COMPOSER_COLLAPSED_CHROME: 56,
   THREAD_COMPOSER_BOTTOM_GUTTER: 8,
-  ThreadComposer: (props: { readonly onStopThread: () => void }) =>
-    createElement(
+  ThreadComposer: (props: {
+    readonly onStopThread: () => void;
+    readonly contentMaxWidth?: number;
+  }) => {
+    mocks.composerMaxWidth = props.contentMaxWidth;
+    return createElement(
       "button",
       {
         type: "button",
@@ -257,7 +299,8 @@ vi.mock("./ThreadComposer", () => ({
         onClick: props.onStopThread,
       },
       "Stop",
-    ),
+    );
+  },
 }));
 
 import { ThreadDetailScreen } from "./ThreadDetailScreen";
@@ -377,6 +420,8 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     mocks.startTurnCalls = [];
     mocks.floatingStatus = null;
     mocks.onBannerGoalCommand = null;
+    mocks.offlineSnapshotAge = null;
+    mocks.composerMaxWidth = undefined;
   });
 
   afterEach(() => {
@@ -476,6 +521,50 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       ),
     );
     expect(mocks.hasBlockingTopDrawer).toBe(true);
+
+    await act(async () => root.unmount());
+  });
+
+  it("shows the offline notice as a status row inside the composer's inset and width", async () => {
+    mocks.offlineSnapshotAge = "last state just now";
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const offlineProps = {
+      connectionStateLabel: "offline",
+      environmentLabel: "jun's MacBook Pro",
+    } as const;
+
+    await act(async () =>
+      root.render(createElement(ThreadDetailScreen, makeProps("run-1", offlineProps))),
+    );
+    const notice = container.querySelector<HTMLElement>(
+      '[aria-label="jun\'s MacBook Pro is offline. Showing last state just now"]',
+    );
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toBe("jun's MacBook Pro is offline · Showing last state just now");
+    expect(notice?.querySelector('[data-symbol="wifi.slash"]')).not.toBeNull();
+
+    // Same horizontal inset as ThreadComposer (px-[12px]) and the same max width as its pill.
+    const inset = notice?.closest<HTMLElement>('[data-testid="composer-status-inset"]');
+    expect(inset).not.toBeNull();
+    expect(inset?.className).toContain("px-[12px]");
+    const column = inset?.firstElementChild as HTMLElement | null;
+    expect(column?.className).toContain("self-center");
+    expect(JSON.parse(column?.dataset.style ?? "{}")).toEqual({ maxWidth: mocks.composerMaxWidth });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          ThreadDetailScreen,
+          makeProps("run-1", { ...offlineProps, connectionStateLabel: "reconnecting" }),
+        ),
+      ),
+    );
+    const reconnecting = container.querySelector<HTMLElement>(
+      '[aria-label="Reconnecting to jun\'s MacBook Pro…. Showing last state just now"]',
+    );
+    expect(reconnecting).not.toBeNull();
+    expect(reconnecting?.querySelector('[data-spinner="true"]')).not.toBeNull();
 
     await act(async () => root.unmount());
   });

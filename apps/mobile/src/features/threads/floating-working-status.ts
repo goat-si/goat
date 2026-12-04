@@ -47,7 +47,7 @@ export type FloatingWorkingStatus =
   | {
       readonly kind: "background";
       readonly label: string;
-      readonly icon: "person.2" | "eye" | "terminal";
+      readonly icon: "hourglass" | "eye" | "terminal";
       readonly accessibilityLabel: string;
       readonly onPress: () => void;
       readonly action: FloatingStatusAction | null;
@@ -249,11 +249,12 @@ export function backgroundFloatingStatus(input: {
       : extraCount > 0
         ? `${prefix} · ${primaryLabel} +${extraCount}`
         : `${prefix} · ${primaryLabel}`;
-  const icon: "person.2" | "eye" | "terminal" =
+  // Waiting uses an hourglass: the agents chip beside it already carries the people icon.
+  const icon: "hourglass" | "eye" | "terminal" =
     primary !== null && isPullRequestWatchTaskId(primary.taskId)
       ? "eye"
       : presentation.waiting
-        ? "person.2"
+        ? "hourglass"
         : "terminal";
   const accessibilityLabel = `${presentation.title}: ${presentation.items.map((item) => item.label).join(", ")}`;
   return {
@@ -408,7 +409,8 @@ export function canFitBackgroundWorkInCapsule(input: {
   readonly extensionLabel?: string | null;
 }): boolean {
   const scrollButtonReserve = input.showScrollToEnd ? 44 + 32 : 16;
-  const stopReserve = input.stopping ? 88 : 54;
+  // Stop is a pill button (px-3 inside a 44pt target, 4pt trailing inset): "Stop" ~62pt, "Stopping..." ~96pt.
+  const stopReserve = input.stopping ? 96 : 62;
   const agentsReserve =
     input.agents === null ? 0 : 40 + Math.ceil(input.agents.label.length * 7);
   const queueReserve =
