@@ -15,6 +15,31 @@ import (
 // made pathrace's blackholed-direct leak test fail about 1 run in 50 under load. A direct dial is one WebSocket per
 // connection, so nothing is lost by closing such a connection instead.
 func TestADirectDialCancelledWhileConnectingLeavesNoConnectionOpen(t *testing.T) {
+	cancelledWhileConnecting(t, func(dial func(context.Context, string, string) (net.Conn, error)) func() {
+		old := noRedirect
+		noRedirect = newDirectClient(dial)
+		return func() { noRedirect = old }
+	}, func(ctx context.Context, url string) (Conn, error) {
+		return DialDirect(ctx, url, "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+	})
+}
+
+// The same holds for a relay socket: a race loser cancelled while its TCP connect to the relay was in progress must
+// not leave that connection in an idle pool either.
+func TestARelayDialCancelledWhileConnectingLeavesNoConnectionOpen(t *testing.T) {
+	cancelledWhileConnecting(t, func(dial func(context.Context, string, string) (net.Conn, error)) func() {
+		old := relayHTTP
+		relayHTTP = newRelayClient(dial)
+		return func() { relayHTTP = old }
+	}, func(ctx context.Context, url string) (Conn, error) {
+		return Dial(ctx, url, "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+	})
+}
+
+// cancelledWhileConnecting dials a silent listener through a client whose dialer use installs, cancels the dial once
+// the connect has started, lets the connect finish after the dial returned, and requires that connection closed.
+func cancelledWhileConnecting(t *testing.T, use func(func(context.Context, string, string) (net.Conn, error)) func(), dialURL func(context.Context, string) (Conn, error)) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -45,15 +70,13 @@ func TestADirectDialCancelledWhileConnectingLeavesNoConnectionOpen(t *testing.T)
 		connected <- struct{}{}
 		return c, err
 	}
-	old := noRedirect
-	noRedirect = newDirectClient(slow)
-	defer func() { noRedirect = old }()
+	defer use(slow)()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dialed := make(chan error, 1)
 	go func() {
-		c, err := DialDirect(ctx, "ws://"+ln.Addr().String(), "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+		c, err := dialURL(ctx, "ws://"+ln.Addr().String())
 		if err == nil {
 			c.Close(1000)
 		}
@@ -62,16 +85,16 @@ func TestADirectDialCancelledWhileConnectingLeavesNoConnectionOpen(t *testing.T)
 	select { // milestone: the transport is connecting
 	case <-started:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the direct dial never started connecting")
+		t.Fatal("the dial never started connecting")
 	}
 	cancel()
 	select { // the dial gave up while the connect was still in progress
 	case err := <-dialed:
 		if err == nil {
-			t.Fatal("a direct dial to a silent listener succeeded")
+			t.Fatal("a dial to a silent listener succeeded")
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the cancelled direct dial never returned")
+		t.Fatal("the cancelled dial never returned")
 	}
 	close(release)
 	select { // milestone: the late connect happened
@@ -88,7 +111,7 @@ func TestADirectDialCancelledWhileConnectingLeavesNoConnectionOpen(t *testing.T)
 	deadline := time.Now().Add(5 * time.Second)
 	for open.Load() != 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d connection(s) dialed for a cancelled direct dial are still open 5 s later: the transport kept them", open.Load())
+			t.Fatalf("%d connection(s) dialed for a cancelled dial are still open 5 s later: the transport kept them", open.Load())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

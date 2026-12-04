@@ -1,0 +1,97 @@
+# goat2_perf_invariants: P1-03.7 (c) upstream perf invariants
+
+Row: `docs/prd/catchup/P1.md:50` (P1-03.7) item (c). Items (a) and (b) are recorded N/A by the fleet-health lane.
+The 12 invariants are the upstream t3code `perf` commits in `docs/prd/catchup/catchup-audit.md:56`
+(`ed721f7fb86..e1a0323a45`). GOAT 1 adopted two of them (`496df4028a`, `dc11614464`, in its chase commit
+`80062494d1e`) and deferred the other ten to GOAT 2. Upstream code was read at those commits
+(pingdotgg/t3code, MIT); GOAT 2 was audited at origin/goat2 `73f75dcf8f`.
+
+GOAT 2 has no SQLite run projection: a thread is its `goat.jsonl`, and the host plans sends, steers and queued
+starts from the card and fold it keeps in memory (`crates/goat2-thread-store/src/store.rs:3684` `fold`,
+`:3698` `card_and_fold`). The upstream invariants therefore translate to one question: does a hot path read
+or decode a thread's whole log, or a whole table, when it needs only a few lines? A whole-log read is
+`read_after(thread, 0)`, which pages back from the head through every line
+(`crates/goat2-host-store/src/store/mod.rs:621`). Logs are compacted only past 64 MiB
+(`crates/goat2-thread-store/src/store.rs:74`), so a long thread's hot file can hold tens of MiB.
+
+## Verdicts
+
+| # | Upstream | Invariant | GOAT 2 | Evidence |
+|---|---|---|---|---|
+| 1 | `e1b810e48f` #48089 | Planning a turn skips decoding older completed runs | HOLDS for sends; approval gates FIXED on `goat2_perf_gate_log` (stacked on this branch) | Sends and starts read the in-memory fold (store.rs:3684). The person-only approval gates decoded the whole log on every gated call, under the thread's run fence: `grants.rs` (terminal.read/list/open/operate, and again on every wake of the wait loop), `control/gate.rs` (control-plane writes), `scheduled_tasks/gate.rs` (schedule writes). Now `gate_log.rs` keeps per thread only the events those gates read and the last line read, and reads that line and the newer ones, bound to the thread's store incarnation (see Review). Red-first: `gate_log::tests::a_repeated_gate_check_reads_only_new_lines_and_sees_every_change` read 2,004 lines per check before, at most 8 after. 20,000-line thread (~5 MB), debug build: 152.6 ms -> 4.9 ms per gated call with one append (2.7 ms check only). |
+| 2 | `02fe7262e0` #47115 | Command reads stay bounded without compaction | HOLDS for commands; gates as row 1 | Same mechanism as row 1. Remaining whole-log readers are off the per-call hot paths, or belong to other lanes; see "Open". |
+| 3 | `ab091dfedd` #47544 | Bounded history reads before starting queued messages | HOLDS | Queued, held and steered inputs live in the fold (`crates/goat2-thread-store/src/fold.rs:552` run.started, fold rules at `crates/goat2-contracts/src/log.rs:1160-1186` `Fold`); a queued start reads no history. |
+| 4 | `88df74df7a` #48256 | Finding a scheduled turn skips the run history scan | FIXED | The dispatched run is found in memory (`scheduled_tasks/runner.rs` `is_scheduled_task_origin` fast paths), but after every firing `read_run_reply_and_notified` decoded the bound thread's whole log to find that run's reply. It now reads back from the head to the run's own `run.started` (`run_reply_and_notified`). Red-first: `scheduled_tasks::tests::a_scheduled_run_reply_is_read_from_the_run_alone` read 2,027 lines before, at most 300 (one page) after. 20,000-line thread, debug: 127.5 ms -> 1.4 ms per firing. |
+| 5 | `496df4028a` #47404 | Search snippets skip grapheme segmentation when not needed | HOLDS | `crates/goat2-host-search/src/search/rules.rs:484` `build_search_snippet` does no segmentation at all (char indices) and reads at most `SNIPPET_LENGTH * 2` chars (`:495`). |
+| 6 | `dc11614464` #48084 | No scan over long Katakana prefixes for snippets | HOLDS | The snippet start looks back at most `SNIPPET_LEAD` = 24 chars (`rules.rs:26`, `:486-493`); there is no backward segmentation loop. |
+| 7 | `7d4b3c502b` #47780 | Shell snapshot and enrichment queries cut | N/A | No SQL shell projection: cards are served from memory (`crates/goat2-thread-store/src/store.rs:3714` `find`, `:3763` `cards_after`). |
+| 8 | `59d84c03d6` #48231 | Turns do not re-snapshot repositories they left alone | MEASURED, not adopted | GOAT 2 checkpoints one workspace per thread, so upstream's multiplier (a project tracking dozens of repositories a turn never touches) is absent, and the capture seeds its private index from the real one so unchanged tracked files are not hashed again (`crates/goat2-host-checkpoint/src/checkpoint/capture.rs:419-420`). Measured with the real `capture()` on 5,000 committed files (temporary probe, debug build, Linux): a run that left the repository alone costs ~98 ms; with 64 MB of untracked files left alone ~247 ms (870 ms the first time, while their objects are written); with 500 modified files ~100 ms. It runs once per run end, off the UI path. Upstream's saving rests on a kept per-checkpoint capture index (`checkpointCaptureIndex.ts`), which GOAT 1 does not have either (`80062494d1e`: 'absent checkpointCaptureIndex'). |
+| 9 | `5440750743` #47734 | Workflow questions resolve run threads in one query | N/A | GOAT 2 has no workflow engine: no `WorkflowStore` / `WorkflowEngine` / workflow runs in `crates/` (`rg -i 'WorkflowStore|WorkflowEngine|workflow_run' crates` finds nothing). |
+| 10 | `181bd02092` #46905 | Workflow lists by status/tag read only tagged runs | N/A | Same as row 9. |
+| 11 | `e4b3586f72` #46901 | Index the archived-inclusive PR thread sweep | N/A | No thread table to sweep: the PR watch sweep reads its own watch file every 120 s (`crates/goat2-host-core/src/core/pr_watch.rs:20`, `:741-745`). One whole-log read per delivered PR change (`pr_watch.rs:500`) is listed under "Open". |
+| 12 | `0491050317` #46827 | Cache PR chains, precompute sort timestamps | MEASURED, not adopted | The sidebar row derives the current PR and badge per render from the lifted v1 code (`apps/web/src/v1/components/sidebar/SidebarThreadRow.tsx:580`, `packages/v1/source-control-core/src/shared/threadPullRequests.ts` @ 916b5ccc1b2, already caching URL normalization per link). Measured (temporary vitest, Node 26): re-deriving current PR, badge and chains for all 300 rows costs 1.0 ms per full sidebar render with 0-3 PRs per thread, 3.2 ms with 20 triage threads of 30 PRs; well under a 16 ms frame even when every row re-renders. GOAT 1 skipped it too (`80062494d1e`); the files are hash-pinned v1 lifts. |
+| + | #44713 / #44714 | Host CPU / memory / disk load warnings | PARTIAL (open UI gap) | Agents get the level and load per core (`crates/goat2-host-core/src/mcp/host_status.rs:384-404`, `:531-539`); the web app warns on low disk (`apps/web/src/v1/components/DiskPressureNotificationCoordinator.tsx:20`). Missing: the sidebar memory/overload warning (#44713 web part, upstream `SidebarHostPressureWarning.tsx`) and the thread-details machine load panel (#44714, `ThreadDetailsMachineLoad.tsx`); the host already publishes `HostPressure` (level, reasons, load per core; `packages/v1/contracts/src/hostPressure.ts:27`). A UI port (~600 lines plus i18n), not a perf invariant: left for the owner to assign. |
+
+## Landing
+
+| Branch | Head | Desk | Contents |
+|---|---|---|---|
+| `goat2_perf_invariants` | `d905891a23` | crates desk, READY | row 4 (scheduled firing reply) |
+| `goat2_perf_gate_log` | `549c223613` | crates desk, READY, stacked on the above | rows 1-2 (approval gate view, incarnation token) |
+
+Gate for both on cursor (Linux, 4 cores) at goat2 `c6ffb50b84`: fmt, clippy (`goat2-thread-store`, `goat2-host-store`,
+`goat2-host-search`, `goat2-host-core`), `cargo test` of those crates and `goat2-host`, `cargo check --workspace --all-targets
+--locked`: all green. NOT RUN: macOS post-merge run (no Mac on this lane), release-build timings (debug numbers above).
+
+## Open
+
+Whole-log readers left after this lane's fixes, by how often they run:
+
+- Computer use, on every gated call: `crates/goat2-host-core/src/cua/desk.rs:131`, `:181`, `:820`, `:1069`, `:1088`
+  (`always_allowed`, `person_started`, `state_with`). Same pattern as row 1 with a different event filter; next
+  slice candidate (computer use is a full-review area).
+- Per delivery or per firing: `core/pr_watch.rs:500`, `scheduled_tasks/runner.rs:1081` (webhook re-admission check),
+  `scheduled_tasks/runner.rs:200` (ancestry slow path), `core/secret_ledger.rs:226`.
+- Per send with a workspace strategy: `core/commands.rs:5398`; per settled upload binding: `core/commands.rs:831`.
+- Startup: `core/commands.rs:8156` `rebuild_dedupe` (50 newest threads plus active ones, whole logs).
+- Bot paths: `bot/routing.rs:389`, `:538`, `bot/asks.rs:75`, `bot/decisions.rs:225`; MCP: `mcp/remote_dispatch.rs`,
+  `mcp/extra_dispatch.rs`, `mcp/part5_ops.rs:1603`.
+
+
+## Review
+
+Round 1 (codex gpt-6.1-terra xhigh, full review: permissions code) on `db5bcd4675`: CHANGES.
+
+- P1 "a restored log can reuse a stale approval" and P1 "an unchanged head bypasses log read failures": fixed in
+  `79953c35e9`.
+  The view now keeps the last line it read (seq and a hash) and reads that line again on every call; another line
+  at that seq (a restored snapshot keeps epoch and seqs) rebuilds the view from the start, and an unreadable log
+  fails the gate. Red-first: `a_restored_snapshot_never_reuses_a_cached_approval` and
+  `an_unreadable_log_fails_the_gate_after_the_view_is_warm` fail on `db5bcd4675` and pass now.
+- P2 memory per thread: fixed forward in the same commit: only runs a person started are kept (the only runs
+  `person_runs` counts), `request.opened.item` and `run.started.engineRef` are dropped, person inputs keep no text.
+- P2 "the scheduled reply scan no longer detects errors in older pages": kept as designed. The reply and the
+  notified flag come only from lines after the run's own `run.started`; a damaged older line cannot change them,
+  and a read error on the pages that hold the run still answers `(None, false)` as before.
+- GOAT 1 note (credential, environment, binding and project checks around terminal access,
+  `apps/server/src/mcp/AgentWorkspaceTerminalAccess.ts:69` @ 916b5ccc1b2): unchanged by this slice; the preconditions
+  GOAT 2 has (`grants.rs` `check_grant_preconditions`) run before and after the view as before.
+
+Round 2 (fresh reviewer, codex gpt-6.1-terra xhigh) on `79953c35e9`: CHANGES, two P1s. Per the review rules (no round 3) the
+lane split the branch: the scheduled-reply fix (row 4; no open finding) goes alone on `goat2_perf_invariants`, the
+gate view moved to `goat2_perf_gate_log` and went to the owner as decision `dec_b88564e6e84b29f6acbd8b7dbf9e66c5`.
+The coordinator answered under the owner's delegation: **token_first**.
+
+- P1 "restore can race the anchor check" / "a matching last line does not prove the same history": fixed with a
+  store incarnation token (thread-store `Store::incarnation`, the slot's append-handle key, new on every create,
+  restore and load; `ThreadStore::thread_incarnation`, default `None`, forwarded by `LaneAStore` and the production
+  `SearchingStore`). The view belongs to one incarnation, checked before the read and after the decision; a change
+  reads the view again from the start, two changes in one call refuse the gate, and a store without the token gets
+  one whole read per call. Red-first, not re-reviewed (coordinator verifies the diff):
+  `a_restore_between_the_read_and_the_decision_is_read_again`,
+  `a_restored_log_with_the_same_last_line_and_other_history_is_read_again`.
+- P1 "a warm gate can bypass corruption in older history": accepted as rebutted by the coordinator, with this
+  invariant, stated in `gate_log.rs` and the squash message: **the view widens access only from approvals it read
+  intact from the thread's current log, and every call reads the lines newer than the view, so a denial or decline
+  written after the view's last read always counts.** A sealed segment damaged after its approvals were read does not
+  withdraw them (the old whole read failed closed there). Test: `a_decline_after_the_views_last_read_is_honoured`.

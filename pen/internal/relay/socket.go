@@ -46,17 +46,36 @@ func newDirectClient(dial func(ctx context.Context, network, addr string) (net.C
 	}
 }
 
+// relayHTTP is the HTTP client of relay sockets (a phone's or member's client sockets and a node's uplinks) when the
+// caller names none: http.DefaultClient's transport (proxies from the environment, default redirects) without an idle
+// pool. Every relay socket is one WebSocket on its own connection, so nothing is reused, and a connect that finishes
+// after its dial was cancelled (a race loser) is closed instead of kept idle for the transport's idle timeout.
+var relayHTTP = newRelayClient(nil)
+
+// newRelayClient builds relayHTTP; dial, when set, replaces its dialer (tests).
+func newRelayClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	if dial != nil {
+		t.DialContext = dial
+	}
+	return &http.Client{Transport: t}
+}
+
 func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websocket.Conn, error) {
 	return dialWSWithHeaders(ctx, wsURL, client, nil)
 }
 
 func dialWSWithHeaders(ctx context.Context, wsURL string, client *http.Client, headers http.Header) (*websocket.Conn, error) {
+	if client == nil {
+		client = relayHTTP
+		if TLSConfig != nil {
+			client = &http.Client{Transport: &http.Transport{TLSClientConfig: TLSConfig, DisableKeepAlives: true}}
+		}
+	}
 	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: client}
 	if len(headers) > 0 {
 		opts.HTTPHeader = headers.Clone()
-	}
-	if TLSConfig != nil && client == nil {
-		opts.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: TLSConfig}}
 	}
 	c, _, err := websocket.Dial(ctx, wsURL, opts)
 	if err != nil {

@@ -134,7 +134,7 @@ fi
 run "$H/Developer/goat2_classic" --yes
 expect "classic ~/Developer/goat2_<lane> worktree of ~/Developer/goat2: removed" 0 "removed goat2_classic"
 
-# "Pushed" means on any origin branch, also when the checkout tracks only goat2 (owner 2026-12-04: cc clones fetch
+# "Pushed" means on any origin branch, also when the checkout tracks only goat2 (owner 2026-12-04: the lane VMs' clones fetch
 # +refs/heads/goat2 only, so a lane commit pushed on its own branch looked unpushed). A commit on no origin branch is
 # still refused.
 git -C "$MAIN" config remote.origin.fetch '+refs/heads/goat2:refs/remotes/origin/goat2'
