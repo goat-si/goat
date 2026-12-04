@@ -1,27 +1,42 @@
 #!/usr/bin/env node
 // Fetches the runtime a headless GOAT 2 host needs beside goat2-host for one server target and lays it out as the
-// server core archive expects (scripts/release/package-platform-release.ts --server-runtime-dir):
+// server core archive expects (package-platform-release.ts / package-mac-release.ts --server-runtime-dir):
 //   <out>/node/bin/node (Windows <out>/node/node.exe) and <out>/node/LICENSE   pinned Node (rt.GOAT2_SERVER_NODE_PINS)
-//   <out>/hc, <out>/herdr-core/{LICENSE,THIRD-PARTY-NOTICES}                   pinned herdr-core (rt.GOAT2_HC_PINS)
+//   <out>/hc (Windows <out>/hc.exe + <out>/conpty/) and <out>/herdr-core/...   pinned herdr-core (rt.GOAT2_HC_PINS)
+//   <out>/libonnxruntime.so (Linux) / <out>/onnxruntime.dll (Windows)          pinned Microsoft.ML.OnnxRuntime NuGet
 // Every download must match its pinned SHA-256 before anything is extracted. Downloads are kept in --cache-dir.
 import { createHash } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as rt from "./release-types.ts";
-import type { CommandRunner, CrossArch, CrossPlatform, PinnedDownload } from "./release-types.ts";
+import type { CommandRunner, CrossArch, PinnedDownload, ReleasePlatform, TargetKey } from "./release-types.ts";
 
 export interface FetchServerRuntimeOptions {
-  readonly platform: CrossPlatform;
+  readonly platform: ReleasePlatform;
   readonly arch: CrossArch;
   readonly outDir: string;
   readonly cacheDir: string;
   readonly repoRoot?: string;
-  /** Tests only: replace the pinned downloads (hcPin null: no hc for this target). */
+  /** Tests only: replace the pinned downloads (null omits the optional piece). */
   readonly nodePin?: PinnedDownload;
   readonly hcPin?: PinnedDownload | null;
+  readonly ortPin?: PinnedDownload | null;
   readonly fetchImpl?: (url: string) => Promise<Uint8Array>;
+}
+
+function validateRuntimePlatform(platform: string): ReleasePlatform {
+  if (platform === "darwin" || platform === "linux" || platform === "windows") return platform;
+  throw new Error(`Invalid runtime platform (expected darwin, linux, or windows): ${JSON.stringify(platform)}`);
+}
+
+function runtimeTargetKey(platform: ReleasePlatform, arch: CrossArch): TargetKey {
+  if (platform === "darwin") {
+    if (arch !== "arm64") throw new Error(`Unsupported darwin arch (expected arm64): ${JSON.stringify(arch)}`);
+    return "mac-arm64";
+  }
+  return rt.targetKeyFor(platform, arch);
 }
 
 async function sha256Of(path: string): Promise<string> {
@@ -70,11 +85,14 @@ export async function downloadPinned(
 
 async function extract(archive: string, dest: string, runner: CommandRunner): Promise<void> {
   await mkdir(dest, { recursive: true });
-  // .tar.gz: any tar. .zip (the Windows targets, packaged on Windows): Windows' own bsdtar reads it, while the GNU tar
-  // that Git Bash puts first on PATH does not (v1 scripts/lib/windows-tar.ts made the same choice).
-  if (archive.endsWith(".zip")) {
-    const tar = process.platform === "win32" ? join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-    await rt.requireCommand(runner, tar, ["-xf", archive, "-C", dest]);
+  if (archive.endsWith(".zip") || archive.endsWith(".nupkg")) {
+    if (process.platform === "win32") {
+      // Windows' own bsdtar reads .zip/.nupkg; GNU tar in Git Bash does not.
+      const tar = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe");
+      await rt.requireCommand(runner, tar, ["-xf", archive, "-C", dest]);
+    } else {
+      await rt.requireCommand(runner, "unzip", ["-qo", archive, "-d", dest]);
+    }
   } else {
     await rt.requireCommand(runner, "tar", ["-xzf", archive, "-C", dest]);
   }
@@ -94,6 +112,13 @@ async function copyRegular(src: string, dest: string, label: string): Promise<vo
   await copyFile(src, dest);
 }
 
+async function copyRegularTree(srcDir: string, destDir: string, label: string): Promise<void> {
+  const info = await lstat(srcDir).catch(() => null);
+  if (info === null || info.isSymbolicLink() || !info.isDirectory()) throw new Error(`${label}: missing directory ${srcDir}`);
+  await mkdir(destDir, { recursive: true });
+  await cp(srcDir, destDir, { recursive: true, verbatimSymlinks: true });
+}
+
 /** The herdr-core version goat2-host expects (goat2-host-terminal HC_PINNED_VERSION) must be the one shipped. */
 export async function assertHcPinMatchesHost(repoRoot: string): Promise<void> {
   const text = await readFile(join(repoRoot, "crates", "goat2-host-terminal", "src", "terminal", "mod.rs"), "utf8");
@@ -107,12 +132,14 @@ export async function fetchServerRuntime(
   options: FetchServerRuntimeOptions,
   runner: CommandRunner = rt.defaultCommandRunner,
 ): Promise<void> {
-  const platform = rt.validateCrossPlatform(options.platform);
+  const platform = validateRuntimePlatform(options.platform);
   const arch = rt.validateCrossArch(options.arch);
-  const key = rt.targetKeyFor(platform, arch);
+  const key = runtimeTargetKey(platform, arch);
   const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   const nodePin = options.nodePin ?? rt.GOAT2_SERVER_NODE_PINS[key];
   const hcPin = options.hcPin === undefined ? rt.GOAT2_HC_PINS[key] : (options.hcPin ?? undefined);
+  const ortRel = rt.serverOrtRelPath(platform);
+  const ortPin = options.ortPin === undefined ? (ortRel !== null ? rt.GOAT2_ORT_NUGET_PIN : undefined) : (options.ortPin ?? undefined);
   if (options.hcPin === undefined && hcPin !== undefined) await assertHcPinMatchesHost(options.repoRoot ?? defaultRepoRoot);
   const outDir = resolve(options.outDir);
   const cacheDir = resolve(options.cacheDir);
@@ -120,6 +147,7 @@ export async function fetchServerRuntime(
 
   const nodeArchive = await downloadPinned(nodePin, cacheDir, fetchImpl);
   const hcArchive = hcPin === undefined ? null : await downloadPinned(hcPin, cacheDir, fetchImpl);
+  const ortArchive = ortPin === undefined ? null : await downloadPinned(ortPin, cacheDir, fetchImpl);
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
@@ -131,15 +159,31 @@ export async function fetchServerRuntime(
     const nodeDest = join(outDir, rt.serverNodeRelPath(platform));
     await copyRegular(nodeSrc, nodeDest, "Node");
     await copyRegular(join(nodeRoot, "LICENSE"), join(outDir, "node", "LICENSE"), "Node");
-    if (platform === "linux") await chmod(nodeDest, 0o755);
+    if (platform !== "windows") await chmod(nodeDest, 0o755);
 
     if (hcArchive !== null) {
       await extract(hcArchive, join(work, "hc"), runner);
-      await copyRegular(join(work, "hc", "herdr-core"), join(outDir, "hc"), "herdr-core");
-      await chmod(join(outDir, "hc"), 0o755);
-      for (const notice of ["LICENSE", "THIRD-PARTY-NOTICES"] as const) {
-        await copyRegular(join(work, "hc", notice), join(outDir, "herdr-core", notice), "herdr-core");
+      if (platform === "windows") {
+        await copyRegular(join(work, "hc", "herdr-core.exe"), join(outDir, "hc.exe"), "herdr-core");
+        await copyRegularTree(join(work, "hc", "conpty"), join(outDir, "conpty"), "herdr-core conpty");
+        await copyRegular(join(work, "hc", "LICENSE"), join(outDir, "herdr-core", "LICENSE"), "herdr-core");
+        await copyRegularTree(join(work, "hc", "THIRD-PARTY-NOTICES"), join(outDir, "herdr-core", "THIRD-PARTY-NOTICES"), "herdr-core notices");
+      } else {
+        await copyRegular(join(work, "hc", "herdr-core"), join(outDir, "hc"), "herdr-core");
+        await chmod(join(outDir, "hc"), 0o755);
+        for (const notice of ["LICENSE", "THIRD-PARTY-NOTICES"] as const) {
+          await copyRegular(join(work, "hc", notice), join(outDir, "herdr-core", notice), "herdr-core");
+        }
       }
+    }
+
+    if (ortArchive !== null && ortRel !== null) {
+      await extract(ortArchive, join(work, "ort"), runner);
+      const rid = platform === "linux" ? `linux-${arch}` : `win-${arch}`;
+      const ortSrc = join(work, "ort", "runtimes", rid, "native", ortRel);
+      const ortDest = join(outDir, ortRel);
+      await copyRegular(ortSrc, ortDest, `ONNX Runtime (${rid})`);
+      if (platform === "linux") await chmod(ortDest, 0o755);
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -169,7 +213,7 @@ export function parseFetchServerRuntimeArgs(argv: readonly string[]): FetchServe
   }
   if (!platform || !arch || !outDir || !cacheDir) throw new Error("required: --platform --arch --out --cache-dir");
   return {
-    platform: rt.validateCrossPlatform(platform),
+    platform: validateRuntimePlatform(platform),
     arch: rt.validateCrossArch(arch),
     outDir,
     cacheDir,

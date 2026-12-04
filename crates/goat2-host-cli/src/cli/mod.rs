@@ -96,6 +96,20 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         };
     }
 
+    if matches!(parsed.command, args::CliCommand::Version) {
+        let version = goat2_host_kit::build_info::version();
+        let stdout = if parsed.json {
+            serde_json::json!({ "version": version }).to_string()
+        } else {
+            format!("goat2 {version}")
+        };
+        return CliOutput {
+            stdout,
+            stderr: String::new(),
+            exit_code: EXIT_OK,
+        };
+    }
+
     let data_dir = match crate::config::resolve_data_dir(parsed.data_dir) {
         Ok(dir) => dir,
         Err(err) => {

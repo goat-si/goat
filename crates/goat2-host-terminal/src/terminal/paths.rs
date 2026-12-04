@@ -67,22 +67,34 @@ fn config_socket(text: &str) -> Option<String> {
 /// The `hc` program: `GOAT2_HC_BIN`, else the one bundled with GOAT 2 (beside `goat2-host`, or in
 /// the app's `Contents/Resources/bin`), else `hc` / `herdr-core` on PATH.
 pub fn hc_program(env: &dyn Env, exe: Option<&Path>) -> Option<PathBuf> {
+    hc_program_for(env, exe, cfg!(windows))
+}
+
+fn hc_program_for(env: &dyn Env, exe: Option<&Path>, windows: bool) -> Option<PathBuf> {
     if let Some(bin) = env.var("GOAT2_HC_BIN") {
         return Some(PathBuf::from(bin));
     }
+    let exe_names: &[&str] = if windows { &["hc.exe", "hc"] } else { &["hc"] };
     if let Some(dir) = exe.and_then(Path::parent) {
-        for candidate in [
-            dir.join("hc"),
-            dir.join("../Resources/bin/hc"),
-            dir.join("bin/hc"),
-        ] {
-            if candidate.is_file() {
-                return Some(candidate);
+        for name in exe_names {
+            for candidate in [
+                dir.join(name),
+                dir.join("../Resources/bin").join(name),
+                dir.join("bin").join(name),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
     let path = env.var("PATH")?;
-    for name in ["hc", "herdr-core"] {
+    let path_names: &[&str] = if windows {
+        &["hc.exe", "herdr-core.exe", "hc", "herdr-core"]
+    } else {
+        &["hc", "herdr-core"]
+    };
+    for name in path_names {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(name);
             if candidate.is_file() {
@@ -159,5 +171,79 @@ mod tests {
             Some("C:\\x\\y".into())
         );
         assert_eq!(config_socket("socket = \"/a\" # note\nshell = ["), None);
+    }
+
+    #[test]
+    fn hc_program_resolves_windows_and_unix_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_bin = dir.path().join("app/Contents/MacOS");
+        let resources_bin = dir.path().join("app/Contents/Resources/bin");
+        let nested_bin = app_bin.join("bin");
+        let path_dir = dir.path().join("path-bin");
+        std::fs::create_dir_all(&app_bin).unwrap();
+        std::fs::create_dir_all(&resources_bin).unwrap();
+        std::fs::create_dir_all(&nested_bin).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let exe = app_bin.join("goat2-host");
+        let env = |pairs: &[(&'static str, String)]| {
+            MapEnv(pairs.iter().map(|(k, v)| (*k, v.clone())).collect())
+        };
+
+        // GOAT2_HC_BIN always wins.
+        assert_eq!(
+            hc_program_for(
+                &env(&[("GOAT2_HC_BIN", "/custom/hc.exe".into())]),
+                Some(&exe),
+                true,
+            ),
+            Some(PathBuf::from("/custom/hc.exe"))
+        );
+
+        // PATH lookup on Windows prefers hc.exe, then herdr-core.exe, while Unix ignores .exe.
+        let path_hc = path_dir.join("hc");
+        let path_herdr_exe = path_dir.join("herdr-core.exe");
+        std::fs::write(&path_hc, b"").unwrap();
+        std::fs::write(&path_herdr_exe, b"").unwrap();
+        let path_env = env(&[("PATH", path_dir.to_string_lossy().into_owned())]);
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), true),
+            Some(path_herdr_exe)
+        );
+        assert_eq!(hc_program_for(&path_env, Some(&exe), false), Some(path_hc));
+
+        let path_hc_exe = path_dir.join("hc.exe");
+        std::fs::write(&path_hc_exe, b"").unwrap();
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), true),
+            Some(path_hc_exe)
+        );
+
+        // Bundled candidates beside exe: bin/hc.exe, then ../Resources/bin/hc.exe, then dir/hc.exe.
+        let bin_hc_exe = nested_bin.join("hc.exe");
+        std::fs::write(&bin_hc_exe, b"").unwrap();
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), true),
+            Some(bin_hc_exe)
+        );
+
+        let res_hc_exe = app_bin.join("../Resources/bin/hc.exe");
+        std::fs::write(&res_hc_exe, b"").unwrap();
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), true),
+            Some(res_hc_exe)
+        );
+
+        let sibling_hc_exe = app_bin.join("hc.exe");
+        let sibling_hc = app_bin.join("hc");
+        std::fs::write(&sibling_hc, b"").unwrap();
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), false),
+            Some(sibling_hc)
+        );
+        std::fs::write(&sibling_hc_exe, b"").unwrap();
+        assert_eq!(
+            hc_program_for(&path_env, Some(&exe), true),
+            Some(sibling_hc_exe)
+        );
     }
 }

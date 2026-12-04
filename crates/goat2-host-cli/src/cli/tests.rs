@@ -209,6 +209,51 @@ fn parses_all_subcommands_cleanly() {
         parse_slice(&["settings", "-h"]).unwrap().command,
         CliCommand::Help
     );
+    assert!(super::args::HELP_TEXT.contains("-V, --version"));
+    assert_eq!(
+        parse_slice(&["--version"]).unwrap().command,
+        CliCommand::Version
+    );
+    assert_eq!(parse_slice(&["-V"]).unwrap().command, CliCommand::Version);
+    let version_json = parse_slice(&["--version", "--json"]).unwrap();
+    assert!(version_json.json);
+    assert_eq!(version_json.command, CliCommand::Version);
+    let short_version_json = parse_slice(&["--json", "-V"]).unwrap();
+    assert!(short_version_json.json);
+    assert_eq!(short_version_json.command, CliCommand::Version);
+    assert_eq!(
+        parse_slice(&["update", "check", "--version", "1.2.3"])
+            .unwrap()
+            .command,
+        CliCommand::UpdateCheck {
+            version: Some("1.2.3".into()),
+            base_url: None,
+            prefix: None,
+        }
+    );
+    assert!(parse_slice(&["--version", "extra"]).is_err());
+    assert!(parse_slice(&["--", "--version"]).is_err());
+    assert!(parse_slice(&["settings", "--version"]).is_err());
+}
+
+#[tokio::test]
+async fn version_flags_render_text_and_json_cleanly() {
+    let expected = goat2_host_kit::build_info::version();
+
+    for flag in ["--version", "-V"] {
+        let out = super::run_args(vec![flag.into()]).await;
+        assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+        assert!(out.stderr.is_empty(), "stderr={}", out.stderr);
+        assert_eq!(out.stdout, format!("goat2 {expected}"));
+    }
+
+    let json_out = super::run_args(vec!["--version".into(), "--json".into()]).await;
+    assert_eq!(json_out.exit_code, EXIT_OK, "stderr={}", json_out.stderr);
+    assert!(json_out.stderr.is_empty(), "stderr={}", json_out.stderr);
+    assert_eq!(
+        json_out.stdout,
+        serde_json::json!({ "version": expected }).to_string()
+    );
 }
 
 #[test]

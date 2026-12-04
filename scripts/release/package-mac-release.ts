@@ -4,13 +4,15 @@
 //   - GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg
 //   - goat2-host-darwin-arm64.tar.gz
 // Lifted from v1 scripts/finalize-macos-dmg.ts and CLI archive packaging concepts.
-import { chmod, copyFile, lstat, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { copyLinkFreeHelperTree } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
+  GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
   defaultCommandRunner,
@@ -20,6 +22,7 @@ import {
   macZipFileName,
   parseTeamIdentifier,
   requireCommand,
+  requiredServerArchiveEntries,
   shortShaOf,
   validateAppleTeamId,
   validateFullSha,
@@ -63,6 +66,8 @@ export interface BuildCliArchiveOptions {
   readonly version: string;
   readonly channel: ReleaseChannel;
   readonly sha: string;
+  readonly identity?: string;
+  readonly serverRuntimeDir?: string;
   readonly teamId?: string;
   readonly notaryProfile?: string;
   readonly keychain?: string;
@@ -80,6 +85,7 @@ export interface PackageMacReleaseOptions {
   readonly keychain?: string;
   readonly teamId?: string;
   readonly repoRoot?: string;
+  readonly serverRuntimeDir?: string;
   readonly requireNotarization: boolean;
 }
 
@@ -297,6 +303,7 @@ export async function buildCliArchive(
       );
     }
 
+    const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(repoRoot, legalFile);
       await assertRegularFile(srcLegal, legalFile);
@@ -317,6 +324,75 @@ export async function buildCliArchive(
       `${JSON.stringify(runtimeManifest, null, 2)}\n`,
       "utf8",
     );
+
+    const bundledPubKey = join(resourcesDir, "release-public-key.pem");
+    await assertRegularFile(bundledPubKey, "release-public-key.pem");
+    await copyFile(bundledPubKey, join(stageDir, "release-public-key.pem"));
+
+    const hcSrc = join(binDir, "hc");
+    await assertRegularFile(hcSrc, "herdr-core hc");
+    const hcDest = join(stageDir, "hc");
+    await copyFile(hcSrc, hcDest);
+    await chmod(hcDest, 0o755);
+    await verifyCodeSignature(hcDest, teamId, { deep: false, requireRuntime: true }, runner);
+    await copyLinkFreeHelperTree(
+      join(resourcesDir, "herdr-core"),
+      join(stageDir, "herdr-core"),
+      resourcesDir,
+      "herdr-core",
+    );
+
+    for (const helper of GOAT2_SERVER_HELPERS) {
+      const srcHelper = join(resourcesDir, helper);
+      await assertRegularFile(join(srcHelper, "package.json"), `${helper}/package.json`);
+      await mkdir(join(stageDir, helper), { recursive: true });
+      await copyFile(join(srcHelper, "package.json"), join(stageDir, helper, "package.json"));
+      await copyLinkFreeHelperTree(join(srcHelper, "dist"), join(stageDir, helper, "dist"), srcHelper, `${helper}/dist`);
+      await copyLinkFreeHelperTree(
+        join(srcHelper, "node_modules"),
+        join(stageDir, helper, "node_modules"),
+        srcHelper,
+        `${helper}/node_modules`,
+      );
+    }
+
+    if (options.serverRuntimeDir === undefined) {
+      throw new Error("macOS server archive requires --server-runtime-dir (for pinned darwin-arm64 Node).");
+    }
+    const runtimeDir = resolve(options.serverRuntimeDir);
+    await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
+    const stagedNode = join(stageDir, "node", "bin", "node");
+    await assertRegularFile(stagedNode, "node/bin/node");
+    await chmod(stagedNode, 0o755);
+    if (options.identity !== undefined) {
+      const nodeEntitlements = join(repoRoot, "apps", "desktop", "resources", "entitlements.mac.renderer.plist");
+      await assertRegularFile(nodeEntitlements, "entitlements.mac.renderer.plist");
+      const signArgs = [
+        "--force", "--timestamp", "--options", "runtime",
+        "--entitlements", nodeEntitlements,
+        ...(options.keychain ? ["--keychain", options.keychain] : []),
+        "--sign", validateIdentity(options.identity),
+        stagedNode,
+      ];
+      await requireCommand(runner, "codesign", signArgs);
+    }
+    await verifyCodeSignature(stagedNode, teamId, { deep: false, requireRuntime: true }, runner);
+
+    for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
+      const entryPath = join(stageDir, rel);
+      const info = await lstat(entryPath).catch(() => null);
+      if (info === null || info.isSymbolicLink() || (rel.endsWith("/") ? !info.isDirectory() : !info.isFile())) {
+        throw new Error(`macOS server archive missing or invalid required piece: ${rel}`);
+      }
+    }
+    const assertNoSymlinks = async (dir: string): Promise<void> => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isSymbolicLink()) throw new Error(`macOS server archive contains symlink: ${full}`);
+        if (entry.isDirectory()) await assertNoSymlinks(full);
+      }
+    };
+    await assertNoSymlinks(stageDir);
 
     if (options.requireNotarization) {
       const profile = validateNotaryProfile(options.notaryProfile ?? DEFAULT_NOTARY_PROFILE);
@@ -420,6 +496,8 @@ export async function packageMacRelease(
         version,
         channel: options.channel,
         sha,
+        identity,
+        ...(options.serverRuntimeDir !== undefined ? { serverRuntimeDir: options.serverRuntimeDir } : {}),
         teamId,
         notaryProfile,
         ...(options.keychain ? { keychain: options.keychain } : {}),
@@ -458,6 +536,7 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
   let notaryProfile = DEFAULT_NOTARY_PROFILE;
   let keychain: string | undefined;
   let repoRoot: string | undefined;
+  let serverRuntimeDir: string | undefined;
   let requireNotarization = true;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -484,6 +563,8 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
       keychain = readRequiredArg(argv, ++i, "--keychain");
     } else if (arg === "--repo-root") {
       repoRoot = readRequiredArg(argv, ++i, "--repo-root");
+    } else if (arg === "--server-runtime-dir") {
+      serverRuntimeDir = readRequiredArg(argv, ++i, "--server-runtime-dir");
     } else if (arg === "--require-notarization") {
       requireNotarization = true;
     } else if (arg === "--skip-notarization") {
@@ -510,6 +591,7 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
     notaryProfile,
     ...(keychain !== undefined ? { keychain } : {}),
     ...(repoRoot !== undefined ? { repoRoot } : {}),
+    ...(serverRuntimeDir !== undefined ? { serverRuntimeDir } : {}),
     requireNotarization,
   };
 }

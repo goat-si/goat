@@ -697,6 +697,27 @@ fn wire_identity(identity: &CredentialIdentity) -> Value {
     }
     value
 }
+const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMROOT",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMDATA",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+];
+
 impl Inner {
     fn restore_frame(&self, mut frame: PreparedFrame) -> Result<PreparedFrame, ForgeError> {
         let Some(identity) = &frame.identity else {
@@ -793,17 +814,7 @@ impl Inner {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for key in [
-            "PATH",
-            "HOME",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "LANG",
-            "LC_ALL",
-            "SYSTEMROOT",
-            "WINDIR",
-        ] {
+        for key in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
@@ -3323,5 +3334,27 @@ mod credential_writer_tests {
         .expect("helper exit deadline");
         assert!(lower_helper_priority(pid).is_ok());
         assert!(child.wait().await.unwrap().success());
+    }
+
+    #[test]
+    fn allowed_env_vars_include_required_windows_keys() {
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMDATA",
+            "SYSTEMDRIVE",
+            "COMSPEC",
+            "PATHEXT",
+        ] {
+            assert!(
+                ALLOWED_ENV_VARS.contains(&key),
+                "missing Windows env key {key} in ALLOWED_ENV_VARS"
+            );
+        }
     }
 }

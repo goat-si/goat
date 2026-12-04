@@ -101,9 +101,13 @@ const ALLOWED_ENV_VARS: &[&str] = &[
     "GOAT_SERVER_BROWSER_SANDBOX",
     "SYSTEMROOT",
     "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
     "LOCALAPPDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",
+    "COMSPEC",
+    "PATHEXT",
 ];
 
 /// Trusted host configuration for spawning the headless `@goat2/browser-helper` child.
@@ -3954,5 +3958,25 @@ rl.on("line", (line) => {
 
         client.shutdown().await;
         server_task.abort();
+    }
+
+    #[test]
+    fn allowed_env_vars_include_required_windows_keys() {
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "COMSPEC",
+            "PATHEXT",
+        ] {
+            assert!(
+                ALLOWED_ENV_VARS.contains(&key),
+                "missing Windows env key {key} in ALLOWED_ENV_VARS"
+            );
+        }
     }
 }

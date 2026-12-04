@@ -9,6 +9,42 @@ fn ort_backend_reports_cpu_provider() {
     assert_eq!(backend.execution_provider(), Some("CPU"));
 }
 
+#[test]
+fn resolve_dynamic_ort_dylib_path_prefers_env_then_exe_sibling_then_bare_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("goat2-host");
+    let sibling = dir.path().join(ORT_DYLIB_FILE_NAME);
+
+    // 1. Without ORT_DYLIB_PATH or sibling file, falls back to bare platform filename.
+    assert_eq!(
+        resolve_dynamic_ort_dylib_path(None, None),
+        PathBuf::from(ORT_DYLIB_FILE_NAME)
+    );
+    assert_eq!(
+        resolve_dynamic_ort_dylib_path(None, Some(&exe)),
+        PathBuf::from(ORT_DYLIB_FILE_NAME)
+    );
+    assert_eq!(
+        resolve_dynamic_ort_dylib_path(None, Some(Path::new("goat2-host"))),
+        PathBuf::from(ORT_DYLIB_FILE_NAME)
+    );
+
+    // 2. Empty ORT_DYLIB_PATH is ignored; sibling dylib beside current_exe wins when present.
+    fs::write(&sibling, b"not-a-real-dylib").unwrap();
+    assert_eq!(
+        resolve_dynamic_ort_dylib_path(Some(OsString::new()), Some(&exe)),
+        sibling
+    );
+    assert_eq!(resolve_dynamic_ort_dylib_path(None, Some(&exe)), sibling);
+
+    // 3. Non-empty ORT_DYLIB_PATH overrides sibling dylib and fallback.
+    let custom = dir.path().join("custom").join(ORT_DYLIB_FILE_NAME);
+    assert_eq!(
+        resolve_dynamic_ort_dylib_path(Some(custom.as_os_str().to_os_string()), Some(&exe)),
+        custom
+    );
+}
+
 // --- Minimal pure-Rust ONNX ModelProto protobuf encoder for offline unit tests ---
 
 const ONNX_TENSOR_FLOAT: i64 = 1;

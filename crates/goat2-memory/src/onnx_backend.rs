@@ -2,9 +2,13 @@
 //! `hotchpotch/bekko-embedding-v1-a8m` (and compatible encoder ONNX models).
 
 use std::borrow::Cow;
+#[cfg(any(feature = "semantic-onnx-dynamic", test))]
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::Path;
+#[cfg(any(feature = "semantic-onnx-dynamic", test))]
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use ort::environment::Environment;
@@ -22,14 +26,66 @@ const EMBED_MICRO_BATCH_SIZE: usize = 16;
 const ONE_MIB: u64 = 1024 * 1024;
 const RUNTIME_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
+#[cfg(any(feature = "semantic-onnx-dynamic", test))]
+const ORT_DYLIB_FILE_NAME: &str = if cfg!(target_os = "windows") {
+    "onnxruntime.dll"
+} else if cfg!(target_os = "macos") {
+    "libonnxruntime.dylib"
+} else {
+    "libonnxruntime.so"
+};
+
+/// Resolves the ONNX Runtime shared library path for `ort/load-dynamic`:
+/// 1. Non-empty `ORT_DYLIB_PATH` override,
+/// 2. Bundled library beside `current_exe`,
+/// 3. Bare platform library filename for OS dynamic-loader search paths.
+#[cfg(any(feature = "semantic-onnx-dynamic", test))]
+pub(crate) fn resolve_dynamic_ort_dylib_path(
+    env_override: Option<OsString>,
+    current_exe: Option<&Path>,
+) -> PathBuf {
+    if let Some(override_path) = env_override.filter(|v| !v.is_empty()) {
+        return PathBuf::from(override_path);
+    }
+    if let Some(dir) = current_exe.and_then(Path::parent)
+        && !dir.as_os_str().is_empty()
+    {
+        let candidate = dir.join(ORT_DYLIB_FILE_NAME);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(ORT_DYLIB_FILE_NAME)
+}
+
 static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 
 fn ort_environment() -> Result<&'static Environment, MemoryError> {
     let result = ORT_ENV.get_or_init(|| {
-        ort::init()
-            .with_name("goat2-bekko")
-            .build()
-            .map_err(|err| format!("failed to initialize ONNX Runtime environment: {err}"))
+        #[cfg(feature = "semantic-onnx-dynamic")]
+        {
+            let dylib_path = resolve_dynamic_ort_dylib_path(
+                std::env::var_os("ORT_DYLIB_PATH"),
+                std::env::current_exe().ok().as_deref(),
+            );
+            ort::init_from(&dylib_path)
+                .map_err(|err| {
+                    format!(
+                        "failed to load ONNX Runtime library `{}`: {err}",
+                        dylib_path.display()
+                    )
+                })?
+                .with_name("goat2-bekko")
+                .build()
+                .map_err(|err| format!("failed to initialize ONNX Runtime environment: {err}"))
+        }
+        #[cfg(not(feature = "semantic-onnx-dynamic"))]
+        {
+            ort::init()
+                .with_name("goat2-bekko")
+                .build()
+                .map_err(|err| format!("failed to initialize ONNX Runtime environment: {err}"))
+        }
     });
     result
         .as_ref()

@@ -17,7 +17,7 @@ function Fail([string]$message) { throw "goat2 install: $message" }
 # Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
 # each one beside itself, so the whole archive folder becomes the version folder.
-$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/')
+$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'onnxruntime.dll', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'engine-helper/package.json', 'engine-helper/dist/main.js', 'engine-helper/node_modules/', 'forge-helper/package.json', 'forge-helper/dist/main.js', 'forge-helper/node_modules/', 'browser-helper/package.json', 'browser-helper/dist/main.js', 'browser-helper/node_modules/', 'hc.exe', 'conpty/conpty.dll', 'conpty/x64/OpenConsole.exe', 'herdr-core/LICENSE', 'herdr-core/THIRD-PARTY-NOTICES/')
 function Test-ServerPiece([string]$dir, [string]$piece) {
   $path = Join-Path $dir ($piece.TrimEnd('/').Replace('/', '\'))
   if ($piece.EndsWith('/')) { return Test-Path -LiteralPath $path -PathType Container }
@@ -59,7 +59,7 @@ switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $versions = Join-Path $Prefix 'versions'
 New-Item -ItemType Directory -Force -Path $versions | Out-Null
-$work = Join-Path $versions ('.install-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path $versions ('.i-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
   if (-not ($Archive -or $Binary)) {
@@ -142,7 +142,7 @@ try {
         if ($name.StartsWith('/') -or $name -match '(^|/)\.\.(/|$)' -or $name -match '^[A-Za-z]:' -or (($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { Fail 'unsafe zip entry' }
       }
     } finally { $zip.Dispose() }
-    $unpack = Join-Path $work 'unpacked'; Expand-Archive -LiteralPath $file -DestinationPath $unpack
+    $unpack = Join-Path $work 'u'; Expand-Archive -LiteralPath $file -DestinationPath $unpack
     $found = @(Get-ChildItem -Path $unpack -Recurse -File -Filter 'goat2-host.exe')
     if ($found.Count -ne 1) { Fail 'archive must contain one goat2-host.exe' }
     $built = $found[0].FullName
@@ -219,6 +219,7 @@ try {
   }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User') }
+  if (($env:Path -split ';') -notcontains $bin) { $env:Path = ($env:Path, $bin | Where-Object { $_ }) -join ';' }
   Write-Host "Installed $Version at $target; $bin added to user PATH."
   if (-not $NoService) {
     $previousPreview = $env:GOAT2_SERVICE_MUTATE

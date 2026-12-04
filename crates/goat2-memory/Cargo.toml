@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [features]
 default = ["semantic-onnx"]
 semantic-onnx = ["dep:ort", "dep:tokenizers"]
+semantic-onnx-dynamic = ["semantic-onnx", "ort/load-dynamic"]
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
