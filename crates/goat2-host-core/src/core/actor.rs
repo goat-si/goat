@@ -12196,6 +12196,50 @@ mod switch_blocker_tests {
         }
     }
 
+    /// P0-01.8: turning memory off while a provider write that carries memory is admitted (it
+    /// holds the send fence) waits for it; when it does not finish within the bound the change is
+    /// refused and nothing moves (going on unfenced could let it deliver after "off").
+    #[tokio::test]
+    async fn memory_off_is_refused_while_an_admitted_memory_write_does_not_finish() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::ClientFrame;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let memory_off = |id: &str| -> ClientFrame {
+            serde_json::from_value(serde_json::json!({
+                "type": "update_settings",
+                "reqId": "r",
+                "clientRequestId": id,
+                "memoryEnabled": false
+            }))
+            .unwrap()
+        };
+        assert!(host.inner.settings.get().memory_enabled);
+        let generation = host.inner.memory.policy_generation();
+        let admitted = host.inner.memory.send_fence_read().await;
+        let refused = host.command(memory_off("off-1")).await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(host.inner.settings.get().memory_enabled, "nothing changed");
+        assert_eq!(host.inner.memory.policy_generation(), generation);
+        drop(admitted);
+        host.command(memory_off("off-2")).await.unwrap();
+        assert!(!host.inner.settings.get().memory_enabled);
+        assert_ne!(host.inner.memory.policy_generation(), generation);
+        host.shutdown().await;
+    }
+
     /// P0-01.8 (v1 #3973), the engine half: memory turned off after the actor's own check, while
     /// the engine holds the turn (or the session start) before its real provider write, is not
     /// written: the engine's send gate refuses it under the memory send fence and the actor sends
