@@ -77,6 +77,18 @@ turn/steer. `start_gated` ignores its gate: thread/start and thread/resume write
 (`developer_instructions` stays empty). Codex offers no continuations, so `start_continuation_gated` keeps the
 default decline; ordinary steers carry no additionalContext and stay ungated.
 
+Writer order (coordinator): gated requests wait for their permit one at a time, in their own order, while ungated
+frames (an interrupt, an approval answer, the liveness probe) keep being written; a gated request whose call reached
+its deadline while it waited is never written (its caller already answered Unknown). Invariant, written at each call
+site: compaction (`thread/compact/start`), goal get/set/clear and ordinary `turn/steer` never carry GOAT's context,
+which goes out only as turn/start additionalContext, under the gate. Codex keeps additionalContext it already received
+in its thread history and goal continuations: memory sent before a pause stays there until the session restarts (the
+host restarts a withdrawn session before its next turn).
+
+Fix forward (Codex review R1 P2/P3): the Dev import holds the exclusive fence for the whole import (narrow it to the
+revocation and settings write); engine tests for a stop during a gate wait and for a refused adopting steer with a
+stop pending; a refusal after the call's deadline is reported as Unknown (safe side).
+
 ## Limit
 
 For engines that hand the write to a child process (the Cursor/OpenCode/Muse helper, the Claude and Pi CLIs) the
@@ -88,7 +100,9 @@ provider. A child that buffers a prompt it already received may still send it af
 | Slice | Branch | Scope | Desk |
 |---|---|---|---|
 | Contract + fence + host wiring | `goat2_p0_send_gate` | engine-api, host-memory, host-engines fake, host-core actor/commands | A |
-| Codex | next | `turn/start` transport writer, `thread/start` / `thread/resume` | B |
+| Memory withdrawal | `goat2_p0_send_gate_withdraw` | host-core actor, host-memory stamps | A |
+| Turn-off paths | `goat2_p0_send_gate_revoke_paths` | host-core dev import, commands | A |
+| Codex | `goat2_p0_send_gate_codex_v2` | `turn/start` transport writer, adopting steer, actor listing | A |
 | Claude | next | stdin writer, `--append-system-prompt` spawn | B |
 | ACP | next | outgoing sink: `session/prompt`, `session/new` / `load` / `resume` | B |
 | SDK helper | next | `jsonl.rs` after the stdin lock | B |

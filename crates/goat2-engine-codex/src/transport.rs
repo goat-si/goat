@@ -224,7 +224,7 @@ impl Connection {
         W: AsyncWrite + Unpin + Send + 'static,
         R: AsyncRead + Unpin + Send + 'static,
     {
-        let (writer, mut outbox) = mpsc::unbounded_channel::<Out>();
+        let (writer, outbox) = mpsc::unbounded_channel::<Out>();
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
@@ -236,37 +236,9 @@ impl Connection {
             inbound: inbound_tx,
         });
 
-        let mut stdin = stdin;
         let writer_shared = Arc::clone(&shared);
         let writer_tap = tap.clone();
-        tokio::spawn(async move {
-            loop {
-                let written = match outbox.recv().await {
-                    Some(Out::Frame(frame)) => write_line(&mut stdin, &frame).await,
-                    Some(Out::Gated { id, frame, gate }) => match gate.acquire().await {
-                        Ok(permit) => {
-                            if let Some(tap) = &writer_tap {
-                                tap(Direction::Outbound, &frame);
-                            }
-                            let written = write_line(&mut stdin, &frame).await;
-                            // Across the write and its flush only: the reply is awaited by
-                            // the caller, never under the permit.
-                            drop(permit);
-                            written
-                        }
-                        Err(_) => {
-                            refuse(&writer_shared, id);
-                            true
-                        }
-                    },
-                    Some(Out::Close) | None => break,
-                };
-                if !written {
-                    break;
-                }
-            }
-            let _ = stdin.shutdown().await;
-        });
+        tokio::spawn(write_frames(stdin, outbox, writer_shared, writer_tap));
 
         let reader_shared = Arc::clone(&shared);
         let reader_writer = writer.clone();
@@ -597,6 +569,139 @@ fn send_frame(writer: &mpsc::UnboundedSender<Out>, tap: Option<&Tap>, frame: Val
         tap(Direction::Outbound, &frame);
     }
     writer.send(Out::Frame(frame)).is_ok()
+}
+
+/// A gated request waiting for its permit (P0-01.8).
+struct GatedFrame {
+    id: RpcId,
+    frame: Value,
+    gate: Arc<dyn SendGate>,
+}
+
+type Acquiring = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused>,
+            > + Send,
+    >,
+>;
+
+/// The writer task. Ungated frames are written in order as they come. Gated requests (P0-01.8)
+/// wait for their permit one at a time, in their own order, without holding up the ungated
+/// frames behind them (an interrupt or an approval answer never waits for a memory pause). Once
+/// permitted, a gated request is written only if its caller still waits for it (a call that
+/// reached its deadline while it waited already answered Unknown: writing it now would start a
+/// turn nobody waits for), under the permit, which is dropped after the flush.
+async fn write_frames<W: AsyncWrite + Unpin>(
+    mut stdin: W,
+    mut outbox: mpsc::UnboundedReceiver<Out>,
+    shared: Arc<Shared>,
+    tap: Option<Tap>,
+) {
+    let mut gated: std::collections::VecDeque<GatedFrame> = std::collections::VecDeque::new();
+    let mut acquiring: Option<Acquiring> = None;
+    loop {
+        if acquiring.is_none()
+            && let Some(next) = gated.front()
+        {
+            let gate = Arc::clone(&next.gate);
+            acquiring = Some(Box::pin(async move { gate.acquire().await }));
+        }
+        tokio::select! {
+            biased;
+            out = outbox.recv() => match out {
+                Some(Out::Frame(frame)) => {
+                    if !write_line(&mut stdin, &frame).await {
+                        break;
+                    }
+                }
+                Some(Out::Gated { id, frame, gate }) => {
+                    gated.push_back(GatedFrame { id, frame, gate });
+                }
+                Some(Out::Close) | None => break,
+            },
+            permit = async {
+                match acquiring.as_mut() {
+                    Some(acquire) => acquire.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                acquiring = None;
+                let Some(GatedFrame { id, frame, .. }) = gated.pop_front() else {
+                    continue;
+                };
+                match permit {
+                    Ok(permit) => {
+                        if !still_waiting(&shared, &id) {
+                            drop(permit);
+                            abandon_late(&shared, id);
+                            continue;
+                        }
+                        if let Some(tap) = &tap {
+                            tap(Direction::Outbound, &frame);
+                        }
+                        let written = write_line(&mut stdin, &frame).await;
+                        // Across the write and its flush only: the reply is awaited by the
+                        // caller, never under the permit.
+                        drop(permit);
+                        if !written {
+                            break;
+                        }
+                    }
+                    Err(_) => refuse(&shared, id),
+                }
+            }
+        }
+    }
+    // Closing (or stdin gone): gated requests still waiting are never written.
+    drop(acquiring);
+    for GatedFrame { id, .. } in gated {
+        abandon(&shared, id);
+    }
+    let _ = stdin.shutdown().await;
+}
+
+/// Whether the caller of request `id` still waits for its answer (not past its deadline).
+fn still_waiting(shared: &Shared, id: &RpcId) -> bool {
+    shared
+        .pending
+        .lock()
+        .is_ok_and(|pending| matches!(pending.get(id), Some(Slot::Waiting(_))))
+}
+
+/// A permitted gated request whose call already reached its deadline: never written; its kept
+/// slot is released.
+fn abandon_late(shared: &Shared, id: RpcId) {
+    let slot = shared
+        .pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(&id));
+    if let Some(Slot::Late { method }) = slot {
+        shared.late_slots.fetch_sub(1, Ordering::Relaxed);
+        let _ = shared.inbound.send(Inbound::Diagnostic(format!(
+            "{method} reached its deadline while it waited for its send gate; it was not sent"
+        )));
+    }
+}
+
+/// A gated request still waiting when the connection closes: never written; its call ends
+/// [CallError::Closed].
+fn abandon(shared: &Shared, id: RpcId) {
+    let slot = shared
+        .pending
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(&id));
+    match slot {
+        Some(Slot::Waiting(sender)) => {
+            let _ = sender.send(Err(CallError::Closed));
+        }
+        Some(Slot::Late { .. }) => {
+            shared.late_slots.fetch_sub(1, Ordering::Relaxed);
+        }
+        None => {}
+    }
 }
 
 /// Write one frame as a line and flush it; false when Codex's stdin is gone.

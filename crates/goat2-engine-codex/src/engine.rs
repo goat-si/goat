@@ -2408,6 +2408,8 @@ impl Actor {
             }
         });
         tokio::spawn(async move {
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // goal get/set/clear carry only the goal's status and the person's objective.
             let (method, params) = if !mutation {
                 ("thread/goal/get", json!({"threadId": thread}))
             } else {
@@ -2730,6 +2732,8 @@ impl Actor {
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
             let ticket = rejected.ticket();
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // compaction carries only the thread id.
             let result = conn
                 .request_value("thread/compact/start", &json!({"threadId": thread}))
                 .await;
@@ -2780,8 +2784,10 @@ impl Actor {
         let internal = self.internal.clone();
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
-            // The ticket is taken in the task that writes turn/start, right before the write
-            // (API-key final review P2: not when the task was scheduled).
+            // The ticket is taken in the task that writes turn/start, right before it is handed
+            // to the writer (API-key final review P2: not when the task was scheduled). The send
+            // gate's wait (P0-01.8) can sit between the ticket and the write; that only widens
+            // the window a credential change must miss, so a counted turn stays a true reading.
             // Across sessions the ticket order can differ slightly from the order Codex reads the
             // writes. That cannot misjudge a turn: a turn counts only if no credential change
             // overlapped it, so two counted turns ran on the same credentials and either one's
@@ -2879,6 +2885,8 @@ impl Actor {
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // turn/steer has no additionalContext and carries only the steer's own input.
             let result = conn.request_value(methods::TURN_STEER, &params).await;
             let _ = internal.send(Internal::SteerAnswered { steer: id, result });
         });
@@ -3015,6 +3023,8 @@ impl Actor {
                 // never sees a goal turn stopped while its goal still reads active (v1 awaits it,
                 // CodexAdapterV2.ts:4080-4090, 5605-5620).
                 let params = json!({ "threadId": thread, "status": "paused" });
+                // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+                // goal set carries only the goal's status (and the person's objective).
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
                 let goal = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
                     .await
@@ -5132,6 +5142,8 @@ impl Actor {
                         let internal = self.internal.clone();
                         let thread = self.codex_thread.clone();
                         tokio::spawn(async move {
+                            // P0-01.8: ungated on purpose; goal set carries only the goal's
+                            // status, never GOAT's context (turn/start additionalContext only).
                             let result = conn
                                 .request_value(
                                     "thread/goal/set",
