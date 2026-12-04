@@ -184,6 +184,30 @@ pub(crate) struct PendingBrief {
     record: Option<brief::SessionRecord>,
     /// A worker's brief: the worker and the engine session that takes it.
     worker: Option<(ThreadId, EngineRef)>,
+    /// The notes text this brief put into the first input and what replaces it when they must
+    /// not go after all (P0-01.8).
+    notes: Option<(String, String)>,
+}
+
+impl PendingBrief {
+    /// P0-01.8: memory was turned off (or the thread's ceiling changed) after this brief was
+    /// built and before its turn is sent: take the bot's notes out of `text` (the first
+    /// input) and record that the session was given none. True when notes were taken out.
+    pub(crate) fn withhold_notes(&mut self, text: &mut String) -> bool {
+        let Some((with, without)) = self.notes.take() else {
+            return false;
+        };
+        if !text.contains(&with) {
+            return false;
+        }
+        *text = text.replacen(&with, &without, 1);
+        if let Some(record) = self.record.as_mut() {
+            record.standing_notes.clear();
+            record.delivered_notes = Some(Vec::new());
+            record.notes_section = None;
+        }
+        true
+    }
 }
 
 /// Hook (first turn of a new engine session): a bot thread's first message carries the frozen
@@ -207,22 +231,30 @@ pub(crate) fn apply_brief(
             let (prefix, mut record) =
                 brief::build_with_handoff(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
+            let notes = record
+                .notes_section
+                .clone()
+                .map(|with| (with, brief::section(brief::SESSION_PREFIX_HEADINGS[1], "")));
             first.text = prefix;
             Some(PendingBrief {
                 bot,
                 record: Some(record),
                 worker: None,
+                notes,
             })
         }
         ThreadKind::Worker => {
             let parent = card.parent.as_ref()?;
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
-            first.text = brief::worker_prefix(host, &bot, &first.text, &card.id);
+            let (prefix, notes) =
+                brief::worker_prefix_with_notes(host, &bot, &first.text, &card.id);
+            first.text = prefix;
             Some(PendingBrief {
                 bot,
                 record: None,
                 worker: Some((card.id.clone(), engine_ref.clone())),
+                notes: notes.map(|line| (line, String::new())),
             })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
