@@ -36,8 +36,10 @@ async fn open_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
     }))
     .unwrap();
     codex.set_probe(Ok(probe));
-    let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
-        BTreeMap::from([("codex".to_owned(), Arc::new(codex.clone()) as Arc<dyn EngineFactory>)]);
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+    )]);
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host.start(&[]).await.unwrap();
     (host, codex, dir)
@@ -89,8 +91,10 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let codex2 = FakeEngine::new(FakeScript::default());
-    let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
-        BTreeMap::from([("codex".to_owned(), Arc::new(codex2) as Arc<dyn EngineFactory>)]);
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex2) as Arc<dyn EngineFactory>,
+    )]);
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host.start(&[]).await.unwrap();
 
@@ -180,7 +184,8 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
 }
 
 #[tokio::test]
-async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_enable_and_never_recreates_deleted() {
+async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_enable_and_never_recreates_deleted()
+ {
     let (host, _codex, _dir) = open_test_host().await;
 
     WsHost::command(
@@ -235,7 +240,10 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
         .unwrap();
     drop(lock);
     let patch_res = patch_task.await.unwrap().expect("patch must succeed");
-    assert_eq!(patch_res["enabled"], true, "must preserve concurrent enable");
+    assert_eq!(
+        patch_res["enabled"], true,
+        "must preserve concurrent enable"
+    );
     assert_eq!(patch_res["codeMode"], "off");
     let after = host.inner.providers.instance("codex-race").unwrap();
     assert_eq!(
@@ -452,8 +460,10 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let codex2 = FakeEngine::new(FakeScript::default());
-    let factories: BTreeMap<String, Arc<dyn EngineFactory>> =
-        BTreeMap::from([("codex".to_owned(), Arc::new(codex2) as Arc<dyn EngineFactory>)]);
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(codex2) as Arc<dyn EngineFactory>,
+    )]);
     let host2 = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host2.start(&[]).await.unwrap();
 

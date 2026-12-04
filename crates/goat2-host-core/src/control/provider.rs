@@ -391,70 +391,71 @@ pub(crate) async fn set_default(
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let wrap_after_partial_enable =
-            |res: SurfaceResult, default_write_attempted: bool| -> SurfaceResult {
-                let SurfaceResult::Error { mut error } = res else {
-                    return res;
-                };
-                let label = super::remote_settings::safe_machine_label(&actual_machine);
-                let cause_reason = error.reason.clone();
-                let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
-                let default_outcome_unknown = default_write_attempted
-                    && (error.code == ErrorCode::UnknownOutcome
-                        || error.reason == "unknown_outcome"
-                        || error.code == ErrorCode::Timeout);
-                // Enable has already succeeded on the remote machine; never return a nothing-ran or
-                // key-releasing failure class that would let MCP release the caller's clientRequestId.
-                if let Some(fc) = class
-                    && (fc.nothing_ran || fc.releases_key)
-                {
-                    let transient = matches!(
-                        fc.code,
-                        ErrorCode::Unavailable
-                            | ErrorCode::Timeout
-                            | ErrorCode::ResourceExhausted
-                            | ErrorCode::Internal
-                    );
-                    if transient {
-                        error.code = ErrorCode::Unavailable;
-                        error.reason = "host_unavailable".to_owned();
-                        error.retryable = false;
-                    } else {
-                        error.code = ErrorCode::FailedPrecondition;
-                        error.reason = "remote_refused".to_owned();
-                        error.retryable = false;
-                    }
-                }
-                error.message = if default_outcome_unknown {
-                    format!(
-                        "Provider '{}' was enabled on {label}, and setting it as the default has an unknown outcome: {}",
-                        entry.instance_id.as_str(),
-                        error.message
-                    )
-                } else {
-                    format!(
-                        "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
-                        entry.instance_id.as_str(),
-                        error.message
-                    )
-                };
-                let default_updated: Value = if default_outcome_unknown {
-                    json!("unknown")
-                } else {
-                    json!(false)
-                };
-                let mut details = json!({
-                    "partialSideEffect": true,
-                    "enabledApplied": true,
-                    "defaultUpdated": default_updated,
-                    "instanceId": entry.instance_id.as_str(),
-                    "machine": actual_machine,
-                    "cause": cause_reason,
-                });
-                crate::control::redact_host_value(host, &mut details);
-                error.details = Some(details);
-                SurfaceResult::Error { error }
+        let wrap_after_partial_enable = |res: SurfaceResult,
+                                         default_write_attempted: bool|
+         -> SurfaceResult {
+            let SurfaceResult::Error { mut error } = res else {
+                return res;
             };
+            let label = super::remote_settings::safe_machine_label(&actual_machine);
+            let cause_reason = error.reason.clone();
+            let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
+            let default_outcome_unknown = default_write_attempted
+                && (error.code == ErrorCode::UnknownOutcome
+                    || error.reason == "unknown_outcome"
+                    || error.code == ErrorCode::Timeout);
+            // Enable has already succeeded on the remote machine; never return a nothing-ran or
+            // key-releasing failure class that would let MCP release the caller's clientRequestId.
+            if let Some(fc) = class
+                && (fc.nothing_ran || fc.releases_key)
+            {
+                let transient = matches!(
+                    fc.code,
+                    ErrorCode::Unavailable
+                        | ErrorCode::Timeout
+                        | ErrorCode::ResourceExhausted
+                        | ErrorCode::Internal
+                );
+                if transient {
+                    error.code = ErrorCode::Unavailable;
+                    error.reason = "host_unavailable".to_owned();
+                    error.retryable = false;
+                } else {
+                    error.code = ErrorCode::FailedPrecondition;
+                    error.reason = "remote_refused".to_owned();
+                    error.retryable = false;
+                }
+            }
+            error.message = if default_outcome_unknown {
+                format!(
+                    "Provider '{}' was enabled on {label}, and setting it as the default has an unknown outcome: {}",
+                    entry.instance_id.as_str(),
+                    error.message
+                )
+            } else {
+                format!(
+                    "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
+                    entry.instance_id.as_str(),
+                    error.message
+                )
+            };
+            let default_updated: Value = if default_outcome_unknown {
+                json!("unknown")
+            } else {
+                json!(false)
+            };
+            let mut details = json!({
+                "partialSideEffect": true,
+                "enabledApplied": true,
+                "defaultUpdated": default_updated,
+                "instanceId": entry.instance_id.as_str(),
+                "machine": actual_machine,
+                "cause": cause_reason,
+            });
+            crate::control::redact_host_value(host, &mut details);
+            error.details = Some(details);
+            SurfaceResult::Error { error }
+        };
 
         let mut enabled_applied = false;
         if !entry.enabled {

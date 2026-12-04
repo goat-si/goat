@@ -266,7 +266,10 @@ async fn open_host_with_extra_drivers(
             ..FakeScript::default()
         });
         extra.set_probe(Ok(sample_probe(version, &format!("{driver}-model"))));
-        factories.insert((*driver).to_owned(), Arc::new(extra) as Arc<dyn EngineFactory>);
+        factories.insert(
+            (*driver).to_owned(),
+            Arc::new(extra) as Arc<dyn EngineFactory>,
+        );
     }
     let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
     host.set_machine(MachineRef {
@@ -1105,7 +1108,9 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
 #[tokio::test]
 async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh.start_thread("redact-remote", RuntimeMode::FullAccess).await;
+    let (_tid, token) = mesh
+        .start_thread("redact-remote", RuntimeMode::FullAccess)
+        .await;
 
     // A secret stored ONLY on Mac B (never known to Mac A) and embedded inside Mac B's
     // provider probe metadata, displayName, model/option descriptors, and HostSettings text.
@@ -1285,7 +1290,11 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
         .find(|p| p["providerInstanceId"] == "codex-b")
         .expect("codex-b must still be present");
     let models = codex_b["models"].as_array().unwrap();
-    assert_eq!(models.len(), 1, "secret-slug model must be dropped: {models:?}");
+    assert_eq!(
+        models.len(),
+        1,
+        "secret-slug model must be dropped: {models:?}"
+    );
     assert_eq!(models[0]["id"], "gpt-b-safe");
 
     // Verify provider writes (set_enabled, update, set_default) NEVER overwrite Mac B's
@@ -1369,7 +1378,9 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
 #[tokio::test]
 async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_failure() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh.start_thread("partial-default", RuntimeMode::FullAccess).await;
+    let (_tid, token) = mesh
+        .start_thread("partial-default", RuntimeMode::FullAccess)
+        .await;
 
     // 1. Create a disabled provider on Mac B. Dialer will succeed for fetch (dial #1) and enable
     // (dial #2), then fail on dial #3 (update_settings). The outer clientRequestId MUST NOT be
@@ -1586,8 +1597,14 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         }),
     )
     .await;
-    assert_eq!(no_model_already_enabled["status"], "error", "{no_model_already_enabled}");
-    assert_eq!(no_model_already_enabled["error"]["reason"], "model_required");
+    assert_eq!(
+        no_model_already_enabled["status"], "error",
+        "{no_model_already_enabled}"
+    );
+    assert_eq!(
+        no_model_already_enabled["error"]["reason"],
+        "model_required"
+    );
     assert!(
         no_model_already_enabled["error"]["details"].is_null(),
         "already-enabled provider should fail before any mutation: {no_model_already_enabled}"
@@ -1693,7 +1710,10 @@ async fn mcp_remote_resolve_target_rejects_local_remote_name_collision() {
     )
     .await;
     assert_eq!(write_ambig["status"], "error", "{write_ambig}");
-    assert_eq!(write_ambig["error"]["reason"], "ambiguous_host", "{write_ambig}");
+    assert_eq!(
+        write_ambig["error"]["reason"], "ambiguous_host",
+        "{write_ambig}"
+    );
     // Neither host was mutated.
     assert!(
         WsHost::watch_settings(&mesh.a.host)
@@ -1734,7 +1754,9 @@ async fn mcp_remote_resolve_target_rejects_local_remote_name_collision() {
 async fn mcp_remote_addable_list_uses_target_host_drivers_not_local() {
     // Mac A has codex + grok; Mac B has ONLY codex.
     let mesh = McpMesh::new_custom("Mac A", "Mac B", &["grok"], &[]).await;
-    let (_tid, token) = mesh.start_thread("addable-diff", RuntimeMode::FullAccess).await;
+    let (_tid, token) = mesh
+        .start_thread("addable-diff", RuntimeMode::FullAccess)
+        .await;
 
     let addable_local = goat_call(&mesh.mcp_url, &token, "provider.addable_list", json!({})).await;
     assert_eq!(addable_local["status"], "ok", "{addable_local}");

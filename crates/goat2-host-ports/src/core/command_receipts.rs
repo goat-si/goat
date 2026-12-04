@@ -312,9 +312,14 @@ mod tests {
     async fn reserve_raw_and_finalize_raw_fail_closed_and_replay_exact_value() {
         let unavailable = KeysHandle(Keys::Unavailable);
         assert!(
-            reserve_raw(&unavailable, "k1", &json!({"a":1}), &json!({"pending":true}))
-                .await
-                .is_err()
+            reserve_raw(
+                &unavailable,
+                "k1",
+                &json!({"a":1}),
+                &json!({"pending":true})
+            )
+            .await
+            .is_err()
         );
         assert!(
             finalize_raw(&unavailable, "k1", &json!({"a":1}), &json!({"ok":true}))
@@ -342,15 +347,25 @@ mod tests {
         ));
         // Same key + different args -> Conflict.
         assert!(matches!(
-            reserve_raw(&keys, "k1", &json!({"type":"patch_provider_instance","instanceId":"codex","enabled":true}), &json!({"pending":true}))
-                .await
-                .unwrap(),
+            reserve_raw(
+                &keys,
+                "k1",
+                &json!({"type":"patch_provider_instance","instanceId":"codex","enabled":true}),
+                &json!({"pending":true})
+            )
+            .await
+            .unwrap(),
             Some(RawFound::Conflict)
         ));
         // Finalize -> subsequent reserve_raw replays finalized value.
-        finalize_raw(&keys, "k1", &args, &json!({"outcome":"ok","enabled":false,"code_mode":"off"}))
-            .await
-            .unwrap();
+        finalize_raw(
+            &keys,
+            "k1",
+            &args,
+            &json!({"outcome":"ok","enabled":false,"code_mode":"off"}),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
             reserve_raw(&keys, "k1", &args, &json!({"pending":true}))
                 .await

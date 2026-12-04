@@ -311,8 +311,10 @@ pub(crate) async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> 
                 Ok(res) => res,
                 Err(res) => return res,
             };
-        let mut driver_set: BTreeSet<String> =
-            remote_addable_drivers.unwrap_or_default().into_iter().collect();
+        let mut driver_set: BTreeSet<String> = remote_addable_drivers
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         for entry in &entries {
             driver_set.insert(entry.driver.clone());
         }
