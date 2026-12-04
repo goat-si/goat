@@ -4,6 +4,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetFullThreadDiffError,
   OrchestrationGetTurnDiffError,
+  SourceControlProviderKind,
   WS_METHODS,
   type GitActionProgressEvent,
   type GitActionProgressPhase,
@@ -156,6 +157,15 @@ function splitGitStatus(status: GitStatusResult): {
 } {
   const local: VcsStatusLocalResult = {
     isRepo: status.isRepo,
+    ...(status.sourceControlProvider !== undefined
+      ? {
+          sourceControlProvider: {
+            kind: SourceControlProviderKind.make(status.sourceControlProvider.kind),
+            name: status.sourceControlProvider.name,
+            baseUrl: status.sourceControlProvider.baseUrl,
+          },
+        }
+      : {}),
     hasPrimaryRemote: status.hasPrimaryRemote,
     isDefaultRef: status.isDefaultRef,
     refName: status.refName,
@@ -170,6 +180,7 @@ function splitGitStatus(status: GitStatusResult): {
       insertions: status.workingTree.insertions,
       deletions: status.workingTree.deletions,
     },
+    ...(status.branchChanges !== undefined ? { branchChanges: status.branchChanges } : {}),
   };
   const remote: VcsStatusRemoteResult = {
     hasUpstream: status.hasUpstream,
@@ -318,9 +329,16 @@ function readGitStatus(
   wire: Wire,
   cwd: string,
   includePr: boolean,
+  options?: { readonly includeBranchChanges?: boolean; readonly refreshUpstream?: boolean },
 ): Effect.Effect<GitStatusResult, GitManagerError> {
   return wire
-    .command({ type: "git_status", cwd, includePr })
+    .command({
+      type: "git_status",
+      cwd,
+      includePr,
+      ...(options?.includeBranchChanges ? { includeBranchChanges: true } : {}),
+      ...(options?.refreshUpstream ? { refreshUpstream: true } : {}),
+    })
     .pipe(
       Effect.flatMap((value) =>
         value?.gitStatus
@@ -350,7 +368,11 @@ export function refreshGoat2VcsStatus(
   wire: Wire,
   input: VcsStatusInput & { readonly localOnly?: boolean },
 ): Effect.Effect<VcsRefreshStatusResult, GitManagerError> {
-  return readGitStatus(wire, input.cwd, input.localOnly !== true).pipe(
+  const fetchRemote = input.localOnly !== true;
+  return readGitStatus(wire, input.cwd, fetchRemote, {
+    includeBranchChanges: true,
+    refreshUpstream: fetchRemote,
+  }).pipe(
     Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
     Effect.map((status) => {
       const { local, remote } = splitGitStatus(status);
@@ -367,7 +389,9 @@ export function subscribeGoat2VcsStatus(
   return Stream.callback<VcsStatusStreamEvent, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
-        const initial = yield* readGitStatus(wire, input.cwd, includeRemote);
+        const initial = yield* readGitStatus(wire, input.cwd, includeRemote, {
+          includeBranchChanges: true,
+        });
         Queue.offerUnsafe(queue, toStatusSnapshot(initial, includeRemote));
         const unregister = yield* Effect.acquireRelease(
           Effect.sync(() =>

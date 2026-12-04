@@ -34,6 +34,15 @@ export const COMMIT_DIALOG_TITLE = "Commit changes";
 export const COMMIT_DIALOG_DESCRIPTION =
   "Review and confirm your commit. Leave the message blank to auto-generate one.";
 
+export function resolveChangeRequestHost(status: GitStatusResult | null | undefined): string | null {
+  return (
+    status?.pr?.host ??
+    status?.sourceControlProvider?.kind ??
+    status?.sourceControlProvider?.baseUrl ??
+    null
+  );
+}
+
 export function changeRequestShortLabel(host?: string | null): string {
   return host?.toLowerCase().includes("gitlab") ? "MR" : "PR";
 }
@@ -49,7 +58,7 @@ export function buildGitActionMenuItems(
   hasPrimaryRemote = true,
 ): GitActionMenuItem[] {
   if (!gitStatus) return [];
-  const shortLabel = changeRequestShortLabel(gitStatus.pr?.host);
+  const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
 
   const hasBranch = gitStatus.refName !== null;
   const hasChanges = gitStatus.hasWorkingTreeChanges;
@@ -140,8 +149,8 @@ export function resolveGitQuickAction(
   const hasDefaultBranchDelta = Math.max(gitStatus.aheadOfDefaultCount, gitStatus.aheadCount) > 0;
   const isBehind = gitStatus.behindCount > 0;
   const isDiverged = isAhead && isBehind;
-  const shortLabel = changeRequestShortLabel(gitStatus.pr?.host);
-  const singular = changeRequestSingular(gitStatus.pr?.host);
+  const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
+  const singular = changeRequestSingular(resolveChangeRequestHost(gitStatus));
 
   if (!hasBranch) {
     return {
@@ -341,7 +350,7 @@ export function getGitMenuActionDisabledReason(input: {
   const hasChanges = gitStatus.hasWorkingTreeChanges;
   const isAhead = gitStatus.aheadCount > 0;
   const isBehind = gitStatus.behindCount > 0;
-  const singular = changeRequestSingular(gitStatus.pr?.host);
+  const singular = changeRequestSingular(resolveChangeRequestHost(gitStatus));
 
   if (item.id === "commit") {
     if (!hasChanges) {

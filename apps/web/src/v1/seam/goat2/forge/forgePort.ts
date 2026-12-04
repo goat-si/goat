@@ -557,7 +557,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       // pre-mutation in-flight read; omit threadId on local-only reads so panel + toolbar coalesce.
       const mutRev = getWorkspaceMutationRevision(input.cwd, machineNodeId);
       const scopeThread = machineNodeId || input.includePr ? (input.threadId ?? "") : "";
-      const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:m${mutRev}`;
+      const key = `git_status:${machineNodeId ?? "local"}:${input.cwd}:${scopeThread}:${input.includePr ? "1" : "0"}:${input.includeBranchChanges ? "1" : "0"}:${input.refreshUpstream ? "1" : "0"}:m${mutRev}`;
       return coalesced(key, async () => {
         const result = await client.gitStatus(input);
         if (!result.ok) {

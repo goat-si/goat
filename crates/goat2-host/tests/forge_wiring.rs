@@ -2720,3 +2720,166 @@ async fn git_run_action_streams_live_hook_progress_before_command_result() {
     host.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn git_status_refresh_upstream_branch_changes_provider_and_fetch_interval_setting() {
+    let data = TempDir::new().unwrap();
+    let (_repo_root, bare, work) = init_repo_with_origin();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. UpdateSettings persists `automaticGitFetchInterval` and rejects values above 24h.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "update_settings",
+            "reqId": "set-interval-1",
+            "clientRequestId": "set-interval-key-1",
+            "automaticGitFetchInterval": 45_000,
+        }),
+    )
+    .await;
+    let set_ok = recv_command_result(&mut ws, "set-interval-1").await;
+    assert_eq!(set_ok["ok"], true, "{set_ok}");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_settings",
+            "subId": "sub-settings-interval",
+        }),
+    )
+    .await;
+    let settings_frame = recv_until(&mut ws, |v| {
+        v["type"] == "settings" && v["subId"] == "sub-settings-interval"
+    })
+    .await;
+    assert_eq!(
+        settings_frame["settings"]["automaticGitFetchInterval"], 45_000,
+        "{settings_frame}"
+    );
+
+    // 2. Push a new commit to the bare origin from a sibling clone -> passive git_status sees
+    // behindCount == 0, while `refreshUpstream: true` updates behindCount == 1 without FETCH_HEAD.
+    let peer_dir = TempDir::new().unwrap();
+    let peer = peer_dir.path().join("peer");
+    let clone_out = std::process::Command::new("git")
+        .args([
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            peer.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(clone_out.status.success());
+    for args in [
+        &["config", "user.name", "Peer"][..],
+        &["config", "user.email", "peer@example.com"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    std::fs::write(peer.join("upstream_push.txt"), "upstream\n").unwrap();
+    for args in [
+        &["add", "."][..],
+        &["commit", "-q", "-m", "upstream commit"][..],
+        &["push", "-q", "origin", "main"][..],
+    ] {
+        let s = std::process::Command::new("git")
+            .current_dir(&peer)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(s.success());
+    }
+    let fetch_head = work.join(".git").join("FETCH_HEAD");
+    let _ = std::fs::remove_file(&fetch_head);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-before",
+            "clientRequestId": "gs-before-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+        }),
+    )
+    .await;
+    let before = recv_command_result(&mut ws, "gs-before").await;
+    assert_eq!(before["ok"], true, "{before}");
+    assert_eq!(before["value"]["gitStatus"]["behindCount"], 0, "{before}");
+    assert_eq!(
+        before["value"]["gitStatus"]["branchChanges"]["baseRef"],
+        serde_json::Value::Null,
+        "{before}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-refresh",
+            "clientRequestId": "gs-refresh-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includeBranchChanges": true,
+            "refreshUpstream": true,
+        }),
+    )
+    .await;
+    let refreshed = recv_command_result(&mut ws, "gs-refresh").await;
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    assert_eq!(
+        refreshed["value"]["gitStatus"]["behindCount"], 1,
+        "{refreshed}"
+    );
+    assert!(!fetch_head.exists(), "FETCH_HEAD must not be written");
+
+    // 3. Configure a GitLab remote URL (with embedded creds) -> sourceControlProvider strips creds.
+    let set_url = std::process::Command::new("git")
+        .current_dir(&work)
+        .args([
+            "remote",
+            "set-url",
+            "origin",
+            "https://user:secret@gitlab.com/group/repo.git",
+        ])
+        .status()
+        .unwrap();
+    assert!(set_url.success());
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-provider",
+            "clientRequestId": "gs-provider-key",
+            "cwd": cwd,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let with_provider = recv_command_result(&mut ws, "gs-provider").await;
+    assert_eq!(with_provider["ok"], true, "{with_provider}");
+    assert_eq!(
+        with_provider["value"]["gitStatus"]["sourceControlProvider"],
+        json!({
+            "kind": "gitlab",
+            "name": "GitLab",
+            "baseUrl": "https://gitlab.com",
+        }),
+        "{with_provider}"
+    );
+
+    host.shutdown().await;
+    server.abort();
+}

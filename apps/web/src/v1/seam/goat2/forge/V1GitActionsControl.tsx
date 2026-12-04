@@ -72,6 +72,7 @@ import {
   type GitActionMenuItem,
   type GitDialogAction,
   requiresDefaultBranchConfirmation,
+  resolveChangeRequestHost,
   resolveDefaultBranchActionDialogCopy,
   resolveFeatureBranchUnavailableReason,
   resolveGitActionProgressPresentation,
@@ -265,7 +266,7 @@ function LocalGitActionsControl({
     };
     const loadLocalStatus = (attempt: number) => {
       void port
-        .getGitStatus({ ...baseInput, includePr: false })
+        .getGitStatus({ ...baseInput, includePr: false, ...(isPanel ? { includeBranchChanges: true } : {}) })
         .then((next) => {
           if (cancelled) return;
           clearRetryTimer();
@@ -365,7 +366,7 @@ function LocalGitActionsControl({
   if (compact && !isBusy && !gitActionProgress && !visibleInlineSuccess) return null;
   const isDefaultRef = gitStatus?.isDefaultRef ?? false;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
-  const shortLabel = changeRequestShortLabel(gitStatus?.pr?.host);
+  const shortLabel = changeRequestShortLabel(resolveChangeRequestHost(gitStatus));
   const menuItems = buildGitActionMenuItems(gitStatus, isBusy, hasPrimaryRemote);
   const quickAction = resolveGitQuickAction(gitStatus, isBusy, isDefaultRef, hasPrimaryRemote);
   const quickDisabledReason = draftWriteBlocked ? draftWriteReason : quickAction.disabled
@@ -514,7 +515,7 @@ function LocalGitActionsControl({
         action: visiblePendingDefaultBranch.action,
         branchName: visiblePendingDefaultBranch.branchName,
         includesCommit: visiblePendingDefaultBranch.includesCommit,
-        host: gitStatus?.pr?.host ?? null,
+        host: resolveChangeRequestHost(gitStatus),
       })
     : null;
   const featureBranchUnavailable = visiblePendingDefaultBranch

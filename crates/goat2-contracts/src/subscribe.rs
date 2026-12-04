@@ -1208,6 +1208,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         memory_semantic_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).
+        /// Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::automatic_git_fetch_interval::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(max = 86_400_000))]
+        automatic_git_fetch_interval: Option<u32>,
         /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
         /// null is invalid.
         #[serde(
@@ -2278,6 +2288,18 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         include_pr: Option<bool>,
+        /// When true, compute branch-vs-base diff totals (`branchChanges`) in addition to
+        /// working-tree totals (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_branch_changes: Option<bool>,
+        /// When true, run an isolated non-interactive upstream fetch before reading local status
+        /// so `behindCount` reflects recent remote pushes (default false).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh_upstream: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -8381,6 +8403,8 @@ type GitStatusFields = (
     crate::ProjectText,
     Option<ThreadId>,
     Option<bool>,
+    Option<bool>,
+    Option<bool>,
     Option<crate::MachineRef>,
 );
 fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatusFields, D::Error> {
@@ -8396,6 +8420,10 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         include_pr: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_branch_changes: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh_upstream: Option<bool>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
@@ -8406,6 +8434,8 @@ fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatus
         r.cwd,
         r.thread_id,
         r.include_pr,
+        r.include_branch_changes,
+        r.refresh_upstream,
         r.machine,
     ))
 }

@@ -34,9 +34,12 @@ use goat2_contracts::{
 
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
+mod branch_changes;
+pub mod isolated_fetch;
 pub mod progress;
 #[cfg(test)]
 mod progress_tests;
+pub mod provider;
 mod push;
 #[cfg(test)]
 mod push_tests;
@@ -217,6 +220,7 @@ fn non_interactive_env() -> Vec<(String, String)> {
 fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         is_repo: false,
+        source_control_provider: None,
         has_primary_remote: false,
         is_default_ref: false,
         ref_name: None,
@@ -227,6 +231,7 @@ fn non_repo_status() -> GitStatusResult {
         ahead_of_default_count: 0,
         has_working_tree_changes: false,
         working_tree: GitWorkingTreeStatus::default(),
+        branch_changes: None,
         pr: None,
     }
 }
@@ -503,8 +508,23 @@ pub fn should_scope_diff_index(paths: &BTreeSet<String>) -> bool {
     true
 }
 
+/// Options controlling extra computed fields in [`read_git_status_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitStatusOptions {
+    pub include_branch_changes: bool,
+}
+
 /// Read local Git status (v1 `GitVcsDriverCore.statusDetails`, `:2040-2235`).
 pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, GitActionError> {
+    read_git_status_with_options(git, cwd, GitStatusOptions::default()).await
+}
+
+/// Read local Git status with optional branch-vs-base diff totals and remote-derived provider.
+pub async fn read_git_status_with_options(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+) -> Result<GitStatusResult, GitActionError> {
     if !cwd.is_absolute() {
         return Err(GitActionError::InvalidRequest(
             "cwd must be an absolute path.".to_owned(),
@@ -730,6 +750,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         }
     }
 
+    let has_untracked = branch_changes::has_untracked_entries(&status_paths, &tracked_paths);
     for path in status_paths {
         numstat.entry(path).or_insert((0, 0));
     }
@@ -750,6 +771,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
 
     let remotes = remotes_res?;
     let has_primary_remote = !remotes.is_empty();
+    let primary_remote = crate::worktree::default_branch::resolve_primary_remote(&remotes);
     // v1 gitPushDestinationChecks.ts:50-56 and GitVcsDriverCore.ts:1678-1710 @ 064e2b2814d.
     if !upstream_live {
         upstream_ref = None;
@@ -758,21 +780,45 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
         default_branch.as_deref() == Some(b)
             || (default_branch.is_none() && matches!(b, "main" | "master"))
     });
-    let base_ahead = if let Some(branch) = ref_name
-        .as_deref()
-        .filter(|_| !is_default_ref || upstream_ref.is_none())
-    {
-        upstream::ahead_against_base(
-            git,
-            cwd,
-            branch,
-            crate::worktree::default_branch::resolve_primary_remote(&remotes),
-            default_branch.as_deref(),
-        )
-        .await
-    } else {
-        0
-    };
+    let (base_ahead, source_control_provider, branch_changes) = tokio::join!(
+        async {
+            if let Some(branch) = ref_name
+                .as_deref()
+                .filter(|_| !is_default_ref || upstream_ref.is_none())
+            {
+                upstream::ahead_against_base(
+                    git,
+                    cwd,
+                    branch,
+                    primary_remote,
+                    default_branch.as_deref(),
+                )
+                .await
+            } else {
+                0
+            }
+        },
+        provider::resolve_source_control_provider(git, cwd, &remotes),
+        async {
+            if options.include_branch_changes {
+                branch_changes::read_branch_change_totals(
+                    git,
+                    branch_changes::BranchChangesInput {
+                        cwd,
+                        root_path: root_path.as_deref(),
+                        branch: ref_name.as_deref(),
+                        is_default_ref,
+                        primary_remote,
+                        default_branch: default_branch.as_deref(),
+                        has_untracked,
+                    },
+                )
+                .await
+            } else {
+                None
+            }
+        },
+    );
     if upstream_ref.is_none() && ref_name.is_some() {
         ahead_count = base_ahead;
         behind_count = 0;
@@ -781,6 +827,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
 
     Ok(GitStatusResult {
         is_repo: true,
+        source_control_provider,
         has_primary_remote,
         is_default_ref,
         ref_name,
@@ -796,6 +843,7 @@ pub async fn read_git_status(git: &Git, cwd: &Path) -> Result<GitStatusResult, G
             insertions: total_ins,
             deletions: total_del,
         },
+        branch_changes,
         pr: None,
     })
 }

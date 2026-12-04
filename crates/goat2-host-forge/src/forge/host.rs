@@ -30,10 +30,12 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
 use super::credentials::{CredentialSource, CredentialStore};
+use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::{
     CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
-    GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
-    read_git_status, resolve_common_dir, run_stacked_action,
+    GitActionError, GitStatusOptions, StackedActionInput, checkout_branch, create_branch,
+    delete_branch, read_git_status, read_git_status_with_options, resolve_common_dir,
+    run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -222,6 +224,14 @@ impl std::fmt::Debug for ForgeHostConfig {
     }
 }
 
+/// Options for [`ForgeHost::git_status_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitStatusReadOptions {
+    pub include_pr: bool,
+    pub include_branch_changes: bool,
+    pub refresh_upstream: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForgeHostError {
     #[error("{0}")]
@@ -402,6 +412,7 @@ pub struct ForgeHost {
     git: Git,
     poll: ForgePollCadence,
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    upstream_fetcher: Arc<UpstreamFetchCoordinator>,
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
     discovery_cache: Arc<Mutex<DiscoveryCacheState>>,
@@ -456,6 +467,7 @@ impl ForgeHost {
             git: cfg.git,
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
+            upstream_fetcher: Arc::new(UpstreamFetchCoordinator::new()),
             thread_prs: Mutex::new(thread_prs),
             thread_prs_save_lock: Mutex::new(()),
             discovery_cache: Arc::new(Mutex::new(DiscoveryCacheState::default())),
@@ -872,14 +884,48 @@ impl ForgeHost {
     }
 
     /// Read local Git status (and optionally attach linked/open PR summary).
+    /// Best-effort isolated non-interactive upstream fetch for `cwd` (never locks working tree
+    /// or writes `FETCH_HEAD`).
+    pub async fn refresh_upstream(&self, cwd: &Path) -> UpstreamRefreshOutcome {
+        self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await
+    }
+
     pub async fn git_status(
         &self,
         cwd: &Path,
         thread_id: Option<&ThreadId>,
         include_pr: bool,
     ) -> Result<GitStatusResult, ForgeHostError> {
-        let mut status = read_git_status(&self.git, cwd).await?;
-        if include_pr && status.is_repo {
+        self.git_status_with_options(
+            cwd,
+            thread_id,
+            GitStatusReadOptions {
+                include_pr,
+                include_branch_changes: false,
+                refresh_upstream: false,
+            },
+        )
+        .await
+    }
+
+    pub async fn git_status_with_options(
+        &self,
+        cwd: &Path,
+        thread_id: Option<&ThreadId>,
+        options: GitStatusReadOptions,
+    ) -> Result<GitStatusResult, ForgeHostError> {
+        if options.refresh_upstream {
+            let _ = self.upstream_fetcher.refresh_for_cwd(&self.git, cwd).await;
+        }
+        let mut status = read_git_status_with_options(
+            &self.git,
+            cwd,
+            GitStatusOptions {
+                include_branch_changes: options.include_branch_changes,
+            },
+        )
+        .await?;
+        if options.include_pr && status.is_repo {
             let mut fallback_linked: Option<PullRequestSummary> = None;
             if let Some(tid) = thread_id
                 && let Some(branch) = status.ref_name.as_deref()

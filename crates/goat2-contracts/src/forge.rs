@@ -441,11 +441,41 @@ pub struct GitWorkingTreeStatus {
     pub deletions: u32,
 }
 
+/// Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`
+/// @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchChanges {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub base_ref: Option<String>,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Source-control provider derived from the repository's primary remote URL
+/// (v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlProviderInfo {
+    pub kind: String,
+    pub name: String,
+    pub base_url: String,
+}
+
 /// Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusResult {
     pub is_repo: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "SourceControlProviderInfo")]
+    #[ts(optional)]
+    pub source_control_provider: Option<SourceControlProviderInfo>,
     pub has_primary_remote: bool,
     pub is_default_ref: bool,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
@@ -465,6 +495,14 @@ pub struct GitStatusResult {
     pub ahead_of_default_count: u32,
     pub has_working_tree_changes: bool,
     pub working_tree: GitWorkingTreeStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "GitBranchChanges")]
+    #[ts(optional)]
+    pub branch_changes: Option<GitBranchChanges>,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
     pub pr: Option<PullRequestSummary>,

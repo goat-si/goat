@@ -5079,6 +5079,35 @@
       ],
       "type": "object"
     },
+    "GitBranchChanges": {
+      "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "baseRef",
+        "insertions",
+        "deletions"
+      ],
+      "type": "object"
+    },
     "GitBranchStep": {
       "description": "Branch step outcome of `git_run_action` (v1 `git.ts:316-319`).",
       "properties": {
@@ -5347,6 +5376,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "branchChanges": {
+          "$ref": "#/$defs/GitBranchChanges"
+        },
         "hasPrimaryRemote": {
           "type": "boolean"
         },
@@ -5377,6 +5409,9 @@
             "string",
             "null"
           ]
+        },
+        "sourceControlProvider": {
+          "$ref": "#/$defs/SourceControlProviderInfo"
         },
         "upstreamRef": {
           "type": "string"
@@ -5963,6 +5998,14 @@
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
+        },
+        "automaticGitFetchInterval": {
+          "default": 30000,
+          "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
+          "format": "uint32",
+          "maximum": 86400000,
+          "minimum": 0,
+          "type": "integer"
         },
         "computerUseEnabled": {
           "default": true,
@@ -15644,6 +15687,26 @@
           "type": "string"
         }
       ]
+    },
+    "SourceControlProviderInfo": {
+      "description": "Source-control provider derived from the repository's primary remote URL\n(v1 `packages/contracts/src/sourceControl.ts:12-16` @ `9a305e95e5b`).",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "baseUrl"
+      ],
+      "type": "object"
     },
     "SshHostPrepareResult": {
       "description": "Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.",

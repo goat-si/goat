@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use super::PullRequestRef;
 use super::host::{
-    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, PullRequestListInput,
+    ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
+    PullRequestListInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 
@@ -254,6 +255,8 @@ pub enum ForgeReadRequest {
         cwd: PathBuf,
         thread_id: Option<ThreadId>,
         include_pr: bool,
+        include_branch_changes: bool,
+        refresh_upstream: bool,
     },
     ForgeProviders {
         cwd: Option<PathBuf>,
@@ -312,6 +315,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             cwd,
             thread_id,
             include_pr,
+            include_branch_changes,
+            refresh_upstream,
             ..
         } => Ok(TakenRead {
             req_id,
@@ -321,6 +326,8 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 cwd: PathBuf::from(cwd.as_str()),
                 thread_id,
                 include_pr: include_pr == Some(true),
+                include_branch_changes: include_branch_changes == Some(true),
+                refresh_upstream: refresh_upstream == Some(true),
             },
         }),
         ClientFrame::ForgeProviders {
@@ -457,10 +464,20 @@ pub async fn execute_read(
             cwd,
             thread_id,
             include_pr,
+            include_branch_changes,
+            refresh_upstream,
         } => {
             validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
             let status = forge
-                .git_status(&cwd, thread_id.as_ref(), include_pr)
+                .git_status_with_options(
+                    &cwd,
+                    thread_id.as_ref(),
+                    GitStatusReadOptions {
+                        include_pr,
+                        include_branch_changes,
+                        refresh_upstream,
+                    },
+                )
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {

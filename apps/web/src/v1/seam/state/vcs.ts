@@ -7,19 +7,20 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import type {
-  EnvironmentId,
-  VcsBranchStatus,
-  VcsCreateRefInput,
-  VcsCreateRefResult,
-  VcsListRefsInput,
-  VcsListRefsResult,
-  VcsRefreshStatusResult,
-  VcsStatusInput,
-  VcsStatusResult,
-  VcsStatusSubscriptionInput,
-  VcsSwitchRefInput,
-  VcsSwitchRefResult,
+import {
+  SourceControlProviderKind,
+  type EnvironmentId,
+  type VcsBranchStatus,
+  type VcsCreateRefInput,
+  type VcsCreateRefResult,
+  type VcsListRefsInput,
+  type VcsListRefsResult,
+  type VcsRefreshStatusResult,
+  type VcsStatusInput,
+  type VcsStatusResult,
+  type VcsStatusSubscriptionInput,
+  type VcsSwitchRefInput,
+  type VcsSwitchRefResult,
 } from "@goat/contracts";
 import type { GitDeleteBranchResult, GitStatusResult, MachineRef } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
@@ -87,22 +88,29 @@ function normalizePrState(state: string): "open" | "closed" | "merged" {
 
 function toVcsStatusResult(status: GitStatusResult): VcsStatusResult {
   const prSummary = status.pr;
+  const hostProvider = status.sourceControlProvider;
   const providerDef =
-    prSummary !== null
+    hostProvider === undefined && prSummary !== null
       ? (sourceControlClients.findByChangeRequestUrl(prSummary.url) ??
         sourceControlClients.findByPublicHost(prSummary.host))
       : undefined;
-  return {
-    isRepo: status.isRepo,
-    ...(providerDef !== undefined && prSummary !== null
+  const sourceControlProvider =
+    hostProvider !== undefined
       ? {
-          sourceControlProvider: {
+          kind: SourceControlProviderKind.make(hostProvider.kind),
+          name: hostProvider.name,
+          baseUrl: hostProvider.baseUrl,
+        }
+      : providerDef !== undefined && prSummary !== null
+        ? {
             kind: providerDef.kind,
             name: providerDef.label,
             baseUrl: `https://${prSummary.host}`,
-          },
-        }
-      : {}),
+          }
+        : undefined;
+  return {
+    isRepo: status.isRepo,
+    ...(sourceControlProvider !== undefined ? { sourceControlProvider } : {}),
     hasPrimaryRemote: status.hasPrimaryRemote,
     isDefaultRef: status.isDefaultRef,
     refName: status.refName,
@@ -113,6 +121,7 @@ function toVcsStatusResult(status: GitStatusResult): VcsStatusResult {
       insertions: status.workingTree.insertions,
       deletions: status.workingTree.deletions,
     },
+    ...(status.branchChanges !== undefined ? { branchChanges: status.branchChanges } : {}),
     hasUpstream: status.hasUpstream,
     aheadCount: status.aheadCount,
     behindCount: status.behindCount,

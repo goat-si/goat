@@ -6208,6 +6208,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
+            automatic_git_fetch_interval,
             ..
         } => {
             let mut next_memory_settings = None;
@@ -6302,6 +6303,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(on) = memory_semantic_enabled {
                         s.memory_semantic_enabled = on;
+                    }
+                    if let Some(ms) = automatic_git_fetch_interval {
+                        s.automatic_git_fetch_interval = ms;
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,
