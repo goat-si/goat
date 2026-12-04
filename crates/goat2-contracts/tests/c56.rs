@@ -2,6 +2,27 @@ use goat2_contracts::{ChildCounts, ProviderUsageSnapshot, ProviderWireUsage, Ser
 use serde_json::json;
 
 #[test]
+fn provider_toggle_false_is_serialized_and_plan_capability_is_preserved() {
+    let mut old: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/server_provider_entry/codex.json")).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("showInteractionModeToggle");
+    let mut entry: ServerProviderEntry = serde_json::from_value(old).unwrap();
+    entry.show_interaction_mode_toggle = false;
+    entry.plan_mode = goat2_contracts::ProviderPlanMode {
+        supported: false,
+        reason: Some("unsupported".into()),
+    };
+    let value = serde_json::to_value(entry).unwrap();
+    assert_eq!(value["showInteractionModeToggle"], false);
+    assert_eq!(
+        value["planMode"],
+        json!({"supported": false, "reason": "unsupported"})
+    );
+}
+
+#[test]
 fn child_counts_old_and_new() {
     let old: ChildCounts = serde_json::from_value(json!({"running": 1, "total": 2})).unwrap();
     assert_eq!((old.needs_you, old.failed, old.done), (0, 0, 0));

@@ -8,7 +8,8 @@
 //! installers, so a piece cannot go missing in one place only.
 //!
 //! goat2-host finds every piece beside itself (the helpers under the bundled Node, the MCP bridge,
-//! screen cells, hc), so the whole archive folder becomes the version folder, as the installers do.
+//! screen cells, hc, the Pen 2 node goat2-pen), so the whole archive folder becomes the version
+//! folder, as the installers do.
 
 use std::fs;
 use std::path::Path;
@@ -22,6 +23,9 @@ pub const CLI_BINARIES: [&str; 4] = [
 ];
 /// `GOAT2_SERVER_HELPERS` (release-types.ts): Node helpers the host runs beside itself.
 const SERVER_HELPERS: [&str; 3] = ["engine-helper", "forge-helper", "browser-helper"];
+/// `GOAT2_PEN_BINARY` (release-types.ts): the release-channel Pen 2 node every server archive
+/// ships beside goat2-host (`.exe` on Windows).
+pub const PEN_BINARY: &str = "goat2-pen";
 
 /// `requiredServerArchiveEntries` (release-types.ts) for Rust's `os` and `arch`
 /// (`std::env::consts`), relative to the archive folder; folders end with `/`.
@@ -38,6 +42,7 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         .iter()
         .map(|name| format!("{name}{exe}"))
         .collect();
+    entries.push(format!("{PEN_BINARY}{exe}"));
     match target {
         "linux" => entries.push("libonnxruntime.so".to_owned()),
         "windows" => entries.push("onnxruntime.dll".to_owned()),
@@ -306,6 +311,7 @@ mod tests {
             "goat2",
             "goat2-acp-mcp-bridge",
             "goat2-screen-cell",
+            "goat2-pen",
             "libonnxruntime.so",
             "LICENSE",
             "NOTICE",
@@ -335,6 +341,7 @@ mod tests {
             "goat2.exe",
             "goat2-acp-mcp-bridge.exe",
             "goat2-screen-cell.exe",
+            "goat2-pen.exe",
             "onnxruntime.dll",
             "LICENSE",
             "NOTICE",
@@ -366,6 +373,7 @@ mod tests {
             "goat2",
             "goat2-acp-mcp-bridge",
             "goat2-screen-cell",
+            "goat2-pen",
             "LICENSE",
             "NOTICE",
             "runtime-manifest.json",

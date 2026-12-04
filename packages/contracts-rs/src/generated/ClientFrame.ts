@@ -163,6 +163,16 @@ autoResumeLimitedThreads?: boolean,
  */
 keepAwakeWhileAgentsWork?: boolean,
 /**
+ * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticRuntimeUpdates?: boolean,
+/**
+ * Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticServerUpdates?: boolean,
+/**
  * Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
  * A person's setting: when false, computer use fails closed on the host.
  */

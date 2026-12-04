@@ -3964,6 +3964,14 @@
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "automaticRuntimeUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
+        "automaticServerUpdates": {
+          "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,

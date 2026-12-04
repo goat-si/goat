@@ -24,6 +24,7 @@ import {
   startOpeningEnvironmentThread,
   threadEnvironment,
 } from "../../state/threads";
+import { reportConnectionRoute } from "./connection-surface";
 import {
   rememberedSettingsPage,
   workspaceSelectionsIn,
@@ -87,6 +88,8 @@ export function currentWorkspaceSelections() {
  * showing. The initial state, such as a cold start's reopened chat, reaches only `onReady`.
  */
 export function recordWorkspaceSelections(state: NavigationState | undefined) {
+  // Every platform: a pushed machine screen asks for that machine's connection (1-hop policy).
+  reportConnectionRoute(state);
   if (!REMEMBERS || !state) return;
   selections = workspaceSelectionsIn(state.routes.slice(0, state.index + 1), selections);
 }

@@ -23,10 +23,10 @@ import (
 //
 // Idle retention is off (tunnelPoolMaxIdle 0, coordinator decision 2026-12-04): a session closes when its last
 // in-flight request ends, so it returns its phone slot at once. The node frees a slot only when a session's CLOSE
-// reaches it, and it refuses a dial past the cap with 4401, which the phone reads as "no longer listed"
-// (penPairing.ts); an idle session kept for later could be that extra slot while another dial races several paths.
-// Retention (1 idle session for 30 s) returns, by this one constant, once the contract answers slot pressure with a
-// retryable code or a confirmed release (backlog "Pen phone-slot overflow is refused with 4401").
+// reaches it. A node older than contract v1.6 refuses a dial past the cap with 4401, which the phone reads as "no
+// longer listed" (penPairing.ts); an idle session kept for later could be that extra slot while another dial races
+// several paths. Nodes from v1.6 answer 4429 (busy) instead, and retention (1 idle session for 30 s) returns, by this
+// one constant, after the first published Nightly that carries such a node (docs/lanes/goat2_mobile_transport.md).
 const (
 	tunnelPoolMaxLive     = 2
 	tunnelPoolMaxIdle     = 0
