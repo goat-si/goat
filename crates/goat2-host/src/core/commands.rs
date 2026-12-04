@@ -621,6 +621,7 @@ fn remember(
                     | "list_bot_notes"
                     | "search_acp_registry"
                     | "computer_use_permissions"
+                    | "fleet_update_check"
             )
         )
     {
@@ -1903,6 +1904,7 @@ async fn handle_merge_back_inner(
         || matches!(
             frame,
             Command::SearchAcpRegistry { .. }
+            | Command::FleetUpdateCheck { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
@@ -1990,6 +1992,7 @@ async fn handle_merge_back_inner(
             | Command::BrowseDirectory { .. }
             | Command::ListBotNotes { .. }
             | Command::SearchAcpRegistry { .. }
+            | Command::FleetUpdateCheck { .. }
             | Command::ComputerUsePermissions { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the

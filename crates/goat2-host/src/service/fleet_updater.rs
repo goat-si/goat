@@ -22,7 +22,7 @@ use goat2_contracts::fleet_update::{
     FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
 };
 use tokio::process::Command;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::remote_update::normalize_alias;
@@ -192,14 +192,37 @@ type ProbeCache = Arc<Mutex<HashMap<(FleetTarget, bool), CachedProbe>>>;
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Coordinator for fleet-wide update checks, ordered applies, and OpenCodex model sync.
+#[derive(Clone)]
 pub struct FleetUpdater {
     backend: Arc<dyn FleetBackend>,
     config: FleetUpdaterConfig,
     /// Short-held snapshot cache; NEVER locked across `.await`.
-    cache: Mutex<Option<CachedFleetSnapshot>>,
+    cache: Arc<Mutex<Option<CachedFleetSnapshot>>>,
     probes: ProbeCache,
     probe_changed: Arc<Notify>,
     probe_semaphore: Arc<Semaphore>,
+    checks: Arc<Mutex<HashMap<CheckKey, watch::Receiver<Option<FleetUpdateCheckResult>>>>>,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct CheckKey {
+    include_runtimes: bool,
+    hosts: Option<Vec<String>>,
+    force: bool,
+}
+
+struct CheckRegistration {
+    checks: Arc<Mutex<HashMap<CheckKey, watch::Receiver<Option<FleetUpdateCheckResult>>>>>,
+    key: CheckKey,
+}
+
+impl Drop for CheckRegistration {
+    fn drop(&mut self) {
+        self.checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
 }
 
 impl FleetUpdater {
@@ -216,10 +239,11 @@ impl FleetUpdater {
         Self {
             backend,
             config,
-            cache: Mutex::new(None),
+            cache: Arc::new(Mutex::new(None)),
             probes: Arc::new(Mutex::new(HashMap::new())),
             probe_changed: Arc::new(Notify::new()),
             probe_semaphore,
+            checks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -257,6 +281,48 @@ impl FleetUpdater {
 
     /// Like `check`, but a forced check refreshes completed probes while joining those in flight.
     pub async fn check_with_force(
+        &self,
+        include_runtimes: bool,
+        hosts: Option<Vec<String>>,
+        force: bool,
+    ) -> FleetUpdateCheckResult {
+        let key = CheckKey {
+            include_runtimes,
+            hosts: hosts.filter(|hosts| !hosts.is_empty()),
+            force,
+        };
+        let mut receiver = {
+            let mut checks = self.checks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(receiver) = checks.get(&key) {
+                receiver.clone()
+            } else {
+                let (sender, receiver) = watch::channel(None);
+                checks.insert(key.clone(), receiver.clone());
+                let updater = self.clone();
+                let registration = CheckRegistration {
+                    checks: self.checks.clone(),
+                    key: key.clone(),
+                };
+                tokio::spawn(async move {
+                    let result = updater
+                        .run_check(key.include_runtimes, key.hosts, key.force)
+                        .await;
+                    // Remove before publishing, so a later check never replays a completed result.
+                    drop(registration);
+                    sender.send_replace(Some(result));
+                });
+                receiver
+            }
+        };
+        receiver
+            .wait_for(Option::is_some)
+            .await
+            .expect("fleet check task stopped before producing a result")
+            .clone()
+            .expect("checked")
+    }
+
+    async fn run_check(
         &self,
         include_runtimes: bool,
         hosts: Option<Vec<String>>,

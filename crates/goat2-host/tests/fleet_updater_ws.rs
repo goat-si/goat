@@ -5,6 +5,7 @@
 //! - `opencodex_sync`
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -196,6 +197,153 @@ impl FleetBackend for MockFleetBackend {
             .push(format!("sync:{}:{role:?}", target.id));
         Ok(12)
     }
+}
+
+struct BlockingDiscovery {
+    inner: MockFleetBackend,
+    count: AtomicUsize,
+    probes: AtomicUsize,
+    started: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+#[async_trait]
+impl FleetBackend for BlockingDiscovery {
+    async fn discover_targets(&self, filter: Option<&[String]>) -> Vec<FleetTarget> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.started.add_permits(1);
+        self.release.acquire().await.unwrap().forget();
+        self.inner.discover_targets(filter).await
+    }
+
+    async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        self.inner.probe_server(target).await
+    }
+
+    async fn probe_runtimes(
+        &self,
+        target: &FleetTarget,
+    ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        self.inner.probe_runtimes(target).await
+    }
+
+    async fn apply_server_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        self.inner.apply_server_update(target, entry).await
+    }
+
+    async fn apply_runtime_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        self.inner.apply_runtime_update(target, entry).await
+    }
+
+    async fn sync_opencodex(
+        &self,
+        target: &FleetTarget,
+        role: OpenCodexRole,
+    ) -> Result<u32, String> {
+        self.inner.sync_opencodex(target, role).await
+    }
+}
+
+#[tokio::test]
+async fn distinct_fleet_check_requests_share_discovery_without_holding_command_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path());
+    let backend = Arc::new(BlockingDiscovery {
+        inner: MockFleetBackend {
+            trace: Arc::new(Mutex::new(Vec::new())),
+            fail_home: false,
+        },
+        count: AtomicUsize::new(0),
+        probes: AtomicUsize::new(0),
+        started: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    host.set_fleet_updater(Arc::new(FleetUpdater::new(backend.clone())));
+    let frame = |id: &str| ClientFrame::FleetUpdateCheck {
+        req_id: id.into(),
+        client_request_id: id.into(),
+        include_runtimes: Some(true),
+        force: Some(true),
+        hosts: None,
+    };
+    let first = host.command(frame("first"));
+    tokio::pin!(first);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    backend.started.acquire().await.unwrap().forget();
+    let second = host.command(frame("second"));
+    tokio::pin!(second);
+    // Polling this while discovery is blocked must reach the updater, not the host lock.
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    backend.release.add_permits(1);
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("both requests must finish");
+    assert_eq!(backend.count.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.probes.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        first
+            .unwrap()
+            .fleet_update_check
+            .unwrap()
+            .app_and_servers
+            .len(),
+        2
+    );
+    assert_eq!(
+        second
+            .unwrap()
+            .fleet_update_check
+            .unwrap()
+            .app_and_servers
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn cancelled_waiter_does_not_cancel_shared_check_or_cache_completed_discovery() {
+    let backend = Arc::new(BlockingDiscovery {
+        inner: MockFleetBackend {
+            trace: Arc::new(Mutex::new(Vec::new())),
+            fail_home: false,
+        },
+        count: AtomicUsize::new(0),
+        probes: AtomicUsize::new(0),
+        started: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let updater = FleetUpdater::new(backend.clone());
+    let mut first = Box::pin(updater.check_with_force(false, None, true));
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    backend.started.acquire().await.unwrap().forget();
+    let mut second = Box::pin(updater.check_with_force(false, None, true));
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    drop(first);
+    backend.release.add_permits(1);
+    assert_eq!(second.await.app_and_servers.len(), 2);
+    assert_eq!(backend.count.load(Ordering::SeqCst), 1);
+    backend.release.add_permits(1);
+    assert_eq!(
+        updater
+            .check_with_force(false, None, true)
+            .await
+            .app_and_servers
+            .len(),
+        2
+    );
+    assert_eq!(backend.count.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.probes.load(Ordering::SeqCst), 4);
 }
 
 fn open_test_host(dir: &Path) -> Host {
