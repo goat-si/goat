@@ -789,25 +789,26 @@ impl Inner {
             command.env("ELECTRON_RUN_AS_NODE", "1");
         }
         #[cfg(unix)]
-        {
-            command.process_group(0);
-            // getpriority is read in the forked child so an already-niced calling thread is respected.
-            // SAFETY: the closure invokes only async-signal-safe libc calls and constructs an OS error on failure.
-            unsafe {
-                command.pre_exec(|| {
-                    *errno_location() = 0;
-                    let inherited = libc::getpriority(libc::PRIO_PROCESS, 0);
-                    if inherited == -1 && *errno_location() != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if libc::setpriority(libc::PRIO_PROCESS, 0, (inherited + 10).min(19)) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        command.process_group(0);
+        // No pre_exec hook: one makes std fork and exec instead of posix_spawn, and on macOS a fork
+        // while another host thread is inside a libSystem once-initializer aborts the child before
+        // exec (same fix as goat2-engine-acp/src/process.rs). The priority is lowered just below.
         let mut child = command.spawn().map_err(|_| ForgeError::Unavailable)?;
+        #[cfg(unix)]
+        if let Some(pid) = child.id()
+            && lower_helper_priority(pid).is_err()
+        {
+            // A helper that runs but cannot be lowered is refused, as the old pre-exec hook did.
+            // Signal only while waitid still sees our unreaped leader, as signal_then_reap does.
+            if child_exited_unreaped(pid).is_ok() {
+                // SAFETY: the unreaped child is the leader of this helper's group; dropping it
+                // then kills and reaps the leader (kill_on_drop).
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            return Err(ForgeError::Unavailable);
+        }
         let stdin = child.stdin.take().ok_or(ForgeError::Transport)?;
         let stdout = child.stdout.take().ok_or(ForgeError::Transport)?;
         let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
@@ -836,6 +837,41 @@ impl Inner {
     }
     fn notify(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+/// Lowers a just-spawned helper 10 nice levels below the priority it inherited from the spawning
+/// thread, capped at 19, from the host right after the spawn. The inherited value is read from the
+/// helper itself, so an already-niced calling thread is respected (Linux keeps a nice value per
+/// thread). The helper's whole process group is set: on Linux that reaches every thread the helper
+/// started before this call, on macOS the value is per process. A helper that already exited has
+/// nothing left to lower; `child_task` observes its exit as before.
+///
+/// Linux edge: setpriority keeps an EACCES from any thread of the group whose nice is already
+/// above the target (the host lacks CAP_SYS_NICE), and the helper is then refused; as root the
+/// call would raise that thread back to the target. Both need the helper to renice a thread within
+/// microseconds of exec, which the Node helper does not do.
+#[cfg(unix)]
+fn lower_helper_priority(pid: u32) -> io::Result<()> {
+    let lower = || {
+        // SAFETY: plain syscalls on our own unreaped child and the group it leads. getpriority can
+        // legitimately return -1, so errno is cleared first.
+        unsafe {
+            *errno_location() = 0;
+            let inherited = libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t);
+            if inherited == -1 && *errno_location() != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::setpriority(libc::PRIO_PGRP, pid as libc::id_t, (inherited + 10).min(19)) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    };
+    match lower() {
+        Err(_) if matches!(child_exited_unreaped(pid), Ok(true)) => Ok(()),
+        lowered => lowered,
     }
 }
 
@@ -3103,5 +3139,166 @@ mod credential_writer_tests {
                 assert_eq!(output, "UNSET");
             }
         }
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        static FORKS_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(unix)]
+    unsafe extern "C" fn count_fork_on_this_thread() {
+        FORKS_ON_THIS_THREAD.with(|forks| forks.set(forks.get() + 1));
+    }
+
+    /// Forks made by the calling thread from now on. `fork` runs `pthread_atfork` prepare
+    /// handlers in the forking thread; `posix_spawn` never runs them.
+    #[cfg(unix)]
+    fn forks_on_this_thread() -> usize {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        REGISTER.call_once(|| {
+            // SAFETY: the handler only bumps a const-initialized thread-local counter.
+            let result =
+                unsafe { libc::pthread_atfork(Some(count_fork_on_this_thread), None, None) };
+            assert_eq!(result, 0, "pthread_atfork");
+        });
+        FORKS_ON_THIS_THREAD.with(std::cell::Cell::get)
+    }
+
+    /// A helper that runs until its stdin closes.
+    #[cfg(unix)]
+    fn waiting_helper() -> Arc<HelperBackend> {
+        Arc::new(HelperBackend::new(HelperConfig {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![OsString::from("-c"), OsString::from("exec cat")],
+            initialize: json!({}),
+            timeout: Duration::from_secs(10),
+            initialization_timeout: None,
+            run_as_node: false,
+        }))
+    }
+
+    /// Starts the waiting helper on the calling thread, reads its group and nice value while it
+    /// runs, then stops it by closing stdin and returns the nice value.
+    #[cfg(unix)]
+    async fn running_helper_nice(backend: &HelperBackend) -> i32 {
+        let (_generation, mut child, stdin, _stdout, _rx) = backend.inner.spawn().unwrap();
+        let pid = child.id().unwrap();
+        // SAFETY: plain syscalls reading our own running, unreaped child.
+        let (group, nice) = unsafe {
+            *errno_location() = 0;
+            let nice = libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t);
+            assert!(nice != -1 || *errno_location() == 0, "getpriority failed");
+            (libc::getpgid(pid as libc::pid_t), nice)
+        };
+        assert_eq!(
+            group, pid as libc::pid_t,
+            "helper leads its own process group"
+        );
+        drop(stdin);
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("helper exit deadline")
+            .expect("helper wait");
+        assert!(status.success(), "helper exited with {status}");
+        nice
+    }
+
+    #[cfg(unix)]
+    fn own_nice() -> i32 {
+        // SAFETY: plain syscall; getpriority can legitimately return -1, so errno is checked.
+        unsafe {
+            *errno_location() = 0;
+            let nice = libc::getpriority(libc::PRIO_PROCESS, 0);
+            assert!(nice != -1 || *errno_location() == 0, "getpriority failed");
+            nice
+        }
+    }
+
+    /// A `pre_exec` hook makes std fork and exec instead of `posix_spawn`; on macOS such a fork
+    /// can abort the child in `_notify_fork_child` under parallel load (backlog P1 "pre_exec
+    /// forces fork+exec on macOS at host spawn sites").
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_spawn_uses_posix_spawn_without_forking() {
+        let before_control = forks_on_this_thread();
+        let mut control = std::process::Command::new("/bin/sh");
+        control.args(["-c", "exit 0"]);
+        // SAFETY: the hook does nothing; it only makes std take its fork path.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut control, || Ok(()));
+        }
+        assert!(control.status().unwrap().success());
+        assert_eq!(
+            forks_on_this_thread(),
+            before_control + 1,
+            "the detector counts a pre_exec spawn on this thread"
+        );
+
+        let backend = waiting_helper();
+        let before = forks_on_this_thread();
+        running_helper_nice(&backend).await;
+        assert_eq!(forks_on_this_thread(), before, "helper spawn forked");
+    }
+
+    /// The helper runs 10 nice levels below the thread that spawned it, capped at 19, in its own
+    /// process group, and stops when its stdin closes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_runs_ten_nice_levels_below_its_spawner() {
+        let spawner = own_nice();
+        let backend = waiting_helper();
+        assert_eq!(running_helper_nice(&backend).await, (spawner + 10).min(19));
+    }
+
+    /// Linux keeps a nice value per thread: a spawning thread that is already niced passes its
+    /// own value on, and the helper goes 10 below that.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_respects_an_already_niced_spawning_thread() {
+        let process = own_nice();
+        let (spawner, helper) = std::thread::spawn(|| {
+            let target = (own_nice() + 3).min(19);
+            // SAFETY: on Linux PRIO_PROCESS with 0 changes only this short-lived test thread.
+            assert_eq!(
+                unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, target) },
+                0
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let backend = waiting_helper();
+            let helper = runtime.block_on(running_helper_nice(&backend));
+            (own_nice(), helper)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(spawner, (process + 3).min(19));
+        assert_eq!(helper, (spawner + 10).min(19));
+    }
+
+    /// A helper that exits before the host lowers it is not refused: its exit is left to
+    /// `child_task`, as with the old pre-exec hook. (On macOS an exited, unreaped leader no longer
+    /// answers setpriority.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lowering_an_already_exited_helper_is_not_an_error() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !child_exited_unreaped(pid).unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("helper exit deadline");
+        assert!(lower_helper_priority(pid).is_ok());
+        assert!(child.wait().await.unwrap().success());
     }
 }
