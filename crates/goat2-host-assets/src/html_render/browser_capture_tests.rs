@@ -242,12 +242,25 @@ mod spawn {
     /// host-side sources (on macOS also no fd the host left inheritable).
     #[tokio::test]
     async fn spawn_places_blocking_cdp_pipes_on_fds_3_and_4() {
+        // On macOS also an fd the host left inheritable (not CLOEXEC) must not reach the child.
+        // Its number must be above 4: fds 0-4 are the child's own by design, and a plain open()
+        // takes the lowest free number, which a parallel test may just have freed (3 failed in
+        // Desk A's macOS gate).
         #[cfg(target_vendor = "apple")]
-        // SAFETY: opens /dev/null without O_CLOEXEC; closed at the end of the test.
-        let extra = vec![unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) }];
+        let extra = {
+            // SAFETY: open and F_DUPFD on our own fds; the copy is closed at the end of the test.
+            unsafe {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+                assert!(null >= 0);
+                // F_DUPFD (unlike F_DUPFD_CLOEXEC) leaves the copy inheritable.
+                let inheritable = libc::fcntl(null, libc::F_DUPFD, FIRST_FREE_FD);
+                libc::close(null);
+                vec![inheritable]
+            }
+        };
         #[cfg(not(target_vendor = "apple"))]
         let extra: Vec<i32> = Vec::new();
-        assert!(extra.iter().all(|fd| *fd >= 0));
+        assert!(extra.iter().all(|fd| *fd >= FIRST_FREE_FD));
         let script = r#"printf 'ready\n' >&4
 IFS= read -r line <&3 || line=read-failed
 printf 'pong:%s\n' "$line" >&4
@@ -274,6 +287,11 @@ echo done >&4"#;
             assert_eq!(line(&mut output).await, format!("open:{fd}"));
         }
         for fd in extra.iter().chain(&sources) {
+            // Only numbers above 4 can tell a leak apart from the child's own fds.
+            assert!(
+                *fd >= FIRST_FREE_FD,
+                "host fd {fd} collides with a child fd"
+            );
             assert_eq!(line(&mut output).await, format!("closed:{fd}"));
         }
         assert_eq!(line(&mut output).await, "done");
