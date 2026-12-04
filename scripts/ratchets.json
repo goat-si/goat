@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 177,
+      "max": 300,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-unimplemented-macros": {

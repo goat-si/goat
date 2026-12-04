@@ -195,10 +195,11 @@ it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state"
   const version = () => popup().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
   await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
   await expect.poll(() => popup().querySelector('[aria-label="Run context: This Mac, Local"]')).not.toBeNull();
-  await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "No Git repository" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
-  // No git controls outside a repository; a linked PR still shows (v1 ThreadDetailsPanel.tsx:226-231 @ 916b5ccc1b2).
+  await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "Initialize Git" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
+  // Outside a repository the only git control is GOAT 1's Initialize Git row (v1 GitActionsControl.tsx:928-941); a linked
+  // PR still shows (v1 ThreadDetailsPanel.tsx:226-231 @ 916b5ccc1b2).
   if (mode === "nonrepo") {
-    expect([...version().querySelectorAll("button")].every((item) => item.closest("[data-thread-pr-chip]") !== null)).toBe(true);
+    expect([...version().querySelectorAll("button")].every((item) => item.closest("[data-thread-pr-chip]") !== null || item.textContent?.includes("Initialize Git"))).toBe(true);
     expect(version().querySelector("[data-thread-pr-chip]")).not.toBeNull();
   }
   expect(version().querySelector('[data-thread-panel-run-context]')).toBeNull();

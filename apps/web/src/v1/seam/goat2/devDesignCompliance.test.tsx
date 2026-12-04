@@ -73,6 +73,7 @@ function makeForgePort(): ForgePort {
       workingTree: { rootPath: "/repo", files: [], insertions: 0, deletions: 0 },
       pr: null,
     }),
+    initGit: async () => { throw new Error("not used"); },
     runGitAction: async (input) => ({
       action: input.action,
       branch: { status: "skipped_not_requested" },
