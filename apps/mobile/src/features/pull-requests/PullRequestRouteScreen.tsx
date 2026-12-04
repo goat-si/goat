@@ -96,6 +96,7 @@ import {
   type PullRequestParams,
 } from "./usePullRequestDiff";
 import { PullRequestReadStatus } from "./PullRequestPresentation";
+import { useSafeGT } from "../../i18n/safeGT";
 import { usePullRequestFilesSection } from "./PullRequestFiles";
 import { usePullRequestMaintainerEdits } from "./usePullRequestMaintainerEdits";
 import { PullRequestDescription } from "./PullRequestDescription";
@@ -359,6 +360,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
       <PullRequestReadStatus
         pending={tabContent.pending}
         error={tabContent.error}
+        unavailable={tabContent.unavailable}
         terminology={terminology}
       />
     </View>
@@ -786,6 +788,7 @@ export function PullRequestFileRouteScreen(props: PullRequestFileRouteProps) {
 }
 
 function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
+  const gt = useSafeGT();
   const { layout } = useAdaptiveWorkspaceLayout();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -984,6 +987,10 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const lineCommentLabel = replacingDraftId ? "Move draft to this line" : "Add review comment";
   const seekingFile = !targetFile && result.nextCursor !== null;
   const loadingDiff = (result.isPending && !data.rows.length) || (seekingFile && !result.error);
+  const diffUnavailable =
+    detail.data?.capabilities.diff === false
+      ? gt("Changed files aren't available on this host.")
+      : null;
   return (
     <View className={Platform.OS === "android" ? "flex-1 bg-header" : "flex-1 bg-screen"}>
       <NativeStackScreenOptions
@@ -1136,11 +1143,12 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         collapsable={false}
         style={{ marginHorizontal: Platform.OS === "android" && layout.usesSplitView ? 4 : 0 }}
       >
-        {loadingDiff || result.error ? (
+        {diffUnavailable || loadingDiff || result.error ? (
           <View style={{ paddingTop: Platform.OS === "ios" && !staleDiff ? insets.top : 0 }}>
             <PullRequestReadStatus
               pending={loadingDiff}
               error={result.error}
+              unavailable={diffUnavailable}
               terminology={terminology}
             />
           </View>

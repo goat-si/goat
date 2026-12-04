@@ -14,6 +14,8 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { pullRequestConversationThreads, type PullRequestThreadComment } from "@goat/contracts";
 import { useRef, useState } from "react";
+import { isUnknownRequestTagError } from "@goat/client-runtime/hub-nodes";
+import { useSafeGT } from "../../i18n/safeGT";
 import { Platform, ScrollView, View, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { NativeScrollViewMarker as ScrollViewMarker } from "../../native/NativeScrollViewMarker";
@@ -53,7 +55,11 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
+  const gt = useSafeGT();
   const activity = useEnvironmentQuery(composerPullRequests.activity(target));
+  const activityUnavailable = isUnknownRequestTagError(activity.cause, "pullRequests.activity")
+    ? gt("Activity isn't available on this host.")
+    : null;
   const detail = useEnvironmentQuery(composerPullRequests.detail(target));
   const permissions = usePullRequestPermissions(params, detail.data);
   const refresh = useAtomRefresh(composerPullRequests.activity(target));
@@ -243,6 +249,8 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
                   />
                 )}
               </View>
+            ) : activityUnavailable ? (
+              <Text className="text-foreground-muted">{activityUnavailable}</Text>
             ) : !activity.isPending ? (
               <Text>This discussion is no longer available.</Text>
             ) : null}
@@ -295,7 +303,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
                 onPress={() => void more()}
               />
             ) : null}
-            {error || activity.error ? (
+            {error || (activity.error && !activityUnavailable) ? (
               <Text selectable className="py-4 text-sm text-danger-foreground">
                 {error ?? activity.error}
               </Text>
