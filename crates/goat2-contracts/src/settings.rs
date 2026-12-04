@@ -126,6 +126,19 @@ pub struct HostSettings {
     /// machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
     #[serde(default = "default_true")]
     pub keep_awake_while_agents_work: bool,
+    /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
+    /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
+    /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
+    /// before reads true; an older build that rewrites the file drops it and it reads back true.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_runtime_updates: bool,
+    /// This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;
+    /// v1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates
+    /// itself. An OpenCodex Child follows its Home's switch.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_server_updates: bool,
     /// Whether computer use is enabled on this host (default true; persisted in settings.json).
     /// When false, computer use requests fail closed without launching or touching desktop apps.
     /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
@@ -234,6 +247,8 @@ impl Default for HostSettings {
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
+            automatic_runtime_updates: true,
+            automatic_server_updates: true,
             computer_use_enabled: true,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
@@ -302,6 +317,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         keep_awake_while_agents_work: bool,
         #[serde(default = "default_true")]
+        automatic_runtime_updates: bool,
+        #[serde(default = "default_true")]
+        automatic_server_updates: bool,
+        #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
         show_agent_cursor: bool,
@@ -339,6 +358,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         snooze_limited_threads: f.snooze_limited_threads,
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+        automatic_runtime_updates: f.automatic_runtime_updates,
+        automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,

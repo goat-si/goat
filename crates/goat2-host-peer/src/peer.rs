@@ -312,6 +312,10 @@ pub struct PeerHostStatus {
         with = "option_drain_state_serde"
     )]
     pub drain_state: Option<DrainState>,
+    /// The machine's automatic updates (S2/S3): an OpenCodex Child follows its Home's switches, and
+    /// the Update dialog shows each machine's last result. Absent from hosts before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<goat2_contracts::FleetAutoUpdateState>,
 }
 
 /// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).

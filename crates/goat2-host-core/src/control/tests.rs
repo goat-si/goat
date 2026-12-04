@@ -1995,6 +1995,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            automatic_runtime_updates,
+            automatic_server_updates,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2033,6 +2035,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(snooze_limited_threads, Some(true));
             assert_eq!(auto_resume_limited_threads, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(automatic_runtime_updates, None);
+            assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));

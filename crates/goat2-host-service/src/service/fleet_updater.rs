@@ -320,6 +320,7 @@ impl FleetUpdater {
                         host: "fleet".to_owned(),
                         error,
                     }],
+                    auto_update: Vec::new(),
                 };
             }
         };
@@ -522,6 +523,7 @@ impl FleetUpdater {
             runtimes,
             timed_out_hosts,
             errors,
+            auto_update: Vec::new(),
         };
 
         let mut snapshot = CachedFleetSnapshot {
@@ -1047,6 +1049,7 @@ impl FleetUpdater {
                 runtimes: Vec::new(),
                 timed_out_hosts: Vec::new(),
                 errors: Vec::new(),
+                auto_update: Vec::new(),
             },
             server_targets: HashMap::new(),
             runtime_targets: HashMap::new(),

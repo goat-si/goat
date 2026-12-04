@@ -13,6 +13,7 @@
 
 pub use goat2_host_core::api;
 pub use goat2_host_core::appearance;
+pub use goat2_host_core::auto_update;
 pub use goat2_host_core::assets;
 pub mod auth;
 pub use goat2_host_core::bot;

@@ -615,6 +615,9 @@ pub struct Inner {
     pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
+    /// Automatic runtime and server updates for this machine (S2/S3); set when the production
+    /// server starts its loop, or on first read of its state.
+    pub auto_update: OnceLock<Arc<crate::service::auto_update::AutoUpdateRunner>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
     pub identity_alerts: Arc<crate::pen_links::IdentityAlerts>,
     pub stall: StallRecorder,
@@ -1210,6 +1213,7 @@ impl Host {
                 ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
+                auto_update: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
                 opts,

@@ -317,6 +317,8 @@ pub struct Running {
     ticker: tokio::task::JoinHandle<()>,
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
+    auto_update_stop: tokio::sync::watch::Sender<bool>,
+    auto_update: Option<tokio::task::JoinHandle<()>>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
     _drain_listener: DrainListenerGuard,
@@ -331,6 +333,12 @@ impl Running {
     pub async fn shutdown(self) {
         self.keep_awake_stop.send_replace(true);
         let _ = self.keep_awake.await;
+        self.auto_update_stop.send_replace(true);
+        if let Some(task) = self.auto_update {
+            // A round may be mid-update; it is bounded by its own deadlines, so stop waiting here.
+            task.abort();
+            let _ = task.await;
+        }
         self.speech.shutdown().await;
         self.host.shutdown().await;
         self.server.abort();
@@ -666,6 +674,7 @@ async fn start_inner(
         HostOwner::App => cfg.owner_id.clone(),
         HostOwner::Service => None,
     };
+    let runs_as_service = cfg.owner == HostOwner::Service;
     append_owner_generation(
         &data_dir,
         &OwnerGeneration {
@@ -931,6 +940,11 @@ async fn start_inner(
     let (enabled_rx, settings_bridge) =
         keep_awake_setting_watch(host.inner.settings.watch(), use_keep_awake_setting);
     let (keep_awake_stop, stop_rx) = tokio::sync::watch::channel(false);
+    // S2/S3: automatic runtime and server updates run only on a production host (the same switch
+    // as keep-awake), so test hosts never update a real runtime.
+    let (auto_update_stop, auto_update_rx) = tokio::sync::watch::channel(false);
+    let auto_update = use_keep_awake_setting
+        .then(|| crate::auto_update::spawn(&host, runs_as_service, auto_update_rx));
     let keep_awake = tokio::spawn(async move {
         let bridge = tokio::spawn(async move {
             while runs.changed().await.is_ok() {
@@ -966,6 +980,8 @@ async fn start_inner(
         ticker,
         keep_awake_stop,
         keep_awake,
+        auto_update_stop,
+        auto_update,
         port_guard,
         snapshots,
         _drain_listener: drain_listener,
