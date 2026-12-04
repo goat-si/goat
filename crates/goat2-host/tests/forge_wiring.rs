@@ -429,6 +429,39 @@ async fn start_thread(host: &Host, cwd: &Path) -> String {
 }
 
 #[tokio::test]
+async fn git_init_initializes_thread_workspace_and_requires_intent() {
+    let frame = json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":"/work", "threadId":"thread"});
+    assert!(
+        serde_json::from_value::<ClientFrame>(frame).is_ok(),
+        "git_init must be a supported client frame"
+    );
+    let work = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, work.path()).await;
+    let cwd = work.path().to_string_lossy().into_owned();
+
+    send_json(
+        &mut ws,
+        json!({"type":"git_init", "reqId":"no-intent", "clientRequestId":"no-intent", "cwd":cwd}),
+    )
+    .await;
+    let denied = recv_until(&mut ws, |v| v["reqId"] == "no-intent").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(!work.path().join(".git").exists());
+
+    send_json(&mut ws, json!({"type":"git_init", "reqId":"init", "clientRequestId":"init", "cwd":cwd, "threadId":thread_id})).await;
+    let initialized = recv_until(&mut ws, |v| v["reqId"] == "init").await;
+    assert_eq!(initialized["ok"], true, "{initialized}");
+    send_json(&mut ws, json!({"type":"git_status", "reqId":"status", "clientRequestId":"status", "cwd":cwd, "threadId":thread_id})).await;
+    let status = recv_until(&mut ws, |v| v["reqId"] == "status").await;
+    assert_eq!(status["value"]["gitStatus"]["isRepo"], true, "{status}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn git_status_does_not_report_a_disappeared_folder_as_non_repo() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");
