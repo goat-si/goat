@@ -177,7 +177,13 @@ pub struct AcpEngineFactory {
     /// A provider sign-in, sign-out or sign-in method discovery on this process (see
     /// [crate::sign_in]). Used with [Self::for_probe]: no other sign-in runs.
     sign_in: Option<Arc<crate::sign_in::SignInRun>>,
+    /// Sees each line written to the agent's stdin right after its write and flush (tests: what
+    /// a gated write held when it went out, P0-01.8).
+    write_hook: Option<WriteHook>,
 }
+
+/// [AcpEngineFactory::with_write_hook].
+pub type WriteHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl AcpEngineFactory {
     pub fn new(flavor: Arc<dyn AcpFlavor>) -> Self {
@@ -200,7 +206,14 @@ impl AcpEngineFactory {
             ),
             url_auth: None,
             sign_in: None,
+            write_hook: None,
         }
+    }
+
+    /// Call `hook` with every line right after it was written and flushed to the agent (tests).
+    pub fn with_write_hook(mut self, hook: WriteHook) -> Self {
+        self.write_hook = Some(hook);
+        self
     }
 
     /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
@@ -5619,11 +5632,18 @@ impl AcpEngineFactory {
         *shared.child.lock().await = Some(child);
 
         // Transport: newline-delimited JSON with the flavor looking at every stdout line first.
-        let outgoing = futures::sink::unfold(stdin, |mut stdin, line: String| async move {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.flush().await?;
-            Ok::<_, std::io::Error>(stdin)
+        let write_hook = self.write_hook.clone();
+        let outgoing = futures::sink::unfold(stdin, move |mut stdin, line: String| {
+            let write_hook = write_hook.clone();
+            async move {
+                stdin.write_all(line.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await?;
+                if let Some(hook) = &write_hook {
+                    hook(&line);
+                }
+                Ok::<_, std::io::Error>(stdin)
+            }
         });
         let incoming = {
             let weak = Arc::downgrade(&shared);
