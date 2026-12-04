@@ -2573,12 +2573,6 @@ export class FakeHost implements Transport {
         if ((frame.expectedWorktreePath !== undefined && frame.expectedWorktreePath !== (previous?.worktreePath ?? null)) ||
             (frame.expectedBranch !== undefined && frame.expectedBranch !== (previous?.branch ?? null))) return this.fail("invalid_request", "thread workspace changed; retry");
         if (frame.workspaceStrategy.type !== "existing_worktree" && frame.workspaceStrategy.type !== "root") return this.fail("invalid_request", "select an existing worktree");
-        const targetPath = frame.workspaceStrategy.type === "existing_worktree" ? frame.workspaceStrategy.worktreePath : (previous?.root ?? thread.card.engine.cwd);
-        const roots = [
-          ...(this.world.projects ?? []).filter((p) => !p.deletedAt && !p.archivedAt).map((p) => p.workspaceRoot),
-          ...Object.values(this.world.threads).filter((t) => !t.card.archivedAt).map((t) => effectiveThreadCwd(t.card)),
-        ];
-        if (!roots.some((root) => root && root !== "/" && (targetPath === root || targetPath.startsWith(`${root.replace(/\/+$/, "")}/`)))) return this.fail("not_allowed", "target is outside known workspaces");
         if (frame.workspaceStrategy.type === "existing_worktree") {
           const { worktreePath, branch } = frame.workspaceStrategy;
           const refs = this.world.refs?.[previous?.worktreePath ?? previous?.root ?? thread.card.engine.cwd]?.refs ?? [];

@@ -78,6 +78,23 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = (conn_id, conn_alive);
         self.command(command).await
     }
+    /// Phone commands carry a trusted transport identity, never a client-supplied flag.
+    /// Hosts that do not implement phone workspace authorization fail closed for rebinds.
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        if matches!(command, Command::ChangeThreadWorkspace { .. }) {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "Phone workspace changes are unavailable.",
+            ));
+        }
+        self.command_from_connection(conn_id, conn_alive, command)
+            .await
+    }
     /// Release per-connection UI state (machine interests and opened pins) when a UI socket closes.
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;

@@ -1241,9 +1241,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
                             let conn_alive = conn_alive.clone();
-                            tokio::spawn(async move { let reply = if let Some(trace) = send_trace {
-                                crate::send_trace::ACTIVE.scope(trace, host.command_from_connection(conn_id, conn_alive, frame)).await
-                            } else { host.command_from_connection(conn_id, conn_alive, frame).await };
+                            let from_phone = phone.is_some();
+                            tokio::spawn(async move { let execute = async {
+                                if from_phone { host.command_from_phone_connection(conn_id, conn_alive, frame).await }
+                                else { host.command_from_connection(conn_id, conn_alive, frame).await }
+                            };
+                            let reply = if let Some(trace) = send_trace {
+                                crate::send_trace::ACTIVE.scope(trace, execute).await
+                            } else { execute.await };
                             match reply {
                                 Ok(value) => {
                                     if let Some(subs) = refresh { flush_providers(&subs).await; }

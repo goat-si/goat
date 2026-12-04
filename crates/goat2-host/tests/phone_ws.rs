@@ -1860,6 +1860,8 @@ async fn phone_workspace_rebind_requires_known_sibling() {
     let repo = root.path().join("repo");
     let sibling = root.path().join("sibling");
     std::fs::create_dir(&repo).unwrap();
+    let subdir = repo.join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
     let git = |args: &[&str]| {
         let out = goat2_host_testkit::git()
             .current_dir(&repo)
@@ -1893,9 +1895,23 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         .unwrap()
         .thread_id
         .unwrap();
+    let local_thread = h
+        .host
+        .command(start("local-source", &repo))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
     let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
         .await
         .unwrap();
+    ws.send(Message::text(json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}}).to_string())).await.unwrap();
+    let (unlisted, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "unlisted"
+    })
+    .await;
+    assert_eq!(unlisted["ok"], false, "{unlisted}");
+    assert_eq!(unlisted["error"]["reason"], "invalid_request", "{unlisted}");
     let frame = |req: &str| json!({"type":"change_thread_workspace", "reqId":req, "clientRequestId":req, "threadId":thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}});
     ws.send(Message::text(frame("unknown").to_string()))
         .await
@@ -1910,10 +1926,36 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         h.host.store().card(&thread).unwrap().resolved_cwd(),
         repo.to_str().unwrap()
     );
-    h.host
-        .command(start("known-sibling", &sibling))
+    // The very same checkout is available to the local UI, and its move makes it a known workspace.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(h.host.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let (mut ui, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    ui.send(Message::text(json!({"type":"change_thread_workspace", "reqId":"local-move", "clientRequestId":"local-move", "threadId":local_thread.as_str(), "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}}).to_string())).await.unwrap();
+    let local = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(Ok(Message::Text(text))) = ui.next().await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == "local-move" {
+                    break value;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(local["ok"], true, "{local}");
+    assert_eq!(
+        h.host.store().card(&local_thread).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
     ws.send(Message::text(frame("known").to_string()))
         .await
         .unwrap();
@@ -1926,6 +1968,7 @@ async fn phone_workspace_rebind_requires_known_sibling() {
         h.host.store().card(&thread).unwrap().resolved_cwd(),
         sibling.canonicalize().unwrap().to_str().unwrap()
     );
+    server.abort();
 }
 
 #[tokio::test]

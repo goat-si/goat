@@ -429,6 +429,42 @@ async fn start_thread(host: &Host, cwd: &Path) -> String {
 }
 
 #[tokio::test]
+async fn local_ui_may_move_to_unknown_listed_sibling_but_not_an_unlisted_folder() {
+    let (repo, _bare, work) = init_repo_with_origin();
+    let sibling = repo.path().join("sibling");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            sibling.to_str().unwrap(),
+        ],
+    );
+    let subdir = work.join("subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread = start_thread(&host, &work).await;
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"unlisted", "clientRequestId":"unlisted", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":subdir, "branch":"main"}})).await;
+    let invalid = recv_until(&mut ws, |v| v["reqId"] == "unlisted").await;
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_eq!(invalid["error"]["reason"], "invalid_request", "{invalid}");
+    send_json(&mut ws, json!({"type":"change_thread_workspace", "reqId":"sibling", "clientRequestId":"sibling", "threadId":thread, "workspaceStrategy":{"type":"existing_worktree", "worktreePath":sibling, "branch":"feature"}})).await;
+    let moved = recv_until(&mut ws, |v| v["reqId"] == "sibling").await;
+    assert_eq!(moved["ok"], true, "{moved}");
+    let id = goat2_contracts::ThreadId::new(thread);
+    assert_eq!(
+        host.store().card(&id).unwrap().resolved_cwd(),
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn change_thread_workspace_reuses_sibling_worktree() {
     let (repo, _bare, work) = init_repo_with_origin();
     let sibling = repo.path().join("sibling");

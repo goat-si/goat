@@ -681,6 +681,7 @@ async fn change_thread_workspace(
     strategy: goat2_contracts::WorkspaceStrategy,
     expected_path: Option<Option<goat2_contracts::AbsoluteWorktreePath>>,
     expected_branch: Option<Option<goat2_contracts::GitRefName>>,
+    restrict_workspace: bool,
 ) -> Executed {
     use goat2_contracts::{ThreadEnvMode, ThreadWorkspace, WorkspaceStrategy, WorktreePreparation};
     let card = host
@@ -726,8 +727,12 @@ async fn change_thread_workspace(
     let target_text = target.to_str().ok_or_else(|| {
         Refused::passing(Reason::InvalidRequest, "worktree path is not valid UTF-8")
     })?;
-    let known = crate::forge::ws::known_workspaces(host);
-    if !crate::files::file_io::known_workspace(target_text, &known) {
+    if restrict_workspace
+        && !crate::files::file_io::known_workspace(
+            target_text,
+            &crate::forge::ws::known_workspaces(host),
+        )
+    {
         return Err(Refused::passing(
             Reason::NotAllowed,
             "target is outside known workspaces",
@@ -860,6 +865,62 @@ async fn change_thread_workspace(
         return Err(Refused::passing(reason, message));
     }
     Ok(CommandValue::default())
+}
+
+/// Phone authorization is checked before command dedupe, so a local UI's cached result cannot
+/// grant a phone access to an unknown checkout using the same request id.
+async fn authorize_phone_workspace_change(
+    host: &Host,
+    frame: &Command,
+) -> Result<(), CommandError> {
+    let Command::ChangeThreadWorkspace {
+        thread_id,
+        workspace_strategy,
+        ..
+    } = frame
+    else {
+        return Ok(());
+    };
+    let card = host
+        .inner
+        .store
+        .card(thread_id)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "no such thread"))?;
+    let path = match workspace_strategy {
+        goat2_contracts::WorkspaceStrategy::ExistingWorktree { worktree_path, .. } => {
+            std::path::PathBuf::from(worktree_path)
+        }
+        goat2_contracts::WorkspaceStrategy::Root { .. } => {
+            let root = card
+                .workspace
+                .as_ref()
+                .map_or_else(|| card.resolved_cwd(), |workspace| workspace.root.as_str());
+            host.inner
+                .forge
+                .git_worktree_root(std::path::Path::new(root))
+                .await
+                .map_err(crate::forge::ws::map_forge_error)?
+        }
+        _ => {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "select an existing worktree",
+            ));
+        }
+    };
+    let target = path
+        .canonicalize()
+        .map_err(|_| command_error(Reason::InvalidRequest, "worktree path does not exist"))?;
+    let target = target
+        .to_str()
+        .ok_or_else(|| command_error(Reason::InvalidRequest, "worktree path is not valid UTF-8"))?;
+    if !crate::files::file_io::known_workspace(target, &crate::forge::ws::known_workspaces(host)) {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "target is outside known workspaces",
+        ));
+    }
+    Ok(())
 }
 
 /// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
@@ -1422,9 +1483,15 @@ fn box_handle_merge_back_inner<'a>(
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(handle_merge_back_inner(
-        host, frame, caller_run, conn_id, conn_alive,
+        host,
+        frame,
+        caller_run,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
     ))
 }
 
@@ -1461,7 +1528,7 @@ fn is_reserved_read_command(frame: &Command) -> bool {
 }
 
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
-    handle_for_connection(host, 0, None, frame).await
+    handle_for_connection(host, 0, None, frame, false).await
 }
 
 pub(crate) async fn handle_for_connection(
@@ -1469,11 +1536,12 @@ pub(crate) async fn handle_for_connection(
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     frame: Command,
+    restrict_workspace: bool,
 ) -> CommandReply {
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame).await;
     }
-    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive).await
+    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace).await
 }
 
 pub(crate) async fn handle_merge_back_for(
@@ -1487,7 +1555,7 @@ pub(crate) async fn handle_merge_back_for(
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame).await;
     }
-    box_handle_merge_back_inner(host, frame, caller_run, 0, None).await
+    box_handle_merge_back_inner(host, frame, caller_run, 0, None, false).await
 }
 
 async fn handle_read_command(host: &Host, key: String, frame: Command) -> CommandReply {
@@ -1643,6 +1711,7 @@ async fn handle_merge_back_inner(
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
 ) -> CommandReply {
     let command_label = super::command_lock::command_label(&frame);
     if caller_run.is_none()
@@ -2138,7 +2207,15 @@ async fn handle_merge_back_inner(
             answered: Some(answered),
             unknown_on_drop: false,
         };
-        let executed = Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await;
+        let executed = Box::pin(execute(
+            host,
+            frame,
+            arrived,
+            conn_id,
+            conn_alive.as_ref(),
+            restrict_workspace,
+        ))
+        .await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let mut reply = executed.map_err(|refused| refused.error);
@@ -2248,6 +2325,7 @@ async fn handle_merge_back_inner(
                         arrived,
                         conn_id,
                         task_conn_alive.as_ref(),
+                        restrict_workspace,
                     ))
                     .await
                 }
@@ -2490,7 +2568,17 @@ async fn handle_merge_back_inner(
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
                 Box::pin(execute_send_for(host, frame, caller)).await
             }
-            _ => Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await,
+            _ => {
+                Box::pin(execute(
+                    host,
+                    frame,
+                    arrived,
+                    conn_id,
+                    conn_alive.as_ref(),
+                    restrict_workspace,
+                ))
+                .await
+            }
         }
     };
     let _guard = match guard {
@@ -2804,7 +2892,15 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
         } else {
             Some(owned_host.inner.command_lock.lock("StartThread").await)
         };
-        let executed = execute(&owned_host, frame, arrived, conn_id, conn_alive.as_ref()).await;
+        let executed = execute(
+            &owned_host,
+            frame,
+            arrived,
+            conn_id,
+            conn_alive.as_ref(),
+            false,
+        )
+        .await;
         let _guard = match guard {
             Some(guard) => guard,
             None => owned_host.inner.command_lock.lock("StartThread").await,
@@ -3094,7 +3190,7 @@ async fn refresh_command(
         answered: Some(answered),
         unknown_on_drop: false,
     };
-    let executed = execute(host, frame, arrived, 0, None).await;
+    let executed = execute(host, frame, arrived, 0, None, false).await;
     let reply = remember(host, key.clone(), args, executed, false, false);
     finish.answer(reply.clone());
     reply
@@ -3635,9 +3731,19 @@ async fn execute(
     arrived: tokio::time::Instant,
     conn_id: u64,
     conn_alive: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
 ) -> Executed {
     let part = execute_part(&frame);
-    execute_boxed(part, host, frame, arrived, conn_id, conn_alive).await
+    execute_boxed(
+        part,
+        host,
+        frame,
+        arrived,
+        conn_id,
+        conn_alive,
+        restrict_workspace,
+    )
+    .await
 }
 
 /// The part of [execute] that holds this command's arms.
@@ -3842,6 +3948,7 @@ fn execute_boxed<'a>(
     arrived: tokio::time::Instant,
     conn_id: u64,
     conn_alive: Option<&'a Arc<std::sync::atomic::AtomicBool>>,
+    restrict_workspace: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + 'a>> {
     match part {
         0 => Box::pin(execute_0(host, frame, arrived)),
@@ -3852,7 +3959,7 @@ fn execute_boxed<'a>(
         5 => Box::pin(execute_5(host, frame, arrived)),
         6 => Box::pin(execute_6(host, frame, arrived)),
         7 => Box::pin(execute_7(host, frame, arrived)),
-        8 => Box::pin(execute_8(host, frame, arrived)),
+        8 => Box::pin(execute_8(host, frame, arrived, restrict_workspace)),
         9 => Box::pin(execute_9(host, frame, arrived)),
         11 => Box::pin(execute_11(host, frame)),
         12 => Box::pin(execute_12(host, frame)),
@@ -6400,7 +6507,12 @@ async fn execute_7(host: &Host, frame: Command, arrived: tokio::time::Instant) -
 }
 
 #[allow(unused_variables)]
-async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+async fn execute_8(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    restrict_workspace: bool,
+) -> Executed {
     let store = host.inner.store.clone();
     match frame {
         // C5-27: with runId, that run's item (request_not_found if it has none, never another
@@ -6505,6 +6617,7 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 workspace_strategy,
                 expected_worktree_path,
                 expected_branch,
+                restrict_workspace,
             )
             .await
         }
@@ -8575,7 +8688,27 @@ impl WsHost for Host {
         command: Command,
     ) -> CommandReply {
         let trace = crate::send_trace::current();
-        let result = handle_for_connection(self, conn_id, Some(conn_alive), command).await;
+        let result = handle_for_connection(self, conn_id, Some(conn_alive), command, false).await;
+        if let Some(trace) = trace {
+            if result.is_err() {
+                trace.mark("command_rejected");
+            }
+            trace.finish(self.inner.diagnostics.as_ref());
+        }
+        result
+    }
+
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        let trace = crate::send_trace::current();
+        let result = match authorize_phone_workspace_change(self, &command).await {
+            Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
+            Err(error) => Err(error),
+        };
         if let Some(trace) = trace {
             if result.is_err() {
                 trace.mark("command_rejected");
