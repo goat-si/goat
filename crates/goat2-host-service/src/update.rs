@@ -1,4 +1,7 @@
 //! Verified staging for host updates.
+mod server_archive;
+pub use server_archive::{required_entries, required_entries_here, write_test_server_pieces};
+
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -329,63 +332,106 @@ fn stage_archive_verified(
     if hosts.len() != 1 {
         return Err("archive must contain one host binary".into());
     }
+    // The folder holding goat2-host is the server archive folder (the packager's stem folder).
+    let archive_root = hosts[0]
+        .parent()
+        .ok_or("archive host binary has no folder")?
+        .to_path_buf();
+    for name in std::iter::once(&cli_name).chain(sidecar_names) {
+        let count = files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == *name))
+            .count();
+        if count > 1 {
+            return Err(format!("archive contains multiple {name} binaries"));
+        }
+    }
+    for sidecar in sidecar_names {
+        // Every sidecar is required: without goat2-acp-mcp-bridge each ACP agent (Antigravity,
+        // Grok, ...) refuses to start, and without goat2-screen-cell screen cells cannot run.
+        if !fs::symlink_metadata(archive_root.join(sidecar))
+            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        {
+            return Err(format!(
+                "archive has no {sidecar}: a GOAT 2 server archive must ship {} beside {wanted}",
+                sidecar_names.join(" and ")
+            ));
+        }
+    }
+    // Linux and Windows server archives must hold every piece the installers require
+    // (release-types.ts requiredServerArchiveEntries).
+    if let Some(entries) = required_entries_here() {
+        server_archive::check_required(&archive_root, &entries)?;
+    }
     let version_dir = stage.root.join("version");
     fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
-    let copy_verified_bin = |src: &Path, dest: &Path, label: &str| -> Result<String, String> {
-        let extracted_digest = digest(src)?;
-        fs::copy(src, dest).map_err(|e| e.to_string())?;
-        let staged_digest = digest(dest)?;
-        if staged_digest != extracted_digest {
-            return Err(format!("staged {label} checksum mismatch after copy"));
+    // The archive folder becomes the version: goat2-host finds the helpers, Node, hc and the
+    // sidecars beside itself (install-goat2-server.sh copies the archive root the same way).
+    server_archive::copy_tree(&archive_root, &version_dir)?;
+    for name in [wanted, cli_name].iter().chain(sidecar_names) {
+        let extracted = archive_root.join(name);
+        if !extracted.is_file() {
+            continue;
+        }
+        let staged = version_dir.join(name);
+        let staged_digest = digest(&staged)?;
+        if staged_digest != digest(&extracted)? {
+            return Err(format!("staged {name} checksum mismatch after copy"));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dest, fs::Permissions::from_mode(0o755))
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
-        Ok(staged_digest)
-    };
-    let staged_host = version_dir.join(wanted);
-    let staged_digest = copy_verified_bin(hosts[0], &staged_host, "host binary")?;
-    stage.host_binary_sha256 = Some(staged_digest);
-
-    let aliases: Vec<_> = files
-        .iter()
-        .filter(|p| p.file_name().is_some_and(|n| n == cli_name))
-        .collect();
-    if aliases.len() > 1 {
-        return Err(format!("archive contains multiple {cli_name} binaries"));
+        if *name == wanted {
+            stage.host_binary_sha256 = Some(staged_digest);
+        }
     }
-    if let Some(alias) = aliases.first() {
-        copy_verified_bin(alias, &version_dir.join(cli_name), cli_name)?;
-    } else {
+    if fs::symlink_metadata(version_dir.join(cli_name)).is_err() {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
             symlink("goat2-host", version_dir.join("goat2")).map_err(|e| e.to_string())?;
         }
     }
-
-    for sidecar in sidecar_names {
-        let matches: Vec<_> = files
-            .iter()
-            .filter(|p| p.file_name().is_some_and(|n| n == *sidecar))
-            .collect();
-        if matches.len() > 1 {
-            return Err(format!("archive contains multiple {sidecar} binaries"));
-        }
-        // Every sidecar is required: without goat2-acp-mcp-bridge each ACP agent (Antigravity,
-        // Grok, ...) refuses to start, and without goat2-screen-cell screen cells cannot run.
-        let Some(src) = matches.first() else {
-            return Err(format!(
-                "archive has no {sidecar}: a GOAT 2 server archive must ship {} beside {wanted}",
-                sidecar_names.join(" and ")
-            ));
+    // The helpers run on the bundled Node: it must run on this machine (install-goat2-server.sh
+    // runs `node/bin/node --version` the same way).
+    if required_entries_here().is_some() {
+        let node = if cfg!(windows) {
+            "node/node.exe"
+        } else {
+            "node/bin/node"
         };
-        copy_verified_bin(src, &version_dir.join(sidecar), sidecar)?;
+        let program = version_dir.join(node);
+        let program = program.to_str().ok_or("non-UTF-8 staged Node path")?;
+        run_fresh_program(program, &["--version"], std::time::Duration::from_secs(10))
+            .map_err(|_| format!("the bundled Node ({node}) does not run on this machine"))?;
     }
     Ok(stage)
+}
+
+/// Run a program written a moment ago. On Linux a fork by any other thread between that write and
+/// its close keeps the write descriptor open in the child until it execs, and execve then fails
+/// with ETXTBSY ("Text file busy"); retry that one error briefly, as cargo and Go do (lane C saw
+/// it in a parallel test run).
+fn run_fresh_program(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match run_tool(program, args, timeout) {
+            Err(e)
+                if (e.contains("Text file busy") || e.contains("os error 26"))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn valid_version(version: &str) -> bool {
@@ -429,22 +475,7 @@ impl Stage {
             "goat2-host"
         });
         let program = exe.to_str().ok_or("non-UTF-8 host path")?;
-        // The binary was written a moment ago. On Linux a fork by any other thread between that
-        // write and its close keeps the write descriptor open in the child until it execs, and
-        // execve then fails with ETXTBSY ("Text file busy"); retry that one error briefly, as
-        // cargo and Go do (lane C saw it in a parallel test run).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let output = loop {
-            match run_tool(program, &["version"], std::time::Duration::from_secs(10)) {
-                Err(e)
-                    if (e.contains("Text file busy") || e.contains("os error 26"))
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                result => break result?,
-            }
-        };
+        let output = run_fresh_program(program, &["version"], std::time::Duration::from_secs(10))?;
         let body: serde_json::Value = serde_json::from_str(&output)
             .map_err(|_| "staged host returned invalid version JSON")?;
         let version = body["version"]
@@ -470,6 +501,18 @@ pub fn publish_version(stage: &Stage, versions: &Path, version: &str) -> Result<
             let metadata = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
                 return Err("existing version is not a directory".into());
+            }
+            // A Linux or Windows server version is compared whole (install-goat2-server.sh
+            // `diff -r`): a changed, missing or extra file anywhere, helper node_modules included,
+            // means the installed version is not this archive.
+            if required_entries_here().is_some() {
+                if let Some(path) = server_archive::first_difference(&source, &target)? {
+                    return Err(format!(
+                        "version {version} already exists with different contents ({})",
+                        path.display()
+                    ));
+                }
+                return Ok(target);
             }
             let name = if cfg!(windows) {
                 "goat2-host.exe"
@@ -1403,7 +1446,7 @@ mod tests {
             b"#!/bin/sh\necho '{\"version\":\"1\"}'\n",
         )
         .unwrap();
-        write_sidecars(&source);
+        let pieces = write_server_pieces(&source);
         let mut command = std::process::Command::new("tar");
         if malicious {
             fs::write(source.join("escape"), b"bad").unwrap();
@@ -1418,20 +1461,18 @@ mod tests {
             .arg("-C")
             .arg(&source)
             .arg("goat2-host")
-            .args(SIDECARS);
+            .args(&pieces);
         if malicious {
             command.arg("escape");
         }
         assert!(command.status().unwrap().success());
     }
 
-    const SIDECARS: [&str; 2] = ["goat2-acp-mcp-bridge", "goat2-screen-cell"];
-
-    /// The sidecars every server archive ships beside goat2-host.
-    fn write_sidecars(source: &Path) {
-        for name in SIDECARS {
-            fs::write(source.join(name), b"#!/bin/sh\necho sidecar\n").unwrap();
-        }
+    /// Stubs of every piece a server archive must hold here beside goat2-host: the sidecars, and on
+    /// Linux every required entry (release-types.ts requiredServerArchiveEntries). Returns the
+    /// top-level names to archive besides goat2-host.
+    fn write_server_pieces(source: &Path) -> Vec<String> {
+        write_test_server_pieces(source).unwrap()
     }
 
     #[test]
@@ -1454,6 +1495,189 @@ mod tests {
         let stage = stage_archive(&dir.path().join("versions"), &file, None).unwrap();
         assert!(stage.root.join("version/goat2-host").is_file());
         assert_eq!(stage.version().unwrap(), "1");
+    }
+
+    /// The Linux server pieces as scripts/install-goat2-server.sh lists them (its own test keeps the
+    /// list equal to scripts/release/release-types.ts requiredServerArchiveEntries).
+    fn installer_linux_pieces() -> Vec<String> {
+        let script = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-goat2-server.sh"),
+        )
+        .unwrap();
+        let line = script
+            .lines()
+            .find_map(|line| line.strip_prefix("linux_server_pieces='"))
+            .expect("install-goat2-server.sh lists linux_server_pieces");
+        line.trim_end_matches('\'')
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A complete server archive (every Linux piece, under one folder as the packager makes it),
+    /// without the pieces in `omit`. Folders get one file inside; the host reports `version`.
+    fn server_archive(path: &Path, version: &str, omit: &[&str]) {
+        server_archive_with(path, version, omit, |_| {});
+    }
+
+    /// [server_archive] with `edit` applied to the archive folder before it is packed.
+    fn server_archive_with(path: &Path, version: &str, omit: &[&str], edit: impl Fn(&Path)) {
+        let parent = path
+            .parent()
+            .unwrap()
+            .join(format!("server-src-{}", uuid::Uuid::new_v4().simple()));
+        let stem = parent.join("goat2-host-linux-x64");
+        for piece in installer_linux_pieces() {
+            if omit.contains(&piece.as_str()) {
+                continue;
+            }
+            let target = stem.join(&piece);
+            if let Some(dir) = piece.strip_suffix('/') {
+                let file = stem.join(dir).join("pkg/index.js");
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, format!("module {dir}")).unwrap();
+                continue;
+            }
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let body = if piece == "goat2-host" {
+                format!("#!/bin/sh\necho '{{\"version\":\"{version}\"}}'\n")
+            } else {
+                format!("#!/bin/sh\necho {piece}\n")
+            };
+            fs::write(&target, body).unwrap();
+            // Programs ship runnable, as in the packager's archive.
+            if matches!(piece.as_str(), "node/bin/node" | "hc") {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        edit(&stem);
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(path)
+            .arg("-C")
+            .arg(&parent)
+            .arg("goat2-host-linux-x64")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn stage_server_archive(dir: &Path, version: &str, omit: &[&str]) -> Result<Stage, String> {
+        let file = dir.join(format!("server-{}.tar.gz", uuid::Uuid::new_v4().simple()));
+        server_archive(&file, version, omit);
+        let sum = digest(&file).unwrap();
+        stage_archive(&dir.join("versions"), &file, Some(&sum))
+    }
+
+    /// The whole archive folder becomes the version: goat2-host finds the helpers, Node and hc
+    /// beside itself (install-goat2-server.sh copies the archive root the same way). Before, the
+    /// updater kept only the four binaries, so an updated host lost the helpers again.
+    #[test]
+    fn update_stages_the_whole_server_archive_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let version = stage.root.join("version");
+        for piece in installer_linux_pieces() {
+            let path = match piece.strip_suffix('/') {
+                Some(folder) => version.join(folder).join("pkg/index.js"),
+                None => version.join(&piece),
+            };
+            let meta = fs::symlink_metadata(&path).unwrap_or_else(|_| panic!("staged {piece}"));
+            assert!(meta.is_file(), "{piece}");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(version.join("node/bin/node"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "the bundled Node stays runnable");
+        assert_eq!(stage.version().unwrap(), "7");
+    }
+
+    /// The bundled Node must run here before the version is used (install-goat2-server.sh runs
+    /// `node/bin/node --version`): a Node that does not run on this machine is refused, naming it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_refuses_a_bundled_node_that_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server-bad-node.tar.gz");
+        server_archive_with(&file, "7", &[], |stem| {
+            fs::write(stem.join("node/bin/node"), b"#!/bin/sh\nexit 1\n").unwrap();
+        });
+        let sum = digest(&file).unwrap();
+        let err = match stage_archive(&dir.path().join("versions"), &file, Some(&sum)) {
+            Ok(_) => panic!("a Node that does not run is refused"),
+            Err(err) => err,
+        };
+        assert!(err.contains("node/bin/node"), "{err}");
+    }
+
+    /// The same version with a program that lost its execute bit is not the same install.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_same_version_compares_execute_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        let first = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let target = publish_version(&first, &versions, "7").unwrap();
+        fs::set_permissions(target.join("hc"), fs::Permissions::from_mode(0o644)).unwrap();
+        let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let err = publish_version(&again, &versions, "7").unwrap_err();
+        assert!(err.contains("hc"), "{err}");
+    }
+
+    /// A Linux server archive missing any required piece is refused, naming it (the installer's
+    /// "is not a complete GOAT 2 server archive").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_refuses_a_server_archive_missing_a_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        for missing in [
+            "forge-helper/dist/main.js",
+            "engine-helper/node_modules/",
+            "node/bin/node",
+            "hc",
+            "runtime-manifest.json",
+        ] {
+            let err = match stage_server_archive(dir.path(), "7", &[missing]) {
+                Ok(_) => panic!("an archive without {missing} is refused"),
+                Err(err) => err,
+            };
+            assert!(err.contains(missing), "{missing}: {err}");
+        }
+    }
+
+    /// Reinstalling the same version compares the whole tree (install-goat2-server.sh `diff -r`):
+    /// the same archive publishes again; a changed, missing or extra file anywhere is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_same_version_compares_the_whole_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        let first = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let target = publish_version(&first, &versions, "7").unwrap();
+        let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert_eq!(publish_version(&again, &versions, "7").unwrap(), target);
+
+        let helper = target.join("engine-helper/dist/main.js");
+        let original = fs::read(&helper).unwrap();
+        fs::write(&helper, b"changed").unwrap();
+        let changed = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        let err = publish_version(&changed, &versions, "7").unwrap_err();
+        assert!(err.contains("different contents"), "{err}");
+        fs::write(&helper, &original).unwrap();
+
+        let extra = target.join("forge-helper/node_modules/pkg/extra.js");
+        fs::write(&extra, b"extra").unwrap();
+        let with_extra = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert!(publish_version(&with_extra, &versions, "7").is_err());
+        fs::remove_file(&extra).unwrap();
+
+        fs::remove_file(target.join("herdr-core/LICENSE")).unwrap();
+        let missing = stage_server_archive(dir.path(), "7", &[]).unwrap();
+        assert!(publish_version(&missing, &versions, "7").is_err());
     }
 
     /// A server archive without GOAT's sidecars must not install: the cc fleet ran
@@ -1661,14 +1885,14 @@ mod tests {
             .join(format!("archive-script-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("goat2-host"), script).unwrap();
-        write_sidecars(&source);
+        let pieces = write_server_pieces(&source);
         let st = std::process::Command::new("tar")
             .arg("-czf")
             .arg(path)
             .arg("-C")
             .arg(&source)
             .arg("goat2-host")
-            .args(SIDECARS)
+            .args(&pieces)
             .status()
             .unwrap();
         assert!(st.success());
@@ -2175,6 +2399,8 @@ mod tests {
                 .join(format!("full-src-{}", uuid::Uuid::new_v4().simple()));
             let stem = root.join(format!("goat2-host-{os}-{arch}"));
             fs::create_dir_all(&stem).unwrap();
+            // Stubs first: the files written below replace theirs.
+            write_server_pieces(&stem);
             fs::write(
                 stem.join("goat2-host"),
                 format!("#!/bin/sh\necho '{{\"version\":\"{reported_ver}\"}}'\n"),

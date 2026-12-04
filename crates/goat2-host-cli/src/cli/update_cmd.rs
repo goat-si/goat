@@ -484,12 +484,9 @@ mod tests {
     fn make_test_archive(dir: &Path, version: &str) -> (PathBuf, String) {
         let source = dir.join("archive-src");
         fs::create_dir_all(&source).unwrap();
+        goat2_host_service::update::write_test_server_pieces(&source).unwrap();
         let script = format!("#!/bin/sh\necho '{{\"version\":\"{version}\"}}'\n");
         fs::write(source.join("goat2-host"), script).unwrap();
-        let sidecars = ["goat2-acp-mcp-bridge", "goat2-screen-cell"];
-        for name in sidecars {
-            fs::write(source.join(name), b"#!/bin/sh\necho sidecar\n").unwrap();
-        }
 
         let archive = dir.join(format!("goat2-host-{version}.tar.gz"));
         let status = std::process::Command::new("tar")
@@ -497,8 +494,7 @@ mod tests {
             .arg(&archive)
             .arg("-C")
             .arg(&source)
-            .arg("goat2-host")
-            .args(sidecars)
+            .arg(".")
             .status()
             .unwrap();
         assert!(status.success());
