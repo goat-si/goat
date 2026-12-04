@@ -113,6 +113,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let remoteSecretAnswersSupported: boolean | null = null;
   /** Host status remoteAssets: the paired host serves images and files of a remote thread. */
   let remoteAssetsSupported: boolean | null = null;
+  let remoteSkillsSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -148,6 +149,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     softDeleteReceipts = null;
     remoteSecretAnswersSupported = null;
     remoteAssetsSupported = null;
+    remoteSkillsSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -195,6 +197,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
       remoteAssetsSupported = frame.remoteAssets === true;
+      remoteSkillsSupported = frame.remoteSkills === true;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -356,7 +359,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteAssets: () => remoteAssetsSupported, remoteSkills: () => remoteSkillsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -374,8 +377,8 @@ export function scopeRemoteThreadCommand(body: CommandBody, wire?: object): Comm
   const threadId = (body as { readonly threadId?: unknown }).threadId;
   if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
   const target = wireThread(threadId, wire);
-  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null } | undefined;
-  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null });
+  const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null; readonly remoteAssets?: () => boolean | null; readonly remoteSkills?: () => boolean | null } | undefined;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null, remoteAssets: flags?.remoteAssets?.() ?? null, remoteSkills: flags?.remoteSkills?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
     return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as CommandBody;

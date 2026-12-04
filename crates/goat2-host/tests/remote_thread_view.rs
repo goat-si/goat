@@ -986,6 +986,41 @@ async fn a_large_remote_workspace_file_is_read_by_range() {
     mesh.close().await;
 }
 
+fn write_global_skill(data_dir: &std::path::Path, name: &str) {
+    let dir = data_dir.join("skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: test skill {name}\n---\n# {name}\n"),
+    )
+    .unwrap();
+}
+
+/// H4 (ui_remote_panels.skills/1): the composer's `$` menu of a thread on B lists B's skills, read
+/// on B for that thread, never A's; a member B lets only work gets nothing.
+#[tokio::test]
+async fn a_remote_thread_s_skills_come_from_its_machine() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    write_global_skill(mesh.b._dir.path(), "only-on-b");
+    write_global_skill(mesh.a._dir.path(), "only-on-a");
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let answer = command_result(&mut ws, "skills").await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let text = answer["value"].to_string();
+    assert!(text.contains("only-on-b"), "{answer}");
+    assert!(!text.contains("only-on-a"), "{answer}");
+
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"w-skills","clientRequestId":"w-skills-key","threadId":id,"machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "w-skills").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!refused.to_string().contains("only-on-b"), "{refused}");
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The owner decides: a member it does not let control its threads (a worker) gets a refusal and
 /// the thread stays as it was.
 #[tokio::test]
@@ -1057,6 +1092,12 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
     send(&mut ws, json!({"type":"rename_thread","reqId":"rename","clientRequestId":"rename-key","threadId":"t-remote","machine":remote(),"title":"x"})).await;
     let refused = command_result(&mut ws, "rename").await;
     assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");
+    // Nor skills of its threads.
+    send(&mut ws, json!({"type":"rescan_global_skills","reqId":"skills","clientRequestId":"skills-key","threadId":"t-remote","machine":remote(),"includeBuiltIn":true})).await;
+    let refused = command_result(&mut ws, "skills").await;
     assert_eq!(refused["error"]["reason"], "remote_outdated", "{refused}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(Ordering::SeqCst), 0, "nothing was sent");

@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -87,7 +87,7 @@ export const REMOTE_THREAD_OPS = {
   reorder_pinned_thread: no("Reordering pinned"),
   // computer use, skills, memory
   list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
-  revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: no("Rescanning skills of"),
+  revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },
   memory_search: { remote: "local", why: "Memory is shared across machines (memory_sync/1); this host searches its copy." },
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 

@@ -1318,6 +1318,17 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        /// The thread's machine when it runs on another one: this host asks that machine for the
+        /// thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+        /// `remoteSkills`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         /// Optional absolute workspace directory whose local skill roots are included ahead of
         /// global skill roots when `threadId` is omitted or has no cwd. Absent-only.
         #[serde(
@@ -6484,6 +6495,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_assets: bool,
+        /// This host reads the skills of a thread on another machine from that machine
+        /// (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when

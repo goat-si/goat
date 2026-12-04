@@ -240,6 +240,12 @@ disabledBuiltInSkills?: Array<string>, } | { "type": "upsert_mcp_server", reqId:
  */
 threadId?: ThreadId,
 /**
+ * The thread's machine when it runs on another one: this host asks that machine for the
+ * thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+ * `remoteSkills`). A host before it refuses the field.
+ */
+machine?: MachineRef,
+/**
  * Optional absolute workspace directory whose local skill roots are included ahead of
  * global skill roots when `threadId` is omitted or has no cwd. Absent-only.
  */
