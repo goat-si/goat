@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::ErrorCode;
-use crate::core::Host;
 use crate::remote_update::{
     ApplyOutcome, CanonicalMachineKey, IdentityError, MachineIdentityInput, PreStageOutcome,
     RemoteUpdateCaller, RemoteUpdateCoordinator, RemoteUpdateError, RollbackOutcome,
@@ -505,30 +504,6 @@ struct DispatchState {
     non_owner_token_check: Option<NonOwnerTokenCheck>,
 }
 
-/// Mounts the authenticated local Host HTTP/WS remote-update endpoints on the host server.
-pub fn router(host: Host) -> Router {
-    let ui_token = host.options().ui_token.clone();
-    let coordinator = host.remote_update();
-    let host_for_exec = host.clone();
-    let executor_provider: ExecutorProvider =
-        Arc::new(move || host_for_exec.remote_update_executor());
-    let host_for_check = host.clone();
-    let non_owner_token_check: NonOwnerTokenCheck = Arc::new(move |token: &str| {
-        host_for_check
-            .inner
-            .tokens
-            .lock()
-            .expect("tokens")
-            .contains_key(token)
-    });
-    router_with_executor_provider(
-        ui_token,
-        coordinator,
-        executor_provider,
-        Some(non_owner_token_check),
-    )
-}
-
 /// Builds the authenticated Host HTTP/WS remote-update router with a custom executor (used by tests).
 pub fn router_with_executor(
     ui_token: String,
@@ -540,7 +515,7 @@ pub fn router_with_executor(
     router_with_executor_provider(ui_token, coordinator, provider, non_owner_token_check)
 }
 
-fn router_with_executor_provider(
+pub fn router_with_executor_provider(
     ui_token: String,
     coordinator: Arc<RemoteUpdateCoordinator>,
     executor_provider: ExecutorProvider,
