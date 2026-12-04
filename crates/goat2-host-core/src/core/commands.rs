@@ -6512,7 +6512,43 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
+            let settings = host.inner.settings.get();
+            let claude_writer = host
+                .inner
+                .providers
+                .factory_for_start(
+                    settings
+                        .text_generation_model_selection
+                        .instance_id
+                        .as_str(),
+                )
+                .is_ok_and(|(_, _, driver)| driver == "claudeAgent");
+            let context = match &thread_id {
+                Some(id)
+                    if matches!(
+                        action,
+                        goat2_contracts::GitStackedAction::CreatePr
+                            | goat2_contracts::GitStackedAction::CommitPushPr
+                    ) =>
+                {
+                    crate::git_text::thread_context(host, id).await
+                }
+                _ => None,
+            };
+            let options = crate::forge::git_actions::GitTextOptions {
+                style: settings.source_control_writing_style,
+                custom_instructions: settings.source_control_custom_instructions,
+                follow_templates: settings.follow_change_request_templates,
+                thread_context: context,
+                claude_writer,
+                ..Default::default()
+            };
+            match host
+                .inner
+                .forge
+                .git_run_action_with_text_options(input, thread_id, &options)
+                .await
+            {
                 Ok(result) => Ok(CommandValue {
                     git_action: Some(Box::new(result)),
                     ..Default::default()

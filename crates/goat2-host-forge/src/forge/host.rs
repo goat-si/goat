@@ -420,6 +420,16 @@ impl ForgeHost {
         config: Option<ForgeHostConfig>,
         secret_reader: Option<Arc<dyn ReferenceReader>>,
     ) -> Arc<Self> {
+        Self::open_with_text_generator(data_dir, config, secret_reader, None)
+    }
+
+    /// Configure host text generation without changing the default helper discovery behavior.
+    pub fn open_with_text_generator(
+        data_dir: PathBuf,
+        config: Option<ForgeHostConfig>,
+        secret_reader: Option<Arc<dyn ReferenceReader>>,
+        text_generator: Option<Arc<dyn GitTextGenerator>>,
+    ) -> Arc<Self> {
         let allow_env_helper = config.is_none();
         let cfg = config.unwrap_or_default();
         let credentials = CredentialStore::open(data_dir.join("forge-credentials")).ok();
@@ -452,7 +462,7 @@ impl ForgeHost {
             credential_source: cfg.credential_source,
             secret_reader,
             pr_driver,
-            text_generator: cfg.text_generator,
+            text_generator: cfg.text_generator.or(text_generator),
             git: cfg.git,
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
