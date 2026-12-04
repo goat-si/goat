@@ -8,51 +8,64 @@ Rows from `docs/prd/catchup/P0.md`: line 43 (P0-03.2, GOAT 1 #3444), line 44 (P0
 
 | Row | GOAT 1 | Verdict |
 |---|---|---|
-| P0-03.2 | #3444 | IN PROGRESS: defect present (see below) |
-| P0-03.3 | #3595 | IN PROGRESS: defect present (see below) |
-| P0-01.8 | #3973 | IN PROGRESS: defect present (see below) |
+| P0-03.2 | #3444 | DONE (READY at Desk A, branch goat2_p0_run_lifecycle; squash sha recorded when it lands) |
+| P0-03.3 | #3595 | DONE in part: the preparation-panic half is in the same READY; the live orphan watchdog is its own slice (goat2_p0_run_lifecycle_orphan), see below |
+| P0-01.8 | #3973 | DEFERRED: the cross-engine send fence is routed by the coordinator to the providers lane (cc-09); the actor-side half is its own slice (goat2_p0_run_lifecycle_memory) |
 
 ## P0-03.2: a Codex turn that starts late after GOAT settled it
 
-GOAT 2 has no Force Stop button (`apps/web/src/threads/usePersistentComposerStop.ts:102`
-`forceStopSupported: false`). Its equivalent is automatic: when a Stop reaches a turn GOAT owns and the turn does
-not end within the stop grace, the Codex driver ends the process (`crates/goat2-engine-codex/src/engine.rs`
-`stop_deadline`, `on_timer`). A turn Codex starts after its turn/start answer came too late (the run already
-ended Unknown) is interrupted by `on_late_turn_start` but had no deadline: if Codex accepted the interrupt and kept
-the turn running, nothing ended it. The thread reads idle, so no Stop can reach it; only a later start's guard
-noticed it (and then only declined the new message).
+GOAT 2 has no Force Stop button (`apps/web/src/threads/usePersistentComposerStop.ts` `forceStopSupported: false`).
+Its equivalent is automatic: a Stop on a turn GOAT owns, started or still queued in Codex, arms the stop grace, and
+the Codex driver ends the process when the turn outlives it (`crates/goat2-engine-codex/src/engine.rs` owned stop
+path, `on_timer`). So GOAT 1's case (a queued turn Stop settled locally) does not exist on GOAT 2. The one GOAT 2
+path where GOAT settles a start and Codex runs the turn later is a turn/start answer that comes after its deadline
+(the run ended Unknown). `on_late_turn_start` interrupted that turn with no deadline: if Codex accepted the interrupt
+and kept the turn running, nothing ended it, and the thread read idle, so no Stop could reach it.
 
-Fix: `late_stops` gives each late turn GOAT stopped its own stop grace; a turn still running at the deadline ends
-the process with the owned-stop reason; the turn's completion or an idle thread clears it. Foreign turns (not
-started by GOAT) keep the rule that their stop kills nothing.
+Fix: each late turn GOAT stopped gets the stop grace (`late_stops`). At the deadline the process is ended if that
+turn is running (Codex named it, or reports the thread active with no other turn it named and no GOAT run); a late
+turn with no sign of running is checked again a grace later. A late answer that comes while a newer start is out
+waits for that start and is stopped if the start did not adopt it. Every completed turn is remembered, so a late
+answer for a turn that already ended stops nothing. Foreign turns keep the rule that their stop kills nothing.
 
-Tests: `a_late_turn_that_ignores_its_interrupt_ends_the_process_after_the_stop_grace` (red before the fix: no
-event in 10 s), `a_late_turn_that_ends_after_its_interrupt_keeps_the_process`.
+Tests (`crates/goat2-engine-codex/tests/engine.rs`): `a_late_turn_that_ignores_its_interrupt_ends_the_process_after_the_stop_grace`
+(red on 18f046018), `a_late_turn_that_ends_after_its_interrupt_keeps_the_process`,
+`a_late_answer_for_a_turn_that_already_ended_stops_nothing`, `a_late_turn_a_newer_start_does_not_adopt_is_stopped_after_that_start`,
+`a_late_turn_codex_never_names_ends_the_process_when_the_thread_stays_active`,
+`a_late_turn_that_starts_after_its_first_deadline_is_still_bounded`. 50/50 under CPU load (4 busy loops, 4 cores).
+Review: terra xhigh R1 CHANGES (2 P1, 1 P2) fixed, R2 lock-blocked partial (1 P1) fixed, fresh final R2 APPROVE.
 
-## P0-03.3: a thread left preparing with nothing preparing it
+## P0-03.3: a thread left preparing with nothing behind it
 
-Startup is covered (`core/settle.rs` sends Tick to cards left `preparing`; `actor.rs`
-`settle_interrupted_preparation` fails them with Retry). While the host runs, a card stays `preparing` forever when
-the preparation task panics (no `Msg::Prepared`), or when the card was created `Preparing` but its first input
-never reached the actor: `maybe_start` returns on an empty queue before it looks at the workspace, and nothing
-Ticks the actor. One real path is `core/mcp_ops.rs` `thread.start`, which returns early for an archived bot after
-it created the child and recorded `ChildStarted`. A client cancel or disconnect does not cause it on GOAT 2: rmcp
-3.12 runs each handler in its own task and GOAT 2 does not read the request's cancellation token.
+Startup is covered (`core/settle.rs` Ticks cards left `preparing`; `actor.rs` `settle_interrupted_preparation`
+fails them with Retry). While the host runs, two cases leave a card `preparing` for good:
 
-Plan: supervise the preparation task (a panic settles as a failed preparation with Retry); a `preparing` card with
-no preparation running starts one even with an empty queue; a periodic host sweep Ticks such cards.
-
-Follow-up for the `mcp_ops.rs` owner: check the archived bot before creating the child.
+- The preparation task panics: no `Msg::Prepared` ever comes. Fixed here: the task catches the panic in its own task
+  (a shutdown abort still drops it) and settles it as a failed preparation with Retry, like any failed preparation.
+  Test `a_panicking_preparation_settles_failed_with_retry` (red without the fix). A failed preparation keeps its
+  accepted input for a person's Retry and notifies no parent; that is GOAT 2's design for every failed preparation
+  (GOAT 1 terminalizes the run instead, RunExecutionService.ts:707-731); whether a delegated child's failed
+  preparation should report to its parent is an owner decision.
+- A delegated child whose first input never reached it: `core/mcp_ops.rs` `thread.start` returns for an archived bot
+  after it created the child, recorded `ChildStarted` and registered the wait. The root fix (check the bot first)
+  is routed to goat2_p1_delegation_delivery, which owns mcp_ops.rs. A live watchdog that settles such a child (failed
+  with Retry, `child.reported not_started` to the parent) is a separate slice, goat2_p0_run_lifecycle_orphan: its
+  final review found that a UI `start_thread` can create a worker child with a parent and no first message on
+  purpose, so the watchdog must tell MCP-delegated starts apart before it lands. A client cancel or disconnect does
+  not cause this on GOAT 2: rmcp 3.12 runs each handler in its own task and GOAT 2 does not read the cancel token.
 
 ## P0-01.8: memory paused before the provider send
 
-GOAT 2's pause is `memory_enabled` off or a lowered thread ceiling (`goat2-host-memory` `service.rs`
-`update_settings`, `set_thread_ceiling`). The actor reads both before `recall_for_turn(..).await` and then sends
-the recalled `<recalled_memories>` block without checking again; the session-start L1 block is built before
-awaits that come before the engine starts.
+GOAT 2's pause is `memory_enabled` off or a changed thread ceiling (`goat2-host-memory` `service.rs`
+`update_settings`, `set_thread_ceiling`). Two windows in the actor: the per-turn recall reads the policy, awaits
+`recall_for_turn` (up to 120 ms) and then sends the `<recalled_memories>` block unchecked; the session-start
+`<goat_memory>` block is built before awaits (skills, external MCP servers) that precede `factory.start`. The
+actor half (a policy generation in goat2-host-memory, checked right before `start_turn` and `factory.start`) is
+the slice goat2_p0_run_lifecycle_memory, red-first for both windows.
 
-Plan: a policy generation in `goat2-host-memory`, captured with the policy and checked again right before
-`start_turn` and before the engine session starts; on a change the memory is dropped from that send.
-
-Residual (needs an engine-api change, all engines): Codex queues `StartTurn` and writes turn/start later, so a
-pause in that last window still sends.
+DEFERRED: the send itself is queued inside each engine after the actor's check. engine-codex queues
+`Command::StartTurn` (`engine.rs` `start_turn` -> `advance_dispatch` -> `send_turn_start`: config/read, then
+`turn/start` written by a spawned task) and writes the session's instructions at `thread/start`/`thread/resume`;
+engine-claude, engine-acp and engine-sdk have their own queues. A pause in that last window still sends. Closing it
+needs a send-time authorization carried through goat2-engine-api into every engine, serialized with the pause; the
+coordinator routes it to the providers lane (cc-09).

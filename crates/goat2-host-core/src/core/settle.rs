@@ -19,56 +19,6 @@ use super::{ChildOutcome, Host};
 use crate::store::StoreResult;
 
 const RECOVERY_PAGE_LINES: usize = 512;
-/// How often the live preparation watchdog looks for `preparing` cards (P0-03.3).
-const PREPARATION_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// P0-03.3 (v1 #3595): the live half of the startup sweep below. Every
-/// [PREPARATION_WATCH_EVERY] it wakes the actor of each card that reads `preparing` while no
-/// preparation task runs for it; the actor settles one that stays so with no input
-/// (actor::watch_orphaned_preparation).
-pub(crate) fn spawn_preparation_watchdog(host: &Host) {
-    let watched = host.clone();
-    let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PREPARATION_WATCH_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        loop {
-            interval.tick().await;
-            if watched.is_shutting_down() {
-                return;
-            }
-            wake_unprepared(&watched);
-        }
-    });
-    host.track(&task);
-}
-
-/// One watchdog pass: Ticks every `preparing` card that has no registered preparation task.
-pub(crate) fn wake_unprepared(host: &Host) -> Vec<ThreadId> {
-    let preparing: Vec<ThreadId> = host
-        .inner
-        .store
-        .cards()
-        .into_iter()
-        .filter(|c| {
-            c.workspace.as_ref().is_some_and(|w| {
-                w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing)
-            })
-        })
-        .map(|c| c.id)
-        .collect();
-    let woken: Vec<ThreadId> = {
-        let running = host.inner.preparations.lock().expect("preparations");
-        preparing
-            .into_iter()
-            .filter(|id| !running.contains_key(id))
-            .collect()
-    };
-    for id in &woken {
-        host.send(id, Msg::Tick);
-    }
-    woken
-}
 
 pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> StoreResult<()> {
     let store = host.inner.store.clone();
