@@ -9,7 +9,7 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { setGoat2FilesClient } from "./hostFiles.ts";
 
 describe("thread workspace saves", () => {
-  it.each([false, true])("gates the thread on the host's live capability (%s)", async (supported) => {
+  it.each([false, true])("sends the required write scope regardless of host capability (%s)", async (supported) => {
     const sent: ClientFrame[] = [];
     let onFrame: ((frame: HostFrame) => void) | undefined;
     let onState: ((state: ConnectionState) => void) | undefined;
@@ -40,8 +40,8 @@ describe("thread workspace saves", () => {
       expect(result._tag).toBe("Success");
       const write = sent.find((frame) => frame.type === "workspace_write_file");
       expect(write).toMatchObject({ type: "workspace_write_file", cwd: "/repo", relativePath: "plan.md", contents: "saved" });
-      expect(write && "threadId" in write ? write.threadId : undefined).toBe(supported ? "thread-1" : undefined);
-      expect(write && "machine" in write ? write.machine : undefined).toEqual(supported ? { nodeId: "node-1", name: "host" } : undefined);
+      expect(write && "threadId" in write ? write.threadId : undefined).toBe("thread-1");
+      expect(write && "machine" in write ? write.machine : undefined).toEqual({ nodeId: "node-1", name: "host" });
       if (supported) {
         onState?.("closed");
         onState?.("open");
@@ -51,7 +51,7 @@ describe("thread workspace saves", () => {
         });
         expect(afterReconnect._tag).toBe("Success");
         const writes = sent.filter((frame) => frame.type === "workspace_write_file");
-        expect(writes.at(-1)).not.toHaveProperty("threadId");
+        expect(writes.at(-1)).toHaveProperty("threadId", "thread-1");
       }
     } finally {
       setGoat2FilesClient(null);

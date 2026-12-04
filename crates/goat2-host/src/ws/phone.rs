@@ -1200,6 +1200,7 @@ mod tests {
                 "reqId": "r20",
                 "clientRequestId": "c20",
                 "cwd": "/tmp/repo",
+                "threadId": "thread-1",
                 "relativePath": "README.md",
                 "contents": "hello"
             }),

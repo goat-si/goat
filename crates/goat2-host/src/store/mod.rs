@@ -57,6 +57,25 @@ pub enum ReadAfterBounded {
 
 /// The store operations the host uses.
 pub trait ThreadStore: Send + Sync + 'static {
+    fn with_workspace_locked(
+        &self,
+        _id: &ThreadId,
+        _action: &mut dyn FnMut(&ThreadCard, &str),
+    ) -> StoreResult<bool> {
+        Err(StoreError::InvalidCursor(
+            "workspace binding unavailable".into(),
+        ))
+    }
+    /// A store without an atomic publication fence must fail closed.
+    fn with_card_locked(
+        &self,
+        _id: &ThreadId,
+        _action: &mut dyn FnMut(&ThreadCard),
+    ) -> StoreResult<bool> {
+        Err(StoreError::InvalidCursor(
+            "workspace publication fence unavailable".into(),
+        ))
+    }
     /// These checks do not prove the previous admission owner has terminated.
     fn recovery_boundary(&self, _id: &ThreadId) -> StoreResult<ThreadCursor> {
         Err(StoreError::InvalidCursor(
@@ -423,6 +442,20 @@ impl LaneAStore {
 }
 
 impl ThreadStore for LaneAStore {
+    fn with_workspace_locked(
+        &self,
+        id: &ThreadId,
+        action: &mut dyn FnMut(&ThreadCard, &str),
+    ) -> StoreResult<bool> {
+        self.store.with_workspace_locked(id, action)
+    }
+    fn with_card_locked(
+        &self,
+        id: &ThreadId,
+        action: &mut dyn FnMut(&ThreadCard),
+    ) -> StoreResult<bool> {
+        self.store.with_card_locked(id, action)
+    }
     fn append_recovery_decided(
         &self,
         id: &ThreadId,

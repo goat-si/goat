@@ -4080,15 +4080,21 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         // A Files tab save resolves the named thread's workspace on this host. The client-supplied
         // cwd cannot select a different checkout.
         Command::WorkspaceWriteFile {
-            cwd: _,
+            cwd: expected_cwd,
             thread_id,
             machine,
             relative_path,
             contents,
             expected_version,
             text_format,
+            workspace_binding_token,
             ..
         } => {
+            if workspace_binding_token.is_none() {
+                return Err(crate::files::file_io::FileFailure::WorkspaceBindingInvalid
+                    .to_command_error()
+                    .into());
+            }
             if let Some(machine) = machine.as_ref() {
                 let local = crate::mcp::remote_dispatch::local_device_id(host).await;
                 if local.as_deref() != Some(machine.node_id.as_str()) {
@@ -4125,11 +4131,82 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     "The thread workspace is unavailable.",
                 ));
             }
+            let expected = crate::files::paths::lexical_root(expected_cwd.as_str());
+            if expected.is_none() || expected != crate::files::paths::lexical_root(&cwd) {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace changed; reopen the file before saving.",
+                ));
+            }
+            if cfg!(not(unix)) {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "The thread workspace is unavailable.",
+                ));
+            }
+            #[cfg(unix)]
+            let authorized_root = crate::files::binding::authorize(&card, &cwd)
+                .await
+                .map_err(|_| {
+                    Refused::passing(Reason::NotAvailable, "The thread workspace is unavailable.")
+                })?;
+            #[cfg(unix)]
+            let secret = host.inner.terminal_token_secret;
             let written = tokio::task::spawn_blocking(move || {
+                let root_path = crate::files::paths::lexical_root(&cwd)
+                    .ok_or(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot)?;
+                let (target_path, _) =
+                    crate::files::paths::resolve_within_root(&root_path, &relative_path)
+                        .ok_or(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot)?;
+                let _target_lease = crate::worktree::lease::try_share(&target_path)
+                    .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
                 if !crate::files::file_io::known_workspace(&cwd, &[std::path::PathBuf::from(&cwd)])
                 {
                     return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
                 }
+                #[cfg(unix)]
+                let written = {
+                    let root = &authorized_root.root;
+                    let _lease = &authorized_root.lease;
+                    let identity = crate::files::anchored::identity_of(root)
+                        .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
+                    let fence = |publish: &mut dyn FnMut() -> Result<
+                        (),
+                        crate::files::file_io::FileFailure,
+                    >| {
+                        let mut result = None;
+                        let mut under_lock = |_: &ThreadCard, generation: &str| {
+                            let actual = crate::files::binding::token(
+                                &secret, &thread_id, generation, identity,
+                            );
+                            result = Some(
+                                if workspace_binding_token.as_deref().is_some_and(|expected| {
+                                    crate::files::binding::matches(expected, &actual)
+                                }) {
+                                    publish()
+                                } else {
+                                    Err(crate::files::file_io::FileFailure::WorkspaceBindingInvalid)
+                                },
+                            );
+                        };
+                        store
+                            .with_workspace_locked(&thread_id, &mut under_lock)
+                            .map_err(|_| crate::files::file_io::FileFailure::OperationFailed)?;
+                        result.unwrap_or(Err(
+                            crate::files::file_io::FileFailure::WorkspaceBindingInvalid,
+                        ))
+                    };
+                    crate::files::file_io::write_authorized(
+                        cwd.as_str(),
+                        &relative_path,
+                        &contents,
+                        expected_version.as_deref(),
+                        text_format.as_ref(),
+                        root,
+                        &fence,
+                    )
+                };
+                #[cfg(not(unix))]
                 let written = crate::files::file_io::write(
                     cwd.as_str(),
                     &relative_path,
@@ -7666,6 +7743,19 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn workspace_binding_token(
+        &self,
+        thread: &ThreadId,
+        generation: &str,
+        identity: (u64, u64),
+    ) -> Option<String> {
+        Some(crate::files::binding::token(
+            &self.inner.terminal_token_secret,
+            thread,
+            generation,
+            identity,
+        ))
+    }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);
     }
