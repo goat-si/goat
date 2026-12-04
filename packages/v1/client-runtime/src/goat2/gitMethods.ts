@@ -771,9 +771,9 @@ function parseGitPullResult(value: unknown): VcsPullResult | null {
   ) return null;
   if (
     (result.status !== "pulled" && result.status !== "skipped_up_to_date") ||
-    typeof result.refName !== "string" || /^[\x09-\x0d\x20]*$/.test(result.refName) ||
+    typeof result.refName !== "string" || /^[\t\n\v\f\r ]*$/.test(result.refName) ||
     (result.upstreamRef !== null &&
-      (typeof result.upstreamRef !== "string" || /^[\x09-\x0d\x20]*$/.test(result.upstreamRef)))
+      (typeof result.upstreamRef !== "string" || /^[\t\n\v\f\r ]*$/.test(result.upstreamRef)))
   ) return null;
   return { status: result.status, refName: result.refName, upstreamRef: result.upstreamRef };
 }
