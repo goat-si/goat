@@ -34,6 +34,13 @@ impl LaunchStatus {
             if ready == 0 {
                 return Err("the sandbox launcher did not start the program in time".into());
             }
+            if ready < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!("waiting for the sandbox launcher status: {error}"));
+            }
             match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) if said.len() < 64 * 1024 => said.extend_from_slice(&chunk[..n]),

@@ -1047,6 +1047,7 @@ impl CuaDriver {
         #[cfg(not(unix))]
         let (transport, pid, stderr) = direct(command)?;
 
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
         let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let overlay_acks: PendingOverlayAcks = Default::default();

@@ -588,6 +588,7 @@ impl ProjectScripts {
         cmd.process_group(0);
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut child = cmd.spawn()?;
         #[cfg(unix)]
         if let Some(launch) = sandboxed.take().map(|p| p.into_launch_status())
