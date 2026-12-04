@@ -20,6 +20,7 @@ export interface ProviderStatusRequest {
  * throws ForgeError("unavailable") from every read.
  */
 export interface ProviderAdapter {
+  writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;
   /** v1 SourceControlProviderKind, for example "github". */
   readonly kind: string;
   pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;

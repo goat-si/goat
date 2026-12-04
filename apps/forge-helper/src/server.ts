@@ -6,6 +6,7 @@ import {
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
+import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest } from "./pr-writes.ts";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -39,7 +40,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "result_unknown"].includes(cause.code)) return cause.code;
   return "transport";
 }
 
@@ -198,7 +199,7 @@ export function createServer(options: ServerOptions) {
       operations.delete(entry);
       entry.releaseOperation();
       late.delete(id);
-      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame("cancelled") } : frame);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "cancelled") } : frame);
     };
     const respond = async (result: unknown, cause?: unknown) => {
       let pauses: unknown[] = [];
@@ -234,7 +235,7 @@ export function createServer(options: ServerOptions) {
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame("transport"), ...extra }
           : { id, result, ...extra });
-      } catch (error) { complete({ id, error: errorFrame(safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
+      } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
     };
     try {
       Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
@@ -252,6 +253,25 @@ export function createServer(options: ServerOptions) {
   };
 
   const dispatch = (method: string, params: unknown, signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void): unknown => {
+    if (isWriteMethod(method)) {
+      if (!driver) throw new ForgeError("bad_request");
+      const { key, context, input } = parseWriteRequest(method, params);
+      hold(context.credential);
+      const operation = driver.writePullRequest?.(method, key, input, signal, context);
+      if (!operation) throw new ForgeError("unavailable");
+      return operation.then((value) => {
+        const result: unknown = structuredClone(value);
+        if (!isWriteResult(method, result) || containsCredential(result, context.credential) ||
+            (method === "pr.run_action" && isObject(result) && isObject(result.summary) &&
+              (!isSummary(result.summary) || !sameIdentity(result.summary, key)))) throw new ForgeError(isMutationMethod(method) ? "result_unknown" : "transport");
+        return result;
+      }).catch((cause: unknown) => {
+        // Provider operations may consist of several requests; any failure after invocation can
+        // follow an already-applied first step. Keep the outcome conservative and never retry.
+        if (isMutationMethod(method)) throw new ForgeError("result_unknown");
+        throw cause;
+      });
+    }
     switch (method) {
       case "initialize": {
         if (driver !== undefined || !isObject(params) || !hasOnlyKeys(params, ["protocol", "driver", "fake", "settings"]) ||
@@ -369,7 +389,7 @@ export function createServer(options: ServerOptions) {
           for (const entry of pending.values()) {
             const alreadyCancelled = entry.abort.signal.aborted;
             entry.abort.abort();
-            if (!alreadyCancelled) entry.finish({ id: entry.id, error: errorFrame("transport") });
+            if (!alreadyCancelled) entry.finish({ id: entry.id, error: errorFrame(isMutationMethod(entry.method) ? "result_unknown" : "transport") });
           }
           if (shutdownId !== undefined) void sendDirect(shutdownId, { id: shutdownId, result: {} });
           void dispose();
@@ -419,7 +439,7 @@ export function createServer(options: ServerOptions) {
         return;
       }
       const target = pending.get(frame.params.targetId);
-      if (target !== undefined && ["pr.get", "pr.detail", "pr.activity", "pr.list", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
+      if (target !== undefined && (["pr.get", "pr.detail", "pr.activity", "pr.list", "forge.providers", "credential.gitlab_cli"].includes(target.method) || isWriteMethod(target.method)) && !target.settled) {
         // One waiting acknowledgement per target keeps reservations bounded by the
         // admission limit; a repeated cancel is refused instead of queued.
         if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }

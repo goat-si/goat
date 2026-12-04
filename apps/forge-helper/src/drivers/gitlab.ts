@@ -13,6 +13,7 @@ import { ForgeError, reserveGitLabCliTokenRead, type CredentialSnapshot, type Er
 import { toDetail, toSummary } from "./mapping.ts";
 import { requestCredential, type ProviderRuntime } from "./runtime.ts";
 import type { ProviderAdapter } from "./types.ts";
+import { isAdmittedGitLabReviewMutation } from "../pr-writes.ts";
 import { binaryFingerprint, credentialFreeEnvironment, probeGitLabRedirects, resolveGitLabBinary, type GitLabBinary } from "./gitlabRedirectProbe.ts";
 
 const RAW_LIMIT = 8_000_000;
@@ -122,19 +123,52 @@ function remoteDestination(raw: string): { host: string; repository: string } | 
     return repository(path) && normalizeDestination(host) === host ? { host, repository: path } : null;
   } catch { return null; }
 }
-function validCommand(args: readonly string[], stdin: string | undefined, key: PullRequestKey, host: string): boolean {
+function validCommand(args: readonly string[], stdin: string | undefined, key: PullRequestKey, host: string,
+  write?: { method: import("../pr-writes.ts").WriteMethod; input: Record<string, unknown> }): boolean {
+  if (write?.method === "pr.run_action" && args[0] === "mr") {
+    const expected: Record<string, string> = { merge: "merge", "enable-auto-merge": "merge", ready: "update", draft: "update", close: "close", reopen: "reopen", "update-branch": "rebase" };
+    return args[2] === String(key.number) && args[3] === "--repo" && args[4] === key.repository &&
+      typeof write.input.action === "string" && expected[write.input.action] === args[1] && stdin === undefined;
+  }
   if (args[0] !== "api" || !args[1] || args[1].startsWith("-") || args[1].includes("://") || args[1].startsWith("/")) return false;
   const path = args[1].split("?")[0]!;
   if (path === "graphql") {
     if (args.slice(2).join("\0") !== ["--method", "POST", "--input", "-", "--header", "Content-Type: application/json"].join("\0") || !stdin) return false;
     try {
       const body = JSON.parse(stdin);
-      if (!body || typeof body !== "object" || body.variables?.fullPath !== key.repository || typeof body.query !== "string") return false;
+      if (!body || typeof body !== "object" || typeof body.query !== "string") return false;
+      if (/\bmutation\b/u.test(body.query)) {
+        if (write?.method !== "pr.submit_review" || write.input.verdict !== "request-changes" || !isAdmittedGitLabReviewMutation(body.query, body.variables, key)) return false;
+      } else if (body.variables?.fullPath !== key.repository) return false;
     } catch { return false; }
   } else {
-    if (args.length !== 2 || stdin !== undefined) return false;
+    const isMutation = args[2] === "--method" && ["POST", "PUT", "DELETE"].includes(args[3] ?? "");
+    if (isMutation) {
+      const prefix = `projects/${encodeURIComponent(key.repository)}/merge_requests/${key.number}`;
+      const suffix = path.startsWith(prefix) ? path.slice(prefix.length) : null;
+      const verb = args[3];
+      const allowed = write && suffix !== null && (
+        (write.method === "pr.update" && verb === "PUT" && suffix === "") ||
+        (write.method === "pr.set_labels" && verb === "PUT" && suffix === "") ||
+        (write.method === "pr.request_reviewers" && verb === "PUT" && suffix === "") ||
+        (write.method === "pr.comment" && verb === "POST" && suffix === "/notes") ||
+        (write.method === "pr.update_comment" && verb === "PUT" && suffix === `/notes/${encodeURIComponent(String(write.input.commentId))}`) ||
+        (write.method === "pr.reply_thread" && verb === "POST" && suffix === `/discussions/${encodeURIComponent(String(write.input.threadId))}/notes`) ||
+        (write.method === "pr.set_thread_resolution" && verb === "PUT" && suffix === `/discussions/${encodeURIComponent(String(write.input.threadId))}`) ||
+        (write.method === "pr.submit_review" && verb === "POST" && ["/notes", "/discussions", "/approve", "/request_changes"].includes(suffix)) ||
+        (write.method === "pr.set_reaction" && ["POST", "DELETE"].includes(verb ?? "") && /^\/(?:notes\/[^/]+\/)?award_emoji(?:\/[0-9]+)?$/u.test(suffix)) ||
+        (write.method === "pr.run_action" && write.input.action === "disable-auto-merge" && verb === "POST" && suffix === "/cancel_merge_when_pipeline_succeeds")
+      );
+      const project = `projects/${encodeURIComponent(key.repository)}`;
+      const revert = write?.method === "pr.run_action" && write.input.action === "revert" &&
+        ((verb === "POST" && (path === `${project}/repository/branches` || path === `${project}/merge_requests` || new RegExp(`^${project}/repository/commits/[0-9a-fA-F]{40,64}/revert$`, "u").test(path))) ||
+         (verb === "DELETE" && new RegExp(`^${project}/repository/branches/revert-[0-9a-fA-F]{8}$`, "u").test(path)));
+      if ((!allowed && !revert) || path.includes("..") || !/^[A-Za-z0-9%._/-]+$/u.test(path)) return false;
+      const tail = args.slice(4).join("\0");
+      if (stdin === undefined ? tail !== "" : tail !== ["--input", "-", "--header", "Content-Type: application/json"].join("\0")) return false;
+    } else if (args.length !== 2 || stdin !== undefined) return false;
     const prefix = `projects/${encodeURIComponent(key.repository)}`;
-    if (!(path === prefix || path.startsWith(`${prefix}/`))) return false;
+    if (!(path === prefix || path.startsWith(`${prefix}/`) || (["pr.set_reaction", "pr.submit_review"].includes(write?.method ?? "") && path === "user"))) return false;
   }
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--hostname" && normalizeDestination(args[++i] ?? "") !== host) return false;
@@ -192,7 +226,8 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     return Object.freeze(local) as CredentialSnapshot;
   };
 
-  const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean) => {
+  const call = async (key: PullRequestKey, admitted: CredentialSnapshot, signal: AbortSignal, detail: boolean,
+    write?: { method: import("../pr-writes.ts").WriteMethod; input: Record<string, unknown> }) => {
     if (!enabled || !binary || !instance.pullRequests) throw new ForgeError("unavailable");
     const credential = await materialize(admitted, key.cwd, signal);
     const host = normalizeDestination(key.host);
@@ -208,7 +243,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
             (input.callerNamedHost !== undefined && normalizeDestination(input.callerNamedHost) !== host)) return yield* refuse("bad_request");
         const pipeline = input.args.length === 2 && input.args[0] === "api" && input.stdin === undefined
           ? /^projects\/([1-9][0-9]*)\/pipelines\/([1-9][0-9]*)\/bridges(?:\?[^#]*)?$/u.exec(input.args[1] ?? "") : null;
-        if (!pipeline && !validCommand(input.args, input.stdin, key, host)) return yield* refuse("unavailable");
+        if (!pipeline && !validCommand(input.args, input.stdin, key, host, write)) return yield* refuse("unavailable");
         const remotes = yield* hostProcess.run({ operation: "git remotes", command: "git", args: ["remote", "-v"],
           cwd: key.cwd, env: credentialFreeEnvironment(), timeoutMs: 5_000, maxOutputBytes: 64_000, outputMode: "error" }).pipe(
           Effect.catch(() => refuse("unavailable")),
@@ -264,8 +299,25 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
     });
     const params = { cwd: key.cwd, host, repository: key.repository, number: key.number };
     if (!detail && !instance.pullRequests.getChangeRequestSummary) throw new ForgeError("unavailable");
-    const operation: Effect.Effect<ProviderChangeRequestSummary | ProviderChangeRequestDetail, PullRequestProviderError> =
-      detail ? instance.pullRequests.getChangeRequest(params) : instance.pullRequests.getChangeRequestSummary!(params);
+    const provider = instance.pullRequests;
+    const args = { ...params, ...write?.input };
+    let operation: Effect.Effect<unknown, PullRequestProviderError>;
+    if (!write) operation = detail ? provider.getChangeRequest(params) : provider.getChangeRequestSummary!(params);
+    else switch (write.method) {
+      case "pr.capabilities": operation = provider.getViewerPermissions({ ...params, includeUpdateBranch: true }); break;
+      case "pr.run_action": operation = provider.runAction(args as Parameters<typeof provider.runAction>[0]); break;
+      case "pr.update": if (!provider.updateChangeRequest) throw new ForgeError("unavailable"); operation = provider.updateChangeRequest(args as Parameters<NonNullable<typeof provider.updateChangeRequest>>[0]); break;
+      case "pr.comment": operation = provider.comment(args as Parameters<typeof provider.comment>[0]); break;
+      case "pr.update_comment": if (!provider.updateComment) throw new ForgeError("unavailable"); operation = provider.updateComment(args as Parameters<NonNullable<typeof provider.updateComment>>[0]); break;
+      case "pr.submit_review": operation = provider.submitReview(args as Parameters<typeof provider.submitReview>[0]); break;
+      case "pr.reply_thread": operation = provider.replyToThread(args as Parameters<typeof provider.replyToThread>[0]); break;
+      case "pr.set_thread_resolution": operation = provider.setThreadResolution(args as Parameters<typeof provider.setThreadResolution>[0]); break;
+      case "pr.set_reaction": operation = provider.setReaction(args as Parameters<typeof provider.setReaction>[0]); break;
+      case "pr.reviewer_candidates": operation = provider.listReviewerCandidates(args as Parameters<typeof provider.listReviewerCandidates>[0]); break;
+      case "pr.request_reviewers": operation = provider.setReviewerRequest(args as Parameters<typeof provider.setReviewerRequest>[0]); break;
+      case "pr.label_candidates": if (!provider.listLabelCandidates) throw new ForgeError("unavailable"); operation = provider.listLabelCandidates(args as Parameters<NonNullable<typeof provider.listLabelCandidates>>[0]); break;
+      case "pr.set_labels": if (!provider.setLabels) throw new ForgeError("unavailable"); operation = provider.setLabels(args as Parameters<NonNullable<typeof provider.setLabels>>[0]); break;
+    }
     try {
       const result = await runtime.run(Effect.result(Effect.provideService(operation, GitLabBoundExecution, binding)),
         { signal, credential: requestCredential(credential) });
@@ -275,9 +327,20 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         if (reason === "rate-limited") throw new ForgeError("rate_limited", result.failure.retryAt);
         throw new ForgeError(reason === "not-found" ? "not_found" : reason === "missing-tool" || reason === "unauthenticated" ? "unavailable" : "transport");
       }
-      if (!matchesPullRequestUrl(result.success.url, key, credential.origin)) throw new ForgeError("transport");
-      const mapped = detail ? toDetail(key, result.success as Parameters<typeof toDetail>[1], new Date().toISOString())
-        : toSummary(key, result.success, new Date().toISOString());
+      if (write) {
+        if (write.method === "pr.capabilities") return { capabilities: provider.capabilities, viewerPermissions: result.success };
+        if (write.method === "pr.run_action") {
+          if (result.success === undefined) return {};
+          const summary = result.success as ProviderChangeRequestSummary;
+          if (!matchesPullRequestUrl(summary.url, key, credential.origin)) throw new ForgeError("transport");
+          return { summary: toSummary(key, summary, new Date().toISOString()) };
+        }
+        return result.success ?? {};
+      }
+      const success = result.success as ProviderChangeRequestDetail;
+      if (!matchesPullRequestUrl(success.url, key, credential.origin)) throw new ForgeError("transport");
+      const mapped = detail ? toDetail(key, success, new Date().toISOString())
+        : toSummary(key, success, new Date().toISOString());
       if (containsCredential(mapped, credential.value)) throw new ForgeError("transport");
       return mapped;
     } catch (error) {
@@ -288,6 +351,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
   };
   return {
     kind: "gitlab",
+    writePullRequest: (method, key, input, credential, signal) => call(key, credential, signal, false, { method, input }),
     resolveGitLabCliCredential: async (input, signal) => {
       if (!enabled || !binary) throw new ForgeError("unavailable");
       const snapshot = await readGitLabCliCredential({ runtime, binary, ...input, signal });

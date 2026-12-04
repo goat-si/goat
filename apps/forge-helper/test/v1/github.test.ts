@@ -77,6 +77,21 @@ const node = (title = "Pull request 7") => ({
   headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
 });
 
+test("GitHub comment write uses one mutation with the admitted credential", async () => {
+  const h = harness((request) => {
+    if (request.query.includes("PullRequestNodeId")) return { body: { data: { repository: { pullRequest: { id: "PR_fixture" } } } } };
+    if (request.query.includes("AddComment")) return { body: { data: { addComment: { clientMutationId: null } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    assert.ok(adapter.writePullRequest);
+    await adapter.writePullRequest("pr.comment", key, { body: "hello" }, credential("synthetic-write"), signal());
+    assert.equal(h.requests.filter((request) => request.query.includes("AddComment")).length, 1);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
+  } finally { await h.runtime.dispose(); }
+});
+
 type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {

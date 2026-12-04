@@ -176,6 +176,34 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     catch { throw new ForgeError(signal.aborted ? "cancelled" : "transport"); }
   }
   return {
+    async writePullRequest(method, key, input, credential, signal) {
+      const args = { ...key, ...input };
+      if (method === "pr.capabilities") {
+        const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
+        return { capabilities: pr.capabilities, viewerPermissions };
+      }
+      const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal);
+      switch (method) {
+        case "pr.run_action": {
+          const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
+          if (result === undefined) return {};
+          verifyUrl(key, result.url);
+          return { summary: toSummary(key, result, new Date().toISOString()) };
+        }
+        case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
+        case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
+        case "pr.update_comment": if (!pr.updateComment) throw new ForgeError("unavailable"); await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0])); break;
+        case "pr.submit_review": await invoke(pr.submitReview(args as Parameters<typeof pr.submitReview>[0])); break;
+        case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
+        case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
+        case "pr.set_reaction": await invoke(pr.setReaction(args as Parameters<typeof pr.setReaction>[0])); break;
+        case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
+        case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
+        case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
+        case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
+      }
+      return {};
+    },
     kind: "github",
     quotaState,
     async pauseUpdates(snapshot, signal) {

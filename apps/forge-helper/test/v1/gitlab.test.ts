@@ -32,6 +32,19 @@ const key = (cwd: string) => ({ cwd, host: "git.example.test:8443", repository: 
 const credential = (value: string): CredentialSnapshot => ({ provider: "gitlab", origin: "https://git.example.test:8443", account: value, sourceFingerprint: `configured-${value}`, value });
 const code = (expected: string) => (error: unknown) => error instanceof ForgeError && error.code === expected && !error.message.includes("synthetic");
 
+test("comment write uses the admitted GitLab destination with a fake CLI", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  assert.ok(adapter.writePullRequest);
+  const permissions = await adapter.writePullRequest("pr.capabilities", key(f.repo), {}, credential("synthetic-A"), signal());
+  assert.ok(permissions && typeof permissions === "object" && "viewerPermissions" in permissions);
+  await adapter.writePullRequest("pr.comment", key(f.repo), { body: "hello" }, credential("synthetic-A"), signal());
+  const calls = (await f.calls()).filter((c) => c.args[1]?.includes("merge_requests/7/notes"));
+  assert.equal(calls.length, 1);
+});
+
 test("redirect gate covers GET and POST, refuses any cross-origin request and inconclusive or failed probes", async (t) => {
   const f = await setup(t);
   const binary = await resolveGitLabBinary(f.bin); assert.ok(binary);
