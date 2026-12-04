@@ -39,7 +39,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.branch({
           environmentId: selectedThread.environmentId,
-          input: { cwd: selectedThreadCwd },
+          input: { cwd: selectedThreadCwd, ...(selectedThread.id?.startsWith("goat2-remote:") ? { threadId: selectedThread.id } : {}) },
         })
       : null,
   );
@@ -49,6 +49,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const branchPages = usePaginatedBranches({
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadCwd,
+    ...(selectedThread?.id?.startsWith("goat2-remote:") ? { threadId: selectedThread.id } : {}),
     query: null,
     refKind: "local",
   });

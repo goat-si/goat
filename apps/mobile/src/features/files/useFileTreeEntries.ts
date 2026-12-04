@@ -103,14 +103,16 @@ export function useFileTreeEntries(input: {
   readonly cwd: string | null;
   readonly environmentId: EnvironmentId | null;
   readonly searchQuery: string;
+  readonly threadId?: string | null;
 }) {
-  const { cwd, environmentId } = input;
+  const { cwd, environmentId, threadId } = input;
+  const threadScope = threadId?.startsWith("goat2-remote:") ? { threadId } : {};
   const searching = input.searchQuery.trim().length > 0;
   const query = input.searchQuery.trim().slice(0, 256);
   const debouncedQuery = useDebouncedValue(query, 200);
   const root = useEnvironmentQuery(
     cwd !== null && environmentId !== null
-      ? projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "" } })
+      ? projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "", ...threadScope } })
       : null,
   );
   const { refresh: refreshRoot } = root;
@@ -118,11 +120,11 @@ export function useFileTreeEntries(input: {
     searching && debouncedQuery.length > 0 && cwd !== null && environmentId !== null
       ? projectEnvironment.searchEntries({
           environmentId,
-          input: { cwd, query: debouncedQuery, limit: 200 },
+          input: { cwd, query: debouncedQuery, limit: 200, ...threadScope },
         })
       : null,
   );
-  const workspaceKey = JSON.stringify([environmentId, cwd]);
+  const workspaceKey = JSON.stringify([environmentId, cwd, threadId ?? null]);
   const [cache, setCache] = useState(() => ({
     key: workspaceKey,
     workspaces: new Map([[workspaceKey, createDirectories()]]),
@@ -221,7 +223,7 @@ export function useFileTreeEntries(input: {
       errors.delete(directoryPath);
       return { ...current, errors, loading: new Set(current.loading).add(directoryPath) };
     });
-    const atom = projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath } });
+    const atom = projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath, ...threadScope } });
     appAtomRegistry.refresh(atom);
     return executeAtomQuery(appAtomRegistry, atom, {
       signal: controller.signal,
@@ -482,12 +484,12 @@ export function useFileTreeEntries(input: {
     const queries =
       cwd !== null && environmentId !== null
         ? [
-            projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "" } }),
+            projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "", ...threadScope } }),
             ...(searching && !missingRoot
               ? [
                   projectEnvironment.searchEntries({
                     environmentId,
-                    input: { cwd, query: debouncedQuery, limit: 200 },
+                    input: { cwd, query: debouncedQuery, limit: 200, ...threadScope },
                   }),
                 ]
               : []),

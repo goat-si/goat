@@ -119,7 +119,9 @@ export function createProjectEnvironmentAtoms<R, E>(
       tag: WS_METHODS.projectsSearchEntries,
       staleTimeMs: 15_000,
       execute: (input) =>
-        fileMetadata.seedAfterRead(
+        (input as { threadId?: string }).threadId?.startsWith("goat2-remote:")
+          ? request(WS_METHODS.projectsSearchEntries, input)
+          : fileMetadata.seedAfterRead(
           request(WS_METHODS.projectsSearchEntries, input),
           (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
         ),
@@ -130,7 +132,9 @@ export function createProjectEnvironmentAtoms<R, E>(
       staleTimeMs: 30_000,
       idleTtlMs: 5 * 60_000,
       execute: (input) =>
-        fileMetadata.seedAfterRead(
+        (input as { threadId?: string }).threadId?.startsWith("goat2-remote:")
+          ? request(WS_METHODS.projectsListEntries, input)
+          : fileMetadata.seedAfterRead(
           request(WS_METHODS.projectsListEntries, input),
           (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
         ),
@@ -148,7 +152,9 @@ export function createProjectEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 5 * 60_000,
       execute: (input) =>
-        fileMetadata.seedAfterRead(
+        (input as { threadId?: string }).threadId?.startsWith("goat2-remote:")
+          ? request(WS_METHODS.projectsReadFile, input)
+          : fileMetadata.seedAfterRead(
           request(WS_METHODS.projectsReadFile, input),
           (result, isCurrent) =>
             result.exists === false

@@ -72,6 +72,21 @@ const SAMPLE_STATUS = {
 };
 
 describe("GOAT 2 git, vcs, and diff methods", () => {
+  it("routes remote Git status and refs to the thread owner", async () => {
+    const host = makeHostDouble({ command: (frame) => frame.type === "git_status"
+      ? { type: "command_result", ok: true, value: { gitStatus: SAMPLE_STATUS } }
+      : { type: "command_result", ok: true, value: { listRefs: { refs: [], isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: 0 } } } });
+    const threadId = "goat2-remote:node:thread";
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      yield* refreshGoat2VcsStatus(wire, { cwd: "/repo", threadId });
+      yield* listGoat2VcsRefs(wire, { cwd: "/repo", threadId });
+      yield* switchGoat2VcsRef(wire, { cwd: "/repo", refName: "branch", threadId });
+    }), host));
+    for (const type of ["git_status", "list_refs", "git_checkout_branch"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+  });
+
   it("gates vcs.pull on host_status.gitPull and maps the pull result", async () => {
     const methods = registerGoat2GitMethods();
     expect(methods[WS_METHODS.vcsPull]).toBeDefined();

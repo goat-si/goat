@@ -485,7 +485,7 @@ export function findGoat2ThreadIdByCwd(wire: Goat2Wire, cwd: string): string | u
   const reg = wireRegistries.get(wire);
   if (!reg) return undefined;
   for (const [threadId, entry] of reg.threads) {
-    if (entry.cwd === normalized) return threadId;
+    if (entry.cwd === normalized && decodeRemoteMachineThreadId(threadId) === null) return threadId;
   }
   return undefined;
 }

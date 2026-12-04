@@ -138,7 +138,8 @@ export const makeCachedVcsRefsChanges = Effect.fn("CachedVcsRefsState.makeChange
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const environmentId = supervisor.target.environmentId;
-  const useCache = canUseVcsRefsCache(input);
+  const remoteThread = (input as { threadId?: string }).threadId?.startsWith("goat2-remote:") === true;
+  const useCache = !remoteThread && canUseVcsRefsCache(input);
   const cached =
     useCache && persistedCacheReadable
       ? yield* cache.loadVcsRefs(environmentId, input.cwd).pipe(
@@ -166,6 +167,7 @@ export const makeCachedVcsRefsChanges = Effect.fn("CachedVcsRefsState.makeChange
       WS_METHODS.vcsListRefs,
       bypassServerSnapshot ? { ...input, refresh: true } : input,
     ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+    if (remoteThread) return Option.some(refs);
     const persist = cache.saveVcsRefs(environmentId, input.cwd, refs).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Could not persist cached Git refs.").pipe(

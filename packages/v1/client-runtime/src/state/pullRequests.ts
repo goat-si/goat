@@ -97,12 +97,13 @@ function normalizePullRequestQuery<A>(
 ) {
   return ({
     environmentId,
-    input: { projectId, host, repository, number, allowStale, expectedAccountId },
+    input: { projectId, host, repository, number, allowStale, expectedAccountId, ...extra },
   }: Parameters<typeof query>[0]) =>
     query({
       environmentId,
       input: {
         projectId,
+        ...((extra as { threadId?: string }).threadId ? { threadId: (extra as { threadId?: string }).threadId } : {}),
         ...(host === undefined ? {} : { host }),
         repository,
         number,

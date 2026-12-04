@@ -57,6 +57,9 @@ type MockThreadSelection = {
 const mocks = vi.hoisted(() => ({
   gitActionsEnabled: [] as Array<boolean | undefined>,
   gitStateEnabled: [] as Array<boolean | undefined>,
+  cwd: null as string | null,
+  inspectorSupported: false,
+  header: null as null | { gitControls: { canOpenFiles: boolean; canOpenTerminal: boolean; onOpenGitInspector?: unknown }; fileInspectorSupported: boolean; localWorkspaceAvailable: boolean; remoteManagementReason?: string | null },
   router: null as ReturnType<typeof nav.StackRouter> | null,
   routerOptions: {
     routeNames: ["Home", "Thread", "ThreadSettings"],
@@ -172,12 +175,12 @@ vi.mock("./NewTaskDraftRouteScreen", () => ({
 }));
 
 vi.mock("./ThreadHeader", () => ({
-  ThreadHeader: (props: { readonly title: string; readonly subtitle?: string }) =>
+  ThreadHeader: (props: { readonly title: string; readonly subtitle?: string; readonly gitControls: { canOpenFiles: boolean; canOpenTerminal: boolean; onOpenGitInspector?: unknown }; readonly fileInspectorSupported: boolean; readonly localWorkspaceAvailable: boolean; readonly remoteManagementReason?: string | null }) => (mocks.header = props,
     createElement(
       "div",
       { "data-testid": "thread-header" },
       `${props.title}|${props.subtitle ?? ""}`,
-    ),
+    )),
 }));
 
 vi.mock("./thread-route-fallback", () => ({
@@ -209,7 +212,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    fileInspector: { supported: false },
+    fileInspector: { supported: mocks.inspectorSupported },
     layout: { usesSplitView: false, variant: "compact" },
     panes: { auxiliaryPaneVisible: false },
     showAuxiliaryPane: vi.fn(),
@@ -319,7 +322,7 @@ vi.mock("../../state/use-selected-thread-requests", () => ({
   }),
 }));
 vi.mock("../../state/use-selected-thread-worktree", () => ({
-  useSelectedThreadWorktree: () => ({ selectedThreadCwd: null }),
+  useSelectedThreadWorktree: () => ({ selectedThreadCwd: mocks.cwd }),
 }));
 vi.mock("../../state/use-thread-composer-state", () => ({
   useThreadComposerState: () => ({
@@ -432,6 +435,9 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.dispatchedActions = [];
+    mocks.cwd = null;
+    mocks.inspectorSupported = false;
+    mocks.header = null;
     mocks.setParamsCalls = [];
     mocks.hostMounts = 0;
     mocks.hostUnmounts = 0;
@@ -629,30 +635,69 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
     const root = createRoot(container);
     const { vcsEnvironment } = await import("../../state/vcs");
     vi.mocked(vcsEnvironment.status).mockClear();
+    mocks.cwd = "/repo";
+    mocks.inspectorSupported = true;
     mocks.gitActionsEnabled = [];
     mocks.gitStateEnabled = [];
     try {
-      const remote = { ...makeShell(HOST_THREAD_ID), source: { createdBy: "user", pendingRuntimeRequest: null, remoteMachine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } } } as unknown as EnvironmentThreadShell;
+      const remote = { ...makeShell(ThreadId.make("goat2-remote:node:thread")), source: { createdBy: "user", pendingRuntimeRequest: null, remoteMachine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } } } as unknown as EnvironmentThreadShell;
       mocks.selection = {
         ...mocks.selection,
         selectedThread: remote,
         selectedThreadCreation: {
           message: mocks.selection.selectedThreadCreation!.message,
-          outcome: { kind: "delivered", message: mocks.selection.selectedThreadCreation!.message, resolvedThreadId: HOST_THREAD_ID },
+          outcome: { kind: "delivered", message: mocks.selection.selectedThreadCreation!.message, resolvedThreadId: remote.id },
         },
       };
       await act(async () => {
         const route = currentThreadRoute();
-        root.render(createElement(ThreadRouteScreen, { key: route.key, route: route as unknown as ThreadRouteScreenProps["route"], inspectorPresentation: { onClose: vi.fn() } }));
+        root.render(createElement(ThreadRouteScreen, { key: route.key, route: route as unknown as ThreadRouteScreenProps["route"] }));
       });
       expect(mocks.gitActionsEnabled.length).toBeGreaterThan(0);
       expect(mocks.gitActionsEnabled.every((enabled) => enabled === false)).toBe(true);
       expect(mocks.gitStateEnabled.every((enabled) => enabled === false)).toBe(true);
       expect(vcsEnvironment.status).not.toHaveBeenCalled();
+      expect(mocks.header?.localWorkspaceAvailable).toBe(false);
+      expect(mocks.header?.gitControls.canOpenFiles).toBe(false);
+      expect(mocks.header?.gitControls.canOpenTerminal).toBe(false);
+      expect(mocks.header?.remoteManagementReason).toContain("update to GOAT 2");
     } finally {
       await act(async () => {
         root.unmount();
       });
+    }
+  });
+
+  it("enables the remote Git controls when the paired host supports panels", async () => {
+    const { setRemotePanelCapability, clearRemotePanelCapability } = await import("@goat/client-runtime/goat2/machine-identity");
+    const owner = {};
+    setRemotePanelCapability(ENV_ID, owner, true);
+    initSubmittedDraftStack();
+    const root = createRoot(document.createElement("div"));
+    mocks.cwd = "/repo";
+    mocks.inspectorSupported = true;
+    mocks.gitActionsEnabled = [];
+    mocks.gitStateEnabled = [];
+    const remote = { ...makeShell(ThreadId.make("goat2-remote:node:thread")), source: { createdBy: "user", pendingRuntimeRequest: null, remoteMachine: { nodeId: "node", name: "Machine" } } } as unknown as EnvironmentThreadShell;
+    mocks.selection = { ...mocks.selection, selectedThread: remote, selectedThreadCreation: {
+      message: mocks.selection.selectedThreadCreation!.message,
+      outcome: { kind: "delivered", message: mocks.selection.selectedThreadCreation!.message, resolvedThreadId: remote.id },
+    } };
+    try {
+      await act(async () => {
+        const route = currentThreadRoute();
+        root.render(createElement(ThreadRouteScreen, { key: route.key, route: route as unknown as ThreadRouteScreenProps["route"] }));
+      });
+      expect(mocks.gitActionsEnabled).toContain(true);
+      expect(mocks.gitStateEnabled).toContain(true);
+      expect(mocks.header?.gitControls.canOpenFiles).toBe(true);
+      expect(mocks.header?.gitControls.canOpenTerminal).toBe(true);
+      expect(mocks.header?.gitControls.onOpenGitInspector).toBeTypeOf("function");
+      expect(mocks.header?.fileInspectorSupported).toBe(true);
+      expect(mocks.header?.localWorkspaceAvailable).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      clearRemotePanelCapability(ENV_ID, owner);
     }
   });
 

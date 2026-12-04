@@ -23,7 +23,7 @@ export function useSelectedThreadGitState(options?: { readonly enabled?: boolean
   );
   const gitActionState = useVcsActionState(selectedThreadGitTarget);
   const sourceControlDiscovery = useEnvironmentQuery(
-    !enabled || selectedThread === null
+    !enabled || selectedThread === null || selectedThread.id?.startsWith("goat2-remote:")
       ? null
       : sourceControlEnvironment.discovery({
           environmentId: selectedThread.environmentId,
@@ -31,13 +31,16 @@ export function useSelectedThreadGitState(options?: { readonly enabled?: boolean
         }),
   );
 
+  const environmentId = selectedThread?.environmentId ?? null;
+  const remoteThreadId = selectedThread?.id?.startsWith("goat2-remote:") ? selectedThread.id : null;
   const selectedThreadBranchTarget = useMemo(
     () => ({
-      environmentId: enabled ? (selectedThread?.environmentId ?? null) : null,
+      environmentId: enabled ? environmentId : null,
       cwd: enabled ? selectedThreadCwd : null,
       query: null,
+      ...(remoteThreadId !== null ? { threadId: remoteThreadId } : {}),
     }),
-    [enabled, selectedThread?.environmentId, selectedThreadCwd],
+    [enabled, environmentId, remoteThreadId, selectedThreadCwd],
   );
   const selectedThreadBranchState = useBranches(selectedThreadBranchTarget);
   const selectedThreadBranches = useMemo(

@@ -40,6 +40,16 @@ describe("GOAT 2 PR read adapters", () => {
     expect(result.sent[1]).toMatchObject({ type: "pull_request_diff", cwd: "/repo", pullRequest: { host: "github.com", repository: "a/b", number: 7 }, cursor: "c", commit: "abc", path: "src/a", revision: { baseSha: "base", headSha: "head" } });
     expect(result.sent[2]).toMatchObject({ changeType: "rename-changed", oldPath: "old", newPath: "new", commit: "abc" });
   });
+  it("refuses unsupported remote PR reads without sending a frame", async () => {
+    const host = makeHostDouble();
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket); yield* wire.hello;
+      const methods = registerGoat2PrReadMethods();
+      return yield* Effect.flip(methods["pullRequests.activity"](wire, { ...input, threadId: "goat2-remote:node:thread" }));
+    })));
+    expect(result.detail).toContain("not available");
+    expect(host.sent).toHaveLength(0);
+  });
   it("rejects missing host results and malformed activity", async () => {
     for (const result of [{}, { pullRequestTimeline: { ...timeline, commits: [{ oid: "", messageHeadline: "bad", committedDate: "date" }] } }]) {
       const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {

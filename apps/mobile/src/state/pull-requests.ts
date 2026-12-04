@@ -86,12 +86,14 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
   // refreshed where the new head lands. The detail atom still holds the previous answer here.
   detail: (target, value, registry) =>
     Effect.sync(() => {
+      if ((target.input as { threadId?: string }).threadId?.startsWith("goat2-remote:")) return;
       const previous = AsyncResult.value(registry.get(composerPullRequests.detail(target)));
       if (Option.isSome(previous) && previous.value.headSha !== value.headSha)
         registry.refresh(composerPullRequests.filesViewed(target));
     }),
   list: (target, value, registry) =>
     Effect.sync(() => {
+      if ((target.input as { threadId?: string }).threadId?.startsWith("goat2-remote:")) return;
       const statsAtom = pullRequestListStatsFamily(target.environmentId);
       const { cache, refresh } = withListedPullRequests(registry.get(statsAtom), value.entries);
       registry.set(statsAtom, cache);

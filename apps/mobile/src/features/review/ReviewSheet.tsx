@@ -529,6 +529,7 @@ function ReviewSheetContent(props: ReviewSheetProps) {
   } = useReviewDiffData({
     threadKey: reviewCache.threadKey,
     environmentId,
+    threadId,
     cwd: selectedThreadCwd,
     selectedSection,
     draftMessage,

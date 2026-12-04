@@ -108,6 +108,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
   let remoteThreadCommandsSupported: boolean | null = null;
   let remoteDeleteArchiveSupported: boolean | null = null;
+  let remotePanelsSupported: boolean | null = null;
   let softDeleteReceipts: boolean | null = null;
   /** Host status remoteSecretAnswers: the paired host carries a remote thread's secret answer to its machine. */
   let remoteSecretAnswersSupported: boolean | null = null;
@@ -143,6 +144,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     remoteMarkReadSupported = null;
     remoteThreadCommandsSupported = null;
     remoteDeleteArchiveSupported = null;
+    remotePanelsSupported = null;
     softDeleteReceipts = null;
     remoteSecretAnswersSupported = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
@@ -189,6 +191,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       remoteMarkReadSupported = frame.remoteMarkRead === true;
       remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
       remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
+      remotePanelsSupported = frame.remotePanels === true;
       softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
       remoteSecretAnswersSupported = frame.remoteSecretAnswers === true;
     }
@@ -216,7 +219,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const closed = Effect.callback<never, Goat2WireClosedError>(resume => {
     if (closedError) resume(Effect.fail(closedError)); else { const cb = (v: Goat2WireClosedError) => resume(Effect.fail(v)); closeWaiters.add(cb); return Effect.sync(() => { closeWaiters.delete(cb); }); }
   });
-  const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => { const e = sendNow(frame); return e ? Effect.fail(e) : Effect.void; }));
+  const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => {
+    const scoped = scopeRemoteThreadCommand(frame, self ?? undefined);
+    if (scoped instanceof Goat2CommandError) return Effect.fail(new Goat2WireError({ message: scoped.message }));
+    const e = sendNow(scoped as ClientFrame); return e ? Effect.fail(e) : Effect.void;
+  }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
   const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
     const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
@@ -236,12 +243,14 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     return Effect.sync(() => { requests.delete(reqId); });
   }));
   const read = (body: ReadBody) => Effect.flatMap(hello, () => Effect.callback<HostFrame, Failure | Goat2ReadError>(resume => {
+    const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
+    if (scoped instanceof Goat2CommandError) { resume(Effect.fail(new Goat2ReadError({ code: scoped.reason, message: scoped.message }))); return; }
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
       if (frame.type === "error") { requests.delete(reqId); resume(Effect.fail(new Goat2ReadError({ code: frame.code, message: frame.message }))); }
       else if (frame.type === (body.type === "read_page" ? "page" : body.type)) { requests.delete(reqId); resume(Effect.succeed(frame)); }
     }, close: e => resume(Effect.fail(e)) });
-    const error = sendNow({ ...body, reqId } as ClientFrame);
+    const error = sendNow({ ...scoped, reqId } as ClientFrame);
     if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
     return Effect.sync(() => { requests.delete(reqId); });
   }));
@@ -293,6 +302,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     );
   const subscribe = (body: SubscribeBody) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
     yield* hello;
+    const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
+    if (scoped instanceof Goat2CommandError) return yield* Effect.fail(new Goat2SubscriptionError({ code: scoped.reason, message: scoped.message }));
     const subId = newId();
     yield* Effect.acquireRelease(Effect.sync(() => {
       subscriptions.set(subId, { receive: frame => {
@@ -301,7 +312,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
     }), () => Effect.sync(() => { pendingSubscriptions.delete(subId); subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
     pendingSubscriptions.add(subId);
-    const e = sendNow({ ...body, subId } as ClientFrame);
+    const e = sendNow({ ...scoped, subId } as ClientFrame);
     if (e) { pendingSubscriptions.delete(subId); return yield* Effect.fail(e); }
   }), { bufferSize: Infinity });
   /**
@@ -352,7 +363,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteSecretAnswers: () => remoteSecretAnswersSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, remotePanels: () => remotePanelsSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
@@ -366,15 +377,27 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
  * other one is refused here with the reason, so it never reaches the paired host as a foreign id (which refuses it, or
  * for a cwd-scoped frame acts on the paired host's own folder).
  */
-export function scopeRemoteThreadCommand(body: CommandBody, wire?: object): CommandBody | Goat2CommandError {
+const REMOTE_PANEL_TYPES = new Set([
+  "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_git_status",
+  "workspace_search_entries", "workspace_search_contents", "subscribe_workspace", "terminal_open",
+  "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
+  "subscribe_terminal", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action",
+  "git_create_branch", "git_checkout_branch", "git_delete_branch", "forge_providers", "pull_request_list",
+  "pull_request_get", "thread_pull_request", "subscribe_pull_request",
+]);
+
+export function scopeRemoteThreadCommand<T extends { readonly type: string }>(body: T, wire?: object): T | Goat2CommandError {
   const threadId = (body as { readonly threadId?: unknown }).threadId;
   if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
   const target = wireThread(threadId, wire);
+  if (REMOTE_PANEL_TYPES.has(body.type) && (wire as { remotePanels?: () => boolean | null } | undefined)?.remotePanels?.() !== true) {
+    return new Goat2CommandError({ code: "failed_precondition", reason: "remote_unsupported", message: `Update GOAT 2 on the paired host to use panels on ${target.machine?.name ?? "the remote machine"}.` });
+  }
   const flags = wire as { readonly remoteThreadCommands?: () => boolean | null; readonly remoteSecretAnswers?: () => boolean | null } | undefined;
   const op = remoteThreadOp(body.type, { remoteThreadCommands: flags?.remoteThreadCommands?.() ?? null, remoteSecretAnswers: flags?.remoteSecretAnswers?.() ?? null });
   if (op?.remote === "owner") {
     const explicit = (body as { readonly machine?: unknown }).machine;
-    return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as CommandBody;
+    return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as T;
   }
   const machineName = target.machine?.name || target.machine?.nodeId || "another machine";
   return new Goat2CommandError({

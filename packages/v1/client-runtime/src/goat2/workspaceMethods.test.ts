@@ -33,6 +33,48 @@ const scoped = <A, E>(
   );
 
 describe("GOAT 2 workspace methods", () => {
+  it("routes a remote workspace listing to its owning machine", async () => {
+    const host = makeHostDouble({
+      command: () => ({ type: "command_result", ok: true, value: { workspaceListing: { entries: [], truncated: false } } }),
+    });
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      yield* listGoat2WorkspaceEntries(wire, { cwd: "/repo", threadId: "goat2-remote:node:thread" } as Parameters<typeof listGoat2WorkspaceEntries>[1] & { threadId: string });
+    }), host));
+    expect(host.sent.find((frame) => frame.type === "workspace_list_entries")).toMatchObject({
+      threadId: "thread", machine: { nodeId: "node", name: "node" },
+    });
+  });
+
+  it("routes remote file reads and both searches to the owner", async () => {
+    const host = makeHostDouble({ command: (frame) => {
+      if (frame.type === "workspace_read_file") return { type: "command_result", ok: true, value: { workspaceFile: { relativePath: "a", contents: "a", byteLength: 1, truncated: false } } };
+      if (frame.type === "workspace_search_entries") return { type: "command_result", ok: true, value: { workspaceSearchEntries: { entries: [], truncated: false } } };
+      return { type: "command_result", ok: true, value: { workspaceSearchContents: { matches: [], truncated: false } } };
+    } });
+    const threadId = "goat2-remote:node:thread";
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      yield* readGoat2WorkspaceFile(wire, { cwd: "/repo", relativePath: "a", threadId });
+      yield* searchGoat2WorkspaceEntries(wire, { cwd: "/repo", query: "a", limit: 10, threadId });
+      yield* searchGoat2WorkspaceContents(wire, { cwd: "/repo", query: "a", limit: 10, caseSensitive: false, wholeWord: false, useRegex: false, threadId });
+    }), host));
+    for (const type of ["workspace_read_file", "workspace_search_entries", "workspace_search_contents"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+  });
+
+  it("refuses remote files on an older paired host without emitting a listing", async () => {
+    const host = makeHostDouble();
+    const error = await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status" });
+      return yield* Effect.flip(listGoat2WorkspaceEntries(wire, { cwd: "/repo", threadId: "goat2-remote:node:thread" }));
+    }), host));
+    expect(error.detail).toContain("Update GOAT 2");
+    expect(host.sent.some((frame) => frame.type === "workspace_list_entries")).toBe(false);
+  });
+
   it("lists workspace entries and maps refusals to ProjectListEntriesError", async () => {
     const host = makeHostDouble({
       command: (frame) => {

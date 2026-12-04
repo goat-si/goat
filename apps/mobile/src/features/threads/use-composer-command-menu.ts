@@ -549,6 +549,7 @@ export function useComposerCommandMenu({
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: shouldSearchFiles ? projectCwd : null,
+    threadId: thread?.id ?? null,
     query: shouldSearchFiles ? (parsedMention?.query ?? null) : null,
   });
   // Older settled threads may be missing from the shells on any reachable host.
@@ -560,6 +561,7 @@ export function useComposerCommandMenu({
   const pullRequestSearch = useComposerPullRequestSearch({
     environmentId,
     projectId: pullRequestProjectId,
+    threadId: thread?.id ?? null,
     repository: pullRequestRepository,
     selectedRepository: pullRequestRepositoryIdentity?.displayName ?? null,
     threadPullRequests,

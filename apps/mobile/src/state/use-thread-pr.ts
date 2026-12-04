@@ -101,6 +101,7 @@ export function useThreadPr(thread: EnvironmentThreadShell): ThreadPrPresentatio
           environmentId: thread.environmentId,
           input: {
             projectId: pullRequestRef.projectId,
+            ...(thread.id.startsWith("goat2-remote:") ? { threadId: thread.id } : {}),
             repository: pullRequestRef.repository,
             number: pullRequestRef.number,
           },

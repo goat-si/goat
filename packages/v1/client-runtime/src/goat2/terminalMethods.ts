@@ -22,6 +22,7 @@ import type { TerminalSummary } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import { getGoat2KnownThreadIds } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
@@ -293,9 +294,9 @@ export function openGoat2Terminal(
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
     publishTerminalMetadata(wire, {
       type: "upsert",
-      terminal: toV1TerminalSummary(terminal, input.terminalId, input.worktreePath),
+      terminal: toV1TerminalSummary({ ...terminal, threadId: input.threadId }, input.terminalId, input.worktreePath),
     });
-    return toSnapshot(terminal, input.terminalId, input.worktreePath);
+    return toSnapshot({ ...terminal, threadId: input.threadId }, input.terminalId, input.worktreePath);
   }).pipe(
     Effect.mapError((error) =>
       error instanceof TerminalRequestError
@@ -323,6 +324,7 @@ function subscribeTerminalStream(
   const liveStream = wire
     .subscribe({
       type: "subscribe_terminal",
+      ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}),
       terminalId: input.hostTerminalId,
       cols: input.cols,
       rows: input.rows,
@@ -402,6 +404,7 @@ export function attachGoat2Terminal(
       if (summary && !summary.live && input.restartIfNotRunning === true) {
         const restarted = yield* wire.command({
           type: "terminal_restart",
+          ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}),
           terminalId: summary.terminalId,
           cols,
           rows,
@@ -429,13 +432,13 @@ export function attachGoat2Terminal(
       rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, summary.terminalId);
       publishTerminalMetadata(wire, {
         type: "upsert",
-        terminal: toV1TerminalSummary(summary, input.terminalId, input.worktreePath),
+        terminal: toV1TerminalSummary({ ...summary, threadId: input.threadId }, input.terminalId, input.worktreePath),
       });
       return subscribeTerminalStream(wire, {
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
         hostTerminalId: summary.terminalId,
-        snapshot: toSnapshot(summary, input.terminalId, input.worktreePath),
+        snapshot: toSnapshot({ ...summary, threadId: input.threadId }, input.terminalId, input.worktreePath),
         cols,
         rows,
       });
@@ -471,13 +474,13 @@ export function observeGoat2Terminal(
       rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, summary.terminalId);
       publishTerminalMetadata(wire, {
         type: "upsert",
-        terminal: toV1TerminalSummary(summary, input.terminalId),
+        terminal: toV1TerminalSummary({ ...summary, threadId: input.threadId }, input.terminalId),
       });
       return subscribeTerminalStream(wire, {
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
         hostTerminalId: summary.terminalId,
-        snapshot: toSnapshot(summary, input.terminalId),
+        snapshot: toSnapshot({ ...summary, threadId: input.threadId }, input.terminalId),
         cols: summary.cols,
         rows: summary.rows,
       });
@@ -498,7 +501,7 @@ export function writeGoat2Terminal(
   return Effect.gen(function* () {
     const { environmentId } = yield* wire.hello;
     const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, input.terminalId);
-    yield* wire.send({ type: "terminal_input", terminalId: hostId, data: input.data });
+    yield* wire.send({ type: "terminal_input", terminalId: hostId, data: input.data, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
   }).pipe(
     Effect.mapError((error) =>
       mapTerminalError(error, { threadId: input.threadId, terminalId: input.terminalId }),
@@ -513,7 +516,7 @@ export function resizeGoat2Terminal(
   return Effect.gen(function* () {
     const { environmentId } = yield* wire.hello;
     const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, input.terminalId);
-    yield* wire.send({ type: "terminal_resize", terminalId: hostId, cols: input.cols, rows: input.rows });
+    yield* wire.send({ type: "terminal_resize", terminalId: hostId, cols: input.cols, rows: input.rows, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
   }).pipe(
     Effect.mapError((error) =>
       mapTerminalError(error, { threadId: input.threadId, terminalId: input.terminalId }),
@@ -528,7 +531,7 @@ export function clearGoat2Terminal(
   return Effect.gen(function* () {
     const { environmentId } = yield* wire.hello;
     const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, input.terminalId);
-    yield* wire.command({ type: "terminal_clear", terminalId: hostId });
+    yield* wire.command({ type: "terminal_clear", terminalId: hostId, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
   }).pipe(
     Effect.mapError((error) =>
       mapTerminalError(error, { threadId: input.threadId, terminalId: input.terminalId }),
@@ -545,6 +548,7 @@ export function restartGoat2Terminal(
     const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, input.terminalId);
     const value = yield* wire.command({
       type: "terminal_restart",
+      ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}),
       terminalId: hostId,
       cols: input.cols,
       rows: input.rows,
@@ -558,9 +562,9 @@ export function restartGoat2Terminal(
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
     publishTerminalMetadata(wire, {
       type: "upsert",
-      terminal: toV1TerminalSummary(terminal, input.terminalId, input.worktreePath),
+      terminal: toV1TerminalSummary({ ...terminal, threadId: input.threadId }, input.terminalId, input.worktreePath),
     });
-    return toSnapshot(terminal, input.terminalId, input.worktreePath);
+    return toSnapshot({ ...terminal, threadId: input.threadId }, input.terminalId, input.worktreePath);
   }).pipe(
     Effect.mapError((error) =>
       error instanceof TerminalRequestError
@@ -583,7 +587,7 @@ export function closeGoat2Terminal(
     return Effect.gen(function* () {
       const { environmentId } = yield* wire.hello;
       const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, clientTerminalId);
-      yield* wire.command({ type: "terminal_close", terminalId: hostId });
+      yield* wire.command({ type: "terminal_close", terminalId: hostId, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
       forgetTerminalId(wire, environmentId, input.threadId, clientTerminalId);
       publishTerminalMetadata(wire, {
         type: "remove",
@@ -600,7 +604,7 @@ export function closeGoat2Terminal(
     const { environmentId } = yield* wire.hello;
     const listed = yield* wire.command({ type: "terminal_list", threadId: input.threadId });
     for (const terminal of listed?.terminals ?? []) {
-      yield* wire.command({ type: "terminal_close", terminalId: terminal.terminalId });
+      yield* wire.command({ type: "terminal_close", terminalId: terminal.terminalId, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
       publishTerminalMetadata(wire, {
         type: "remove",
         threadId: input.threadId,
@@ -624,7 +628,7 @@ export function subscribeGoat2TerminalMetadata(
             .command({ type: "terminal_list", threadId })
             .pipe(Effect.catch(() => Effect.succeed(undefined)));
           for (const terminal of listed?.terminals ?? []) {
-            const summary = toV1TerminalSummary(terminal, terminal.terminalId);
+            const summary = toV1TerminalSummary({ ...terminal, threadId }, terminal.terminalId);
             summaries.set(keyOf(summary.threadId, summary.terminalId), summary);
           }
         }

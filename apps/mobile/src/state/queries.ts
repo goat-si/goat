@@ -92,6 +92,7 @@ export interface ComposerPathSearchTarget {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
   readonly query: string | null;
+  readonly threadId?: string | null;
 }
 
 export function useDebouncedValue<A>(value: A, delayMs: number): A {
@@ -112,6 +113,7 @@ export function useDebouncedValue<A>(value: A, delayMs: number): A {
 export function useComposerPullRequestSearch(input: {
   environmentId: EnvironmentId | null;
   projectId: ProjectId | null;
+  threadId?: string | null;
   repository: string | null;
   /** The upstream a fork's identity selects, which servers listed before forks listed their own. */
   selectedRepository?: string | null;
@@ -136,6 +138,7 @@ export function useComposerPullRequestSearch(input: {
           environmentId: input.environmentId!,
           input: {
             projectId: input.projectId!,
+            ...(input.threadId?.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}),
             state: "all",
             limit: 200,
             ...(!numeric && query ? { query } : {}),
@@ -158,7 +161,7 @@ export function useComposerPullRequestSearch(input: {
     ready && number !== null && Number.isSafeInteger(number) && number > 0 && !hasExact
       ? composerPullRequests.detail({
           environmentId: input.environmentId!,
-          input: { projectId: input.projectId!, repository: repository!, number },
+          input: { projectId: input.projectId!, repository: repository!, number, ...(input.threadId?.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}) },
         })
       : null,
   );
@@ -311,6 +314,7 @@ export function useBranches(input: {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
   readonly query?: string | null;
+  readonly threadId?: string | null;
 }) {
   const query = input.query?.trim() ?? "";
   return useEnvironmentQuery(
@@ -319,6 +323,7 @@ export function useBranches(input: {
           environmentId: input.environmentId,
           input: {
             cwd: input.cwd,
+            ...(input.threadId?.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}),
             ...(query.length > 0 ? { query } : {}),
             limit: VCS_REF_LIST_LIMIT,
           },
@@ -328,13 +333,13 @@ export function useBranches(input: {
 }
 
 export function usePaginatedBranches(
-  target: VcsRefTarget & { readonly refKind?: VcsListRefsInput["refKind"] },
+  target: VcsRefTarget & { readonly threadId?: string | null; readonly refKind?: VcsListRefsInput["refKind"] },
 ) {
   const query = target.query?.trim() ?? "";
   const { refKind } = target;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
-      ? JSON.stringify([target.environmentId, target.cwd, query, refKind])
+      ? JSON.stringify([target.environmentId, target.cwd, target.threadId, query, refKind])
       : null;
   const [pagination, setPagination] = useState<{
     readonly targetKey: string | null;
@@ -352,6 +357,7 @@ export function usePaginatedBranches(
               environmentId: target.environmentId!,
               input: {
                 cwd: target.cwd!,
+                ...(target.threadId?.startsWith("goat2-remote:") ? { threadId: target.threadId } : {}),
                 ...(query.length > 0 ? { query } : {}),
                 ...(cursor === undefined ? {} : { cursor }),
                 ...(refKind === undefined ? {} : { refKind }),
@@ -360,7 +366,7 @@ export function usePaginatedBranches(
             }),
           )
         : [],
-    [target.environmentId, target.cwd, query, refKind, cursors],
+    [target.environmentId, target.cwd, target.threadId, query, refKind, cursors],
   );
   const pagesAtom = useMemo(
     () =>
@@ -441,8 +447,8 @@ export function usePaginatedBranches(
 export function useComposerPathSearch(target: ComposerPathSearchTarget) {
   const query = normalizeComposerPathSearchQuery(target.query);
   const normalizedTarget = useMemo(
-    () => ({ environmentId: target.environmentId, cwd: target.cwd, query }),
-    [target.environmentId, target.cwd, query],
+    () => ({ environmentId: target.environmentId, cwd: target.cwd, threadId: target.threadId, query }),
+    [target.environmentId, target.cwd, target.threadId, query],
   );
   const debouncedTarget = useDebouncedValue(normalizedTarget, COMPOSER_PATH_SEARCH_DEBOUNCE_MS);
   const fileAccessSession = useEnvironmentQuery(
@@ -466,6 +472,7 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
           environmentId: debouncedTarget.environmentId,
           input: {
             cwd: debouncedTarget.cwd,
+            ...(debouncedTarget.threadId?.startsWith("goat2-remote:") ? { threadId: debouncedTarget.threadId } : {}),
             query: debouncedTarget.query.slice(0, 256).replace(/[\uD800-\uDBFF]$/, ""),
             limit: COMPOSER_PATH_SEARCH_LIMIT,
           },
@@ -477,7 +484,7 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
   const hasTarget = searchTarget !== null;
   const isSameCheckout =
     normalizedTarget.environmentId === debouncedTarget.environmentId &&
-    normalizedTarget.cwd === debouncedTarget.cwd;
+    normalizedTarget.cwd === debouncedTarget.cwd && normalizedTarget.threadId === debouncedTarget.threadId;
 
   return {
     // Entries from another checkout must not be offered while the new one is debounced.

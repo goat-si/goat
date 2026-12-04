@@ -612,5 +612,6 @@
   "ce5d4a400a68b860": "Could not restore this file. Please try again.",
   "d12f191a8addc390": "GOAT closed before the restore of {name} was confirmed. Check {machine} and remove it again if needed.",
   "158a612888ad43e7": "Manage this thread on {machine}.",
-  "e842d28eda80d6ec": "the remote Mac"
+  "e842d28eda80d6ec": "the remote Mac",
+  "018fe2a4b19e15f5": "Files, Git and Terminal on {machine} require an update to GOAT 2 on the paired host."
 }

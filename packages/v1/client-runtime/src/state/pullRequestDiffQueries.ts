@@ -109,6 +109,9 @@ export function createPullRequestDiffQueries<R, E>(
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ) {
+    if ((input as { threadId?: string }).threadId?.startsWith("goat2-remote:")) {
+      return yield* new PullRequestOperationError({ operation: "diff", detail: "Pull request diffs on another machine are not available from here yet." });
+    }
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const loader = yield* PullRequestDiffLoader.PullRequestDiffLoader;
     const prepared = yield* SubscriptionRef.get(supervisor.prepared);

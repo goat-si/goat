@@ -2154,6 +2154,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       const mediaPath = resource && "path" in resource ? resource.path : null;
       if (
         typeof mediaPath === "string" &&
+        !props.threadId.startsWith("goat2-remote:") &&
         readEnvironmentScope(props.environmentId, AuthFilesystemReadScope)
       ) {
         void executeAtomQuery(

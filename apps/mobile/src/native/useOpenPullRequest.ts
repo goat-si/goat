@@ -12,7 +12,7 @@ import { withKnownPullRequestSummary } from "../state/use-thread-pr";
 let linkNavigationId = 0;
 const nextLinkNavigationId = () => ++linkNavigationId;
 
-type PullRequestContext = { readonly environmentId: string; readonly projectId: string };
+type PullRequestContext = { readonly environmentId: string; readonly projectId: string; readonly threadId?: string };
 
 // Avoid useRoute so layouts without route context can open any thread's pull requests.
 export function useNavigateToPullRequest(options?: { readonly replace?: boolean }) {
@@ -35,10 +35,8 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
           ? tryOpenEnvironmentUrl(EnvironmentId.make(environmentId), url, "pull-request")
           : tryOpenWebLink(url, "pull-request");
       }
-      const params = withKnownPullRequestSummary({
-        ...destination,
-        ...(destination.navigationUrl ? { navigationId: nextLinkNavigationId() } : {}),
-      });
+      const rawParams = { ...destination, ...(destination.navigationUrl ? { navigationId: nextLinkNavigationId() } : {}), ...(context?.threadId?.startsWith("goat2-remote:") ? { threadId: context.threadId } : {}) };
+      const params = context?.threadId?.startsWith("goat2-remote:") ? rawParams : withKnownPullRequestSummary(rawParams);
       if (replace) navigation.dispatch(StackActions.replace("PullRequest", params));
       else navigation.dispatch(StackActions.push("PullRequest", params));
       return true;
@@ -64,7 +62,7 @@ export function useOpenPullRequest(options?: {
     return text?.trim() ? text : undefined;
   };
   const environmentId = options?.context?.environmentId ?? first(routeContext?.environmentId);
-  const threadId = first(routeContext?.threadId);
+  const threadId = options?.context?.threadId ?? first(routeContext?.threadId);
   const thread = useThreadShell(
     environmentId && threadId
       ? { environmentId: EnvironmentId.make(environmentId), threadId: ThreadId.make(threadId) }
@@ -78,10 +76,10 @@ export function useOpenPullRequest(options?: {
       navigateToPullRequest(
         url,
         environmentId && projectId
-          ? { environmentId: String(environmentId), projectId: String(projectId) }
+          ? { environmentId: String(environmentId), projectId: String(projectId), ...(threadId ? { threadId } : {}) }
           : null,
         environmentId,
       ),
-    [environmentId, projectId, navigateToPullRequest],
+    [environmentId, projectId, threadId, navigateToPullRequest],
   );
 }
