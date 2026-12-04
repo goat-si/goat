@@ -1298,6 +1298,13 @@ impl Shared {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
+            // Invalidate a pending quiet timer while holding the same lock that projects the
+            // frame; rearming after this method returns must not leave a race window.
+            if let Some(turn) = state.turn.as_mut()
+                && turn.prompt_settled.is_some()
+            {
+                turn.finalize_generation += 1;
+            }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
             if subagent_event.is_none()
@@ -2470,7 +2477,7 @@ impl Shared {
                 }
             };
             if let Some(result) = result {
-                shared.finalize(&turn_id, prompt_seq, result);
+                shared.finalize_deferred(&turn_id, prompt_seq, generation, result);
             }
         });
     }
@@ -2837,10 +2844,30 @@ impl Shared {
     }
 
     /// End the turn with its prompt's answer. Returns whether it ended the turn.
+    fn finalize_deferred(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        generation: u64,
+        result: Result<Value, String>,
+    ) -> bool {
+        self.finalize_checked(turn_id, prompt_seq, Some(generation), result)
+    }
+
     fn finalize(
         self: &Arc<Self>,
         turn_id: &str,
         prompt_seq: u64,
+        result: Result<Value, String>,
+    ) -> bool {
+        self.finalize_checked(turn_id, prompt_seq, None, result)
+    }
+
+    fn finalize_checked(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        generation: Option<u64>,
         result: Result<Value, String>,
     ) -> bool {
         let mut out = Vec::new();
@@ -2848,6 +2875,15 @@ impl Shared {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
+            if let Some(generation) = generation
+                && state.turn.as_ref().is_none_or(|turn| {
+                    turn.finalize_generation != generation
+                        || turn.interrupted
+                        || deferred_work(state, turn)
+                })
+            {
+                return false;
+            }
             let Some(turn) = state.turn.as_mut() else {
                 return false;
             };
@@ -6361,6 +6397,81 @@ mod external_mcp_redaction_tests {
 #[cfg(test)]
 mod protocol_v2_tests {
     use super::*;
+
+    fn test_shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<EngineEvent>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let session_id = OnceLock::new();
+        session_id.set("sess-1".into()).unwrap();
+        let shared = Arc::new(Shared {
+            flavor: Arc::new(crate::agents::grok::Grok::default()),
+            provider_instance_id: "test".into(),
+            thread_id: "thread-1".into(),
+            events,
+            state: Mutex::new(State::default()),
+            wake_gate: Mutex::new(()),
+            policy: Mutex::new(RuntimePolicy {
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: None,
+                extra_roots: Vec::new(),
+            }),
+            session_id,
+            init: OnceLock::new(),
+            conn: OnceLock::new(),
+            child: tokio::sync::Mutex::new(None),
+            pgid: OnceLock::new(),
+            killer: OnceLock::new(),
+            transport_failure: Mutex::new(None),
+            closing: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            teardown_done: watch::channel(false).0,
+            loading_session: AtomicBool::new(false),
+            any_turn_started: AtomicBool::new(true),
+            exited: AtomicBool::new(false),
+            timeouts: AcpTimeouts::default(),
+            resolver: None,
+            attachment_files: Mutex::new(Vec::new()),
+            skill_read_roots: Vec::new(),
+            shutdown_tx: Mutex::new(None),
+            advertised: watch::channel(0).0,
+            mcp_over_acp: OnceLock::new(),
+            probe: false,
+            text_generation: false,
+            url_auth: None,
+            url_auth_waits: Mutex::new(Vec::new()),
+            last_stderr: Mutex::new(String::new()),
+            agent_env: AgentEnv::default(),
+            terminals: None,
+            execute_grants: Mutex::new(ExecuteGrants::default()),
+            deferred_finalize: Duration::from_secs(3600),
+            idle_turn_settlement: None,
+            transcript_settlement: None,
+            cwd: String::new(),
+            program: PathBuf::new(),
+            tool_redaction: Arc::new(crate::tool_redaction::ToolRedaction::new("", None)),
+            extra_secrets: Vec::new(),
+            launch_nonce: "test".into(),
+        });
+        (shared, rx)
+    }
+
+    #[tokio::test]
+    async fn stale_debounce_does_not_finalize_after_a_live_frame() {
+        let (shared, mut events) = test_shared();
+        let mut turn = active_turn(1, "");
+        turn.continuation = true;
+        turn.prompt_settled = Some(Ok(json!({"stopReason":"end_turn"})));
+        turn.finalize_generation = 1;
+        shared.state.lock().unwrap().turn = Some(turn);
+        // The timer already validated generation 1. A live frame wins before it finalizes.
+        shared.on_session_update(&json!({"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}));
+        shared.rearm_deferred_finalize();
+        assert!(!shared.finalize_deferred("turn-1", 1, 1, Ok(json!({"stopReason":"end_turn"}))));
+        assert!(shared.state.lock().unwrap().turn.is_some());
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "late"))
+        );
+    }
 
     fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         let init = InitializeInfo {
