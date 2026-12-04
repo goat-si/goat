@@ -1616,6 +1616,10 @@ enum DispatchPhase {
         refused_steer: Option<String>,
         /// When to read Codex's thread status again while waiting on `refused_steer`.
         recheck: Option<Instant>,
+        /// Status reads in a row that failed or did not answer; at FOREIGN_TURN_READ_FAILURES
+        /// the start is declined (nothing was sent) instead of waiting on a state Codex cannot
+        /// report.
+        failed_reads: u8,
     },
     /// turn/steer sent into a running turn GOAT did not start; the start adopts that turn when
     /// Codex takes the input (v1 CodexTurnStartGuard.ts:163-213).
@@ -1669,6 +1673,13 @@ struct Pending {
 }
 
 const SETTLED_RING: usize = 64;
+/// Continuation turns whose run id is kept for late events (their native subagents can report
+/// long after the turn). Far above a run's practical length; v1 keeps every one (goalRuns).
+const TURN_ALIASES: usize = 4096;
+/// Status reads in a row that may fail while a start waits behind a refused steer.
+const FOREIGN_TURN_READ_FAILURES: u8 = 3;
+/// v1 bounds the goal pause at 10 s (CodexAdapterV2.ts:5604-5610).
+const GOAL_PAUSE_BOUND: Duration = Duration::from_secs(10);
 
 struct Actor {
     /// Marks the instance when Codex refuses its credentials on a turn.
@@ -1707,7 +1718,7 @@ struct Actor {
     /// meanwhile still continues the goal.
     goal_pausing: u32,
     /// Codex turns that continued a run's goal, with the run's turn id (newest last, at most
-    /// SETTLED_RING): events of such a turn, also late ones of the native subagents it spawned,
+    /// TURN_ALIASES): events of such a turn, also late ones of the native subagents it spawned,
     /// reach the host under the run's id (v1 keeps every goal turn's context, goalRuns,
     /// CodexAdapterV2.ts:4061-4064).
     turn_aliases: VecDeque<(String, String)>,
@@ -2037,6 +2048,7 @@ impl Actor {
                 quiet_wait: None,
                 refused_steer: None,
                 recheck: None,
+                failed_reads: 0,
             },
         });
         self.advance_dispatch().await;
@@ -2052,6 +2064,7 @@ impl Actor {
             quiet_wait,
             refused_steer,
             recheck,
+            ..
         } = &mut dispatch.phase
         else {
             return;
@@ -2086,7 +2099,7 @@ impl Actor {
             // A compaction cannot go into a running turn: it waits for the turn to end.
             Some(turn) if dispatch.compact => {
                 *refused_steer = Some(turn);
-                *recheck = Some(Instant::now() + self.options.foreign_turn_recheck);
+                recheck.get_or_insert_with(|| Instant::now() + self.options.foreign_turn_recheck);
             }
             // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
             // sent into it as a steer, and the run adopts that turn.
@@ -2387,7 +2400,10 @@ impl Actor {
             let mut targets = vec![(self.codex_thread.clone(), turn.clone())];
             targets.extend(self.subagents.stop(&turn));
             if self.goal_active {
-                // The goal is paused first, so Codex does not continue it after the stop.
+                // The goal is paused first, so Codex does not continue it after the stop; the
+                // stop's grace counts from when the interrupt can go out (review r2 P2).
+                self.stop_deadline =
+                    Some(Instant::now() + GOAL_PAUSE_BOUND + self.options.stop_grace);
                 self.spawn_goal_pause(targets);
             } else {
                 self.spawn_interrupts(targets);
@@ -2470,7 +2486,7 @@ impl Actor {
                 // CodexAdapterV2.ts:4080-4090, 5605-5620).
                 let params = json!({ "threadId": thread, "status": "paused" });
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
-                let status = tokio::time::timeout(Duration::from_secs(10), call)
+                let status = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -2714,7 +2730,7 @@ impl Actor {
                         owned.started = true;
                         let host_turn = owned.host_turn.clone();
                         self.turn_aliases.push_back((turn, host_turn.clone()));
-                        while self.turn_aliases.len() > SETTLED_RING {
+                        while self.turn_aliases.len() > TURN_ALIASES {
                             self.turn_aliases.pop_front();
                         }
                         let ready: Vec<u64> = self
@@ -3528,17 +3544,31 @@ impl Actor {
             // here, CodexTurnStartGuard.ts:196-205). Nothing reached Codex.
             Err(CallError::Rpc(error)) => {
                 if std::mem::take(&mut self.interrupt_pending) {
-                    // Stopped while the steer was out: stop that turn too, start nothing.
+                    // Stopped while the steer was out: start nothing, and stop the turn Codex
+                    // runs, judged after the frames held meanwhile and the refusal's own naming of
+                    // it (review r2 P1), with the goal paused first when it is active.
                     self.stop_deadline = None;
-                    if self.native_running.as_deref() == Some(turn.as_str()) {
-                        self.stopped_turns.insert(turn.clone());
-                        self.spawn_interrupt(&turn);
-                    }
                     self.finish_dispatch(TurnStartResult::Declined {
                         reason: "GOAT stopped this before it was sent to Codex".into(),
                     });
                     for inbound in early {
                         Box::pin(self.handle_inbound(inbound)).await;
+                    }
+                    let target = active_turn_in_mismatch(&error.message)
+                        .filter(|t| *t != turn)
+                        .or_else(|| self.native_running.clone());
+                    if let Some(target) = target
+                        && self.owned.is_none()
+                        && !self.settled.contains(&target)
+                    {
+                        self.native_running = Some(target.clone());
+                        self.stopped_turns.insert(target.clone());
+                        let targets = vec![(self.codex_thread.clone(), target)];
+                        if self.goal_active {
+                            self.spawn_goal_pause(targets);
+                        } else {
+                            self.spawn_interrupts(targets);
+                        }
                     }
                     return;
                 }
@@ -3558,6 +3588,7 @@ impl Actor {
                         quiet_wait: None,
                         refused_steer,
                         recheck: None,
+                        failed_reads: 0,
                     };
                 }
                 for inbound in early {
@@ -3991,6 +4022,7 @@ impl Actor {
                             quiet_wait: None,
                             refused_steer: None,
                             recheck: None,
+                            failed_reads: 0,
                         };
                     }
                     self.advance_dispatch().await;
@@ -4026,11 +4058,36 @@ impl Actor {
                         ..
                     })
                 );
-                if waiting && quiet == Some(true) && status_gen == self.status_gen {
+                if !waiting {
+                    return;
+                }
+                if quiet == Some(true) && status_gen == self.status_gen {
                     self.thread_active = false;
                     self.resume_busy = false;
                     self.native_running = None;
                     self.advance_dispatch().await;
+                    return;
+                }
+                // A read that failed or did not answer counts; one that answered resets the count.
+                // Codex that cannot report its thread at all for that long gets the start
+                // declined: nothing was sent, so the input waits for the person (review r2 P1).
+                let mut give_up = false;
+                if let Some(Dispatch {
+                    phase: DispatchPhase::Guarding { failed_reads, .. },
+                    ..
+                }) = self.dispatch.as_mut()
+                {
+                    if quiet.is_none() {
+                        *failed_reads += 1;
+                        give_up = *failed_reads >= FOREIGN_TURN_READ_FAILURES;
+                    } else {
+                        *failed_reads = 0;
+                    }
+                }
+                if give_up {
+                    self.finish_dispatch(TurnStartResult::Declined {
+                        reason: "Codex is running a turn GOAT did not start and could not report whether it is still running, so this message was not sent. Send it again.".into(),
+                    });
                 }
             }
             Internal::GoalPaused { status } => {

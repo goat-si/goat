@@ -4462,3 +4462,91 @@ async fn subagents_of_a_goal_continuation_turn_report_under_the_run_even_after_i
     assert!(updates_elsewhere.is_empty(), "{events:#?}");
     finish(h).await;
 }
+
+// ---- review round 2 (goat2_codex_orphan_turn) ----
+
+#[tokio::test]
+async fn a_start_waiting_on_a_turn_codex_cannot_report_is_declined_after_three_failed_reads() {
+    // Review r2 P1: thread/read failing every time must not hold the start forever. Nothing was
+    // sent, so the start is declined and the input waits for the person.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(turns_list(50, &thread));
+    entries.push(stale_listed(50));
+    entries.push(adopting_steer(51, &thread, "stale-turn", "goat-input-1"));
+    entries.push(emit(
+        json!({"id": 51, "error": {"code": -32600, "message": "no active turn to steer"}}),
+    ));
+    for rpc in 52..55 {
+        entries.push(expect(json!({"id": rpc, "method": "thread/read", "params": {"threadId": thread, "includeTurns": false}})));
+        entries.push(emit(
+            json!({"id": rpc, "error": {"code": -32603, "message": "read failed"}}),
+        ));
+    }
+    let t = synthetic("stale-listed-unreadable", entries);
+    let h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
+        o.foreign_turn_recheck = Duration::from_millis(100);
+    })
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        h.session.start_turn(
+            input("goat-input-1", "hi"),
+            &settings(RuntimeMode::ApprovalRequired),
+        ),
+    )
+    .await
+    .expect("the start settles instead of waiting forever");
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_stop_while_the_adopting_steer_is_out_interrupts_the_turn_codex_names() {
+    // Review r2 P1: Stop arrives while the steer is out; Codex then refuses it naming the turn it
+    // really runs. The start ends unsent and that turn (not the stale one) is interrupted.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(turns_list(50, &thread));
+    entries.push(stale_listed(50));
+    entries.push(adopting_steer(51, &thread, "stale-turn", "goat-input-1"));
+    entries.push(marker(1));
+    entries.push(emit_after(
+        json!({"id": 51, "error": {"code": -32600,
+            "message": "expected active turn id stale-turn but found foreign-turn"}}),
+        1000,
+    ));
+    entries.extend(turn_interrupt(52, &thread, "foreign-turn"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "foreign-turn", "interrupted"));
+    entries.push(marker(2));
+    let t = synthetic("stop-during-adopting-mismatch", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), realtime).await;
+    let approval = settings(RuntimeMode::ApprovalRequired);
+    let EngineHandle {
+        session, events, ..
+    } = &mut h;
+    let (result, ()) = tokio::join!(
+        session.start_turn(input("goat-input-1", "hi"), &approval),
+        async {
+            // The steer is out (marker 1 follows it); the refusal comes a second later.
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("marker in time")
+                    .expect("events open");
+                if matches!(event, EngineEvent::ProviderUsage { .. }) {
+                    break;
+                }
+            }
+            session.interrupt("any").await.unwrap();
+        }
+    );
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+    until_marker(&mut h).await;
+    finish(h).await;
+}
