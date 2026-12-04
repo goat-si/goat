@@ -8,7 +8,9 @@ import {
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
   FULL_CI_HINT,
+  ghApiArgs,
   LOCAL_RELEASE_GATES,
+  parseGhPaginatedPages,
   parseReleaseCliArgs,
   parseTagSpec,
   planReleaseCut,
@@ -23,6 +25,38 @@ import {
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
+
+// gh 2.45 (lidge, Ubuntu's package) has no `gh api --slurp`; --paginate alone prints each page's JSON back to back.
+NodeTest.describe("gh api pagination without --slurp", () => {
+  NodeTest.it("never passes --slurp, which gh before 2.48 refuses", () => {
+    NodeAssert.deepEqual(ghApiArgs("repos/o/r/releases?per_page=100", true), ["api", "--paginate", "repos/o/r/releases?per_page=100"]);
+    NodeAssert.deepEqual(ghApiArgs("repos/o/r/commits/x", false), ["api", "repos/o/r/commits/x"]);
+  });
+
+  NodeTest.it("splits back-to-back pages into one array of pages, as --slurp did", () => {
+    NodeAssert.deepEqual(parseGhPaginatedPages('[{"tag_name":"a"},{"tag_name":"b"}][{"tag_name":"c"}]'), [
+      [{ tag_name: "a" }, { tag_name: "b" }],
+      [{ tag_name: "c" }],
+    ]);
+    NodeAssert.deepEqual(parseGhPaginatedPages('[1]\n[2]\n'), [[1], [2]]);
+    NodeAssert.deepEqual(parseGhPaginatedPages('{"total_count":3,"items":[1]}{"total_count":3,"items":[2,3]}'), [
+      { total_count: 3, items: [1] },
+      { total_count: 3, items: [2, 3] },
+    ]);
+    NodeAssert.deepEqual(parseGhPaginatedPages(""), []);
+    NodeAssert.deepEqual(parseGhPaginatedPages("[]"), [[]]);
+  });
+
+  NodeTest.it("keeps brackets, braces and escaped quotes inside strings", () => {
+    NodeAssert.deepEqual(parseGhPaginatedPages('[{"body":"a ] [ } { \\" x"}][{"body":"\\\\"}]'), [[{ body: 'a ] [ } { " x' }], [{ body: "\\" }]]);
+  });
+
+  NodeTest.it("refuses output that is not a run of JSON pages", () => {
+    NodeAssert.throws(() => parseGhPaginatedPages("[1]["), /Invalid JSON/u);
+    NodeAssert.throws(() => parseGhPaginatedPages("[1] trailing"), /Invalid JSON/u);
+    NodeAssert.throws(() => parseGhPaginatedPages("[1]}"), /Invalid JSON/u);
+  });
+});
 
 function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
   readonly ports: ReleaseGatePorts;

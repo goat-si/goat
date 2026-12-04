@@ -766,8 +766,54 @@ function execChecked(command: string, args: readonly string[], cwd: string): str
   return result.stdout ?? "";
 }
 
+/** gh api arguments. No --slurp: gh before 2.48 (lidge's Ubuntu gh 2.45) refuses it; parseGhPaginatedPages reads the pages. */
+export function ghApiArgs(endpoint: string, paginate: boolean): string[] {
+  return paginate ? ["api", "--paginate", endpoint] : ["api", endpoint];
+}
+
+/** `gh api --paginate` output: each page's JSON value back to back (whitespace between allowed). Returns the pages in
+ * order, the array --slurp would have printed. Throws on anything that is not a run of complete JSON values. */
+export function parseGhPaginatedPages(text: string): unknown[] {
+  const pages: unknown[] = [];
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  const fail = (): never => {
+    throw new ReleaseGateError("Invalid JSON returned by gh api --paginate.");
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (depth === 0 && /\s/u.test(ch ?? "")) continue;
+    if (depth === 0) {
+      if (ch !== "[" && ch !== "{") fail();
+      start = i;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "[" || ch === "{") depth += 1;
+    else if (ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          pages.push(JSON.parse(text.slice(start, i + 1)) as unknown);
+        } catch {
+          fail();
+        }
+      }
+    }
+  }
+  if (depth !== 0 || inString) fail();
+  return pages;
+}
+
 function ghApiJson(endpoint: string, cwd: string, options: { allowNotFound?: boolean; paginate?: boolean } = {}): unknown {
-  const args = options.paginate ? ["api", "--paginate", "--slurp", endpoint] : ["api", endpoint];
+  const args = ghApiArgs(endpoint, options.paginate === true);
   const result = NodeChildProcess.spawnSync("gh", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (result.error) throw new ReleaseGateError(`Failed to run gh api: ${result.error.message}`);
   if (result.status !== 0) {
@@ -775,8 +821,9 @@ function ghApiJson(endpoint: string, cwd: string, options: { allowNotFound?: boo
     if (options.allowNotFound && /\b404\b|Not Found/i.test(stderr)) return null;
     throw new ReleaseGateError(`gh api ${endpoint} failed (exit ${result.status})${stderr ? `: ${stderr}` : ""}`);
   }
+  if (options.paginate) return parseGhPaginatedPages(result.stdout ?? "");
   try {
-    return JSON.parse(result.stdout ?? (options.paginate ? "[]" : "null")) as unknown;
+    return JSON.parse(result.stdout ?? "null") as unknown;
   } catch {
     throw new ReleaseGateError(`Invalid JSON returned by gh api ${endpoint}.`);
   }
