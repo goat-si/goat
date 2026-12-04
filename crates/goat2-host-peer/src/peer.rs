@@ -19,12 +19,16 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer enforces an explicit interaction mode when starting remote work.
+pub const MESH_CAP_REMOTE_DISPATCH_INTERACTION: &str = "remote_dispatch.interaction_mode/1";
 /// Peer accepts the sender runtime mode on remote thread sends.
 pub const MESH_CAP_REMOTE_SEND_MODE: &str = "remote_dispatch.send_mode/1";
 /// Peer serves `PeerRpcBody::StopThread` and `PeerRpcBody::InterruptThread`: an agent stops a
 /// thread it launched there without sending it another input.
 pub const MESH_CAP_REMOTE_STOP: &str = "remote_dispatch.stop/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
+/// Peer preserves interaction mode on person-origin remote starts.
+pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
 pub const MESH_CAP_UI_NEW_THREAD_OPTIONS: &str = "ui_new_thread_options/1";
 pub const MESH_CAP_UI_LIST_REFS: &str = "ui_list_refs/1";
 pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
@@ -34,9 +38,20 @@ pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
 /// (model/mode changes, queue edits, retry, stop agents, rename/title, settle/snooze/pin, item details,
 /// checkpoint revert), so a person can run them on a thread that lives on this machine.
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
+/// Peer enforces Plan when a forwarded change_thread turns it on (interactionMode or a Plan option).
+pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
 /// (owner-trusted) peer ([PeerCapability::ManageThreads]).
 pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1";
+/// Peer accepts a person's `answer_secret_request` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
+pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
+/// Peer mints asset URLs for its own threads' files for a person on another machine
+/// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
+pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
+/// Peer answers a person's `rescan_global_skills` for one of its threads through
+/// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
+pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -59,21 +74,27 @@ pub const MESH_CAP_UI_REMOTE_VCS_STATUS: &str = "ui_remote_vcs_status/1";
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 23] = [
+pub const MESH_CAPABILITIES: [&str; 29] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,
     MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
     MESH_CAP_UI_LIST_REFS,
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_THREAD_COMMANDS,
+    MESH_CAP_UI_THREAD_INTERACTION,
     MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_SECRET_ANSWERS,
+    MESH_CAP_UI_ASSETS,
+    MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
@@ -308,6 +329,10 @@ pub struct PeerHostStatus {
         with = "option_drain_state_serde"
     )]
     pub drain_state: Option<DrainState>,
+    /// The machine's automatic updates (S2/S3): an OpenCodex Child follows its Home's switches, and
+    /// the Update dialog shows each machine's last result. Absent from hosts before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<goat2_contracts::FleetAutoUpdateState>,
 }
 
 /// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).

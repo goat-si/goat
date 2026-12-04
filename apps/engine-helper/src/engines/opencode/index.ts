@@ -79,9 +79,14 @@ export async function probeOpenCode1(
         installed = (error as NodeJS.ErrnoException).code !== "ENOENT";
         throw error;
       }
-      const match = /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/.exec(result.stdout.toString());
-      if (!match?.[1]) throw new Error("version");
-      version = match[1];
+      const parseVersion = (output: string | Buffer | undefined): string | null => {
+        const text = typeof output === "string" ? output : output?.toString("utf8") ?? "";
+        const found = /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/.exec(text)?.[1]?.trim();
+        return found && found.length > 0 ? found : null;
+      };
+      const parsed = parseVersion(result.stdout) ?? parseVersion(result.stderr);
+      if (!parsed) throw new Error("version");
+      version = parsed;
     }
     if (!extUrl && (!version || !version.startsWith("1."))) return { installed: true, version, status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode 1.x is required" };
     const server = await startServer(module, params.cwd ?? process.cwd(), params.launch, params);

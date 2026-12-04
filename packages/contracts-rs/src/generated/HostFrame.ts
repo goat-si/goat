@@ -18,9 +18,6 @@ import type { Epoch } from "./Epoch.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
-import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
-import type { GitStackedAction } from "./GitStackedAction.ts";
-import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostPressure } from "./HostPressure.ts";
@@ -59,7 +56,6 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
-import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
 
 /**
  * Frames the host sends.
@@ -106,6 +102,26 @@ remoteDeleteArchive?: boolean,
  */
 softDeleteReceipts?: boolean,
 /**
+ * This host sends a person's answer to a secret request of a thread on another machine
+ * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+ * never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+ * when false.
+ */
+remoteSecretAnswers?: boolean,
+/**
+ * This host serves images, files and pages of a thread on another machine
+ * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+ * this host streams its bytes over the direct peer link. Clients send `machine` on them only
+ * when this is true. Omitted when false.
+ */
+remoteAssets?: boolean,
+/**
+ * This host reads the skills of a thread on another machine from that machine
+ * (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+ * Clients send `machine` on it only when this is true. Omitted when false.
+ */
+remoteSkills?: boolean,
+/**
  * True when this host can keep the machine awake while agents work (C5-35; v1 environment
  * capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
  * Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -150,12 +166,6 @@ screenRelayReady?: boolean,
  * split-feature switch). Omitted when false.
  */
 forge?: boolean,
-/**
- * True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,
- * `subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).
- * Omitted when false.
- */
-vcsLiveStatus?: boolean,
 /**
  * True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
  * `create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.
@@ -299,25 +309,4 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | {
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "git_action_progress",
-/**
- * Forwarded origin; absent for this host.
- */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "vcs_status_changed",
-/**
- * Forwarded origin; absent for this host.
- */
-machine?: MachineRef, subId: string, cwd: string,
-/**
- * Monotonic revision counter (at most [crate::limits::MAX_SAFE_WIRE_INTEGER]).
- */
-revision: number,
-/**
- * What triggered this frame (`snapshot`, `local`, or `remote`). Absent-only for forward
- * compatibility.
- */
-updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_branch_changed",
-/**
- * Forwarded origin; absent for this host.
- */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, };

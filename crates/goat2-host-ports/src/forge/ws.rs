@@ -733,6 +733,9 @@ pub async fn serve_vcs_status_subscription(
         if !include_branch_changes {
             status.branch_changes = None;
         }
+        if status.is_repo {
+            forge.attach_publish_pending(&cwd, &mut status).await;
+        }
         if include_pr && status.is_repo {
             forge
                 .enrich_status_pr(&cwd, thread_id.as_ref(), &mut status)
@@ -757,6 +760,9 @@ pub async fn serve_vcs_status_subscription(
         let mut status = update.status;
         if !include_branch_changes {
             status.branch_changes = None;
+        }
+        if status.is_repo {
+            forge.attach_publish_pending(&cwd, &mut status).await;
         }
         if include_pr && status.is_repo {
             forge

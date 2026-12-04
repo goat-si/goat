@@ -17,6 +17,8 @@ import type {
   ForgeProviderStatus,
   GitActionProgressEvent,
   GitActionResult,
+  GitInitResult,
+  PublishRepositoryResult,
   GitStackedAction,
   GitStatusResult,
   MachineRef,
@@ -451,6 +453,8 @@ export interface ForgePort {
   /** Monotonic version counter bumped on capability changes and PR updates. */
   getVersion(): number;
   getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
+  initGit(input: Omit<CommandBody<"git_init">, "type">): Promise<GitInitResult>;
+  publishRepository?(input: Omit<CommandBody<"publish_repository">, "type">, clientRequestId?: string): Promise<PublishRepositoryResult>;
   runGitAction(
     input: ForgeGitActionInput,
     options?: { readonly onProgress?: (event: GitActionProgressEvent) => void },
@@ -731,17 +735,30 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return parsed;
       });
     },
+    async initGit(input) {
+      if (!enabled) throw unavailableError();
+      const result = await client.gitInit(input);
+      if (!result.ok) throw new Error(result.error?.message ?? "Git initialization failed.");
+      if (!result.value?.gitInit) throw new Error("Invalid git_init response from host.");
+      clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId));
+      return result.value.gitInit;
+    },
+    async publishRepository(input, clientRequestId) {
+      if (!enabled) throw unavailableError();
+      try {
+        const result = await client.publishRepository(input, clientRequestId);
+        if (!result.ok) throw new Error(result.error?.message ?? "Repository publishing failed.");
+        if (!result.value?.publishRepository) throw new Error("Invalid publish_repository response from host.");
+        return result.value.publishRepository;
+      } finally { clearCachedLiveGitStatus(client, normalizeWorkspaceKey(input.cwd, resolveScopeMachineNodeId(client, input).machineNodeId)); }
+    },
     async runGitAction(input, options) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const result = await client.gitRunAction(input, undefined, options);
-      if (!result.ok) {
-        throw new Error(result.error?.message ?? "Git action failed.");
-      }
+      if (!result.ok) throw new Error(result.error?.message ?? "Git action failed.");
       const gitAction = result.value?.gitAction;
-      if (!gitAction) {
-        throw new Error("Invalid git_run_action response from host.");
-      }
+      if (!gitAction) throw new Error("Invalid git_run_action response from host.");
       if (input.action !== "commit") {
         if (input.threadId !== undefined) {
           threadCache.delete(scopedThreadCacheKey(input.threadId, machineNodeId));
@@ -887,6 +904,7 @@ const DISABLED_PORT: ForgePort = {
   getVersion: () => 0,
   subscribe: () => () => {},
   getGitStatus: async () => { throw unavailableError(); },
+  initGit: async () => { throw unavailableError(); },
   runGitAction: async () => { throw unavailableError(); },
   getThreadPullRequest: async () => ({ pullRequest: null }),
   getPullRequest: async () => { throw unavailableError(); },

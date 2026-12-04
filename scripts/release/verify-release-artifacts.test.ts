@@ -5,49 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV,
-  GOAT2_APPLE_TEAM_ID,
-  GOAT2_CLI_BINARIES,
-  GOAT2_RELEASES_REPO,
-  cliArchiveFileName,
-  cliArchiveStem,
-  desktopPackageFileName,
-  expectedCuHelperBundleId,
-  expectedDesktopBundleId,
-  macDmgFileName,
-  macZipFileName,
-  parseSha256Sums,
-  releaseManifestFileName,
-  requiredServerArchiveEntries,
-  verifyEd25519Base64,
-  verifyReportFileName,
-  type CommandResult,
-  type CommandRunner,
-  type CrossArch,
-  type CrossPlatform,
-  type MacVerifyReport,
-  type PlatformVerifyReport,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO, GOAT2_SERVER_HELPERS,
+  cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
+  macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName, requiredServerArchiveEntries,
+  verifyEd25519Base64, verifyReportFileName,
+  type CommandResult, type CommandRunner, type CrossArch, type CrossPlatform, type MacVerifyReport, type PlatformVerifyReport, type ReleasePlatform,
 } from "./release-types.ts";
 import {
-  assembleReleaseArtifacts,
-  checkEntitlementsProblems,
-  checkInfoPlistProblems,
-  parseVerifyArgs,
-  parseXmlPlist,
-  verifyMacArtifacts,
-  verifyPlatformArtifacts,
+  assembleReleaseArtifacts, checkEntitlementsProblems, checkInfoPlistProblems, parseVerifyArgs, parseXmlPlist,
+  verifyMacArtifacts, verifyPlatformArtifacts,
 } from "./verify-release-artifacts.ts";
 import {
-  buildMinimalElfBuffer,
-  buildMinimalMachOBuffer,
-  buildMinimalNsisPeBuffer,
-  buildMinimalPeBuffer,
-  inspectElfArch,
-  inspectMachOArch,
-  inspectNsisInstaller,
-  inspectPeMachine,
-  publicKeyPemSha256,
-  readBundledPublicKeySha256,
+  buildMinimalElfBuffer, buildMinimalMachOBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer,
+  inspectElfArch, inspectMachOArch, inspectNsisInstaller, inspectPeMachine, publicKeyPemSha256, readBundledPublicKeySha256,
 } from "./verify-binary-format.ts";
 
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -114,6 +84,7 @@ interface MockVerifyConfig {
   readonly machOArch?: "arm64" | "x64" | "universal";
   readonly dmgPubKeyPem?: string;
   readonly zipPubKeyPem?: string;
+  readonly omitAppPen?: boolean;
 }
 
 async function seedMockAppTree(
@@ -121,6 +92,7 @@ async function seedMockAppTree(
   addDsym: boolean,
   machOArch: "arm64" | "x64" | "universal",
   pubKeyPem?: string,
+  omitPen = false,
 ): Promise<void> {
   const appDir = join(rootDir, "GOAT 2 (Nightly).app");
   await mkdir(join(appDir, "Contents", "Resources", "bin"), { recursive: true });
@@ -133,7 +105,7 @@ async function seedMockAppTree(
     "helper-plist",
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
-  for (const bin of GOAT2_CLI_BINARIES) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [GOAT2_PEN_BINARY])]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   if (pubKeyPem !== undefined) {
@@ -156,7 +128,7 @@ function createMockVerifyRunner(
   return async (program, args): Promise<CommandResult> => {
     if (program === "hdiutil" && args[0] === "attach") {
       const mp = args[args.indexOf("-mountpoint") + 1] ?? "";
-      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem);
+      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
       state.attached = true;
       return { exitCode: 0, stdout: "", stderr: "" };
     }
@@ -166,7 +138,7 @@ function createMockVerifyRunner(
     }
     if (program === "ditto" && args[0] === "-x") {
       const dest = args[3] ?? "";
-      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem);
+      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
       if (cfg.zipSymlinkEscape) {
         await symlink("/etc/passwd", join(dest, "GOAT 2 (Nightly).app", "escape-link"));
       }
@@ -243,12 +215,19 @@ function createMockVerifyRunner(
       ];
       return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
     }
+    if (program.endsWith("/node/bin/node") && args[0] === "--version") {
+      return { exitCode: 0, stdout: "v26.12.1\n", stderr: "" };
+    }
+    if (program.endsWith("/hc") && args[0] === "--version") {
+      return { exitCode: 0, stdout: "herdr-core 0.1.22\n", stderr: "" };
+    }
+    if (program.endsWith("/goat2-pen") && args[0] === "version") return { exitCode: 0, stdout: `pen ${cfg.version}\n`, stderr: "" };
     if (program === "tar" && args[0] === "-xzf") {
       const dest = args[args.indexOf("-C") + 1] ?? "";
       const rootDir = join(dest, cliStem);
       await mkdir(rootDir, { recursive: true });
       const machBuf = buildMinimalMachOBuffer(machArch);
-      for (const bin of GOAT2_CLI_BINARIES) await writeFile(join(rootDir, bin), machBuf);
+      for (const bin of GOAT2_CLI_BINARIES) await writeFile(join(rootDir, bin), machBuf, { mode: 0o755 });
       await writeFile(join(rootDir, "LICENSE"), "MIT\n");
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(
@@ -260,9 +239,10 @@ function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen"],
         }),
       );
+      await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (program.endsWith("/goat2") || program.endsWith("/goat2-host")) {
@@ -280,9 +260,18 @@ function createMockVerifyRunner(
 // The server archive's release key when a test gives the desktop bundle none.
 const SERVER_ONLY_KEY_PEM = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
 
+async function seedDesktopHelpers(resourcesDir: string): Promise<void> {
+  for (const h of GOAT2_SERVER_HELPERS) {
+    await mkdir(join(resourcesDir, h, "dist"), { recursive: true });
+    await mkdir(join(resourcesDir, h, "node_modules"), { recursive: true });
+    await writeFile(join(resourcesDir, h, "package.json"), "{}");
+    await writeFile(join(resourcesDir, h, "dist", "main.js"), "// helper\n");
+  }
+}
+
 async function seedServerPieces(
   rootDir: string,
-  platform: CrossPlatform,
+  platform: ReleasePlatform,
   arch: CrossArch,
   exeBytes: Buffer,
   keyPem: string,
@@ -295,8 +284,10 @@ async function seedServerPieces(
       await mkdir(join(rootDir, rel), { recursive: true });
     } else {
       await mkdir(join(rootDir, rel, ".."), { recursive: true });
-      const executable = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe";
-      await writeFile(join(rootDir, rel), executable ? exeBytes : rel === "release-public-key.pem" ? keyPem : "piece\n");
+      const isWinX64Hc = platform === "windows" && (rel === "hc.exe" || rel === "conpty/conpty.dll" || rel === "conpty/x64/OpenConsole.exe");
+      const isBin = rel === "hc" || rel === "node/bin/node" || rel === "node/node.exe" || rel === "libonnxruntime.so" || rel === "onnxruntime.dll" || rel === "goat2-pen" || rel === "goat2-pen.exe";
+      const content = isWinX64Hc ? buildMinimalPeBuffer("x64") : isBin ? exeBytes : rel === "release-public-key.pem" ? keyPem : "piece\n";
+      await writeFile(join(rootDir, rel), content, { mode: 0o755 });
     }
   }
 }
@@ -316,17 +307,20 @@ function createMockPlatformRunner(params: {
   readonly omitServerPieces?: readonly string[];
   readonly serverKeyPem?: string;
   readonly nodeVersionStdout?: string;
+  readonly penVersionStdout?: string;
 }): CommandRunner {
   const stem = cliArchiveStem(params.platform, params.arch);
   const desktopStem = desktopPackageFileName(params.channel, params.version, params.shortSha, params.platform, params.arch).replace(/\.tar\.gz$/u, "");
   const linuxExe = params.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
   const binArch = params.binaryArchOverride ?? params.arch;
   const expectedBins = params.platform === "windows" ? GOAT2_CLI_BINARIES.map((b) => `${b}.exe`) : [...GOAT2_CLI_BINARIES];
+  const manifestBins = [...expectedBins, params.platform === "windows" ? "goat2-pen.exe" : "goat2-pen"];
 
   return async (program, args, options): Promise<CommandResult> => {
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
       return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
     }
+    if ((program.endsWith("/goat2-pen") || program.endsWith("goat2-pen.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
     if (program === "tar" && args[0] === "-tzf") {
       const target = args[1] ?? "";
       if (target.includes("GOAT-2-")) {
@@ -369,7 +363,11 @@ function createMockPlatformRunner(params: {
           `[Desktop Entry]\nType=Application\n${params.desktopExecLine ?? `Exec=${wrapperName} %U`}\n`,
         );
         await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
-        for (const b of GOAT2_CLI_BINARIES) await writeFile(join(appRoot, "resources", "bin", b), elfBytes);
+        for (const b of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, "hc", "libonnxruntime.so"]) await writeFile(join(appRoot, "resources", "bin", b), elfBytes, { mode: 0o755 });
+        await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
+        await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+        await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
+        await seedDesktopHelpers(join(appRoot, "resources"));
         if (params.pubKeyPem !== undefined) {
           await writeFile(join(appRoot, "resources", "release-public-key.pem"), params.pubKeyPem, "utf8");
         }
@@ -383,7 +381,7 @@ function createMockPlatformRunner(params: {
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(
         join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
+        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -409,7 +407,7 @@ function createMockPlatformRunner(params: {
       await writeFile(join(rootDir, "NOTICE"), "Notice\n");
       await writeFile(
         join(rootDir, "runtime-manifest.json"),
-        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: expectedBins }),
+        JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
       return { exitCode: 0, stdout: "", stderr: "" };
@@ -429,9 +427,17 @@ async function seedWindowsStagedApp(
   const peBytes = buildMinimalPeBuffer(arch);
   await writeFile(join(stagedDir, `${appName}.exe`), peBytes);
   await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
-  for (const bin of GOAT2_CLI_BINARIES) {
+  for (const bin of [...GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY]) {
     await writeFile(join(stagedDir, "resources", "bin", `${bin}.exe`), peBytes);
   }
+  await writeFile(join(stagedDir, "resources", "bin", "onnxruntime.dll"), peBytes);
+  await writeFile(join(stagedDir, "resources", "bin", "hc.exe"), buildMinimalPeBuffer("x64"));
+  await mkdir(join(stagedDir, "resources", "bin", "conpty", "x64"), { recursive: true });
+  await writeFile(join(stagedDir, "resources", "bin", "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
+  await writeFile(join(stagedDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
+  await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
+  await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+  await seedDesktopHelpers(join(stagedDir, "resources"));
   if (pubKeyPem !== undefined) {
     await writeFile(join(stagedDir, "resources", "release-public-key.pem"), pubKeyPem, "utf8");
   }
@@ -580,6 +586,8 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.equal(report.stapled, true);
       assert.equal(report.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
       assert.equal(report.inputs.length, 3);
+      assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
+      assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       assert.equal(state.attached, true);
       assert.equal(state.detached, true);
       assert.equal(state.executedCliSmoke, true);
@@ -607,7 +615,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
               version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA,
               infoPlistXml: makeValidInfoPlistXml(STABLE_VERSION, TEST_SHA, "si.goat.goat2.nightly"),
               helperBundleId: "si.goat.goat2.nightly.computer-use",
-              zipSymlinkEscape: true, cliBadAuthority: true, machOArch: "x64",
+              zipSymlinkEscape: true, cliBadAuthority: true, machOArch: "x64", omitAppPen: true,
               dmgPubKeyPem: k2,
             },
             state,
@@ -625,6 +633,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.match(joined, /is not arm64/u);
       assert.match(joined, /bundled release-public-key\.pem mismatch/u);
       assert.match(joined, /skipped CLI smoke execution/u);
+      assert.match(joined, /missing required binary Contents\/Resources\/bin\/goat2-pen/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }
@@ -710,6 +719,7 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       );
       assert.equal(okReport.ok, true);
       assert.equal(okReport.bundledPublicKeySha256, publicKeyPemSha256(pubPem));
+      assert.ok(okReport.checks.some((c) => c.endsWith(`resources/bin/goat2-pen version (pen ${STABLE_VERSION})`)), okReport.checks.join("\n"));
 
       // Reject bare Exec=goat2 %U, wrong ELF arch (arm64 in x64 package), and mismatched bundled public key.
       await assert.rejects(() =>
@@ -761,6 +771,15 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       assert.match(missing, /missing server piece node\/bin\/node/u);
       assert.match(missing, /missing server piece hc/u);
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);
+
+      // The Pen 2 node ships beside goat2-host in every server archive; one without it, or not this release's build, is refused.
+      assert.ok(ok.checks.some((c) => c.includes(`goat2-pen version (pen ${STABLE_VERSION})`)), ok.checks.join("\n"));
+      const penCases = [["no-pen", { omitServerPieces: ["goat2-pen"] }, /missing server piece goat2-pen/u], ["pen-version", { penVersionStdout: "pen dev\n" }, /goat2-pen version printed "pen dev", expected "pen /u]] as const;
+      for (const [name, opts, problem] of penCases) {
+        const reportPath = join(work, `${name}.json`);
+        await assert.rejects(() => verifyPlatformArtifacts({ platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath }, createMockPlatformRunner({ ...base, ...opts })));
+        assert.match((JSON.parse(await readFile(reportPath, "utf8")) as PlatformVerifyReport).problems.join("\n"), problem);
+      }
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(

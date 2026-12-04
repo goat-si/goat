@@ -209,6 +209,51 @@ fn parses_all_subcommands_cleanly() {
         parse_slice(&["settings", "-h"]).unwrap().command,
         CliCommand::Help
     );
+    assert!(super::args::HELP_TEXT.contains("-V, --version"));
+    assert_eq!(
+        parse_slice(&["--version"]).unwrap().command,
+        CliCommand::Version
+    );
+    assert_eq!(parse_slice(&["-V"]).unwrap().command, CliCommand::Version);
+    let version_json = parse_slice(&["--version", "--json"]).unwrap();
+    assert!(version_json.json);
+    assert_eq!(version_json.command, CliCommand::Version);
+    let short_version_json = parse_slice(&["--json", "-V"]).unwrap();
+    assert!(short_version_json.json);
+    assert_eq!(short_version_json.command, CliCommand::Version);
+    assert_eq!(
+        parse_slice(&["update", "check", "--version", "1.2.3"])
+            .unwrap()
+            .command,
+        CliCommand::UpdateCheck {
+            version: Some("1.2.3".into()),
+            base_url: None,
+            prefix: None,
+        }
+    );
+    assert!(parse_slice(&["--version", "extra"]).is_err());
+    assert!(parse_slice(&["--", "--version"]).is_err());
+    assert!(parse_slice(&["settings", "--version"]).is_err());
+}
+
+#[tokio::test]
+async fn version_flags_render_text_and_json_cleanly() {
+    let expected = goat2_host_kit::build_info::version();
+
+    for flag in ["--version", "-V"] {
+        let out = super::run_args(vec![flag.into()]).await;
+        assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+        assert!(out.stderr.is_empty(), "stderr={}", out.stderr);
+        assert_eq!(out.stdout, format!("goat2 {expected}"));
+    }
+
+    let json_out = super::run_args(vec!["--version".into(), "--json".into()]).await;
+    assert_eq!(json_out.exit_code, EXIT_OK, "stderr={}", json_out.stderr);
+    assert!(json_out.stderr.is_empty(), "stderr={}", json_out.stderr);
+    assert_eq!(
+        json_out.stdout,
+        serde_json::json!({ "version": expected }).to_string()
+    );
 }
 
 #[test]
@@ -2338,7 +2383,7 @@ fn rejects_invalid_domain_flags_without_leaking_secrets() {
 }
 
 #[tokio::test]
-async fn config_keys_lists_all_25_settings_offline() {
+async fn config_keys_lists_all_27_settings_offline() {
     let dir = tempfile::tempdir().unwrap();
     let cmd = CliCommand::Config(ConfigCommand::Keys);
     let outcome = config_cmd::execute(dir.path(), &ConfigCommand::Keys).await;
@@ -2348,7 +2393,7 @@ async fn config_keys_lists_all_25_settings_offline() {
     let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
-    assert_eq!(keys.len(), 25);
+    assert_eq!(keys.len(), 27);
 
     let agent_count = keys
         .iter()
@@ -2359,8 +2404,8 @@ async fn config_keys_lists_all_25_settings_offline() {
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
     assert_eq!(agent_count, 12);
-    // Memory v2 adds four person-only keys: retention, dreaming, L1 approval, semantic search.
-    assert_eq!(person_only_count, 13);
+    // Memory v2 adds four person-only keys; automatic updates add two (runtime, server).
+    assert_eq!(person_only_count, 15);
     for key in [
         "memoryEpisodicRetention",
         "memoryDreamEnabled",

@@ -1,4 +1,6 @@
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
+import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
+import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
 // `GitStackedAction`, and `GitActionResult`. Provides the split quick-action button,
@@ -52,6 +54,7 @@ import {
   CommitFileOpenButton,
   DefaultBranchActionDialog,
   GitBranchPrRow,
+  InitializeGitRow,
   isBranchToolbarShowingPr,
   QuickActionIcon,
   toScopedThreadRef,
@@ -148,9 +151,11 @@ function LocalGitActionsControl({
   const { port, enabled, version } = useForgePort(client);
   const draftWorkspace = useNewThreadDraft().workspace;
   const serverThread = useQuietThreadShell(toScopedThreadRef(draftId, activeThreadRef));
+  const openPublishLink = useOpenLink(toScopedThreadRef(draftId, activeThreadRef));
   const draftWriteBlocked = draftId === GOAT2_NEW_THREAD_DRAFT_ID && draftWorkspace.envMode === "worktree" && !draftWorkspace.worktreePath;
   const draftWriteReason = "Start the worktree thread before changing Git.";
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
+  const scopeMachine = client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -165,8 +170,8 @@ function LocalGitActionsControl({
     readonly loading: boolean;
   }>({ scope: currentScope, loading: false });
   const [isBusy, setIsBusy] = useState(false);
-  // A second click can land before the busy state re-renders; the ref closes that window.
-  const actionBusy = useRef(false);
+  const actionBusy = useRef(false); // A second click can land before the busy state re-renders; the ref closes that window.
+  const [publishOpen, setPublishOpen] = useState(false);
   const [actionProgress, setActionProgress] = useState<LiveGitActionProgressState | null>(null);
   const { visibleInlineSuccess, setInlineSuccess } = useInlineGitActionSuccess(currentScope);
   const progressLabelId = useId();
@@ -197,6 +202,7 @@ function LocalGitActionsControl({
       setStatusEntry({ scope: currentScope, status: null, error: null });
       setPrLoadingState({ scope: currentScope, loading: false });
       setActiveDialog(null);
+      setPublishOpen(false);
       setCommitMessage("");
       setPrTitle("");
       setPrBody("");
@@ -353,7 +359,7 @@ function LocalGitActionsControl({
     <Spinner aria-hidden className="size-3.5 shrink-0" />
     <span>Loading Git status...</span>
   </div>;
-  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
+  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   const activeActionProgress = actionProgress?.scope === currentScope ? actionProgress : null;
   const gitActionProgress = resolveGitActionProgressPresentation({
     isRunning: isBusy && activeActionProgress !== null,
@@ -718,6 +724,7 @@ function LocalGitActionsControl({
                     </MenuItem>
                   );
                 })}
+                {gitStatus?.isRepo && (!hasPrimaryRemote || gitStatus.publishPending) && <MenuItem disabled={isBusy || draftWriteBlocked || (!resolvedThreadId && !draftId)} onClick={() => setPublishOpen(true)}><MenuItemLabel>{gitStatus.publishPending ? "Resume publishing..." : "Publish repository..."}</MenuItemLabel></MenuItem>}
                 <BehindUpstreamHint gitStatus={gitStatus} />
                 {gitStatus && gitStatus.refName === null ? (
                   <p className="px-2 py-1.5 text-xs text-warning">
@@ -752,6 +759,7 @@ function LocalGitActionsControl({
         />
       ) : null}
       {/* Commit / Push / Create PR dialog (v1 GitActionsControl.tsx:1106-1282) */}
+      {publishOpen && <PublishRepositoryDialog open={publishOpen} onOpenChange={setPublishOpen} port={port} cwd={gitCwd} threadId={resolvedThreadId} {...(scopeMachine ? { machine: scopeMachine } : {})} {...(gitStatus?.publishPending ? { resume: gitStatus.publishPending } : {})} openLink={openPublishLink} onPublished={() => { notifyWorkspaceMutation(gitCwd, scopeMachine?.nodeId); setReloadTick((tick) => tick + 1); }} />}
       <Dialog
         open={visibleDialog !== null}
         onOpenChange={(open) => {

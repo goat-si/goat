@@ -2209,8 +2209,16 @@ fn registry_schema_fields_match_structs() {
                 );
                 fields::<api::ThreadStartMcpInput>(&full);
             }
-            "thread.launch" => fields::<api::ThreadLaunchArgs>(e),
-            "task.create" => fields::<api::TaskCreateArgs>(e),
+            "thread.launch" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                fields::<api::ThreadLaunchArgs>(&full);
+            }
+            "task.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                fields::<api::TaskCreateArgs>(&full);
+            }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),

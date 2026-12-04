@@ -44,7 +44,7 @@ import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
-import { toServerProvider } from "../providerPort";
+import { tryToServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
@@ -129,12 +129,13 @@ function StartedThreadLimits({ card }: { readonly card: ThreadCard }) {
   const entries = useProviderEntries();
   const feed = useProviderFeed();
   if (feed?.status !== "live" || entries === null) return null;
-  const providers = entries.map((entry: ServerProviderEntry) => {
-    const provider = toServerProvider(entry);
+  const providers = entries.flatMap((entry: ServerProviderEntry) => {
+    const provider = tryToServerProvider(entry);
+    if (provider === null) return [];
     const usageLimits = entry.usage?.status === "stale" || entry.usage?.status === "unavailable"
       ? null
       : providerUsageToV1Limits(entry);
-    return usageLimits === null ? provider : { ...provider, usageLimits };
+    return [usageLimits === null ? provider : { ...provider, usageLimits }];
   });
   return <ThreadDetailsLimits
     providerInstanceId={ProviderInstanceId.make(card.engine.providerInstanceId)}

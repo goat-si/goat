@@ -36,6 +36,7 @@ import type {
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
+import { decodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -266,12 +267,13 @@ function toStackedActionResult(result: GitActionResult): GitRunStackedActionResu
 
 export function listGoat2VcsRefs(
   wire: Wire,
-  input: VcsListRefsInput,
+  input: VcsListRefsInput & { readonly threadId?: string },
 ): Effect.Effect<VcsListRefsResult, GitCommandError> {
   return wire
     .command({
       type: "list_refs",
       cwd: input.cwd,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       ...(input.query !== undefined ? { query: input.query } : {}),
       ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       ...(input.includeMatchingRemoteRefs !== undefined
@@ -329,6 +331,7 @@ function readGitStatus(
   wire: Wire,
   cwd: string,
   includePr: boolean,
+  threadId?: string,
   options?: { readonly includeBranchChanges?: boolean; readonly refreshUpstream?: boolean },
 ): Effect.Effect<GitStatusResult, GitManagerError> {
   return wire
@@ -336,6 +339,7 @@ function readGitStatus(
       type: "git_status",
       cwd,
       includePr,
+      ...(threadId ? { threadId } : {}),
       ...(options?.includeBranchChanges ? { includeBranchChanges: true } : {}),
       ...(options?.refreshUpstream ? { refreshUpstream: true } : {}),
     })
@@ -366,7 +370,7 @@ function readGitStatus(
 
 export function refreshGoat2VcsStatus(
   wire: Wire,
-  input: VcsStatusInput & { readonly localOnly?: boolean },
+  input: VcsStatusInput & { readonly localOnly?: boolean; readonly threadId?: string },
 ): Effect.Effect<VcsRefreshStatusResult, GitManagerError> {
   const fetchRemote = input.localOnly !== true;
   const readEffect =
@@ -377,6 +381,7 @@ export function refreshGoat2VcsStatus(
             cwd: input.cwd,
             includePr: true,
             includeBranchChanges: true,
+            ...(input.threadId ? { threadId: input.threadId } : {}),
           })
           .pipe(
             Effect.flatMap((value) =>
@@ -401,12 +406,14 @@ export function refreshGoat2VcsStatus(
                   }),
             ),
           )
-      : readGitStatus(wire, input.cwd, fetchRemote, {
+      : readGitStatus(wire, input.cwd, fetchRemote, input.threadId, {
           includeBranchChanges: true,
           refreshUpstream: fetchRemote,
         });
   return readEffect.pipe(
-    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+    Effect.tap((status) =>
+      Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status)),
+    ),
     Effect.map((status) => {
       const { local, remote } = splitGitStatus(status);
       return { ...local, ...remote };
@@ -416,7 +423,7 @@ export function refreshGoat2VcsStatus(
 
 export function subscribeGoat2VcsStatus(
   wire: Wire,
-  input: VcsStatusSubscriptionInput,
+  input: VcsStatusSubscriptionInput & { readonly threadId?: string },
 ): Stream.Stream<VcsStatusStreamEvent, GitManagerError> {
   const includeRemote = input.includeRemote !== false;
   if (wire.vcsLiveStatus?.() === true) {
@@ -427,6 +434,7 @@ export function subscribeGoat2VcsStatus(
         cwd: input.cwd,
         includePr: includeRemote,
         includeBranchChanges: true,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
       })
       .pipe(
         Stream.filter(
@@ -434,7 +442,7 @@ export function subscribeGoat2VcsStatus(
             frame.type === "vcs_status_changed",
         ),
         Stream.flatMap((frame) => {
-          publishGitStatus(wire, input.cwd, frame.status);
+          publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), frame.status);
           if (!sawInitial || frame.updateKind === "snapshot") {
             sawInitial = true;
             return Stream.fromIterable<VcsStatusStreamEvent>([toStatusSnapshot(frame.status, includeRemote)]);
@@ -470,13 +478,13 @@ export function subscribeGoat2VcsStatus(
   return Stream.callback<VcsStatusStreamEvent, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
-        const initial = yield* readGitStatus(wire, input.cwd, includeRemote, {
+        const initial = yield* readGitStatus(wire, input.cwd, includeRemote, input.threadId, {
           includeBranchChanges: true,
         });
         Queue.offerUnsafe(queue, toStatusSnapshot(initial, includeRemote));
         const unregister = yield* Effect.acquireRelease(
           Effect.sync(() =>
-            addGitStatusListener(wire, input.cwd, (nextStatus) => {
+            addGitStatusListener(wire, JSON.stringify([input.cwd, input.threadId ?? null]), (nextStatus) => {
               Queue.offerUnsafe(queue, toStatusSnapshot(nextStatus, includeRemote));
             }),
           ),
@@ -509,7 +517,7 @@ export function subscribeGoat2VcsStatus(
 
 export function subscribeGoat2VcsBranch(
   wire: Wire,
-  input: VcsStatusInput,
+  input: VcsStatusInput & { readonly threadId?: string },
 ): Stream.Stream<VcsBranchStatus, GitManagerError> {
   if (wire.vcsLiveStatus?.() === true) {
     let lastKey: string | null = null;
@@ -517,6 +525,7 @@ export function subscribeGoat2VcsBranch(
       .subscribe({
         type: "subscribe_vcs_branch",
         cwd: input.cwd,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
       })
       .pipe(
         Stream.filter(
@@ -543,13 +552,13 @@ export function subscribeGoat2VcsBranch(
   return Stream.callback<VcsBranchStatus, GitManagerError>(
     (queue) =>
       Effect.gen(function* () {
-        const initial = yield* readGitStatus(wire, input.cwd, false);
+        const initial = yield* readGitStatus(wire, input.cwd, false, input.threadId);
         let lastRefName = initial.refName;
         let lastIsRepo = initial.isRepo;
         Queue.offerUnsafe(queue, { refName: lastRefName, isRepo: lastIsRepo });
         const unregister = yield* Effect.acquireRelease(
           Effect.sync(() =>
-            addGitStatusListener(wire, input.cwd, (nextStatus) => {
+            addGitStatusListener(wire, JSON.stringify([input.cwd, input.threadId ?? null]), (nextStatus) => {
               if (nextStatus.refName === lastRefName && nextStatus.isRepo === lastIsRepo) {
                 return;
               }
@@ -587,10 +596,10 @@ export function subscribeGoat2VcsBranch(
 
 export function refreshGoat2VcsBranch(
   wire: Wire,
-  input: VcsStatusInput,
+  input: VcsStatusInput & { readonly threadId?: string },
 ): Effect.Effect<void, GitManagerError> {
-  return readGitStatus(wire, input.cwd, false).pipe(
-    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+  return readGitStatus(wire, input.cwd, false, input.threadId).pipe(
+    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status))),
     Effect.asVoid,
   );
 }
@@ -660,8 +669,12 @@ export function runGoat2GitStackedAction(
                     }),
                   );
                 }
-                return readGitStatus(wire, input.cwd, true).pipe(
-                  Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+                return readGitStatus(wire, input.cwd, true, input.threadId).pipe(
+                  Effect.tap((status) =>
+                    Effect.sync(() =>
+                      publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status),
+                    ),
+                  ),
                   Effect.ignore,
                   Effect.tap(() =>
                     Effect.sync(() => {
@@ -807,20 +820,21 @@ export function getGoat2TurnDiff(
 
 export function createGoat2VcsRef(
   wire: Wire,
-  input: VcsCreateRefInput,
+  input: VcsCreateRefInput & { readonly threadId?: string },
 ): Effect.Effect<VcsCreateRefResult, GitCommandError> {
   return wire
     .command({
       type: "git_create_branch",
       cwd: input.cwd,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       branch: input.refName,
       ...(input.switchRef !== undefined ? { checkout: input.switchRef } : {}),
     })
     .pipe(
       Effect.flatMap((value) => {
         const refName = value?.gitCreateBranch?.branch ?? input.refName;
-        return readGitStatus(wire, input.cwd, false).pipe(
-          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+        return readGitStatus(wire, input.cwd, false, input.threadId).pipe(
+          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status))),
           Effect.ignore,
           Effect.as<VcsCreateRefResult>({ refName }),
         );
@@ -840,19 +854,20 @@ export function createGoat2VcsRef(
 
 export function switchGoat2VcsRef(
   wire: Wire,
-  input: VcsSwitchRefInput,
+  input: VcsSwitchRefInput & { readonly threadId?: string },
 ): Effect.Effect<VcsSwitchRefResult, GitCommandError> {
   return wire
     .command({
       type: "git_checkout_branch",
       cwd: input.cwd,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
       branch: input.refName,
     })
     .pipe(
       Effect.flatMap((value) => {
         const refName = value?.gitCheckoutBranch?.branch ?? input.refName;
-        return readGitStatus(wire, input.cwd, false).pipe(
-          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+        return readGitStatus(wire, input.cwd, false, input.threadId).pipe(
+          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, JSON.stringify([input.cwd, input.threadId ?? null]), status))),
           Effect.ignore,
           Effect.as<VcsSwitchRefResult>({ refName }),
         );
@@ -950,9 +965,10 @@ function parseGitPullResult(value: unknown): PendingGitPullResult | null {
 
 export function pullGoat2VcsBranch(
   wire: Wire,
-  input: VcsPullInput,
+  input: VcsPullInput & { readonly threadId?: string },
 ): Effect.Effect<VcsPullResult, GitCommandError> {
   return Effect.gen(function* () {
+    if (input.threadId && decodeRemoteMachineThreadId(input.threadId)) return yield* Effect.fail(new Error("Pull on a remote machine is not available from here yet. Use its terminal."));
     const status = yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runHead);
     if (Option.isNone(status) || !hostSupportsGitPull(status.value)) {
       return yield* Effect.fail(

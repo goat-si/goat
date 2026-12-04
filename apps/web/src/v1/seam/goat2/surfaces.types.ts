@@ -817,6 +817,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   botName?: string | null | undefined;
   /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
   locale?: "en" | "ko" | undefined;
+  /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
+  composerArea?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -976,6 +978,24 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
+}>;
+
+/** Attached GOAT 1 QueuedRunsControl surface docked above the composer seam via ComposerBanner.Attachment/Root. */
+export declare const V1QueuedMessagesBanner: ComponentType<{
+  readonly queued: readonly import("@goat2/contracts-rs").QueuedInput[];
+  readonly threadId: string;
+  readonly running: boolean;
+  readonly machine?: import("@goat2/contracts-rs").MachineRef | undefined;
+  readonly run: (
+    command: Parameters<import("../../../host/client.ts").HostClient["command"]>[0],
+  ) => Promise<Awaited<ReturnType<import("../../../host/client.ts").HostClient["command"]>>>;
+  readonly edit: (item: import("@goat2/contracts-rs").QueuedInput) => void;
+  readonly displayText?: ((text: string) => ReactNode) | undefined;
+  readonly editingInputId?: string | null | undefined;
+  readonly onCancelEdit?: (() => void) | undefined;
+  readonly expanded?: boolean | undefined;
+  readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
+  readonly remoteLockedReason?: string | null | undefined;
 }>;
 
 /** Collects active direct same-machine child thread targets for stopping pending background subagents. */
@@ -1439,6 +1459,20 @@ export interface AboutUpdateStatusProps {
   readonly installPolicy?: AboutUpdateInstallPolicy;
   readonly installPolicyDisabled?: boolean;
   readonly onInstallPolicyChange?: (policy: AboutUpdateInstallPolicy) => void;
+  /** Notes of the offered update, newest first (desktop releaseNotes.ts). Empty or absent: nothing is shown. */
+  readonly releaseNotes?: ReadonlyArray<AboutUpdateReleaseNote>;
+  /** Releases between the running and the offered version whose notes were cut off. */
+  readonly omittedReleaseCount?: number;
+  /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
+  readonly manualDownload?: { readonly version: string; readonly url: string };
+}
+/** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
+export interface AboutUpdateReleaseNote {
+  readonly version: string;
+  readonly items: ReadonlyArray<string>;
+  readonly totalItems: number;
+  readonly intro?: string;
+  readonly stats?: string;
 }
 export declare const AboutSettingsScreen: ComponentType<{
   readonly updateStatus?: AboutUpdateStatusProps;

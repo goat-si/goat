@@ -358,7 +358,7 @@ describe("Fix 1: BotChat background-work turn hold, banner stack, and remote sto
 
     // Idle bot with running child must hold turn open in V1ThreadTimeline (backgroundWork -> Working row)
     // and show V1ThreadComposerBannerStack with background work banner.
-    const banner = host.querySelector('[data-composer-banner-surface="attached"]');
+    const banner = host.querySelector('[data-composer-banner-drawer="true"] [data-composer-banner-surface="attached"]');
     expect(banner).not.toBeNull();
     expect(banner?.textContent).toContain("Verify deploy logs");
     expect(host.querySelector('[data-goat2-timeline-root]')?.textContent ?? "").toMatch(/Working/);

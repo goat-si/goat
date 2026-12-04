@@ -951,7 +951,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitInit { .. } | ClientFrame::PublishRepository { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1049,7 +1049,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
         // Desktop live preview frame streams stay local UI only.
-        | ClientFrame::SubscribePreviewFrames { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::SubscribePreviewFrames { .. }
+        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

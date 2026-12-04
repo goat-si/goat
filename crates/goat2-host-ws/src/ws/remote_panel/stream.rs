@@ -16,9 +16,9 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_CARDS_PATH,
-    PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
 };
+use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
 type TerminalInputMap =
@@ -435,20 +435,20 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
-        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
-            send(
-                tx,
-                HostFrame::command_err(
-                    req_id,
-                    command_error(
-                        Reason::NotAvailable,
-                        format!(
-                            "Binary and media file preview on {} isn't available yet",
-                            machine_label(&machine)
-                        ),
-                    ),
-                ),
-            );
+        ClientFrame::WorkspaceAssetUrl { ref req_id, .. } => {
+            // H3: that machine mints the URL, this host serves its bytes over the peer link.
+            let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
+            let frame = frame.clone();
+            tokio::spawn(async move {
+                let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
+                send(
+                    &tx,
+                    match reply {
+                        Ok(value) => HostFrame::command_ok(req_id, value),
+                        Err(error) => HostFrame::command_err(req_id, error),
+                    },
+                );
+            });
             None
         }
         frame @ ClientFrame::GitRunAction { .. } => {
@@ -669,16 +669,6 @@ pub(super) async fn open_panel_stream_detailed(
     Ok((socket, hello))
 }
 
-async fn open_panel_stream(
-    dialer: &dyn PeerDialer,
-    machine: &MachineRef,
-    path: &str,
-) -> Result<(WebSocketStream<PeerIo>, crate::remote_links::PeerHello), ()> {
-    open_panel_stream_detailed(dialer, machine, path)
-        .await
-        .map_err(|_| ())
-}
-
 pub(super) async fn write_message(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(10), socket.send(msg)).await,
@@ -731,32 +721,27 @@ async fn forward_panel_stream(
         fail("remote_unreachable", offline());
         return;
     };
-    let requires_vcs_live_cap = matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch);
-    let has_required_caps = |caps: &[String]| {
-        caps.iter().any(|c| c == MESH_CAP_UI_REMOTE_PANELS)
-            && (!requires_vcs_live_cap || caps.iter().any(|c| c == MESH_CAP_UI_REMOTE_VCS_STATUS))
+    // One dial: the panel stream's own hello says whether the owner serves remote panels
+    // (and live VCS status/branch streaming when requested).
+    let required_cap = if matches!(kind, StreamKind::VcsStatus | StreamKind::VcsBranch) {
+        MESH_CAP_UI_REMOTE_VCS_STATUS
+    } else {
+        MESH_CAP_UI_REMOTE_PANELS
     };
-    let setup = async {
-        let (cards, hello) = open_panel_stream(&*dialer, &machine, PEER_CARDS_PATH)
-            .await
-            .map_err(|_| false)?;
-        drop(cards);
-        if !has_required_caps(&hello.hello.capabilities) {
-            return Err(true);
-        }
-        let (panel_sock, panel_hello) =
-            open_panel_stream(&*dialer, &machine, PEER_PANEL_STREAM_PATH)
-                .await
-                .map_err(|_| false)?;
-        if !has_required_caps(&panel_hello.hello.capabilities) {
-            return Err(true);
-        }
-        Ok((panel_sock, panel_hello))
-    };
+    let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, required_cap);
     let (mut socket, panel_hello) = match tokio::time::timeout(Duration::from_secs(10), setup).await
     {
-        Ok(Ok(result)) => result,
-        Ok(Err(true)) => {
+        Ok(Ok(opened))
+            if opened
+                .hello
+                .hello
+                .capabilities
+                .iter()
+                .any(|c| c == MESH_CAP_UI_REMOTE_PANELS) =>
+        {
+            (opened.socket, opened.hello)
+        }
+        Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
             fail(
                 "remote_outdated",
                 format!(

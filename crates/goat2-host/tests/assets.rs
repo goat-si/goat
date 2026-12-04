@@ -199,6 +199,7 @@ async fn create_asset_url_answers_a_url_or_a_refusal() {
         .unwrap();
     let ask = |thread: ThreadId, attachment: &str, key: &str| {
         f.host.command(ClientFrame::CreateAssetUrl {
+            machine: None,
             req_id: key.into(),
             client_request_id: key.into(),
             thread_id: thread,

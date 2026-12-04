@@ -165,6 +165,7 @@ async fn run(
                 attachments: vec![],
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: selection(),
                 runtime_mode: RuntimeMode::ApprovalRequired,
@@ -441,6 +442,7 @@ async fn run_permission_choice(
                 run_id: None,
                 model_selection: selection(),
                 runtime_mode: RuntimeMode::ApprovalRequired,
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             },
         )
         .await;

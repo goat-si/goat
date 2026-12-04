@@ -34,6 +34,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitInit { machine, .. }
+        | ClientFrame::PublishRepository { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
@@ -44,7 +46,8 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribePullRequest { machine, .. }
         | ClientFrame::SubscribeVcsStatus { machine, .. }
         | ClientFrame::SubscribeVcsBranch { machine, .. }
-        | ClientFrame::VcsRefreshUpstream { machine, .. } => {
+        | ClientFrame::VcsRefreshUpstream { machine, .. }
+        | ClientFrame::RescanGlobalSkills { machine, .. } => {
             *machine = None;
             true
         }
@@ -64,6 +67,8 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::GitRunAction { .. }
             | ClientFrame::GitCreateBranch { .. }
             | ClientFrame::GitCheckoutBranch { .. }
+            | ClientFrame::GitInit { .. }
+            | ClientFrame::PublishRepository { .. }
             | ClientFrame::GitDeleteBranch { .. }
             | ClientFrame::LinkThreadPullRequest { .. }
             | ClientFrame::UnlinkThreadPullRequest { .. }

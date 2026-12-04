@@ -781,6 +781,20 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub unread: bool,
+    /// Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's
+    /// snooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`
+    /// past the wake seq, when a person replies, or when the thread is snoozed, settled,
+    /// archived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by
+    /// the host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or
+    /// `goat.jsonl`. Omitted when None.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub woke_at: Option<String>,
     /// The last finished run's token usage (v1 provider thread `contextUsage`), folded from
     /// `run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a
     /// run arrive as the non-stored `thread_usage` frame.

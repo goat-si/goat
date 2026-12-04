@@ -3,7 +3,10 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import { OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
-import { hasUnseenCompletion } from "../state/threadListPriority.ts";
+import { hasUnseenCompletion, isThreadWoke } from "../state/threadListPriority.ts";
+import { presentThreadShell } from "../state/models.ts";
+import { threadWokeAt } from "../state/threadSettled.ts";
+import { EnvironmentId } from "@goat/contracts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -96,5 +99,69 @@ describe("GOAT 2 shell projection", () => {
     // An off-contract null (C5-34 makes the field absent-only) is still tolerated.
     const absent = { ...card("null", { lastActivityAt: later }), latestUserMessageAt: null } as unknown as ThreadCard;
     expect(projectShellSnapshot([absent], [], "host").threads[0]?.latestUserMessageAt).toBeNull();
+  });
+  it("projects host-authoritative wokeAt while ignoring manual unsnooze or host-dismissed wakes", () => {
+    const wokeAt = "2026-11-01T12:00:00.000Z";
+    const afterWake = "2026-11-01T12:05:00.000Z";
+    const snap = projectShellSnapshot(
+      [
+        // Host timer wake with unread=false: wokeAt is set -> Woke active.
+        card("timer-woke", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          wokeAt,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        // Host timer wake with unread=true: both Woke and unread active.
+        card("timer-woke-unread", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+        // Expired snooze before host timer retired it, with unread=true updating later: Woke stays active.
+        card("expired-unread", {
+          snoozedAt: at,
+          snoozedUntil: wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+        // Manual unsnooze or already-dismissed wake: lastSnoozeWakeAt set, host wokeAt omitted -> NOT Woke.
+        card("manual-unsnooze", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          updatedAt: afterWake,
+          unread: false,
+        }),
+        card("manual-unsnooze-unread", {
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: wokeAt,
+          updatedAt: afterWake,
+          unread: true,
+        }),
+      ],
+      [],
+      "host",
+    );
+    valid(snap);
+    const byId = new Map<string, ReturnType<typeof presentThreadShell>>(
+      snap.threads.map((t) => [t.id, presentThreadShell(EnvironmentId.make("host"), t)]),
+    );
+    const wokeOf = (id: string) => {
+      const shell = byId.get(id)!;
+      const candidate = threadWokeAt(shell, { now: afterWake });
+      return isThreadWoke(candidate, shell.lastVisitedAt ?? undefined) ? candidate : null;
+    };
+    expect(wokeOf("timer-woke")).toBe(wokeAt);
+    expect(wokeOf("timer-woke-unread")).toBe(wokeAt);
+    expect(wokeOf("expired-unread")).toBe(wokeAt);
+    expect(wokeOf("manual-unsnooze")).toBeNull();
+    expect(wokeOf("manual-unsnooze-unread")).toBeNull();
   });
 });

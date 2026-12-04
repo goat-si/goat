@@ -626,6 +626,55 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
     }
 }
 
+async fn matching_thread_checkout(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    repo_root: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let card = host.inner.store.card(thread_id?)?;
+    card.workspace.as_ref()?;
+    let cwd = std::path::Path::new(card.resolved_cwd())
+        .canonicalize()
+        .ok()?;
+    let root = host
+        .inner
+        .forge
+        .git_worktree_root(&cwd)
+        .await
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    (root == repo_root?.canonicalize().ok()?).then_some(cwd)
+}
+
+fn record_git_branch(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    cwd: Option<&std::path::Path>,
+    branch: &str,
+) -> Result<(), StoreError> {
+    let Some(id) = thread_id else {
+        return Ok(());
+    };
+    let Some(cwd) = cwd else {
+        return Ok(());
+    };
+    host.append_decided(id, |card| {
+        let Some(mut workspace) = card.workspace.clone() else {
+            return Vec::new();
+        };
+        let matches = std::path::Path::new(card.resolved_cwd())
+            .canonicalize()
+            .is_ok_and(|candidate| candidate == cwd);
+        if !matches || workspace.branch.as_deref() == Some(branch) {
+            return Vec::new();
+        }
+        workspace.branch = Some(branch.to_owned());
+        vec![crate::worktree::wiring::workspace_changed(workspace)]
+    })?;
+    Ok(())
+}
+
 /// [create_attachment_upload] built in its own frame and boxed: built inline, its temporaries
 /// would sit in [execute]'s poll frame, which debug builds keep for every arm at once (a merge
 /// test overflowed its 2 MiB stack).
@@ -928,6 +977,20 @@ pub(crate) async fn ask<T>(
     }
     rx.await
         .unwrap_or_else(|_| Err(Refusal::new(Reason::Internal, "the thread's actor stopped")))
+}
+
+/// The per-thread fence that serializes a thread's model changes (ChangeThread) and bot
+/// reconciliation without making other threads wait.
+pub(crate) fn change_fence(host: &Host, thread_id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+    let mut fences = host.inner.change_fences.lock().expect("change fences");
+    fences.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
+        lock
+    } else {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        fences.insert(thread_id.clone(), Arc::downgrade(&lock));
+        lock
+    }
 }
 
 /// Settings for a new thread.
@@ -1364,6 +1427,29 @@ async fn remote_control_command(
         .map_err(Refused::passing_error)
 }
 
+/// A person's answer to a secret request of a thread on another machine: it goes to that machine
+/// only, over the direct peer link (`ui_thread_control.secret_answers/1`), and like a local answer
+/// never into this host's dedupe cache, in-flight table, command lock or log (docs/structure/71
+/// I-3). The owner runs it through its own secret path. A run never answers for another machine.
+#[inline(never)]
+async fn remote_secret_answer(host: &Host, frame: Command, from_run: bool) -> CommandReply {
+    if from_run {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "a run cannot answer a secret request of another machine",
+        ));
+    }
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    Box::pin(remote_control_command(host, frame))
+        .await
+        .map_err(|refused| refused.error)
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1455,22 +1541,31 @@ async fn handle_merge_back_inner(
             "interaction mode is not enabled",
         ));
     }
-    if matches!(
-        &frame,
-        Command::StartThread {
-            machine: Some(_),
-            interaction_mode: Some(_),
-            ..
-        }
-    ) {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "interaction mode is unavailable for remote starts",
-        ));
-    }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
+        return remote_secret_answer(host, frame, caller_run.is_some()).await;
+    }
+    // A file of a thread on another machine (H3): that machine mints its URL, this host serves it.
+    if let Command::CreateAssetUrl {
+        machine: Some(machine),
+        ..
+    } = &frame
+        && crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
+    {
+        if caller_run.is_some() {
+            return Err(command_error(
+                Reason::NotAllowed,
+                "a run cannot open files of another machine",
+            ));
+        }
+        let machine = machine.clone();
+        return Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+            host, &machine, frame,
+        ))
+        .await;
+    }
     if let Command::AnswerSecretRequest {
         client_request_id,
         thread_id,
@@ -1584,19 +1679,16 @@ async fn handle_merge_back_inner(
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
     }
+    // Probe before taking either command fence or the global lock.
+    if matches!(
+        frame,
+        Command::ChangeThread { .. } | Command::SendInput { .. }
+    ) {
+        warm_plan_probe(host, &frame).await;
+    }
     // Serialize ChangeThread operations per thread without making other threads wait.
     let change_fence = if let Command::ChangeThread { thread_id, .. } = &frame {
-        let lock = {
-            let mut fences = host.inner.change_fences.lock().expect("change fences");
-            fences.retain(|_, lock| lock.strong_count() > 0);
-            if let Some(lock) = fences.get(thread_id).and_then(std::sync::Weak::upgrade) {
-                lock
-            } else {
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
-                fences.insert(thread_id.clone(), Arc::downgrade(&lock));
-                lock
-            }
-        };
+        let lock = change_fence(host, thread_id);
         Some(lock.lock_owned().await)
     } else {
         None
@@ -1859,7 +1951,7 @@ async fn handle_merge_back_inner(
             answered: Some(answered),
             unknown_on_drop: false,
         };
-        let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
+        let executed = Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let mut reply = executed.map_err(|refused| refused.error);
@@ -1963,13 +2055,13 @@ async fn handle_merge_back_inner(
                     Box::pin(execute_send_for(&task_host, frame, caller)).await
                 }
                 _ => {
-                    execute(
+                    Box::pin(execute(
                         &task_host,
                         frame,
                         arrived,
                         conn_id,
                         task_conn_alive.as_ref(),
-                    )
+                    ))
                     .await
                 }
             }
@@ -2130,6 +2222,8 @@ async fn handle_merge_back_inner(
             | Command::GitRunAction { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
+            | Command::GitInit { .. }
+            | Command::PublishRepository { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
@@ -2178,6 +2272,8 @@ async fn handle_merge_back_inner(
                 Command::GitRunAction { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
+                    | Command::GitInit { .. }
+                    | Command::PublishRepository { .. }
                     | Command::GitDeleteBranch { .. }
                     | Command::StartThread {
                         machine: Some(_),
@@ -2216,7 +2312,7 @@ async fn handle_merge_back_inner(
             Some(caller) if matches!(frame, Command::SendInput { .. }) => {
                 Box::pin(execute_send_for(host, frame, caller)).await
             }
-            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
+            _ => Box::pin(execute(host, frame, arrived, conn_id, conn_alive.as_ref())).await,
         }
     };
     let _guard = match guard {
@@ -2517,6 +2613,7 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
         if !pause_test_start(&owned_host, &key).await {
             return;
         }
+        warm_plan_probe(&owned_host, &frame).await;
         let remote = matches!(
             frame,
             Command::StartThread {
@@ -2542,8 +2639,75 @@ fn spawn_detached_start(host: &Host, start: DetachedStart) {
     tasks.push(task);
 }
 
+async fn warm_plan_probe(host: &Host, frame: &Command) {
+    if !host.inner.opts.plan_mode_enabled {
+        return;
+    }
+    let provider = match frame {
+        Command::SendInput { thread_id, .. } if host.is_thread_in_plan_mode(thread_id) => host
+            .inner
+            .store
+            .card(thread_id)
+            .map(|card| card.engine.provider_instance_id),
+        Command::StartThread {
+            machine: None,
+            interaction_mode,
+            model_selection,
+            parent,
+            side_chat_of,
+            ..
+        } if matches!(
+            interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        ) || parent
+            .as_ref()
+            .is_some_and(|id| host.is_thread_in_plan_mode(id)) =>
+        {
+            model_selection
+                .as_ref()
+                .map(|s| s.instance_id.clone())
+                .or_else(|| {
+                    side_chat_of
+                        .as_ref()
+                        .and_then(|id| host.inner.store.card(id))
+                        .map(|card| card.engine.provider_instance_id)
+                })
+        }
+        Command::ChangeThread {
+            thread_id,
+            interaction_mode,
+            model_selection,
+            ..
+        } if matches!(
+            interaction_mode,
+            Some(goat2_contracts::ProviderInteractionMode::Plan)
+        ) || (interaction_mode.is_none()
+            && model_selection.is_some()
+            && host.is_thread_in_plan_mode(thread_id)) =>
+        {
+            model_selection
+                .as_ref()
+                .map(|s| s.instance_id.clone())
+                .or_else(|| {
+                    host.inner
+                        .store
+                        .card(thread_id)
+                        .map(|card| card.engine.provider_instance_id)
+                })
+        }
+        _ => None,
+    };
+    if let Some(id) = provider {
+        let _ = host
+            .inner
+            .providers
+            .instance_plan_mode(host, &id, true)
+            .await;
+    }
+}
+
 #[cfg(test)]
-static MEMORY_TEST_PAUSE: std::sync::LazyLock<
+pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
@@ -2593,9 +2757,9 @@ static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 #[cfg(test)]
-struct MergeTestPause {
-    entered: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
+pub(crate) struct MergeTestPause {
+    pub(crate) entered: tokio::sync::oneshot::Sender<()>,
+    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -3306,6 +3470,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TrustMachine { .. }
         | Command::WorkspaceWriteFile { .. } => 0,
         Command::OpenMachine { .. }
+        | Command::LocateThread { .. }
         | Command::GetMachineNewThreadOptions { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread { .. } => 1,
@@ -3390,6 +3555,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
+        Command::GitRunAction { .. } => 14,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
         | Command::SubscribeFleetSummary { .. }
@@ -3427,9 +3593,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
-        | Command::GitRunAction { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
+        | Command::GitInit { .. }
+        | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
@@ -3517,6 +3684,7 @@ fn execute_boxed<'a>(
         11 => Box::pin(execute_11(host, frame)),
         12 => Box::pin(execute_12(host, frame)),
         13 => Box::pin(execute_13(host, frame)),
+        14 => Box::pin(execute_14(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -3914,13 +4082,14 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
             ..
         } => {
             let updater = host.fleet_updater();
-            let result = updater
+            let mut result = updater
                 .check_with_force(
                     include_runtimes.unwrap_or(true),
                     hosts,
                     force.unwrap_or(false),
                 )
                 .await;
+            result.auto_update = crate::auto_update::fleet_states(host, &result);
             Ok(CommandValue {
                 fleet_update_check: Some(Box::new(result)),
                 ..CommandValue::default()
@@ -4227,6 +4396,7 @@ async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
         side_chat_of,
         model_selection,
         runtime_mode,
+        interaction_mode,
         cwd,
         text,
         attachments,
@@ -4266,6 +4436,7 @@ async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
             title,
             model_selection,
             runtime_mode,
+            interaction_mode,
             cwd,
             text,
             workspace_strategy,
@@ -4481,9 +4652,7 @@ async fn execute_1(
                     .into());
                 }
             };
-            let mut inherited_plan = main
-                .as_ref()
-                .is_some_and(|card| host.is_thread_in_plan_mode(&card.id));
+            let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             if let Some(ref bid) = bot_id
@@ -4539,40 +4708,26 @@ async fn execute_1(
                 )
                 .into());
             }
-            let legacy_plan = interaction_mode.is_none()
-                && super::is_plan_mode_selection(&engine.runtime_mode, &engine.model_selection);
-            let effective_plan = match &interaction_mode {
-                Some(goat2_contracts::ProviderInteractionMode::Default) => false,
-                Some(_) => true,
-                None => {
-                    inherited_plan
-                        || legacy_plan
-                        || host
-                            .inner
-                            .providers
-                            .instance_launch_args_is_plan_mode(&engine.provider_instance_id)
+            engine.interaction_mode = Some(interaction_mode.unwrap_or(if inherited_plan {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            }));
+            if engine.interaction_mode != Some(goat2_contracts::ProviderInteractionMode::Default) {
+                let support = host.inner.providers.instance_plan_mode_now(
+                    &engine.provider_instance_id,
+                    host.inner.opts.plan_mode_enabled,
+                );
+                if !support.supported {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        support
+                            .reason
+                            .as_deref()
+                            .unwrap_or("the selected provider does not support Plan mode"),
+                    )
+                    .into());
                 }
-            };
-            engine.interaction_mode = interaction_mode.or_else(|| {
-                inherited_plan.then_some(goat2_contracts::ProviderInteractionMode::Plan)
-            });
-            if host.inner.opts.plan_mode_enabled
-                && effective_plan
-                && !host
-                    .inner
-                    .providers
-                    .instance_supports_plan_mode(&engine.provider_instance_id)
-                && !(legacy_plan
-                    && host
-                        .inner
-                        .providers
-                        .instance_is_pi(&engine.provider_instance_id))
-            {
-                return Err(command_error(
-                    Reason::NotAllowed,
-                    "the selected provider does not support Plan mode",
-                )
-                .into());
             }
             let new_thread = NewThread {
                 kind,
@@ -5539,21 +5694,18 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             .card(&thread_id)
                             .map(|card| card.engine.provider_instance_id)
                     });
-                let legacy_pi = !plan_requested
-                    && provider
-                        .as_ref()
-                        .is_some_and(|id| host.inner.providers.instance_is_pi(id))
-                    && model_selection.as_ref().is_some_and(|selection| {
-                        super::is_plan_mode_selection(&RuntimeMode::FullAccess, selection)
-                    });
-                if !legacy_pi
-                    && provider
-                        .as_ref()
-                        .is_none_or(|id| !host.inner.providers.instance_supports_plan_mode(id))
-                {
+                let support = provider.as_ref().map(|id| {
+                    host.inner
+                        .providers
+                        .instance_plan_mode_now(id, host.inner.opts.plan_mode_enabled)
+                });
+                if support.as_ref().is_none_or(|support| !support.supported) {
                     return Err(command_error(
                         Reason::NotAllowed,
-                        "the selected provider does not support Plan mode",
+                        support
+                            .as_ref()
+                            .and_then(|support| support.reason.as_deref())
+                            .unwrap_or("the selected provider does not support Plan mode"),
                     )
                     .into());
                 }
@@ -5608,6 +5760,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                 }
                 if let Some(selection) = applied {
+                    #[cfg(test)]
+                    pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
                         b.default_model_selection = selection
                     })
@@ -6201,6 +6355,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             snooze_limited_threads,
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
+            automatic_runtime_updates,
+            automatic_server_updates,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -6275,6 +6431,13 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
+                    }
+                    // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
+                    if let Some(on) = automatic_runtime_updates {
+                        s.automatic_runtime_updates = on;
+                    }
+                    if let Some(on) = automatic_server_updates {
+                        s.automatic_server_updates = on;
                     }
                     // Computer Use master toggle (default true; persisted in settings.json).
                     if let Some(on) = computer_use_enabled {
@@ -6410,40 +6573,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
     }
 }
 
-#[allow(unused_variables)]
-async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
-    let store = host.inner.store.clone();
+/// Isolated partition for [Command::GitRunAction] so its deep git-action future chain does not
+/// share [execute_10]'s debug stack frame on 2 MiB Linux test threads.
+async fn execute_14(host: &Host, frame: Command) -> Executed {
     match frame {
-        Command::RemoveGlobalSkill { name, .. } => {
-            let skills = host.inner.skills.clone();
-            let target = name.clone();
-            tokio::task::spawn_blocking(move || skills.remove(&target))
-                .await
-                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-                .map_err(global_skill_refusal)?;
-            // Best-effort: prune the removed skill name from disabled_global_skills if present.
-            let _ = host.inner.settings.update(|s| {
-                s.disabled_global_skills.retain(|entry| entry != &name);
-            });
-            let skills = host.inner.skills.clone();
-            let settings = host.inner.settings.get();
-            let home_dir = host.inner.opts.skills_home_dir.clone();
-            let inventory = tokio::task::spawn_blocking(move || {
-                skills.list_unified(&crate::skills::SkillListOptions {
-                    disabled_global_skills: &settings.disabled_global_skills,
-                    disabled_built_in_skills: &settings.disabled_built_in_skills,
-                    cwd: None,
-                    home_dir: home_dir.as_deref(),
-                    include_built_in: false,
-                })
-            })
-            .await
-            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-            Ok(CommandValue {
-                global_skills: Some(inventory),
-                ..Default::default()
-            })
-        }
         Command::GitRunAction {
             cwd,
             action,
@@ -6482,7 +6615,7 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 )));
             }
             let input = crate::forge::git_actions::StackedActionInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 action,
                 commit_message,
                 feature_branch: feature_branch == Some(true),
@@ -6493,12 +6626,67 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 pr_base_branch,
                 pr_draft: pr_draft == Some(true),
             };
-            match host.inner.forge.git_run_action(input, thread_id).await {
-                Ok(result) => Ok(CommandValue {
-                    git_action: Some(Box::new(result)),
-                    ..Default::default()
-                }),
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match Box::pin(host.inner.forge.git_run_action_guarded(
+                input,
+                thread_id.clone(),
+                repo_guard.as_ref(),
+            ))
+            .await
+            {
+                Ok(result) => {
+                    if result.branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(branch) = result.branch.name.as_deref()
+                    {
+                        record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), branch)
+                            .map_err(store_error)?;
+                    }
+                    Ok(CommandValue {
+                        git_action: Some(Box::new(result)),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
+                    if let Some(branch) = err
+                        .completed
+                        .as_ref()
+                        .and_then(|details| details.get("completed"))
+                        .and_then(|completed| completed.get("branch"))
+                        .and_then(|branch| {
+                            serde_json::from_value::<goat2_contracts::GitBranchStep>(branch.clone())
+                                .ok()
+                        })
+                        && branch.status == goat2_contracts::GitBranchStepStatus::Created
+                        && let Some(name) = branch.name.as_deref()
+                        && let Err(store_err) =
+                            record_git_branch(host, thread_id.as_ref(), record_cwd.as_deref(), name)
+                    {
+                        tracing::error!(error = %store_err, "failed to record branch after partial git action");
+                    }
                     let mutated = err.mutated;
                     let wire = crate::forge::ws::map_git_action_error(err);
                     if mutated {
@@ -6508,6 +6696,44 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     }
                 }
             }
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+#[allow(unused_variables)]
+async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+    let store = host.inner.store.clone();
+    match frame {
+        Command::RemoveGlobalSkill { name, .. } => {
+            let skills = host.inner.skills.clone();
+            let target = name.clone();
+            tokio::task::spawn_blocking(move || skills.remove(&target))
+                .await
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+                .map_err(global_skill_refusal)?;
+            // Best-effort: prune the removed skill name from disabled_global_skills if present.
+            let _ = host.inner.settings.update(|s| {
+                s.disabled_global_skills.retain(|entry| entry != &name);
+            });
+            let skills = host.inner.skills.clone();
+            let settings = host.inner.settings.get();
+            let home_dir = host.inner.opts.skills_home_dir.clone();
+            let inventory = tokio::task::spawn_blocking(move || {
+                skills.list_unified(&crate::skills::SkillListOptions {
+                    disabled_global_skills: &settings.disabled_global_skills,
+                    disabled_built_in_skills: &settings.disabled_built_in_skills,
+                    cwd: None,
+                    home_dir: home_dir.as_deref(),
+                    include_built_in: false,
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+            Ok(CommandValue {
+                global_skills: Some(inventory),
+                ..Default::default()
+            })
         }
         Command::GitCreateBranch {
             cwd,
@@ -6535,16 +6761,57 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CreateBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
                 start_point,
                 checkout: checkout.unwrap_or(true),
             };
-            match host.inner.forge.git_create_branch(input).await {
-                Ok(result) => Ok(CommandValue {
-                    git_create_branch: Some(result),
-                    ..Default::default()
-                }),
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_create_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
+                Ok(result) => {
+                    if result.checked_out {
+                        record_git_branch(
+                            host,
+                            thread_id.as_ref(),
+                            record_cwd.as_deref(),
+                            &result.branch,
+                        )
+                        .map_err(store_error)?;
+                    }
+                    Ok(CommandValue {
+                        git_create_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
                 Err(err) => {
                     let passing = matches!(
                         err,
@@ -6586,12 +6853,182 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 return Err(Refused::passing_error(err));
             }
             let input = crate::forge::git_actions::CheckoutBranchInput {
-                cwd: cwd_path,
+                cwd: cwd_path.clone(),
                 branch,
             };
-            match host.inner.forge.git_checkout_branch(input).await {
+            let record_root = if thread_id.is_some() {
+                Some(
+                    host.inner
+                        .forge
+                        .git_worktree_root(&cwd_path)
+                        .await
+                        .map_err(|e| {
+                            Refused::passing_error(crate::forge::ws::map_forge_error(e))
+                        })?,
+                )
+            } else {
+                None
+            };
+            let record_cwd =
+                matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_checkout_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
+                Ok(result) => {
+                    record_git_branch(
+                        host,
+                        thread_id.as_ref(),
+                        record_cwd.as_deref(),
+                        &result.branch,
+                    )
+                    .map_err(store_error)?;
+                    Ok(CommandValue {
+                        git_checkout_branch: Some(result),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
+        Command::PublishRepository {
+            cwd,
+            provider,
+            repository,
+            expected_account,
+            visibility,
+            remote_name,
+            protocol,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            // Boxed: publish holds a large state across several awaits; inline it would grow every
+            // command future past the debug-build stack (remote_panels overflow on 044f36fd1f).
+            Box::pin(async move {
+                if thread_id.is_none() && cwd_only_intent.is_none() {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::NotAllowed,
+                        "Git writes require a thread or explicit cwd-only intent.",
+                    )));
+                }
+                let requested = std::path::PathBuf::from(cwd.as_str());
+                if !requested.is_absolute() {
+                    return Err(Refused::passing_error(command_error(
+                        Reason::InvalidRequest,
+                        "cwd must be an absolute path.",
+                    )));
+                }
+                let cwd_path = tokio::fs::canonicalize(requested).await.map_err(|_| {
+                    Refused::passing_error(command_error(
+                        Reason::NotAvailable,
+                        "Workspace folder is unavailable.",
+                    ))
+                })?;
+                if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                    host,
+                    cwd_path.clone(),
+                    thread_id.as_ref(),
+                )
+                .await
+                {
+                    return Err(Refused::passing_error(err));
+                }
+                let input = crate::forge::host::PublishRepositoryInput {
+                    cwd: cwd_path,
+                    provider,
+                    repository,
+                    expected_account,
+                    visibility,
+                    remote_name,
+                    protocol,
+                };
+                match host.inner.forge.publish_repository(input).await {
+                    Ok(result) => Ok(CommandValue {
+                        publish_repository: Some(Box::new(result)),
+                        ..Default::default()
+                    }),
+                    Err(err) => {
+                        let passing = matches!(
+                            err,
+                            crate::forge::host::ForgeHostError::InvalidRequest(_)
+                                | crate::forge::host::ForgeHostError::Precondition(_)
+                                | crate::forge::host::ForgeHostError::Unavailable(_)
+                        );
+                        let wire = crate::forge::ws::map_forge_error(err);
+                        if passing {
+                            Err(Refused::passing_error(wire))
+                        } else {
+                            Err(wire.into())
+                        }
+                    }
+                }
+            })
+            .await
+        }
+        Command::GitInit {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            // git_init creates .git, so the folder is resolved once, that resolved folder is checked,
+            // and the forge initializes it only while the path still resolves to itself (a symlink
+            // swapped after the check is refused). An unresolvable folder keeps its path so the check
+            // answers with its usual reason.
+            if !std::path::Path::new(cwd.as_str()).is_absolute() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::InvalidRequest,
+                    "cwd must be an absolute path.",
+                )));
+            }
+            let cwd_path = tokio::fs::canonicalize(cwd.as_str())
+                .await
+                .unwrap_or_else(|_| std::path::PathBuf::from(cwd.as_str()));
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host.inner.forge.git_init(cwd_path).await {
                 Ok(result) => Ok(CommandValue {
-                    git_checkout_branch: Some(result),
+                    git_init: Some(result),
                     ..Default::default()
                 }),
                 Err(err) => {
@@ -7798,6 +8235,12 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 
 #[async_trait]
 impl WsHost for Host {
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        self.inner
+            .auto_update
+            .get()
+            .and_then(|runner| runner.state())
+    }
     fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
         self.inner.remote_dispatch.reconcile_card_holds(links);
     }
@@ -7882,6 +8325,22 @@ impl WsHost for Host {
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
         crate::mcp::remote_dispatch::ui_thread_panel(self, machine, frame).await
+    }
+    async fn remote_asset_url(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> CommandReply {
+        if crate::mcp::remote_dispatch::resolve_target_machine(self, machine).is_none() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "this machine's own files are not opened through another machine",
+            ));
+        }
+        Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+            self, machine, frame,
+        ))
+        .await
     }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
@@ -9361,7 +9820,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn omitted_start_keeps_legacy_plan_options_and_launch_args_live() {
+    async fn omitted_start_stores_default_over_legacy_options_and_launch_args() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
@@ -9395,7 +9854,10 @@ mod dedupe_tests {
             .unwrap();
         let assert_mode = |id: &ThreadId, expected: bool, card_detector: bool| {
             let card = host.store().card(id).unwrap();
-            assert!(card.engine.interaction_mode.is_none());
+            assert_eq!(
+                card.engine.interaction_mode,
+                Some(goat2_contracts::ProviderInteractionMode::Default)
+            );
             assert_eq!(super::super::is_plan_mode_card(&card), card_detector);
             assert_eq!(host.is_thread_in_plan_mode(id), expected);
             assert_eq!(
@@ -9411,7 +9873,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert_mode(&incoming_id, true, true);
+        assert_mode(&incoming_id, false, false);
         let remove_incoming = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"remove-incoming-plan","threadId":incoming_id,"modelSelection":{"instanceId":"codex","model":"m","options":[]}});
         host.command(serde_json::from_value(remove_incoming).unwrap())
             .await
@@ -9421,7 +9883,7 @@ mod dedupe_tests {
             (
                 "add-plan",
                 serde_json::json!([{"id":"mode","value":"plan"}]),
-                true,
+                false,
             ),
             ("remove-plan", serde_json::json!([]), false),
         ] {
@@ -9432,7 +9894,7 @@ mod dedupe_tests {
             assert_mode(&options_id, expected, expected);
         }
         for (value, expected) in [
-            ("--permission-mode plan", true),
+            ("--permission-mode plan", false),
             ("--permission-mode default", false),
         ] {
             let instance = host.inner.providers.instance("codex").unwrap();
@@ -9505,8 +9967,10 @@ mod dedupe_tests {
         use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.plan_mode_enabled = false;
         let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            opts,
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript::default())),
             StallRecorder::open(dir.path()).unwrap(),
@@ -9538,7 +10002,61 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn remote_start_refuses_any_explicit_interaction_mode_before_dispatch() {
+    async fn plan_probe_does_not_block_unrelated_start() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.plan_mode_enabled = true;
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_supports_plan_mode(true);
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({"installed":true,"version":"1.0.0","status":"ready","auth":{"status":"authenticated","type":"chatgpt"},"models":[],"checkedAt":"2026-11-29T00:00:00Z"})).unwrap()));
+        let hold = fake.hold_probes();
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let plan_host = host.clone();
+        let plan = tokio::spawn(async move {
+            let request = serde_json::json!({"type":"start_thread", "reqId":"r", "clientRequestId":"held-plan", "kind":"user", "interactionMode":"plan", "modelSelection":{"instanceId":"codex","model":"m"}});
+            plan_host
+                .command(serde_json::from_value(request).unwrap())
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while fake.probes() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe started");
+        let request = serde_json::json!({"type":"start_thread", "reqId":"r", "clientRequestId":"unrelated", "kind":"user", "modelSelection":{"instanceId":"codex","model":"m"}});
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            host.command(serde_json::from_value(request).unwrap()),
+        )
+        .await;
+        hold.release();
+        assert!(
+            result
+                .expect("unrelated command progresses while probe is held")
+                .is_ok()
+        );
+        assert!(plan.await.unwrap().is_ok());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_start_with_interaction_mode_requires_a_remote_connection() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::{FakeEngine, FakeScript};
@@ -9562,9 +10080,10 @@ mod dedupe_tests {
                 .command(serde_json::from_value(request).unwrap())
                 .await
                 .unwrap_err();
-            assert_eq!(
-                err.message,
-                "interaction mode is unavailable for remote starts"
+            assert_eq!(err.reason, "not_available", "{mode}: {err:?}");
+            assert!(
+                err.message.contains("not connected right now"),
+                "{mode}: {err:?}"
             );
         }
     }
@@ -9593,7 +10112,7 @@ mod dedupe_tests {
         )
         .unwrap();
         host.start(&[]).await.unwrap();
-        host.command(serde_json::from_value(serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":"refresh"})).unwrap()).await.unwrap();
+        assert_eq!(fake_control.probes(), 0);
         let start = serde_json::json!({"type":"start_thread","reqId":"r","clientRequestId":"start-plan","kind":"user","interactionMode":"plan","modelSelection":{"instanceId":"codex","model":"m"}});
         let thread = host
             .command(serde_json::from_value(start).unwrap())
@@ -9623,7 +10142,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&side_id));
+        assert!(!host.is_thread_in_plan_mode(&side_id));
         let mut mode_wakeups = host.subscribe_secret_events();
         for mode in ["plan", "default", "plan"] {
             if mode != "plan"
@@ -9666,7 +10185,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&legacy_child));
+        assert!(!host.is_thread_in_plan_mode(&legacy_child));
         fake_control.set_supports_plan_mode(false);
         let default = serde_json::json!({"type":"change_thread","reqId":"r","clientRequestId":"change-unsupported-default","threadId":thread,"interactionMode":"default"});
         host.command(serde_json::from_value(default).unwrap())
@@ -9682,7 +10201,7 @@ mod dedupe_tests {
     }
 
     #[tokio::test]
-    async fn interaction_mode_legacy_pi_plan_is_retained_but_explicit_plan_is_refused() {
+    async fn interaction_mode_pi_legacy_options_default_but_explicit_plan_is_refused() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::EngineFactory;
@@ -9712,7 +10231,7 @@ mod dedupe_tests {
             .unwrap()
             .thread_id
             .unwrap();
-        assert!(host.is_thread_in_plan_mode(&thread));
+        assert!(!host.is_thread_in_plan_mode(&thread));
         request["clientRequestId"] = serde_json::json!("pi-explicit");
         request["interactionMode"] = serde_json::json!("plan");
         assert!(

@@ -1,11 +1,14 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod locate_thread;
 pub mod peer;
+mod peer_open;
 pub mod phone;
 pub mod remote_panel;
 mod remote_thread;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
+mod warm_thread;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -90,6 +93,8 @@ impl Default for WsOptions {
 struct App {
     host: Arc<dyn WsHost>,
     options: WsOptions,
+    locate_cache: Arc<locate_thread::Cache>,
+    locate_slots: Arc<tokio::sync::Semaphore>,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
     /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
@@ -227,6 +232,8 @@ fn router_inner(
             host,
             options,
             inbox_wires: Arc::default(),
+            locate_cache: Arc::default(),
+            locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
             pause,
         })
@@ -266,6 +273,8 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         host,
         options,
         inbox_wires,
+        locate_cache: Arc::default(),
+        locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         ws_tickets: None,
         pause: None,
     }
@@ -1065,6 +1074,7 @@ impl Drop for UiConnGuard {
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
         self.host.disconnect_ui(self.conn_id);
+        warm_thread::release_conn(self.conn_id);
     }
 }
 
@@ -1082,6 +1092,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
+    // Dropping the set aborts this connection's outstanding location probes.
+    let mut locate_tasks = tokio::task::JoinSet::new();
     if let Some(pause) = &app.pause {
         pause
             .queued
@@ -1156,6 +1168,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
         // Tests only ([WriterPause]): every writer arm holds its frames.
         let held = app.pause.as_ref().is_some_and(|p| p.held());
         tokio::select! {
+            _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
                 if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
@@ -1307,6 +1320,18 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             Err(frame) => frame,
                         };
+                        if matches!(frame, ClientFrame::LocateThread { .. }) {
+                            let Ok(permit) = app.locate_slots.clone().try_acquire_owned() else {
+                                send(&tx, locate_thread::busy(&*app.host, &frame).await);
+                                continue;
+                            };
+                            let (tx, host, cache) = (tx.clone(), app.host.clone(), app.locate_cache.clone());
+                            locate_tasks.spawn(async move {
+                                let _permit = permit;
+                                send(&tx, locate_thread::serve(host, cache, frame).await)
+                            });
+                            continue;
+                        }
                         // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.
                         let frame = match crate::search::ws::take_frame(frame) {
                             Ok(taken) => {
@@ -1325,6 +1350,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Err(frame) => frame,
                         };
                         if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
+                            // A machine the UI shows keeps a warm thread stream (warm_thread.rs); the command itself
+                            // still sets the Pen link interest below.
+                            if let ClientFrame::SetMachineInterest { machine, level, .. } = &frame
+                                && remote_thread::is_remote(&*app.host, Some(machine))
+                                && let Some(dialer) = app.host.peer_dialer()
+                            {
+                                warm_thread::hold(&dialer, conn_id, machine, matches!(level, goat2_contracts::MachineInterest::Focus | goat2_contracts::MachineInterest::Visible));
+                            }
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
                             // refresh_providers: before the answer, every providers subscription
@@ -2657,6 +2690,9 @@ async fn host_status(
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
+                        remote_secret_answers: true,
+                        remote_assets: true,
+                        remote_skills: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,

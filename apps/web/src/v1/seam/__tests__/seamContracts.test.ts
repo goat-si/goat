@@ -83,6 +83,8 @@ describe("cross-language seam contracts", () => {
     ]);
     const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);
+    expect(classified.has("git_init")).toBe(true);
+    expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);
     expect(variants.has("update_scheduled_task")).toBe(false); // conditionally allowed
     expect(variants.has("subscribe_storage_cleanup")).toBe(true);

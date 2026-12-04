@@ -379,4 +379,35 @@ describe("DesktopUpdaterIpc", () => {
     assert.deepEqual(feed.calls, []);
     controller.dispose();
   });
+
+  // P1-04.3 item 3 (GOAT 1 #3992): the workspace acknowledges an applied update once it mounted, through trusted IPC only.
+  it("passes a trusted workspace acknowledgement to the install record and refuses untrusted senders", async () => {
+    const ipcMain = new FakeIpcMain();
+    const updates = new DesktopUpdates({
+      currentVersion: "1.1.0",
+      channel: "latest",
+      updater: new FakeUpdateFeed(),
+      storage: new FakeUpdateStorage(),
+      runningWork: new FakeWork(),
+      askInstall: async () => "now",
+    });
+    const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
+    const untrustedEvent: UpdaterIpcEvent = { sender: { trusted: false }, senderFrame: { top: true } };
+    let confirmations = 0;
+    const controller = installDesktopUpdaterIpc({
+      ipcMain,
+      updates,
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [],
+      confirmWorkspaceMounted: async () => {
+        confirmations += 1;
+        return true;
+      },
+    });
+    assert.equal(await ipcMain.invoke(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, trustedEvent), true);
+    await assert.rejects(() => ipcMain.invoke(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, untrustedEvent), /Untrusted IPC sender/);
+    assert.equal(confirmations, 1);
+    controller.dispose();
+    assert.equal(ipcMain.handlers.has(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE), false);
+  });
 });

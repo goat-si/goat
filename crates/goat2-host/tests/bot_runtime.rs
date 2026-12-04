@@ -706,7 +706,7 @@ async fn the_first_turn_of_a_bot_session_carries_the_brief() {
 }
 
 #[tokio::test]
-async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
+async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary() {
     let t = setup_quiet().await;
     let (b, id) = bot(&t);
     let path = notes::notes_path(t.dir.path(), b.bot_id.as_str());
@@ -737,10 +737,30 @@ async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
     reply(&t, &id, "Any time.").await;
     t.fake.finish_turn(&id, "Any time.");
     settled(&t, &id).await;
-    // A new note: the next message starts a fresh, briefed session.
+    // A new note keeps the live session (and its prompt cache): the next message goes to it as is.
     notes::append(&path, "Jun prefers short answers", "2026-11-28", None, None).unwrap();
     say(&t, &id, "n-3", "hello again").await;
     eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    assert_eq!(t.fake.turn_texts(&id)[2], "hello again");
+    assert_eq!(
+        starts(&t, &id).len(),
+        1,
+        "a note edit never rotates a busy session"
+    );
+    reply(&t, &id, "Hello.").await;
+    t.fake.finish_turn(&id, "Hello.");
+    settled(&t, &id).await;
+    // Idle as long as the engine idle stop (its cache is cold): the next message starts a
+    // fresh, briefed session that carries the new note.
+    goat2_host::bot::brief::note_activity(
+        &t.host,
+        &id,
+        chrono::Utc::now()
+            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
+            - chrono::Duration::seconds(1),
+    );
+    say(&t, &id, "n-4", "and now?").await;
+    eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
     let s = starts(&t, &id);
     assert_eq!(s.len(), 2, "{s:?}");
     assert_eq!(s[1], None, "rotation starts without resume");
@@ -751,13 +771,13 @@ async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
         .and_then(|o| o.as_ref())
         .and_then(|i| i.append_system_prompt.clone())
         .unwrap_or_default();
-    let third = &t.fake.turn_texts(&id)[2];
+    let third = &t.fake.turn_texts(&id)[3];
     assert!(
         third_sys.contains("Jun prefers short answers")
             || third.contains("Jun prefers short answers"),
         "expected new note in rotated session L1 or brief:\nsys={third_sys}\nturn={third}"
     );
-    assert!(third.contains("## Recent conversation\nPerson: who am I?\nGOAT Bot: You are Jun.\nPerson: thanks\nGOAT Bot: Any time."), "{third}");
+    assert!(third.contains("## Recent conversation\nPerson: who am I?\nGOAT Bot: You are Jun.\nPerson: thanks\nGOAT Bot: Any time.\nPerson: hello again\nGOAT Bot: Hello."), "{third}");
 }
 
 #[tokio::test]
@@ -804,6 +824,7 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -892,7 +913,10 @@ async fn a_working_session_without_its_line_gets_the_20s_progress_line_only() {
     let sent = notified(&t, &id);
     assert_eq!(sent.len(), 1, "one receipt per message: {sent:?}");
     assert_eq!(sent[0].kind, NotifyKind::Ack);
-    assert_eq!(sent[0].text, "Still on it. So far I ran cargo build.");
+    assert_eq!(
+        sent[0].text,
+        "Still on it. So far I've run a few checks. I'll reply here when it's done."
+    );
     // The session's own ack is refused now: the message already has its receipt.
     let me = caller(&t, &id).await;
     let late = send_to_user(&t, &me, NotifyKind::Ack, "on it").await;
@@ -1073,6 +1097,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1175,6 +1200,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Fix the failing tests in /tmp/repo".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1240,6 +1266,7 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Watch the deploy".into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1262,6 +1289,14 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
     }
     let path = notes::notes_path(t.dir.path(), b.bot_id.as_str());
     notes::append(&path, "Jun likes tea", "2026-11-30", None, None).unwrap();
+    // A changed note is taken in at the idle boundary: the next message starts a briefed session.
+    goat2_host::bot::brief::note_activity(
+        &t.host,
+        &id,
+        chrono::Utc::now()
+            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
+            - chrono::Duration::seconds(1),
+    );
     say(&t, &id, "tl-2", "hello again").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
     let brief = &t.fake.turn_texts(&id)[1];
@@ -1796,6 +1831,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: task.into(),
                 ..goat2_host::api::thread_start_input("")
             },
@@ -1950,6 +1986,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
         .thread_start(
             &me,
             goat2_host::api::ThreadStartMcpInput {
+                interaction_mode: None,
                 task: "Build the store".into(),
                 ..goat2_host::api::thread_start_input("")
             },

@@ -1,11 +1,9 @@
 import { Suspense, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
-import { useHostSelector } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { resetRailPrefs, type UiState, type UiStore } from "../ui-state/uiState.ts";
-import { DEFAULT_SELECTION, useBotModelChange } from "../providers/ModelChip.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { SkillsMcpSettingsScreen, V1Boundary } from "@v1/surfaces";
 import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
@@ -39,26 +37,27 @@ import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 function SettingsPage({ main }: { main: ReactNode }) { return main; }
 import { BotSettingsMain } from "../providers/BotSettings.tsx";
 
-/** Settings > GOAT Bot: the bot's model (board 1QYE-2), wired through update_bot across any enabled provider. */
-function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
-  const webT = useWebT();
-  const profileSelection = useHostSelector((s) => (bot ? s.state.bots[bot.botId]?.defaultModelSelection : undefined), Object.is);
-  const { change, error, selection, applying } = useBotModelChange(
-    bot?.botId ?? null,
-    bot?.threadId ?? null,
-    bot?.card?.engine.modelSelection ?? profileSelection,
+/** Settings > Bots (S2e): the bot picker and its edit cards; the link's ?botId= picks the bot (the main bot otherwise). */
+function BotSettingsPage({ botId, setUi }: { botId: string | null; setUi: UiStore["set"] }) {
+  return (
+    <BotSettingsMain
+      botId={botId}
+      onSelectBot={(id) => setUi({ settingsSearch: { botId: id } })}
+      onOpenSettings={(path) => setUi({ settingsPath: path, settingsSearch: {} })}
+      onBotDeleted={(id) => setUi((s) => (s.settingsSearch?.botId === id ? { settingsSearch: {} } : {}))}
+    />
   );
-  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>{webT("app.loadingBots")}</div>;
-  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} applying={applying} />;
 }
 
-export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsiveSidebar, wrapFrameSidebar, settingsHash, setSettingsHash, railCustomized, rows, cards, settingsBot, memoryReviewPending, recoveryRoute }: {
+export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsiveSidebar, wrapFrameSidebar, settingsHash, setSettingsHash, railCustomized, rows, cards, memoryReviewPending, recoveryRoute }: {
   ui: UiState; setUi: UiStore["set"]; rail: ReactNode;
   renderTopBar: (title: ReactNode) => ReactNode;
   responsiveSidebar: { effectiveOpen: boolean; overlayOpen: boolean; closeOverlay: () => void };
   wrapFrameSidebar: (content: ReactNode) => ReactNode;
   settingsHash: string; setSettingsHash: (hash: string) => void; railCustomized: boolean;
-  rows: BotRowData[]; cards: Record<string, ThreadCard>; settingsBot: BotRowData | null;
+  rows: BotRowData[]; cards: Record<string, ThreadCard>;
+  /** App's bot for this link; the Bots page resolves ?botId= itself (falling back to the main bot). */
+  settingsBot: BotRowData | null;
   memoryReviewPending: boolean; recoveryRoute: string;
 }) {
   const locale = useWebLocale();
@@ -83,7 +82,7 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
     const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;
     const page = (
       ui.settingsPath === SETTINGS_GOAT_BOT_PATH
-        ? <SettingsPage main={<BotSettingsPage bot={settingsBot} />} />
+        ? <SettingsPage main={<BotSettingsPage botId={ui.settingsSearch?.botId ?? null} setUi={setUi} />} />
         : ui.settingsPath === SETTINGS_GENERAL_PATH
           ? <SettingsPage main={
               <GeneralSettingsMain

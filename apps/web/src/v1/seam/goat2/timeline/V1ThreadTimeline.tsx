@@ -5,6 +5,7 @@
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow.tsx";
@@ -74,6 +75,9 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
+import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
+import { useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
+import { V1Boundary } from "../../V1Boundary.tsx";
 import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
 import { EditFromHereMenu, type EditFromHereMenuState } from "./EditFromHereMenu.tsx";
 import {
@@ -96,6 +100,7 @@ import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.
 import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
+import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -166,6 +171,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly locale?: CuaLocale | undefined;
   /** Optional explicit resume handler for the active Esc emergency-stop history line. */
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
+  /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
+  readonly composerArea?: HTMLElement | null | undefined;
 }
 export { renderComputerUseHistoryEntry };
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
@@ -181,10 +188,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
     onResumeComputerUse,
+    composerArea = null,
   } = props;
   const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollToEndButtonRef = useRef<HTMLButtonElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const mainComposer = useMainComposer(threadId);
@@ -403,6 +412,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const composed = historyProjection.combine(inheritedProjection, childProjection);
   useHistoryAddresses(client, threadId, composed);
   const projected = historyProjection.project(childProjected, composed, threadId);
+  // Installed skills a message names draw as chips (GOAT 1 ChatView gave MessagesTimeline its skills; messageSkills.ts).
+  const messageSkills = useThreadMessageSkills({ threadId, cwd: cwd ?? null, enabled: itemsMayNameSkills(projected.visibleTurnItems) });
   const setupRefusal = (() => {
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
@@ -538,6 +549,14 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     threadKey,
     listRef,
     pending,
+  });
+  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
+  const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
+  const scrollToEndPlacement = useScrollToEndClearance({
+    composerArea,
+    visible: scrollToEndVisible,
+    buttonRef: scrollToEndButtonRef,
+    fallbackBottom: variant === "bot" ? SCROLL_TO_END_GAP_PX : 12,
   });
 
   // Turn Fork (`onForkFromRun`): worktree fork is local git repo only.
@@ -809,7 +828,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
           {inherited?.status === "incomplete" ? <div role="status" className="mx-auto w-full max-w-3xl px-5 pt-1 text-sm text-muted-foreground">Some inherited history is unavailable.</div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
@@ -858,6 +877,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={!isRemoteThread || card?.machine != null ? cwd : undefined}
+            skills={messageSkills}
             resolvedTheme={resolvedTheme}
             timestampFormat={timestampFormat}
             workspaceRoot={canWriteWorkspace ? cwd : undefined}
@@ -904,9 +924,24 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             }
           />
           </ThreadFind>
-          {showScrollToEnd && contentOverflows ? (
-            <ScrollToEndButton bottom={12} onScrollToEnd={handleScrollToEnd} />
-          ) : null}
+          {scrollToEndVisible ? (() => {
+            const pill = (
+              <ScrollToEndButton
+                bottom={scrollToEndPlacement.bottom}
+                buttonRef={scrollToEndButtonRef}
+                onScrollToEnd={handleScrollToEnd}
+              />
+            );
+            if (!scrollToEndPlacement.overlayHost) return pill;
+            return createPortal(
+              scrollToEndPlacement.needsV1Boundary ? (
+                <V1Boundary style={{ display: "contents" }}>{pill}</V1Boundary>
+              ) : (
+                pill
+              ),
+              scrollToEndPlacement.overlayHost,
+            );
+          })() : null}
           {expandedImage ? (
             <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
           ) : null}

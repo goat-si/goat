@@ -31,6 +31,7 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
             active_relay_url: Some("https://relay.example.invalid".to_owned()),
         })),
         drain_state: Some(DrainState::Draining),
+        auto_update: None,
     };
 
     let raw = serde_json::to_value(&sample).unwrap();

@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteThreadCommands";
+export type RemoteHostCapability = "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -44,19 +44,21 @@ const no = (what: string): RemoteUnsupportedOp => ({ remote: "unsupported", what
 const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteThreadCommands", what });
 
 export const REMOTE_THREAD_OPS = {
+  locate_thread: { remote: "local", why: "The connected host locates a thread across its linked peers." },
   // control and thread view
   send_input: OWNER, stop_thread: OWNER, resolve_request: OWNER, mark_read: OWNER, subscribe_thread: OWNER, read_page: OWNER,
   // panels: files
-  // workspace_asset_url carries machine, but the forwarding layer refuses binary/media previews of another machine
-  // (crates/goat2-host-ws/src/ws/remote_panel/stream.rs WorkspaceAssetUrl): no authenticated byte proxy yet.
-  workspace_list_entries: OWNER, workspace_read_file: OWNER, workspace_write_file: OWNER, workspace_asset_url: no("Previewing images and binary files of"),
+  // Image/binary previews: the thread's machine mints the URL and this host serves its bytes over the direct peer link
+  // (H3, ui_assets/1; goat2-host-assets assets/remote.rs).
+  workspace_list_entries: OWNER, workspace_read_file: OWNER, workspace_write_file: OWNER,
+  workspace_asset_url: { remote: "owner", since: "remoteAssets", what: "Previewing images and binary files of" },
   workspace_git_status: OWNER, workspace_search_entries: OWNER, workspace_search_contents: OWNER, subscribe_workspace: OWNER,
   // panels: terminal
   terminal_open: OWNER, terminal_open_tui: OWNER, terminal_list: OWNER, terminal_close: OWNER, terminal_clear: OWNER,
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
   vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_create_branch: OWNER,
-  git_checkout_branch: OWNER, git_delete_branch: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
+  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
   thread_pull_request: OWNER, link_thread_pull_request: OWNER, unlink_thread_pull_request: OWNER, subscribe_pull_request: OWNER,
   subscribe_vcs_status: OWNER, subscribe_vcs_branch: OWNER, vcs_refresh_upstream: OWNER,
   // composer and run
@@ -68,8 +70,11 @@ export const REMOTE_THREAD_OPS = {
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
   // timeline
-  create_asset_url: no("Opening images and files of"), get_turn_item: cmd("Loading item details of"),
-  answer_secret_request: no("Answering a secret request of"), mcp_app_request: no("Using app views of"),
+  create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),
+  // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
+  // remote_secret_answer, ui_thread_control.secret_answers/1).
+  answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  mcp_app_request: no("Using app views of"),
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: no("Reading memory receipts of"),
   subscribe_preview_frames: no("Watching the browser preview of"),
   // workspace and worktree
@@ -84,12 +89,12 @@ export const REMOTE_THREAD_OPS = {
   reorder_pinned_thread: no("Reordering pinned"),
   // computer use, skills, memory
   list_computer_use_apps: no("Listing computer use apps of"), list_desktop_apps: no("Listing desktop apps for"),
-  revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: no("Rescanning skills of"),
+  revoke_computer_use_app: no("Revoking computer use apps of"), rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },
   memory_search: { remote: "local", why: "Memory is shared across machines (memory_sync/1); this host searches its copy." },
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = ["workspace_asset_url"];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type
