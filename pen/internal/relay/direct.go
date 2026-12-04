@@ -41,10 +41,11 @@ const (
 	DirectFirstMessage        = 4096
 )
 
-// Unanswered handshakes are rate limited (owner decision 2026-12-04, default listener): each upgrade takes a token
-// from its address's bucket (an IPv4 address, an IPv6 /64) and from the listener's, before any Noise work, and a
-// socket the node answers (its key was admitted) gives both back. So a peer that keeps sending handshakes the node
-// refuses gets HTTP 429 once its bucket is empty, while a paired client opening many sessions is never held back.
+// Handshakes are rate limited (owner decision 2026-12-04, default listener): each upgrade takes a token from its
+// address's bucket (an IPv4 address, an IPv6 /64) and from the listener's, before any Noise work, and only a confirmed
+// session whose key the node admits on its own terms gives both back (Authenticated; an account session, which any key
+// may open, does not). So a peer that keeps handshaking without such a key gets HTTP 429 once its bucket is empty,
+// while a paired client opening many sessions is never held back.
 const (
 	DirectHandshakeBurst       = 16
 	DirectHandshakeRate        = 4 // tokens per second, per address
@@ -136,7 +137,7 @@ func (s *DirectServer) takeHandshake(key string) bool {
 	return true
 }
 
-// giveBackHandshake returns the token of a socket the node answered.
+// giveBackHandshake returns the token of a socket whose session the node authenticated (directConn.Authenticated).
 func (s *DirectServer) giveBackHandshake(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -487,6 +488,14 @@ type directConn struct {
 	state     directState // under s.mu
 	got       int         // the client's messages before the node answered; read loop only
 	closeOnce sync.Once
+	authOnce  sync.Once
+}
+
+// Authenticated gives the socket's handshake token back, once: the node calls it for a confirmed session whose key it
+// admitted on its own terms (a member, a listed client, a pairing or join with its invite's psk). An account session,
+// which any key may open, keeps its token spent, so a peer cannot win tokens back by finishing handshakes.
+func (c *directConn) Authenticated() {
+	c.authOnce.Do(func() { c.s.giveBackHandshake(c.key) })
 }
 
 func (c *directConn) isPending() bool {
@@ -599,7 +608,6 @@ func (c *directConn) Send(p []byte) error {
 	if first {
 		c.wait.Load().Stop()
 		c.ws.SetReadLimit(wire.MaxMessage)
-		c.s.giveBackHandshake(c.key)
 	}
 	if err := c.write(websocket.MessageBinary, p); err != nil {
 		c.Close(wire.CodeTimeout)

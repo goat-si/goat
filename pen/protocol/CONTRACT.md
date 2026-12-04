@@ -862,7 +862,7 @@ A node also accepts client sockets directly, without a relay (Options `DirectLis
 | TCP connections in all | 64 | closed at accept |
 | TCP connections per address (IPv4 address, IPv6 /64) | 40 (32 + 8) | closed at accept |
 | Pending sockets (before the node's first message) | 8, at most 4 from one address (an IPv4 address, an IPv6 /64) | HTTP 429 |
-| Upgrades the node has not answered | 16 per address, refilling 4 per second; 64 in all, refilling 32 per second; a socket the node answers gives its token back | HTTP 429 |
+| Upgrades | 16 per address, refilling 4 per second; 64 in all, refilling 32 per second; a confirmed session of a member, a listed service client, or a pairing or join with its invite gives its token back (an account session does not) | HTTP 429 |
 | Active sockets | 32 | 4429 when the node answers |
 | Silence before the client's first message | 3 s | 4408 |
 | Pending time | 10 s | 4408 |

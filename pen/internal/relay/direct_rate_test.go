@@ -72,12 +72,14 @@ func TestDirectRateLimitsUnansweredHandshakesPerAddress(t *testing.T) {
 	}
 }
 
-// A socket the node answers gives its token back, so a paired client opening many sessions is never refused.
-func TestDirectAnsweredSessionsGiveTheirHandshakeTokenBack(t *testing.T) {
+// A session the node authenticates gives its token back, so a paired client opening many sessions is never refused;
+// a session the node only answered (an account handshake any key may make) keeps its token spent.
+func TestDirectAuthenticatedSessionsGiveTheirHandshakeTokenBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ds, url, accept, _ := rateStand(t, ctx)
-	for i := range 3 * DirectHandshakeBurst {
+	session := func(i int, authenticated bool) {
+		t.Helper()
 		ws, c := open(t, ctx, url, accept)
 		if err := c.Send([]byte("m2")); err != nil {
 			t.Fatalf("session %d: answer: %v", i+1, err)
@@ -85,9 +87,22 @@ func TestDirectAnsweredSessionsGiveTheirHandshakeTokenBack(t *testing.T) {
 		if _, _, err := ws.Read(ctx); err != nil {
 			t.Fatalf("session %d: read the answer: %v", i+1, err)
 		}
+		if authenticated {
+			c.(interface{ Authenticated() }).Authenticated()
+			c.(interface{ Authenticated() }).Authenticated() // once only
+		}
 		ws.CloseNow()
 		c.Close(1000)
 		waitCounts(t, ds, 0, 0)
+	}
+	for i := range 3 * DirectHandshakeBurst {
+		session(i, true)
+	}
+	for i := range DirectHandshakeBurst {
+		session(i, false)
+	}
+	if got := dialStatus(t, ctx, ds, url); got != http.StatusTooManyRequests {
+		t.Fatalf("after %d answered but unauthenticated sessions, an upgrade answered %d, want 429", DirectHandshakeBurst, got)
 	}
 }
 

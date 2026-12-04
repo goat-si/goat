@@ -115,6 +115,8 @@ type Options struct {
 	// DirectPrivatePeersOnly makes the direct listener close, at accept, every TCP connection whose peer is not on a
 	// private network (loopback, RFC 1918, link-local, 100.64.0.0/10, fc00::/7): the default listener's rule.
 	DirectPrivatePeersOnly bool
+	// DirectNow, when set, replaces time.Now for the direct listener's handshake rate limit (tests).
+	DirectNow func() time.Time
 	// DirectAddrs are IP addresses this node also publishes in its addrs record with the direct listener's port, beside
 	// its Tailscale addresses: a fixed LAN address, or loopback in tests. Only stable addresses belong here.
 	DirectAddrs []string
