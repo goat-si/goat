@@ -12,9 +12,9 @@ import type {
 } from "./release-types.ts";
 import {
   assertCommonReportMatch, checkEntitlementsProblems, checkExpectedBundledKey,
-  checkInfoPlistProblems, extractReportBundledKeySha, inspectHostBinariesArch,
+  checkInfoPlistProblems, extractReportBundledKeySha, inspectElfArch, inspectHostBinariesArch,
   inspectLinuxDesktopTree, inspectMachOArch, inspectNsisInstaller, inspectWindowsStagedAppDir,
-  isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
+  inspectPeMachine, isPlainObject, parseVerifyReport, publicKeyPemSha256, readBundledPublicKeySha256,
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   validateWindowsZipListingLines, verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
@@ -253,6 +253,60 @@ async function verifyHostMetadataAndSmoke(params: {
   }
 }
 
+/**
+ * The server pieces of an extracted host archive (rt.requiredServerArchiveEntries): every helper tree, the bundled Node
+ * and hc must be present as regular files or real directories, Node and hc must be built for the target, and the
+ * bundled Node must be the pinned version. A missing piece is a problem, never a skip.
+ */
+async function checkServerPieces(params: {
+  readonly rootDir: string; readonly cliName: string; readonly platform: CrossPlatform; readonly arch: CrossArch;
+  readonly runNode: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
+}): Promise<void> {
+  const { rootDir, cliName, platform, arch, problems, checks } = params;
+  const already = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...rt.GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
+  const present = new Set<string>();
+  for (const rel of rt.requiredServerArchiveEntries(platform, arch)) {
+    if (already.has(rel)) continue;
+    const wantDir = rel.endsWith("/");
+    let info;
+    try {
+      info = await lstat(join(rootDir, rel));
+    } catch {
+      problems.push(`${cliName}: missing server piece ${rel}`);
+      continue;
+    }
+    if (info.isSymbolicLink() || (wantDir ? !info.isDirectory() : !info.isFile())) {
+      problems.push(`${cliName}: server piece ${rel} is not a ${wantDir ? "directory" : "regular file"}`);
+      continue;
+    }
+    present.add(rel);
+    checks.push(`${cliName}: ${rel}`);
+  }
+  const nodeRel = rt.serverNodeRelPath(platform);
+  const executables = [nodeRel, ...(present.has("hc") ? ["hc"] : [])].filter((rel) => present.has(rel));
+  let archOk = true;
+  for (const rel of executables) {
+    const path = join(rootDir, rel);
+    if (platform === "linux") {
+      const elf = await inspectElfArch(path);
+      if (!elf.ok) { problems.push(`${cliName}: ${rel}: ${elf.error}`); archOk = false; }
+      else if (elf.arch !== arch) { problems.push(`${cliName}: ${rel}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`); archOk = false; }
+    } else {
+      const pe = await inspectPeMachine(path);
+      if (!pe.ok) { problems.push(`${cliName}: ${rel}: ${pe.error}`); archOk = false; }
+      else if (pe.machine !== arch) { problems.push(`${cliName}: ${rel}: PE arch mismatch (expected ${arch}, got ${pe.machine})`); archOk = false; }
+    }
+  }
+  if (params.runNode && archOk && present.has(nodeRel)) {
+    const want = `v${rt.GOAT2_SERVER_NODE_VERSION}`;
+    const res = await params.runner(join(rootDir, nodeRel), ["--version"]);
+    const got = res.stdout.trim();
+    if (res.exitCode !== 0) problems.push(`${cliName}: ${nodeRel} --version failed (exit ${res.exitCode})`);
+    else if (got !== want) problems.push(`${cliName}: ${nodeRel} --version printed ${got}, expected ${want}`);
+    else checks.push(`${cliName}: ${nodeRel} --version (${want})`);
+  }
+}
+
 async function resolveExpectedPublicKeySha256(expectPublicKeyFile?: string): Promise<string | undefined> {
   if (expectPublicKeyFile === undefined) return undefined;
   const res = await readBundledPublicKeySha256(resolve(expectPublicKeyFile));
@@ -453,6 +507,8 @@ export interface VerifyPlatformOptions {
   readonly expectPublicKeyFile?: string;
   readonly expectHostVersion?: string;
   readonly stagedAppDir?: string;
+  /** Only the server core archive (package-platform-release.ts --host-only, scripts/build-goat2-server-archive.sh). */
+  readonly hostOnly?: boolean;
 }
 
 export async function verifyPlatformArtifacts(
@@ -476,7 +532,8 @@ export async function verifyPlatformArtifacts(
   const problems: string[] = [];
   const checks: string[] = [];
   let bundledPublicKeySha256: string | null = null;
-  const { inputs, present } = await collectExpectedArtifacts(dir, [desktopName, cliName], problems, checks);
+  const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
+  const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
     const desktopPath = join(dir, desktopName);
@@ -579,6 +636,9 @@ export async function verifyPlatformArtifacts(
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
             sha, binaries: expectedBins, runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
+          });
+          await checkServerPieces({
+            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks,
           });
         }
       } finally {
@@ -860,7 +920,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
     "--expect-public-key-file", "--expect-host-version", "--staged-app-dir",
   ]);
-  const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms"]);
+  const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
     if (valueFlags.has(arg)) values[arg] = readRequiredArg(argv, ++i, arg);
@@ -903,6 +963,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
         ...(expectPublicKeyFile !== undefined ? { expectPublicKeyFile } : {}),
         ...(expectHostVersion !== undefined ? { expectHostVersion } : {}),
         ...(stagedAppDir !== undefined ? { stagedAppDir } : {}),
+        ...(flags.has("--host-only") ? { hostOnly: true } : {}),
       },
     };
   }
