@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{GitActionError, non_interactive_env};
-use crate::worktree::git::{Git, GitOptions, QUICK_TIMEOUT};
+use crate::worktree::git::{Git, GitOptions, QUICK_TIMEOUT, complete};
 
 /// v1 `commitOperationHeads.ts:1-6`: the state files (or refs) of an operation a partial commit
 /// would break, with the name the refusal uses.
@@ -21,6 +21,19 @@ const OPERATION_HEADS: [(&str, &str); 4] = [
 const OPERATION_REFS: [&str; 2] = ["CHERRY_PICK_HEAD", "REVERT_HEAD"];
 
 const CHECK_FAILED: &str = "Could not check whether a merge, cherry-pick or revert is in progress.";
+
+/// One path per `--git-path` argument, exactly as git printed it: only the line break is
+/// dropped, never leading spaces (a relative git dir may start with one; v1's `trim()` at
+/// GitVcsDriverCore.ts:1844 would hide the operation, a deliberate safety difference). Any missing
+/// or empty line makes the whole check fail closed.
+pub(super) fn parse_git_path_lines(stdout: &str, expected: usize) -> Option<Vec<&str>> {
+    let body = stdout.strip_suffix('\n').unwrap_or(stdout);
+    let lines: Vec<&str> = body
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    (lines.len() == expected && lines.iter().all(|line| !line.is_empty())).then_some(lines)
+}
 
 fn quick(allow_non_zero_exit: bool) -> GitOptions<'static> {
     GitOptions {
@@ -51,19 +64,16 @@ pub(super) async fn in_progress_operation(
         )
         .await
         .map_err(|_| GitActionError::GitFailed(CHECK_FAILED.to_owned()))?;
-    if !out.success() {
+    if !out.success() || out.stdout_truncated || out.stdout_unfinished {
         return Err(GitActionError::GitFailed(CHECK_FAILED.to_owned()));
     }
-    let paths: Vec<&str> = out.stdout.trim().split('\n').collect();
+    let paths = parse_git_path_lines(&out.stdout, OPERATION_HEADS.len())
+        .ok_or_else(|| GitActionError::GitFailed(CHECK_FAILED.to_owned()))?;
     // v1 :1845-1846: git's relative paths use the physical cwd, also behind a symlink.
     let physical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     for (index, (head, operation)) in OPERATION_HEADS.into_iter().enumerate() {
-        let raw = paths
-            .get(index)
-            .copied()
-            .unwrap_or("")
-            .trim_end_matches('\r');
-        let exists = !raw.is_empty() && {
+        let raw = paths[index];
+        let exists = {
             let path = PathBuf::from(raw);
             if path.is_absolute() {
                 path.exists()
@@ -114,9 +124,22 @@ pub(super) async fn has_unselected_conflicts(
     repo_root: &Path,
     selected: &[String],
 ) -> Result<bool, GitActionError> {
+    has_unselected_conflicts_capped(git, repo_root, selected, None).await
+}
+
+/// [`has_unselected_conflicts`] with an output cap override (tests). A cut-off list cannot prove
+/// that every conflict is selected, so it fails the check (v1 reads it under
+/// `maxOutputBytes`, GitVcsDriverCore.ts:1894-1899, and fails rather than parse a part).
+pub(super) async fn has_unselected_conflicts_capped(
+    git: &Git,
+    repo_root: &Path,
+    selected: &[String],
+    max_stdout: Option<usize>,
+) -> Result<bool, GitActionError> {
+    let operation = "git_actions.partial_commit.unmerged_paths";
     let out = git
         .run(
-            "git_actions.partial_commit.unmerged_paths",
+            operation,
             repo_root,
             &[
                 "-c",
@@ -127,10 +150,14 @@ pub(super) async fn has_unselected_conflicts(
                 "--diff-filter=U",
                 "-z",
             ],
-            quick(false),
+            GitOptions {
+                max_stdout,
+                ..quick(false)
+            },
         )
         .await
         .map_err(super::map_git_error)?;
+    complete(operation, repo_root, &out).map_err(super::map_git_error)?;
     Ok(out
         .stdout
         .split('\0')

@@ -300,3 +300,52 @@ async fn operation_ref_check_ignores_a_same_named_branch() {
         Some("revert")
     );
 }
+
+/// Review R1 P1: git's `--git-path` lines are paths, so leading spaces belong to them (a relative
+/// git dir may start with a space); only the line break is dropped, and a missing line is a
+/// failed check, not "no operation".
+#[test]
+fn git_path_lines_keep_leading_spaces_and_require_every_line() {
+    use super::partial_commit::parse_git_path_lines;
+    assert_eq!(
+        parse_git_path_lines(" gd/MERGE_HEAD\n gd/CHERRY_PICK_HEAD\n", 2),
+        Some(vec![" gd/MERGE_HEAD", " gd/CHERRY_PICK_HEAD"])
+    );
+    assert_eq!(
+        parse_git_path_lines(".git/MERGE_HEAD\r\n", 1),
+        Some(vec![".git/MERGE_HEAD"])
+    );
+    assert_eq!(parse_git_path_lines(".git/MERGE_HEAD\n", 2), None);
+    assert_eq!(parse_git_path_lines(".git/MERGE_HEAD\n\n", 2), None);
+}
+
+/// Review R1 P2: a cut-off unmerged-path list cannot prove that every conflict is selected, so
+/// the check fails instead of letting reset drop the missing conflict's stages.
+#[tokio::test]
+async fn unmerged_path_check_fails_closed_on_cut_off_output() {
+    let (_dir, work) = init_repo(&[]);
+    let long = "a-conflicted-file-with-a-long-name.txt";
+    std::fs::write(work.join(long), "base\n").unwrap();
+    git_ok(&work, &["add", long]);
+    git_ok(&work, &["commit", "-qm", "long"]);
+    std::fs::write(work.join(long), "stashed\n").unwrap();
+    git_ok(&work, &["stash"]);
+    std::fs::write(work.join(long), "committed\n").unwrap();
+    git_ok(&work, &["commit", "-qam", "change"]);
+    git_fails(&work, &["stash", "pop"]);
+    let selected = vec!["c.txt".to_owned()];
+    let git = Git::default();
+    assert!(
+        super::partial_commit::has_unselected_conflicts(&git, &work, &selected)
+            .await
+            .unwrap(),
+        "full output sees the unselected conflict"
+    );
+    let capped =
+        super::partial_commit::has_unselected_conflicts_capped(&git, &work, &selected, Some(4))
+            .await;
+    assert!(
+        capped.is_err(),
+        "a cut-off list must fail the check, got {capped:?}"
+    );
+}
