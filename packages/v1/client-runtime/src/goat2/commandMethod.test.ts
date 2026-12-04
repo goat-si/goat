@@ -1375,6 +1375,8 @@ describe("remote thread commands at the wire (REMOTE_THREAD_OPS)", () => {
   it("sends a forwarded frame with the thread's own id and machine, whatever method built it", async () => {
     const remoteId = "goat2-remote:peer-1:thread-1";
     const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
       yield* wire.command({ type: "terminal_list", threadId: remoteId } as Parameters<typeof wire.command>[0]);
       return host.sent;
     })));

@@ -73,6 +73,9 @@ export interface FakeWorld {
   globalSkillsDir?: string;
   /** W4-3 initial global skills served by rescan_global_skills / remove_global_skill. */
   globalSkills?: GlobalSkillEntry[];
+  /** Skills of threads on other machines by nodeId: host_status remoteSkills, and rescan_global_skills with
+   * `machine` answers that machine's list (H4). */
+  remoteSkills?: Record<string, GlobalSkillEntry[]>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -480,6 +483,7 @@ export class FakeHost implements Transport {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.world.forgePullRequests ? { forge: true } : {}),
+      ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
@@ -938,6 +942,26 @@ export class FakeHost implements Transport {
     }
   }
 
+  /** Ends whatever stream a subId names (unsubscribe, or a subscribe that reuses the subId). */
+  private dropSubscription(subId: string) {
+    this.cleanupSubs.delete(subId);
+    this.cardSubs.delete(subId);
+    this.threadSubs.delete(subId);
+    this.terminals.unsubscribe(subId);
+    this.providerSubs.get(subId)?.();
+    this.providerSubs.delete(subId);
+    this.providerSubEmitters.delete(subId);
+    this.settingsSubs.delete(subId);
+    this.projectSubs.delete(subId);
+    this.projectCloneSubs.delete(subId);
+    this.hostStatusSubs.delete(subId);
+    this.fleetSubs.delete(subId);
+    this.phoneSubs.delete(subId);
+    this.usageSubs.delete(subId);
+    this.previewFrameSubs.delete(subId);
+    this.memory?.unsubscribe(subId);
+  }
+
   send(frame: ClientFrame) {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
@@ -1021,22 +1045,7 @@ export class FakeHost implements Transport {
         return;
       }
       case "unsubscribe":
-        this.cleanupSubs.delete(frame.subId);
-        this.cardSubs.delete(frame.subId);
-        this.threadSubs.delete(frame.subId);
-        this.terminals.unsubscribe(frame.subId);
-        this.providerSubs.get(frame.subId)?.();
-        this.providerSubs.delete(frame.subId);
-        this.providerSubEmitters.delete(frame.subId);
-        this.settingsSubs.delete(frame.subId);
-        this.projectSubs.delete(frame.subId);
-        this.projectCloneSubs.delete(frame.subId);
-        this.hostStatusSubs.delete(frame.subId);
-        this.fleetSubs.delete(frame.subId);
-        this.phoneSubs.delete(frame.subId);
-        this.usageSubs.delete(frame.subId);
-        this.previewFrameSubs.delete(frame.subId);
-        this.memory?.unsubscribe(frame.subId);
+        this.dropSubscription(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -1106,6 +1115,7 @@ export class FakeHost implements Transport {
           message: "The demo host has no git folders." } });
         return;
       case "vcs_patch":
+      case "vcs_diff_file_contents":
         this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
         return;
       case "subscribe_providers": {
@@ -1154,6 +1164,8 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+        // As the host: a refused subscription still ends the stream its reused subId named.
+        this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
         return;
       case "resync_item":
@@ -1649,6 +1661,7 @@ export class FakeHost implements Transport {
       case "git_run_action":
       case "git_create_branch":
       case "git_checkout_branch":
+      case "git_init":
       case "git_delete_branch":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_list": {
@@ -2475,6 +2488,11 @@ export class FakeHost implements Transport {
         return this.ok({});
       }
       case "rescan_global_skills": {
+        if (frame.machine) {
+          const remote = this.world.remoteSkills?.[frame.machine.nodeId];
+          if (!remote) return this.fail("invalid_request", "Unsupported remote panel request");
+          return this.ok({ globalSkills: { globalSkillsDir: "", skills: remote } });
+        }
         const disabled = new Set(this.settings.disabledGlobalSkills);
         const goat = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
         if (this.composerSkillRoots === null) {

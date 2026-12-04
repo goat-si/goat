@@ -3166,3 +3166,100 @@ fn should_scope_diff_index_enforces_both_path_count_and_windows_byte_budget() {
     let too_many: BTreeSet<String> = (0..257).map(|i| format!("f{i}")).collect();
     assert!(!should_scope_diff_index(&too_many));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_init_runs_only_on_the_folder_it_was_given_resolved() {
+    use super::host::{ForgeHost, ForgeHostConfig, ForgeHostError};
+    // H27 review P2: the caller validated a resolved folder; a path that resolves elsewhere now (a symlink
+    // swapped after the check) must not get a .git.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    let err = forge.git_init(link.clone()).await.unwrap_err();
+    assert!(
+        matches!(&err, ForgeHostError::Precondition(msg) if msg.contains("changed")),
+        "{err:?}"
+    );
+    assert!(
+        !real.join(".git").exists(),
+        "git init ran through the symlink"
+    );
+    let resolved = std::fs::canonicalize(&real).unwrap();
+    forge.git_init(resolved).await.unwrap();
+    assert!(real.join(".git").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_git_init_keeps_the_repository_lock_until_its_git_is_gone() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use std::os::unix::fs::PermissionsExt;
+    // H27 review P2: like worktree admin.rs, a cancelled init lets go of the repository lock only once its
+    // git has exited, so the next write never overlaps a dying git init.
+    let dir = tempfile::tempdir().unwrap();
+    let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let pid_file = dir.path().join("pid");
+    let fake = dir.path().join("fake-git");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = rev-parse ]; then echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128; fi\necho $$ > '{0}.tmp'; mv '{0}.tmp' '{0}'\nexec sleep 30\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            git: crate::worktree::git::Git::new(&fake),
+            ..Default::default()
+        }),
+        None,
+    );
+    let run = forge.git_init(work.clone());
+    // Cancel once the fake git proved it started (bounded wait, no fixed sleep before the deadline).
+    let started = async {
+        for _ in 0..400 {
+            if pid_file.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the fake git never started");
+    };
+    tokio::select! {
+        _ = run => panic!("the fake git does not finish"),
+        () = started => {}
+    }
+    let lock = forge.repo_lock_for_tests(work.join(".git"));
+    assert!(
+        lock.try_lock().is_err(),
+        "the repository lock was free the moment git init was cancelled"
+    );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _next = tokio::time::timeout(std::time::Duration::from_secs(20), lock.lock())
+        .await
+        .expect("the lock comes back once git is gone");
+    // SAFETY: signal 0 only checks whether the process still exists (a zombie counts).
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    assert!(
+        !alive,
+        "the next write got the lock while git {pid} was still there"
+    );
+}

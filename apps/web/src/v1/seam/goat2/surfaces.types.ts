@@ -80,7 +80,7 @@ export declare const RailDestinationTooltip: ComponentType<{
 }>;
 /** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
  * half the row, the title takes the rest and ellipsizes before the window controls. */
-export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string; parent?: { threadId: string; title: string } | null; onOpenThread?: (id: string) => void }>;
+export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }>;
 /** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;
@@ -765,6 +765,10 @@ export declare const V1ThreadTimeline: ComponentType<{
   stopped?: boolean;
   /** Provider work the turn left running holds it open (v1 backgroundWorkHoldsCompletion): the Working row stays. */
   backgroundWork?: boolean;
+  isCompacting?: boolean;
+  awaitingRequestId?: string | null;
+  onUnsnooze?: (() => void) | undefined;
+  onUnsettle?: (() => void) | undefined;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
@@ -813,6 +817,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   botName?: string | null | undefined;
   /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
   locale?: "en" | "ko" | undefined;
+  /** The composer area below the timeline (for ScrollToEndButton clearance and centering parity with GOAT 1). */
+  composerArea?: HTMLElement | null | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -864,6 +870,7 @@ export declare function useV1RequestDock(input: {
   readonly cuaState: ThreadComputerUseDockState;
   /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
   readonly resumeComputerUsePause?: () => void;
+  readonly activeRequestId: string | null;
 };
 
 /** Thread context payload dropped onto V1ThreadComposer via pointer drag or HTML5 drag-and-drop (W5-S3). */
@@ -954,6 +961,9 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly hasBlockingTopDrawer: boolean;
   readonly composerHasContent: boolean;
   readonly runStop?: V1ComposerRunStopBannerInput | null;
+  readonly providerDriver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
+  readonly activeRunId?: string | null | undefined;
+  readonly providers?: ReadonlyArray<Pick<import("@goat2/contracts-rs").ServerProviderEntry, "instanceId" | "driver">> | null | undefined;
   readonly forceStopping?: boolean;
   readonly onForceStop?: () => void;
   readonly stoppingBackgroundWork: boolean;
@@ -970,11 +980,29 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly attachedAbove?: ReactNode;
 }>;
 
-/** Collects active direct child thread targets for stopping pending background subagents. */
+/** Attached GOAT 1 QueuedRunsControl surface docked above the composer seam via ComposerBanner.Attachment/Root. */
+export declare const V1QueuedMessagesBanner: ComponentType<{
+  readonly queued: readonly import("@goat2/contracts-rs").QueuedInput[];
+  readonly threadId: string;
+  readonly running: boolean;
+  readonly machine?: import("@goat2/contracts-rs").MachineRef | undefined;
+  readonly run: (
+    command: Parameters<import("../../../host/client.ts").HostClient["command"]>[0],
+  ) => Promise<Awaited<ReturnType<import("../../../host/client.ts").HostClient["command"]>>>;
+  readonly edit: (item: import("@goat2/contracts-rs").QueuedInput) => void;
+  readonly displayText?: ((text: string) => ReactNode) | undefined;
+  readonly editingInputId?: string | null | undefined;
+  readonly onCancelEdit?: (() => void) | undefined;
+  readonly expanded?: boolean | undefined;
+  readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
+  readonly remoteLockedReason?: string | null | undefined;
+}>;
+
+/** Collects active direct same-machine child thread targets for stopping pending background subagents. */
 export declare function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>,
-  parentMachine?: { readonly nodeId: string } | null,
+  parentScope?: import("@goat2/contracts-rs").ThreadCard | { readonly nodeId: string } | null,
 ): ReadonlyArray<import("@goat2/contracts-rs").StopAgentTarget>;
 
 /** Whether provider work an idle turn left running holds the turn open (GOAT 1 backgroundWorkHoldsCompletion over the
@@ -982,11 +1010,23 @@ export declare function deriveStopAgentsTargetsForChildren(
 export declare function pendingBackgroundWorkHoldsTurn(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly parentCard?: import("@goat2/contracts-rs").ThreadCard | null | undefined;
   readonly agents?: ReadonlyArray<import("../../../agents/model.ts").AgentEntry>;
   readonly runningItems?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>> | null;
   readonly isParentRunning: boolean;
   readonly fenced: boolean;
 }): boolean;
+
+/** Stops pending local direct children via `stop_agents` and pending remote children directly via `stop_thread` with `machine`. */
+export declare function stopParentBackgroundWork(input: {
+  readonly parentCard: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly run: (
+    frame:
+      | { readonly type: "stop_agents"; readonly threadId: string; readonly targets: import("@goat2/contracts-rs").StopAgentTarget[]; readonly machine?: import("@goat2/contracts-rs").MachineRef }
+      | { readonly type: "stop_thread"; readonly threadId: string; readonly machine?: import("@goat2/contracts-rs").MachineRef },
+  ) => Promise<unknown>;
+}): Promise<void>;
 
 /** The run a thread's card says is active, when the card has folded at least as far as the newest loaded log line. */
 export declare function cardActiveRun(

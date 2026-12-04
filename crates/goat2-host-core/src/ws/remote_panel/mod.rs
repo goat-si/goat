@@ -89,6 +89,7 @@ pub(crate) async fn execute_peer_panel_frame(
         }
         ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. } => {
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
         }
@@ -100,16 +101,70 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitInit { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. } => {
             Box::pin(execute_forge_panel(host, &thread_id, frame)).await
+        }
+        // A person's composer on another machine: this thread's skills (global and workspace roots).
+        // Only the thread names the workspace; a cwd from the sender is never read.
+        ClientFrame::RescanGlobalSkills {
+            req_id,
+            client_request_id,
+            include_built_in,
+            ..
+        } => {
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Read).await?;
+            let frame = ClientFrame::RescanGlobalSkills {
+                req_id: req_id.clone(),
+                client_request_id: client_request_id.clone(),
+                thread_id: Some(thread_id.clone()),
+                machine: None,
+                cwd: None,
+                include_built_in: *include_built_in,
+            };
+            let value = WsHost::command(host, frame).await?;
+            serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",
         )),
     }
+}
+
+/// The owner side of a person's `workspace_asset_url` for one of this host's threads from another
+/// machine (H3): the thread and its workspace are checked as for any peer panel read, then the file
+/// is resolved and minted with the Files viewer's asset rules.
+pub(crate) async fn mint_peer_workspace_asset(
+    host: &Host,
+    thread_id: &ThreadId,
+    cwd: &str,
+    relative_path: String,
+) -> Result<goat2_contracts::mcp_app::AssetUrl, CommandError> {
+    let ws = validate_peer_thread_cwd(host, thread_id, Some(cwd), WorkspaceAccess::Read)
+        .await?
+        .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
+    let canonical = ws.canonical_cwd;
+    let internal = host.files_internal_dir();
+    let assets = host.inner.assets.clone();
+    // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
+    tokio::task::spawn_blocking(move || {
+        crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
+            .map_err(|failure| Box::new(failure.to_command_error()))?;
+        assets
+            .mint(crate::assets::AssetSource::WorkspaceFile {
+                cwd: canonical,
+                relative_path,
+            })
+            .map_err(|_| {
+                Box::new(crate::files::file_io::FileFailure::OperationFailed.to_command_error())
+            })
+    })
+    .await
+    .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+    .map_err(|error| *error)
 }
 
 async fn execute_workspace_panel(
@@ -590,6 +645,57 @@ async fn execute_vcs_panel(
             })?;
             serde_json::to_value(patch).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
+        ClientFrame::VcsDiffFileContents {
+            thread_id,
+            from,
+            to,
+            old_path,
+            new_path,
+            change_type,
+            ..
+        } => {
+            let ws =
+                validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::ReadWorkspace)
+                    .await?
+                    .ok_or_else(|| {
+                        command_error(Reason::NotAvailable, "Thread has no workspace folder.")
+                    })?;
+            validate_peer_git_repo_boundary(&ws).await?;
+            let _permit = PEER_VCS_READS.try_acquire().map_err(|_| CommandError {
+                code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                reason: "busy".to_owned(),
+                message: "too many diff reads in flight".to_owned(),
+                retryable: true,
+                details: None,
+            })?;
+            let svc = host
+                .checkpoints()
+                .ok_or_else(|| command_error(Reason::NotAvailable, "this host serves no diffs"))?;
+            let contents = Box::pin(crate::checkpoint::serve_diff_file_contents_in_cwd(
+                &svc,
+                &thread_id,
+                &ws.canonical_cwd,
+                &from,
+                &to,
+                &old_path,
+                &new_path,
+                change_type,
+            ))
+            .await
+            .map_err(|(code, message)| CommandError {
+                code: if code == "payload_too_large" {
+                    goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted
+                } else {
+                    goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+                },
+                reason: code.to_string(),
+                message,
+                retryable: false,
+                details: None,
+            })?;
+            serde_json::to_value(contents)
+                .map_err(|e| command_error(Reason::Internal, e.to_string()))
+        }
         frame @ ClientFrame::ListRefs { .. } => {
             let ClientFrame::ListRefs { ref cwd, .. } = frame else {
                 unreachable!()
@@ -672,11 +778,13 @@ async fn execute_forge_panel(
         mut frame @ (ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitInit { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
                 ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
                 _ => unreachable!(),
             };
@@ -692,6 +800,7 @@ async fn execute_forge_panel(
                 ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
+                | ClientFrame::GitInit { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
                 _ => unreachable!(),
             }

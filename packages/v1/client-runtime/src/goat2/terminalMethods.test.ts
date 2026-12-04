@@ -30,6 +30,31 @@ const scoped = <A, E>(
   );
 
 describe("GOAT 2 terminal methods", () => {
+  it("routes every remote terminal frame to the owner", async () => {
+    const host = makeHostDouble({
+      command: (frame) => frame.type === "terminal_list"
+        ? { type: "command_result", ok: true, value: { terminals: [] } }
+        : frame.type === "terminal_open" || frame.type === "terminal_restart"
+          ? { type: "command_result", ok: true, value: { terminal: { terminalId: "host-t", threadId: "thread", cwd: "/repo", argv: [], title: "shell", cols: 80, rows: 24, live: true } } }
+          : { type: "command_result", ok: true },
+      subscriptions: { subscribe_terminal: [{ type: "terminal_exited", terminalId: "host-t", reason: "exited", exitCode: 0 }] },
+    });
+    const threadId = "goat2-remote:node:thread";
+    await run(scoped((_h, wire) => Effect.gen(function* () {
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      yield* attachGoat2Terminal(wire, { threadId, terminalId: "client-t", cwd: "/repo", cols: 80, rows: 24 }).pipe(Stream.take(2), Stream.runCollect);
+      yield* writeGoat2Terminal(wire, { threadId, terminalId: "client-t", data: "ls" });
+      yield* resizeGoat2Terminal(wire, { threadId, terminalId: "client-t", cols: 80, rows: 24 });
+      yield* clearGoat2Terminal(wire, { threadId, terminalId: "client-t" });
+      yield* restartGoat2Terminal(wire, { threadId, terminalId: "client-t", cwd: "/repo", cols: 80, rows: 24 });
+      yield* closeGoat2Terminal(wire, { threadId, terminalId: "client-t" });
+    }), host));
+    for (const type of ["terminal_list", "terminal_open", "subscribe_terminal", "terminal_input", "terminal_resize", "terminal_clear", "terminal_restart", "terminal_close"]) {
+      expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ threadId: "thread", machine: { nodeId: "node", name: "node" } });
+    }
+  });
+
   it("opens, writes, resizes, clears, restarts, and closes using host-assigned terminalIds", async () => {
     const host = makeHostDouble({
       command: (frame) => {

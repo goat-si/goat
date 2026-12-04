@@ -51,6 +51,7 @@ import {
   ChangesAction,
   CommitFileOpenButton,
   GitBranchPrRow,
+  InitializeGitRow,
   isBranchToolbarShowingPr,
   QuickActionIcon,
   toScopedThreadRef,
@@ -150,6 +151,8 @@ function LocalGitActionsControl({
     readonly loading: boolean;
   }>({ scope: currentScope, loading: false });
   const [isBusy, setIsBusy] = useState(false);
+  // A second click can land before the busy state re-renders; the ref closes that window.
+  const actionBusy = useRef(false);
   const [activeDialog, setActiveDialog] = useState<GitDialogAction | null>(null);
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
@@ -333,7 +336,7 @@ function LocalGitActionsControl({
     <Spinner aria-hidden className="size-3.5 shrink-0" />
     <span>Loading Git status...</span>
   </div>;
-  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <div className="mx-2 my-2 text-xs text-muted-foreground">No Git repository</div> : null;
+  if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   if (compact && !isBusy) return null;
   const isDefaultRef = gitStatus?.isDefaultRef ?? false;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
@@ -366,7 +369,7 @@ function LocalGitActionsControl({
     readonly prBody?: string;
     readonly skipDefaultBranchPrompt?: boolean;
   }) {
-    if (!gitCwd || isBusy || draftWriteBlocked) return;
+    if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     const actionBranch = gitStatus?.refName ?? null;
     const includesCommit =
       input.action === "commit" || input.action === "commit_push" || input.action === "commit_push_pr";
@@ -388,6 +391,7 @@ function LocalGitActionsControl({
       });
       return;
     }
+    actionBusy.current = true;
     setIsBusy(true);
     try {
       const result = await port.runGitAction({
@@ -444,6 +448,7 @@ function LocalGitActionsControl({
         description: error instanceof Error ? error.message : "Unable to run Git action.",
       });
     } finally {
+      actionBusy.current = false;
       setIsBusy(false);
     }
   }

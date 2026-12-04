@@ -22,6 +22,8 @@ const origMatchMedia = window.matchMedia;
 const origRAF = globalThis.requestAnimationFrame;
 const origCAF = globalThis.cancelAnimationFrame;
 const origRO = globalThis.ResizeObserver;
+const origRangeRect = Range.prototype.getBoundingClientRect;
+const origDOMRect = globalThis.DOMRect;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -46,6 +48,38 @@ beforeEach(() => {
       unobserve() {}
       disconnect() {}
     } as unknown as typeof ResizeObserver;
+  }
+  if (typeof globalThis.DOMRect === "undefined") {
+    globalThis.DOMRect = class {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      constructor(x = 0, y = 0, width = 0, height = 0) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+      }
+      get top() {
+        return this.y;
+      }
+      get left() {
+        return this.x;
+      }
+      get right() {
+        return this.x + this.width;
+      }
+      get bottom() {
+        return this.y + this.height;
+      }
+      toJSON() {
+        return {};
+      }
+    } as unknown as typeof DOMRect;
+  }
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = (() => new DOMRect(0, 0, 0, 0)) as unknown as Range["getBoundingClientRect"];
   }
 });
 
@@ -88,6 +122,8 @@ afterEach(() => {
   globalThis.requestAnimationFrame = origRAF;
   globalThis.cancelAnimationFrame = origCAF;
   globalThis.ResizeObserver = origRO;
+  Range.prototype.getBoundingClientRect = origRangeRect;
+  globalThis.DOMRect = origDOMRect;
 });
 
 function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {

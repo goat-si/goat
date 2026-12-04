@@ -3,12 +3,16 @@ import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from
 import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../../../../host/store.ts";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import { type AgentBrowserSession, useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
+const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
 const noopSubscribe = () => () => {};
 
 type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
@@ -108,6 +112,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const client = useOptionalHostClient();
   const snapshot = useSyncExternalStore(client?.subscribe ?? noopSubscribe, client?.getSnapshot ?? (() => EMPTY_SNAPSHOT));
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
+  const sessions = useAgentBrowserSessions((state) => (trackPreviewExpiry ? state.sessions : EMPTY_SESSIONS));
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const activeIds = Object.values(snapshot.state.cards).filter((card) => card.activeRunId && card.archivedAt === null && !card.fenced && !card.machine).map((card) => card.id).sort().join("\0");
   useEffect(() => {
@@ -126,6 +131,39 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   }, [client, trackPreviewExpiry, activeIds]);
   const stopped = snapshot.computerUseState?.emergencyStopped === true;
   const cards = trackPreviewExpiry ? collectComputerUseSessions(snapshot.state, cursors, Date.now()) : [];
+  if (trackPreviewExpiry) {
+    for (const session of Object.values(sessions)) {
+      if (session.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(session.threadId)) continue;
+      const thread = snapshot.state.cards[session.threadId];
+      if (!thread?.activeRunId || thread.archivedAt !== null || thread.fenced || thread.machine) continue;
+      let target = session.url || "Browser";
+      try {
+        target = new URL(target).hostname || target;
+      } catch {
+        /* Keep the supplied label. */
+      }
+      const existing = cards.find(
+        (card) =>
+          card.threadId === session.threadId &&
+          card.kind === "browser" &&
+          (card.tabId === session.tabId || card.tabId === session.runtimeTabId),
+      );
+      if (existing) {
+        const index = cards.indexOf(existing);
+        cards[index] = { ...existing, tabId: session.tabId };
+      } else {
+        cards.push({
+          id: JSON.stringify([session.threadId, "tab", session.runtimeTabId]),
+          threadId: session.threadId,
+          target,
+          thread: thread.title,
+          status: "working",
+          kind: "browser",
+          tabId: session.tabId,
+        });
+      }
+    }
+  }
   const desktopActive = !stopped && hasActiveDesktopControl(snapshot.state, cursors);
   return { cards, desktopActive, stopped, client };
 }

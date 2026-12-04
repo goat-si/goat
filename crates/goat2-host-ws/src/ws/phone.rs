@@ -821,6 +821,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::VcsDiff { .. }
         | ClientFrame::VcsPatch { .. }
+        | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. }
         | ClientFrame::GitStatus { .. }
         | ClientFrame::ForgeProviders { .. }
@@ -947,7 +948,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitInit { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }

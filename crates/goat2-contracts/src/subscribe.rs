@@ -1345,6 +1345,17 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
+        /// The thread's machine when it runs on another one: this host asks that machine for the
+        /// thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
+        /// `remoteSkills`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         /// Optional absolute workspace directory whose local skill roots are included ahead of
         /// global skill roots when `threadId` is omitted or has no cwd. Absent-only.
         #[serde(
@@ -1392,6 +1403,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host sends the answer to that
+        /// machine only, over the direct peer link, before any cache (host status
+        /// `remoteSecretAnswers`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         request_id: crate::ids::RequestId,
         answer: crate::secret::SecretRequestAnswer,
     },
@@ -1613,6 +1635,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host asks that machine for the URL
+        /// and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         attachment_id: String,
     },
     /// Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,
@@ -2066,6 +2098,35 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// Full old and new file contents between two commits a `vcs_diff` answer named (`from`, `to`)
+    /// so DiffPanel can expand unchanged context lines (v1 `review.getDiffFileContents`,
+    /// `packages/contracts/src/review.ts:79-94` @ 064e2b2814d). Answer: `vcs_diff_file_contents`
+    /// with the same `reqId`, or `error` naming it.
+    #[serde(deserialize_with = "closed_vcs_diff_file_contents")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsDiffFileContents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[schemars(length(min = 1, max = 128))]
+        from: String,
+        #[schemars(length(min = 1, max = 128))]
+        to: String,
+        #[schemars(length(min = 1, max = 4096))]
+        old_path: String,
+        #[schemars(length(min = 1, max = 4096))]
+        new_path: String,
+        change_type: crate::vcs::DiffFileChangeType,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
     /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.
     TerminalOpen {
@@ -2433,6 +2494,34 @@ pub enum ClientFrame {
         cwd: crate::ProjectText,
         #[schemars(length(min = 1, max = 256))]
         branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Initialize Git in a workspace folder.
+    #[serde(deserialize_with = "closed_git_init")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitInit {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
@@ -5405,6 +5494,9 @@ impl ClientFrame {
             | Self::GitCheckoutBranch {
                 client_request_id, ..
             }
+            | Self::GitInit {
+                client_request_id, ..
+            }
             | Self::GitDeleteBranch {
                 client_request_id, ..
             }
@@ -5834,6 +5926,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitCheckoutBranchResult")]
     pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
+    /// Result of `git_init`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitInitResult")]
+    pub git_init: Option<crate::GitInitResult>,
     /// Result of `git_delete_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -6481,6 +6582,26 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_settings: bool,
+        /// This host sends a person's answer to a secret request of a thread on another machine
+        /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+        /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+        /// when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_secret_answers: bool,
+        /// This host serves images, files and pages of a thread on another machine
+        /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
+        /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
+        /// when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_assets: bool,
+        /// This host reads the skills of a thread on another machine from that machine
+        /// (`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -6558,7 +6679,7 @@ pub enum HostFrame {
             deserialize_with = "crate::phone::read_phones",
             serialize_with = "crate::phone::write_phones"
         )]
-        #[schemars(length(max = 8))]
+        #[schemars(length(max = 8), extend("uniqueItems" = true))]
         phones: Vec<crate::PhoneRow>,
     },
     /// A phone that scanned this machine's QR waits for the person (R-D): show `code` and ask them to compare it
@@ -6917,7 +7038,7 @@ pub enum HostFrame {
             serialize_with = "crate::phone::write_opt_scopes"
         )]
         #[ts(optional)]
-        #[schemars(with = "Vec<String>")]
+        #[schemars(schema_with = "crate::phone::scopes_schema")]
         scopes: Option<Vec<String>>,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
@@ -7213,6 +7334,21 @@ pub enum HostFrame {
         req_id: String,
         thread_id: ThreadId,
         patch: crate::vcs::DiffPatch,
+    },
+    /// Answer to [ClientFrame::VcsDiffFileContents].
+    VcsDiffFileContents {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        thread_id: ThreadId,
+        contents: crate::vcs::DiffFileContents,
     },
     /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
     /// `payload_too_large` (C5-28): the frame for that subscription would have been over
@@ -8235,9 +8371,11 @@ closed_frame!(closed_unsnooze_thread, (String, String, ThreadId, Option<crate::M
 closed_frame!(closed_set_auto_settle, (String, String, ThreadId, Option<crate::MachineRef>, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.enabled));
-closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, attachment_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::MachineRef>, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
 closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,
@@ -8339,6 +8477,60 @@ fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim());
     valid_host && valid_repo
+}
+
+#[allow(clippy::type_complexity)]
+type VcsDiffFileContentsFields = (
+    String,
+    ThreadId,
+    String,
+    String,
+    String,
+    String,
+    crate::vcs::DiffFileChangeType,
+    Option<crate::MachineRef>,
+);
+fn closed_vcs_diff_file_contents<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsDiffFileContentsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        from: String,
+        to: String,
+        old_path: String,
+        new_path: String,
+        change_type: crate::vcs::DiffFileChangeType,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if r.from.is_empty()
+        || r.from.len() > 128
+        || r.to.is_empty()
+        || r.to.len() > 128
+        || r.old_path.is_empty()
+        || r.old_path.len() > 4096
+        || r.new_path.is_empty()
+        || r.new_path.len() > 4096
+        || r.old_path.contains('\0')
+        || r.new_path.contains('\0')
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.thread_id,
+        r.from,
+        r.to,
+        r.old_path,
+        r.new_path,
+        r.change_type,
+        r.machine,
+    ))
 }
 
 type GitStatusFields = (
@@ -8578,6 +8770,42 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.cwd,
         branch,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type GitInitFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
+);
+fn closed_git_init<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitInitFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
         r.thread_id,
         r.cwd_only_intent,
         r.machine,

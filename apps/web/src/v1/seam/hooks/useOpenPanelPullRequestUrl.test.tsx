@@ -136,6 +136,7 @@ describe("useOpenPanelPullRequestUrl seam", () => {
       getGitStatus: async () => {
         throw new Error("unused");
       },
+      initGit: async () => { throw new Error("not used"); },
       runGitAction: async () => {
         throw new Error("unused");
       },

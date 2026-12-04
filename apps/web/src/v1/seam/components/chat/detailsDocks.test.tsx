@@ -251,6 +251,7 @@ describe("ThreadDetailsPrRows & ThreadDetailsThreadPrRows", () => {
       subscribe: () => () => {},
       getVersion: () => 1,
       getGitStatus: vi.fn(),
+      initGit: async () => { throw new Error("not used"); },
       runGitAction: vi.fn(),
       getThreadPullRequest: vi.fn().mockResolvedValue({ pullRequest: pr }),
       getPullRequest: vi.fn(),

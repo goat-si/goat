@@ -118,6 +118,7 @@ function makeFakeForgePort(options: {
     getGitStatus: async () => {
       throw new Error("not used");
     },
+    initGit: async () => { throw new Error("not used"); },
     runGitAction: async () => {
       throw new Error("not used");
     },

@@ -23,9 +23,18 @@ const STEP_STATUS_LABELS: Record<ComposerTaskStep["status"], string> = {
   pending: "Pending",
 };
 
-function ComposerTasksBanner(props: { readonly snapshot: ComposerTasksSnapshot }) {
+function ComposerTasksBanner(props: {
+  readonly snapshot: ComposerTasksSnapshot;
+  readonly hidden?: boolean | undefined;
+}) {
   const { snapshot } = props;
   const [expanded, setExpanded] = useState(false);
+  if (expanded && props.hidden) {
+    setExpanded(false);
+  }
+  if (props.hidden) {
+    return null;
+  }
   const allComplete = snapshot.completedSteps >= snapshot.totalSteps;
 
   return (
@@ -262,6 +271,7 @@ export function ComposerStatusBanners(props: {
   readonly goal: OrchestrationV2ProviderGoal | null;
   readonly activeThreadBusy: boolean;
   readonly canOperateThread: boolean;
+  readonly hasBlockingTopDrawer?: boolean | undefined;
   readonly pendingBackgroundTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   readonly backgroundStopPending: boolean;
   readonly onOpenBackgroundWork: () => void;
@@ -271,8 +281,10 @@ export function ComposerStatusBanners(props: {
   const goalPresentation =
     props.goal !== null ? presentProviderGoal(props.goal, props.activeThreadBusy) : null;
   const backgroundPresentation = presentPendingBackgroundWork(props.pendingBackgroundTasks);
+  // Match Web ThreadComposerBannerStack.tsx:85-90,215,235: hide and collapse tasks while an approval or question drawer is open.
+  const showTasks = props.tasks !== null && !props.hasBlockingTopDrawer;
 
-  if (props.tasks === null && goalPresentation === null && backgroundPresentation === null) {
+  if (!showTasks && goalPresentation === null && backgroundPresentation === null) {
     return null;
   }
 
@@ -295,7 +307,9 @@ export function ComposerStatusBanners(props: {
           onSendCommand={props.onSendGoalCommand}
         />
       ) : null}
-      {props.tasks !== null ? <ComposerTasksBanner snapshot={props.tasks} /> : null}
+      {props.tasks !== null ? (
+        <ComposerTasksBanner snapshot={props.tasks} hidden={props.hasBlockingTopDrawer} />
+      ) : null}
     </View>
   );
 }
