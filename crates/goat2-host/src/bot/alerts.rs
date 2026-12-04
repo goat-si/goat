@@ -39,15 +39,15 @@ const FILE: &str = "attention.jsonl";
 const SEQ_FILE: &str = "attention.seq";
 pub const RETENTION_DAYS: i64 = 7;
 pub const EVENT_LIMIT: usize = 500;
-pub const PAGE_SIZE: usize = 50;
 /// Sequences reserved on disk at a time.
 pub const SEQ_BLOCK: u64 = 1000;
 /// Events waiting for a sequence (store not loaded yet, or the reservation ran out). Past it
 /// the oldest is dropped with a warning and its sequence number skipped, so a client sees a gap.
 pub const QUEUE_LIMIT: usize = EVENT_LIMIT;
 
-// `AlertsError` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): McpHost names it.
-pub use goat2_host_ports::bot::alerts::AlertsError;
+// `AlertsError` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): McpHost names it; `PAGE_SIZE` too
+// (W2-ws): the WebSocket tests' fake host pages by it.
+pub use goat2_host_ports::bot::alerts::{AlertsError, PAGE_SIZE};
 
 /// What the store holds: the oldest kept sequence (None when nothing is kept) and the newest
 /// sequence ever handed out (0 when none), so a feed can tell "nothing new" from "pruned".

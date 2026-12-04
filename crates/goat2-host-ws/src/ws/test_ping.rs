@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// True when `frame` is the host's ping, after answering it with the client's pong on `ws`. A
 /// failed send means the socket closed, which the caller's next read reports.
-pub(crate) async fn answered_ping<S>(ws: &mut S, frame: &Value) -> bool
+pub async fn answered_ping<S>(ws: &mut S, frame: &Value) -> bool
 where
     S: Sink<Message> + Unpin,
 {

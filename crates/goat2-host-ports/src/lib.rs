@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod bot;
+pub mod checkpoint;
 pub mod control;
 pub mod core;
 pub mod forge;
@@ -21,7 +22,6 @@ pub mod ws;
 // Path aliases for the moved bodies: `crate::screen::...`, `crate::worktree::wiring::...`,
 // `crate::server::make_staging_private` and the rest name what goat2-host re-exports at those paths.
 pub(crate) use goat2_host_assets::{assets, files, html_render};
-pub(crate) use goat2_host_checkpoint as checkpoint;
 pub(crate) use goat2_host_cua as cua;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 pub(crate) use goat2_host_engines::providers;
