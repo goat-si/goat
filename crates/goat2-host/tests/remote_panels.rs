@@ -27,7 +27,9 @@ use goat2_host::mcp::remote_dispatch::{
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::terminal::{TerminalConfig, TerminalService};
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers};
+use goat2_host::ws::peer::{
+    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
+};
 use goat2_host::ws::{WsOptions, router};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -2642,5 +2644,251 @@ async fn remote_git_init_initializes_owner_workspace() {
     .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn panel_stream_refuses_vcs_subscriptions_and_git_run_action_without_control_threads_grant() {
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+    std::fs::write(remote_repo.path().join("dirty.txt"), "uncommitted\n").unwrap();
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+
+    // Deny only ControlThreads while keeping ManageSettings active so `/mesh/panel_stream`
+    // upgrades succeed and every VCS/Git panel arm must enforce `panel_peer_allowed` fail-closed.
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+
+    let mut ws = mesh.connect().await;
+
+    // 1. subscribe_vcs_status fails closed with not_allowed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "denied-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": true,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let status_err = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "vcs_status_changed" && v["subId"] == "denied-vcs-status"),
+            "peer without ControlThreads must never receive vcs_status_changed: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "denied-vcs-status"
+    })
+    .await;
+    assert_eq!(status_err["code"], "not_allowed", "{status_err}");
+
+    // 2. subscribe_vcs_branch fails closed with not_allowed.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "denied-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let branch_err = read_until(&mut ws, |v| {
+        assert!(
+            !(v["type"] == "vcs_branch_changed" && v["subId"] == "denied-vcs-branch"),
+            "peer without ControlThreads must never receive vcs_branch_changed: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "denied-vcs-branch"
+    })
+    .await;
+    assert_eq!(branch_err["code"], "not_allowed", "{branch_err}");
+
+    // 3. git_run_action fails closed with not_allowed BEFORE thread/cwd validation or git mutation.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "denied-git-action",
+            "clientRequestId": "cid-denied-git-action",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "must not commit",
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let action_err = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "denied-git-action"
+    })
+    .await;
+    assert_eq!(action_err["ok"], false, "{action_err}");
+    assert_eq!(action_err["error"]["reason"], "not_allowed", "{action_err}");
+
+    // 4. git_run_action for an unknown threadId also returns not_allowed (no thread existence leak).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_run_action",
+            "reqId": "denied-git-action-missing-tid",
+            "clientRequestId": "cid-denied-git-action-missing-tid",
+            "cwd": remote_cwd,
+            "action": "commit",
+            "commitMessage": "must not leak",
+            "threadId": "thr_does_not_exist",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let missing_err = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "denied-git-action-missing-tid"
+    })
+    .await;
+    assert_eq!(missing_err["ok"], false, "{missing_err}");
+    assert_eq!(
+        missing_err["error"]["reason"], "not_allowed",
+        "{missing_err}"
+    );
+
+    // Verify Host B's repository was never mutated (still only 1 commit).
+    assert_eq!(
+        git(remote_repo.path(), &["rev-list", "--count", "HEAD"]).trim(),
+        "1"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn revoking_control_threads_tears_down_active_vcs_subscriptions_while_keeping_panel_stream() {
+    let mesh = Mesh::new(false).await;
+    let remote_repo = tempfile::tempdir().unwrap();
+    git(remote_repo.path(), &["init", "-q", "-b", "main"]);
+    git(remote_repo.path(), &["config", "user.name", "Test User"]);
+    git(
+        remote_repo.path(),
+        &["config", "user.email", "test@example.com"],
+    );
+    std::fs::write(remote_repo.path().join("README.md"), "base\n").unwrap();
+    git(remote_repo.path(), &["add", "."]);
+    git(remote_repo.path(), &["commit", "-q", "-m", "initial"]);
+
+    let remote_cwd = remote_repo.path().to_string_lossy().into_owned();
+    let remote_tid = start_thread_in(&mesh.b.host, remote_repo.path()).await;
+    let mut ws = mesh.connect().await;
+
+    // 1. Subscribe to both live VCS feeds as an authorized peer and wait for initial snapshots.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "revoke-vcs-status",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "includeBranchChanges": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_status = read_until(&mut ws, |v| {
+        v["type"] == "vcs_status_changed" && v["subId"] == "revoke-vcs-status"
+    })
+    .await;
+    assert_eq!(
+        init_status["machine"]["nodeId"], "device-b",
+        "{init_status}"
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_branch",
+            "subId": "revoke-vcs-branch",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let init_branch = read_until(&mut ws, |v| {
+        v["type"] == "vcs_branch_changed" && v["subId"] == "revoke-vcs-branch"
+    })
+    .await;
+    assert_eq!(init_branch["refName"], "main", "{init_branch}");
+
+    // 2. Revoke only ControlThreads (ManageSettings stays granted so `/mesh/panel_stream` remains
+    //    open and the per-subscription PeerCapability::ControlThreads sweep must tear down both
+    //    active VCS subscriptions with `not_allowed`).
+    mesh.access
+        .deny_capability_for_test("node-a", PeerCapability::ControlThreads);
+
+    let mut status_revoked = false;
+    let mut branch_revoked = false;
+    while !(status_revoked && branch_revoked) {
+        let frame = read_until(&mut ws, |v| {
+            v["type"] == "error"
+                && matches!(
+                    v["subId"].as_str(),
+                    Some("revoke-vcs-status" | "revoke-vcs-branch")
+                )
+        })
+        .await;
+        assert_eq!(frame["code"], "not_allowed", "{frame}");
+        match frame["subId"].as_str() {
+            Some("revoke-vcs-status") => status_revoked = true,
+            Some("revoke-vcs-branch") => branch_revoked = true,
+            _ => unreachable!(),
+        }
+    }
+
+    // 3. Mutate files and switch branches on Host B; verify no post-revocation VCS frames arrive
+    //    and that re-subscribing fails closed with `not_allowed`.
+    std::fs::write(remote_repo.path().join("README.md"), "after-revoke\n").unwrap();
+    git(
+        remote_repo.path(),
+        &["checkout", "-q", "-b", "after-revoke"],
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "subscribe_vcs_status",
+            "subId": "revoke-vcs-status-retry",
+            "cwd": remote_cwd,
+            "threadId": remote_tid.as_str(),
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let retry_err = read_until(&mut ws, |v| {
+        assert!(
+            !(matches!(
+                v["type"].as_str(),
+                Some("vcs_status_changed" | "vcs_branch_changed")
+            ) && matches!(
+                v["subId"].as_str(),
+                Some("revoke-vcs-status" | "revoke-vcs-branch")
+            )),
+            "revoked VCS subscriptions must never deliver post-revocation updates: {v}"
+        );
+        v["type"] == "error" && v["subId"] == "revoke-vcs-status-retry"
+    })
+    .await;
+    assert_eq!(retry_err["code"], "not_allowed", "{retry_err}");
+
     mesh.close().await;
 }
