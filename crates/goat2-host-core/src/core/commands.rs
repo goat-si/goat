@@ -6535,10 +6535,20 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             };
             let record_cwd =
                 matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
             match host
                 .inner
                 .forge
-                .git_run_action(input, thread_id.clone())
+                .git_run_action_guarded(input, thread_id.clone(), repo_guard.as_ref())
                 .await
             {
                 Ok(result) => {
@@ -6626,7 +6636,22 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             };
             let record_cwd =
                 matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
-            match host.inner.forge.git_create_branch(input).await {
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_create_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
                 Ok(result) => {
                     if result.checked_out {
                         record_git_branch(
@@ -6701,7 +6726,22 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             };
             let record_cwd =
                 matching_thread_checkout(host, thread_id.as_ref(), record_root.as_deref()).await;
-            match host.inner.forge.git_checkout_branch(input).await {
+            let repo_lock = host
+                .inner
+                .forge
+                .git_repository_lock(&cwd_path)
+                .await
+                .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
+            let repo_guard = match repo_lock {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            };
+            match host
+                .inner
+                .forge
+                .git_checkout_branch_guarded(input, repo_guard.as_ref())
+                .await
+            {
                 Ok(result) => {
                     record_git_branch(
                         host,

@@ -930,18 +930,35 @@ impl ForgeHost {
         Ok(ensure_repo_root(&self.git, cwd).await?)
     }
 
+    /// The lock shared by Git mutations in this repository.
+    pub async fn git_repository_lock(
+        &self,
+        cwd: &Path,
+    ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, ForgeHostError> {
+        Ok(resolve_common_dir(&self.git, cwd)
+            .await?
+            .map(|common| self.repo_lock(common)))
+    }
+
     /// Create a local Git branch, serialized per repository.
     pub async fn git_create_branch(
         &self,
         input: CreateBranchInput,
     ) -> Result<GitCreateBranchResult, ForgeHostError> {
-        let lock = resolve_common_dir(&self.git, &input.cwd)
-            .await?
-            .map(|common| self.repo_lock(common));
-        let _guard = match &lock {
-            Some(l) => Some(l.lock().await),
+        let lock = self.git_repository_lock(&input.cwd).await?;
+        let guard = match lock {
+            Some(l) => Some(l.lock_owned().await),
             None => None,
         };
+        self.git_create_branch_guarded(input, guard.as_ref()).await
+    }
+
+    /// Run while the caller retains the repository mutation guard.
+    pub async fn git_create_branch_guarded(
+        &self,
+        input: CreateBranchInput,
+        _guard: Option<&tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<GitCreateBranchResult, ForgeHostError> {
         let cwd = input.cwd.clone();
         let checkout = input.checkout;
         let result = create_branch(&self.git, input).await?;
@@ -957,13 +974,21 @@ impl ForgeHost {
         &self,
         input: CheckoutBranchInput,
     ) -> Result<GitCheckoutBranchResult, ForgeHostError> {
-        let lock = resolve_common_dir(&self.git, &input.cwd)
-            .await?
-            .map(|common| self.repo_lock(common));
-        let _guard = match &lock {
-            Some(l) => Some(l.lock().await),
+        let lock = self.git_repository_lock(&input.cwd).await?;
+        let guard = match lock {
+            Some(l) => Some(l.lock_owned().await),
             None => None,
         };
+        self.git_checkout_branch_guarded(input, guard.as_ref())
+            .await
+    }
+
+    /// Run while the caller retains the repository mutation guard.
+    pub async fn git_checkout_branch_guarded(
+        &self,
+        input: CheckoutBranchInput,
+        _guard: Option<&tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<GitCheckoutBranchResult, ForgeHostError> {
         let cwd = input.cwd.clone();
         let result = checkout_branch(&self.git, input).await?;
         self.invalidate_discovery_cache(&cwd, None);
@@ -1018,19 +1043,30 @@ impl ForgeHost {
         input: StackedActionInput,
         thread_id: Option<ThreadId>,
     ) -> Result<GitActionResult, GitRunActionError> {
-        let cwd = input.cwd.clone();
-        let lock = resolve_common_dir(&self.git, &cwd)
+        let lock = self
+            .git_repository_lock(&input.cwd)
             .await
             .map_err(|e| GitRunActionError {
-                error: e.into(),
+                error: e,
                 mutated: false,
                 completed: None,
-            })?
-            .map(|common| self.repo_lock(common));
-        let _guard = match &lock {
-            Some(l) => Some(l.lock().await),
+            })?;
+        let guard = match lock {
+            Some(l) => Some(l.lock_owned().await),
             None => None,
         };
+        self.git_run_action_guarded(input, thread_id, guard.as_ref())
+            .await
+    }
+
+    /// Run while the caller retains the repository mutation guard.
+    pub async fn git_run_action_guarded(
+        &self,
+        input: StackedActionInput,
+        thread_id: Option<ThreadId>,
+        _guard: Option<&tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<GitActionResult, GitRunActionError> {
+        let cwd = input.cwd.clone();
         match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
             Ok(result) => {
                 if let Some(summary) = result.pr.summary.clone() {
