@@ -2405,6 +2405,7 @@ impl Host {
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
             self.set_queue_held(id, false);
+            crate::bot::attention::forget(self, id);
         }
         (seq, result)
     }
@@ -2741,6 +2742,77 @@ impl Host {
             self.publish(id, appended);
         }
         Ok(appended)
+    }
+
+    /// Append and broadcast a snooze-timer wake conditionally on `expected`, recording the active
+    /// timer wake in `attention` under the thread's publish lock before the store emits the card
+    /// update so the very first broadcast card already carries `woke_at`.
+    pub(crate) fn append_timer_wake(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        until: &str,
+        event: LogEvent,
+    ) -> StoreResult<Option<Appended>> {
+        let mut events = vec![event];
+        crate::secrets::redact_tool_outputs(&mut events);
+        let sealed = self.seal_tool_outputs(&mut events);
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.reseal_tool_outputs(&mut events, sealed);
+        self.redact_approval_events(&mut events);
+        let Some(current) = self.inner.store.card(id) else {
+            return Ok(None);
+        };
+        if current.applied_seq != expected.seq
+            || current.epoch != expected.epoch
+            || current.snoozed_until.as_deref() != Some(until)
+        {
+            return Ok(None);
+        }
+        let expected_seq = expected.seq.saturating_add(1);
+        let (record_wake, previous_wake) =
+            crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
+        let result = self.inner.store.append_if(id, expected, events);
+        let (committed_wake, superseded_by_read, appended_out) = match result {
+            Ok(Some(appended)) => {
+                let mut committed = false;
+                let mut superseded = false;
+                if record_wake && let Some(actual_seq) = appended.lines.last().map(|l| l.seq) {
+                    if crate::bot::attention::commit_timer_wake(self, id, actual_seq, until) {
+                        committed = true;
+                    } else {
+                        superseded = true;
+                    }
+                } else {
+                    crate::bot::attention::clear_acked_expired_snooze(self, id);
+                }
+                self.publish(id, &appended);
+                (committed, superseded, Ok(Some(appended)))
+            }
+            Ok(None) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Ok(None))
+            }
+            Err(err) => {
+                if record_wake {
+                    crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                }
+                (false, false, Err(err))
+            }
+        };
+        drop(_publication);
+        drop(_ordered);
+        if superseded_by_read {
+            self.note_read_refreshed(id);
+            self.publish_refreshed(id);
+        } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
+            tracing::warn!(thread = %id, %err, "ui-state.json not flushed after timer wake");
+        }
+        appended_out
     }
 
     /// Append events built from the thread's current card, as one step with the read (no other

@@ -16596,6 +16596,13 @@
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
         },
+        "wokeAt": {
+          "description": "Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's\nsnooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`\npast the wake seq, when a person replies, or when the thread is snoozed, settled,\narchived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by\nthe host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or\n`goat.jsonl`. Omitted when None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workspace": {
           "anyOf": [
             {
