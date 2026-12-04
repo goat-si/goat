@@ -76,6 +76,27 @@ iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-
 .\install-goat2-server.ps1 -BaseUrl https://github.com/goat-si/goat2-releases/releases/latest/download
 ```
 
+A local `--archive` installs into `versions/<version>` named by the `version` field of the archive's `runtime-manifest.json`, and `--binary` by the version `goat2-host version` reports (the name the host's self-updater uses), unless `--version` is given. An archive without a manifest needs `--version`. After starting a host the installer waits `--start-timeout` seconds (default 60) for it to answer.
+
+#### Linux without a systemd user manager (containers, cloud VMs)
+
+Where `goat2-host service status` reports `user-manager-unavailable` (containers whose PID 1 is not systemd, such as Cursor Cloud VMs), the installer registers no service. It writes `~/.local/share/goat2-host/keepalive.sh` and starts it with `setsid`; it needs `setsid` and `flock` (util-linux). Every 30 seconds the keepalive runs `goat2-host status --data-dir <dir>` and starts `goat2-host serve` when no host answers. It never starts the Pen 2 node, because a `goat2-pen up` racing a `goat2-pen leave` would found a new mesh.
+
+One keepalive serves one prefix. Installs into a prefix take turns on `keepalive.install.lock`, so while a keepalive runs, an install for another `--data-dir` is refused and an install for the same one reuses it. A reused keepalive looks again within its 30 s interval, so the installer then waits 30 s longer than `--start-timeout`. To stop the keepalive, run `kill $(cat ~/.local/share/goat2-host/keepalive.pid)`; to stop only the host, run `goat2-host stop`, and the keepalive starts it again with the current launcher.
+
+Nothing starts the keepalive again after the machine restarts or the VM is rebuilt:
+
+- **The home folder survived** (a restart, or a rebuild that keeps the disk): start the keepalive again and check the host.
+
+  ```sh
+  setsid ~/.local/share/goat2-host/keepalive.sh </dev/null >/dev/null 2>&1 &
+  sleep 5; goat2-host status
+  ```
+
+  A second copy exits at once when one already holds `keepalive.lock`, so the platform's boot or start hook may run this line every time.
+- **The home folder was reset** (a rebuild from an image): rerun the installer with the same `--data-dir`. If the data folder was lost too, the host starts empty: pair it again and, if the machine was in a Pen 2 mesh, run `goat2-pen join <code>`.
+- **Pen 2**: the keepalive never starts the Pen 2 node. If this machine is in a mesh, run `goat2-pen up` once the host answers.
+
 ### `trygoat.ai/goat2-download` API Contract
 
 `trygoat.ai/goat2-download` resolves GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above:

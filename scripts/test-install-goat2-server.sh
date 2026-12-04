@@ -1,13 +1,15 @@
 #!/bin/sh
 set -eu
-root=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 scratch=${HOME}/.cache/goat2/scratch/rl2/install-test
 # This test owns this fixed scratch folder.
 rm -rf "$scratch"; mkdir -p "$scratch/fixture" "$scratch/home"
-trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; kill "$(cat "$scratch/home/.local/share/goat2-host/keepalive.pid" 2>/dev/null)" 2>/dev/null || :; rm -rf "$scratch"' EXIT
+trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; kill "$(cat "$scratch/home/.local/share/goat2-host/keepalive.pid" 2>/dev/null)" 2>/dev/null || :; sleep 1; rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
-export HOME=$scratch/home
+HOME="$scratch/home"; export HOME
 unset GOAT2_SERVICE_MUTATE || :
+sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d ' ' -f 1; else shasum -a 256 < "$1" | cut -d ' ' -f 1; fi; }
+# The stub keeps one "served" marker per data folder: status and serve are called as <cmd> --data-dir <dir>.
 cat > "$scratch/fixture/goat2-host" <<'STUB'
 #!/bin/sh
 case $1 in
@@ -16,9 +18,9 @@ case $1 in
   printf '%s\n' "$*" >> "$HOME/host.log"
   if [ "${FAKE_BAD_STATUS:-0}" = 1 ]; then printf '%s\n' 'not JSON'; exit 1; fi
   if [ "${FAKE_RUNNING:-0}" = 1 ]; then printf '%s\n' '{"running":true,"owner":"app"}'; exit 0; fi
-  if [ -f "$HOME/served" ]; then printf '%s\n' '{"running":true,"owner":"service"}'; exit 0; fi
+  if [ -f "$3/served" ]; then printf '%s\n' '{"running":true,"owner":"service"}'; exit 0; fi
   printf '%s\n' '{"running":false}'; exit 1;;
- serve) printf '%s\n' "$*" >> "$HOME/serve.log"; : > "$HOME/served";;
+ serve) printf '%s\n' "$*" >> "$HOME/serve.log"; [ "${FAKE_SERVE_FAIL:-0}" = 1 ] || { mkdir -p "$3"; : > "$3/served"; };;
  service)
   printf '%s preview=%s\n' "$*" "${GOAT2_SERVICE_MUTATE:-unset}" >> "$HOME/service.log"
   if [ "$2" = status ] && [ "${FAKE_NO_USER_MANAGER:-0}" = 1 ]; then printf '%s\n' '{"installed":false,"running":false,"problems":["user-manager-unavailable","linger-unavailable"]}'; exit 0; fi
@@ -107,7 +109,7 @@ PEN
 chmod +x "$scratch/bin/goat2-pen"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service --join test-code
 grep -q 'Join skipped:' "$scratch/out"
-! grep -q '^join ' "$HOME/pen.log"
+if grep -q '^join ' "$HOME/pen.log"; then echo 'unverified goat2-pen received the join code' >&2; exit 1; fi
 # Identity usage is the actual Pen 2 probe; a verified binary gets the join.
 cat > "$scratch/bin/goat2-pen" <<'PEN'
 #!/bin/sh
@@ -160,37 +162,119 @@ install --archive "$scratch/host.tar.gz" --version v1
 grep -q 'not supported on this OS yet' "$scratch/out"
 unset FAKE_UNSUPPORTED
 # Linux without a systemd user manager (containers): no service is registered; a keepalive starts the host and never
-# the Pen 2 node (a restart racing goat2-pen leave would found a new mesh). setsid and flock are faked so macOS runs it.
-printf '%s\n' '#!/bin/sh' 'exec "$@"' > "$scratch/bin/setsid"
-printf '%s\n' '#!/bin/sh' '[ "${FAKE_FLOCK_HELD:-0}" != 1 ]' > "$scratch/bin/flock"
+# the Pen 2 node (a restart racing goat2-pen leave would found a new mesh). Real flock and setsid where both exist
+# (Linux); elsewhere (macOS), or with GOAT2_TEST_FAKE_FLOCK=1, a fake flock sees keepalive.lock held while the
+# keepalive pid lives.
+keep_dir=$HOME/.local/share/goat2-host
+real_flock=0
+if [ "${GOAT2_TEST_FAKE_FLOCK:-0}" != 1 ] && command -v flock >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then real_flock=1; fi
+if [ "$real_flock" = 0 ]; then
+ printf '%s\n' '#!/bin/sh' 'exec "$@"' > "$scratch/bin/setsid"
+ cat > "$scratch/bin/flock" <<'FLOCK'
+#!/bin/sh
+case " $* " in
+ *' -n '*/keepalive.lock' '*)
+  pid=$(cat "$HOME/.local/share/goat2-host/keepalive.pid" 2>/dev/null) || exit 0
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then exit 1; fi;;
+esac
+exit 0
+FLOCK
+ chmod +x "$scratch/bin/setsid" "$scratch/bin/flock"
+fi
+# Stop the keepalive the way the installer tells users to; the lock must be free at once (its sleep must not keep it).
+stop_keepalive() {
+ pid=$(cat "$keep_dir/keepalive.pid" 2>/dev/null) || return 0
+ kill "$pid" 2>/dev/null || :
+ n=0
+ while kill -0 "$pid" 2>/dev/null; do
+  n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'keepalive did not stop' >&2; exit 1; }
+  sleep 0.1
+ done
+ if [ "$real_flock" = 1 ] && ! flock -n "$keep_dir/keepalive.lock" true; then echo 'keepalive.lock still held after the keepalive stopped' >&2; exit 1; fi
+}
 cat > "$scratch/bin/goat2-pen" <<'PEN'
 #!/bin/sh
 printf '%s pen_home=%s\n' "$*" "${GOAT2_PEN_HOME:-unset}" >> "$HOME/pen.log"
 PEN
-chmod +x "$scratch/bin/setsid" "$scratch/bin/flock" "$scratch/bin/goat2-pen"
+chmod +x "$scratch/bin/goat2-pen"
 rm -f "$HOME/service.log" "$HOME/started" "$HOME/pen.log"
 FAKE_NO_USER_MANAGER=1; export FAKE_NO_USER_MANAGER
 install --archive "$scratch/host.tar.gz" --version v1
-keep_pid=$(cat "$HOME/.local/share/goat2-host/keepalive.pid")
-kill "$keep_pid"
 grep -q 'No systemd user manager here' "$scratch/out"
+grep -q 'Nothing starts the keepalive again after a reboot or VM rebuild' "$scratch/out"
 grep -q "^serve --data-dir $HOME/.goat2\$" "$HOME/serve.log"
 if grep -q '^service install' "$HOME/service.log"; then echo 'service registered without a user manager' >&2; exit 1; fi
 [ ! -e "$HOME/pen.log" ]
-rm "$HOME/served"
+stop_keepalive
+rm "$HOME/.goat2/served"
 mkdir -p "$HOME/.goat2/pen"; : > "$HOME/.goat2/pen/mesh.json"
 install --archive "$scratch/host.tar.gz" --version v1
-kill "$(cat "$HOME/.local/share/goat2-host/keepalive.pid")"
 [ "$(wc -l < "$HOME/serve.log" | tr -d ' ')" = 2 ]
 [ ! -e "$HOME/pen.log" ]
-# A keepalive already running for another data folder is refused; one for this folder is reused.
-FAKE_FLOCK_HELD=1; export FAKE_FLOCK_HELD
+# A keepalive already running for this data folder is reused (no second one); one for another folder is refused.
+first_pid=$(cat "$keep_dir/keepalive.pid")
+install --archive "$scratch/host.tar.gz" --version v1
+grep -q 'A keepalive already runs for this data folder' "$scratch/out"
+[ "$(cat "$keep_dir/keepalive.pid")" = "$first_pid" ]
 if install --archive "$scratch/host.tar.gz" --version v1 --data-dir "$scratch/other-data"; then echo 'keepalive for another data folder accepted' >&2; exit 1; fi
 grep -q 'a keepalive for another data folder already runs' "$scratch/out"
-install --archive "$scratch/host.tar.gz" --version v1
-grep -q 'No systemd user manager here' "$scratch/out"
-unset FAKE_NO_USER_MANAGER FAKE_FLOCK_HELD
-rm -f "$HOME/served" "$HOME/.local/share/goat2-host/keepalive.pid"
+[ ! -e "$scratch/other-data/served" ]
+stop_keepalive
+# The readiness wait follows --start-timeout: a host that never answers fails after it, not after a fixed 45 s.
+rm "$HOME/.goat2/served"
+for bad in 0 3601 abc ''; do
+ if install --archive "$scratch/host.tar.gz" --version v1 --start-timeout "$bad"; then echo "--start-timeout '$bad' accepted" >&2; exit 1; fi
+ grep -q 'invalid --start-timeout' "$scratch/out"
+done
+FAKE_SERVE_FAIL=1; export FAKE_SERVE_FAIL
+started_at=$(date +%s)
+if install --archive "$scratch/host.tar.gz" --version v1 --start-timeout 2; then echo 'a host that never answered was accepted' >&2; exit 1; fi
+elapsed=$(($(date +%s) - started_at))
+grep -q 'no host answered within 2 seconds (--start-timeout 2)' "$scratch/out"
+[ "$elapsed" -lt 15 ] || { echo "readiness wait ignored --start-timeout ($elapsed s)" >&2; exit 1; }
+stop_keepalive
+unset FAKE_SERVE_FAIL
+if [ "$real_flock" = 1 ]; then
+ # Two installs into separate data folders at once, with real flock and setsid: exactly one keepalive runs, for the
+ # winner's folder; the other install is refused. The shim delays each keepalive start by 1 s, the window in which
+ # both installs used to pass the check before either keepalive held keepalive.lock. A new version per round also
+ # races the version publish.
+ mkdir -p "$scratch/slow-bin"
+ real_setsid=$(command -v setsid)
+ cat > "$scratch/slow-bin/setsid" <<EOF
+#!/bin/sh
+sleep 1
+exec '$real_setsid' "\$@"
+EOF
+ chmod +x "$scratch/slow-bin/setsid"
+ for round in 1 2 3; do
+  rm -rf "$scratch/data-a" "$scratch/data-b"
+  race_install() { PATH="$scratch/slow-bin:$PATH" sh "$root/scripts/install-goat2-server.sh" --archive "$scratch/host.tar.gz" --version "race$round" --data-dir "$scratch/data-$1" >"$scratch/out-$1" 2>&1; }
+  race_install a & pid_a=$!
+  race_install b & pid_b=$!
+  code_a=0; wait "$pid_a" || code_a=$?
+  code_b=0; wait "$pid_b" || code_b=$?
+  case $code_a:$code_b in
+   0:0) echo "round $round: both concurrent installs passed" >&2; exit 1;;
+   0:*) win=a; lose=b;;
+   *:0) win=b; lose=a;;
+   *) echo "round $round: both concurrent installs failed" >&2; cat "$scratch/out-a" "$scratch/out-b" >&2; exit 1;;
+  esac
+  grep -q 'a keepalive for another data folder already runs' "$scratch/out-$lose" || { echo "round $round: loser was not refused" >&2; cat "$scratch/out-$lose" >&2; exit 1; }
+  grep -Fqx "data='$scratch/data-$win'" "$keep_dir/keepalive.sh" || { echo "round $round: keepalive.sh does not describe the winner" >&2; exit 1; }
+  [ -f "$scratch/data-$win/served" ] && [ ! -e "$scratch/data-$lose/served" ]
+  kill -0 "$(cat "$keep_dir/keepalive.pid")"
+  [ -x "$keep_dir/versions/race$round/goat2-host" ]
+  for nested in "$keep_dir/versions/race$round"/.install.*; do
+   [ ! -e "$nested" ] || { echo "round $round: a staged copy was left inside the published version" >&2; exit 1; }
+  done
+  stop_keepalive
+ done
+else
+ echo 'NOT RUN: concurrent installs with real flock (flock or setsid missing, or GOAT2_TEST_FAKE_FLOCK=1)' >&2
+fi
+unset FAKE_NO_USER_MANAGER
+rm -f "$HOME/.goat2/served"
 FAKE_OS=Darwin; export FAKE_OS
 rm -f "$HOME/service.log" "$HOME/started"
 install --archive "$scratch/host.tar.gz" --version v1
@@ -331,7 +415,55 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$host_only_sha" --version 
  echo 'inventory mismatch accepted on same version' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-# 8. Linux: a complete server archive puts every piece beside goat2-host; one that lacks a piece is refused.
+
+# 8. Without --version (or with --version latest) an archive installs under the version in its runtime-manifest.json
+#    and a binary under the version it reports; an explicit --version still wins; a bad or missing version is refused.
+mkdir -p "$scratch/mf/goat2-host-darwin-arm64"
+cp "$scratch/fixture/goat2-host" "$scratch/mf/goat2-host-darwin-arm64/goat2-host"
+manifest_archive() {
+ printf '%s\n' "$1" > "$scratch/mf/goat2-host-darwin-arm64/runtime-manifest.json"
+ tar -czf "$scratch/mf.tar.gz" -C "$scratch/mf" goat2-host-darwin-arm64
+ mf_sha=$(sha_of "$scratch/mf.tar.gz")
+}
+launcher_version() { case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$1"/goat2-host) ;; *) echo "launcher does not point at version $1" >&2; exit 1;; esac; }
+manifest_archive '{"schemaVersion":1,"version":"0.2.0-nightly.20261204.1","channel":"nightly","platform":"darwin","arch":"arm64"}'
+for flag in '' latest; do
+ if [ -n "$flag" ]; then install --archive "$scratch/mf.tar.gz" --sha256 "$mf_sha" --version "$flag" --no-service
+ else install --archive "$scratch/mf.tar.gz" --sha256 "$mf_sha" --no-service; fi
+ launcher_version 0.2.0-nightly.20261204.1
+ grep -q 'Version 0.2.0-nightly.20261204.1 (from runtime-manifest.json)' "$scratch/out"
+done
+[ ! -e "$HOME/.local/share/goat2-host/versions/latest" ]
+install --archive "$scratch/mf.tar.gz" --sha256 "$mf_sha" --version mf-explicit --no-service
+launcher_version mf-explicit
+for bad in '{"version":"../evil"}' '{"version":"latest"}' '{"version":""}' '{"schemaVersion":1}' 'not JSON'; do
+ manifest_archive "$bad"
+ if install --archive "$scratch/mf.tar.gz" --sha256 "$mf_sha" --no-service; then echo "manifest $bad accepted" >&2; exit 1; fi
+ grep -q 'runtime-manifest.json' "$scratch/out"
+ launcher_version mf-explicit
+done
+[ ! -e "$HOME/.local/share/goat2-host/evil" ] && [ ! -e "$HOME/.local/share/goat2-host/versions/latest" ]
+rm "$scratch/mf/goat2-host-darwin-arm64/runtime-manifest.json"
+tar -czf "$scratch/mf.tar.gz" -C "$scratch/mf" goat2-host-darwin-arm64
+if install --archive "$scratch/mf.tar.gz" --sha256 "$(sha_of "$scratch/mf.tar.gz")" --no-service; then echo 'archive without manifest or --version accepted' >&2; exit 1; fi
+grep -q 'archive has no runtime-manifest.json; pass --version' "$scratch/out"
+install --binary "$scratch/fixture/goat2-host" --sha256 "$(sha_of "$scratch/fixture/goat2-host")" --no-service
+launcher_version test
+grep -q 'Version test (from goat2-host version)' "$scratch/out"
+
+# 9. Parallel installs of one new version all succeed and leave no staged copy inside the published folder.
+par_install() { sh "$root/scripts/install-goat2-server.sh" --archive "$scratch/host.tar.gz" --sha256 "$host_only_sha" --version "par$1" --no-service >"$scratch/out-par$2" 2>&1; }
+for round in 1 2 3 4 5 6 7 8; do
+ par_install "$round" 1 & p1=$!
+ par_install "$round" 2 & p2=$!
+ par_install "$round" 3 & p3=$!
+ for p in "$p1" "$p2" "$p3"; do wait "$p" || { echo "round $round: a parallel install of one version failed" >&2; cat "$scratch"/out-par* >&2; exit 1; }; done
+ for nested in "$HOME/.local/share/goat2-host/versions/par$round"/.install.* "$HOME/.local/share/goat2-host/versions/par$round/version"; do
+  [ ! -e "$nested" ] || { echo "round $round: a staged copy was left inside the published version" >&2; exit 1; }
+ done
+done
+
+# 10. Linux: a complete server archive puts every piece beside goat2-host; one that lacks a piece is refused.
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
