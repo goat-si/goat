@@ -171,6 +171,36 @@ pub struct DiffPatch {
     pub truncated: bool,
 }
 
+/// Maximum size in bytes of one file side read by `vcs_diff_file_contents` (1 MiB, v1
+/// `REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES` in `GitVcsDriverCore.ts:3194-3198` @ 064e2b2814d).
+pub const DIFF_FILE_CONTENTS_MAX_BYTES: usize = 1_048_576;
+
+/// File change kind for `vcs_diff_file_contents` (v1 `ReviewDiffFileContentsInput["changeType"]`,
+/// `packages/contracts/src/review.ts:82` @ 064e2b2814d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum DiffFileChangeType {
+    #[serde(rename = "change")]
+    Change,
+    #[serde(rename = "rename-pure")]
+    RenamePure,
+    #[serde(rename = "rename-changed")]
+    RenameChanged,
+    #[serde(rename = "new")]
+    New,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+/// Answer to `vcs_diff_file_contents`: full old and new UTF-8 file contents between two commits
+/// a `vcs_diff` answer named (v1 `ReviewDiffFileContentsResult`,
+/// `packages/contracts/src/review.ts:90-94` @ 064e2b2814d).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFileContents {
+    pub old_contents: String,
+    pub new_contents: String,
+}
+
 /// Answer to `revert_checkpoint` in `CommandValue.checkpointRevert`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

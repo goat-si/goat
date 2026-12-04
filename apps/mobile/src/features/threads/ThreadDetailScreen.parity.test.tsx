@@ -1,0 +1,482 @@
+// @vitest-environment jsdom
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
+
+const mocks = vi.hoisted(() => ({
+  startTurnCalls: [] as Array<unknown>,
+  floatingStatus: null as { readonly kind: string; readonly label?: string } | null,
+  onBannerGoalCommand: null as ((text: string, failureMessage: string) => void) | null,
+  hasBlockingTopDrawer: undefined as boolean | undefined,
+}));
+
+vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
+  Keyboard: { dismiss: vi.fn() },
+  Platform: { OS: "ios", isPad: false },
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFill: {} },
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
+  View: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
+}));
+
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: vi.fn() },
+  KeyboardStickyView: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
+  useKeyboardState: () => ({ isVisible: false, height: 0 }),
+  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+}));
+
+vi.mock("react-native-reanimated", () => {
+  const AnimatedView = (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children);
+  return {
+    default: { View: AnimatedView },
+    Easing: { out: () => () => 0, cubic: () => 0 },
+    FadeInDown: { duration: () => ({ easing: () => ({ reduceMotion: () => ({}) }) }) },
+    FadeOut: { duration: () => ({ reduceMotion: () => ({}) }) },
+    ReduceMotion: { System: "system" },
+    runOnJS: (fn: unknown) => fn,
+    useAnimatedReaction: () => {},
+    useAnimatedStyle: () => ({}),
+    useDerivedValue: (fn: () => unknown) => ({ value: fn() }),
+    useReducedMotion: () => false,
+    useSharedValue: (value: unknown) => ({ value }),
+    withTiming: (value: unknown) => value,
+  };
+});
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 44, right: 0, bottom: 34, left: 0 }),
+}));
+
+vi.mock("@react-navigation/native", () => ({
+  useFocusEffect: () => {},
+  useIsFocused: () => true,
+  useNavigation: () => ({ navigate: vi.fn(), goBack: vi.fn() }),
+}));
+
+vi.mock("@react-navigation/elements", async () => {
+  const React = await import("react");
+  return { HeaderHeightContext: React.createContext<number | undefined>(88) };
+});
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomMount: () => {},
+  useAtomValue: () => ({}),
+}));
+
+vi.mock("expo-haptics", () => ({
+  impactAsync: vi.fn(),
+  selectionAsync: vi.fn(),
+  ImpactFeedbackStyle: { Light: "light" },
+}));
+
+vi.mock("@legendapp/list/keyboard", () => ({
+  useKeyboardChatComposerInset: () => ({ value: 0 }),
+  useKeyboardScrollToEnd: () => ({ freeze: false, scrollMessageToEnd: vi.fn() }),
+}));
+
+vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
+vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => false }));
+vi.mock("../../lib/commandMetadata", () => ({
+  makeTurnCommandMetadata: () => ({
+    commandId: "cmd-1",
+    messageId: "msg-1",
+    threadId: "thr-1",
+    createdAt: "2026-12-04T00:00:00.000Z",
+  }),
+}));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-uuid-1" }));
+vi.mock("../../state/entities", () => ({
+  useChildThreadInputs: () => [],
+  useThreadReportedModelSelection: () => null,
+}));
+vi.mock("../../state/device", () => ({ useThreadDevicePreviewCount: () => 0 }));
+vi.mock("../../state/preview", () => ({ useThreadServerBrowserTabCount: () => 0 }));
+vi.mock("../../state/session", () => ({ useEnvironmentScopeDenied: () => false }));
+vi.mock("../../state/toolCallVisibility", () => ({ useToolCallVisibility: () => "all" }));
+vi.mock("../../state/threads", () => ({
+  environmentThreadDetails: {
+    runStopAtom: () => ({}),
+    startHoldAtom: () => ({}),
+    turnSubagentsAtom: () => ({}),
+  },
+  threadEnvironment: {
+    interruptTurn: { tag: "interruptTurn" },
+    startTurn: { tag: "startTurn" },
+    unsnooze: { tag: "unsnooze" },
+    unsettle: { tag: "unsettle" },
+    updateMetadata: { tag: "updateMetadata" },
+    visit: { tag: "visit" },
+  },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: { readonly tag?: string }) =>
+    vi.fn(async (arg: unknown) => {
+      if (cmd.tag === "startTurn") {
+        mocks.startTurnCalls.push(arg);
+      }
+      return { _tag: "Success", value: {} };
+    }),
+}));
+vi.mock("../../state/orchestration", () => ({
+  orchestrationEnvironment: {
+    forceStopThread: { permissionAtom: () => ({}) },
+    stopHeldTurn: { permissionAtom: () => ({}) },
+  },
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  getComposerDraftSnapshot: () => ({ text: "", attachments: [], context: [] }),
+}));
+vi.mock("../../state/thread-composer-error", () => ({
+  clearThreadComposerError: vi.fn(),
+  threadComposerErrorsAtom: {},
+}));
+vi.mock("../../state/edit-pending-thread-message", () => ({ editPendingThreadMessage: vi.fn() }));
+vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { readonly children?: ReactNode }) => createElement("span", null, props.children),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
+vi.mock("../../components/RenderErrorBoundary", () => ({
+  RenderErrorBoundary: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
+  RenderFailureView: () => null,
+}));
+vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
+vi.mock("../../native/NativeWorkspaceColumns", () => ({
+  useNativeWorkspaceColumnsSupported: () => false,
+}));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useDeviceType: () => "phone",
+  useDuoBottomBarInset: () => undefined,
+  useNativeColumnLayoutMetrics: () => null,
+  useNativeLayoutMetrics: () => null,
+}));
+vi.mock("../layout/workspace-content-width", () => ({ useWorkspaceContentWidth: () => 390 }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeVariables: {} }),
+}));
+vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({ useSidebarWorkspaceTabs: () => "none" }));
+vi.mock("../workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
+vi.mock("../voice-input/VoiceInputProvider", () => ({
+  useGlobalVoiceInput: () => ({ session: { cancel: vi.fn() } }),
+}));
+vi.mock("../connection/useOfflineSnapshotAge", () => ({ useOfflineSnapshotAge: () => null }));
+vi.mock("./thread-inspector-navigation", () => ({ useOpenThreadInspector: () => () => false }));
+vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
+vi.mock("./useThreadMessageJumpLoading", () => ({
+  useThreadMessageJumpLoading: () => ({ jumpMessageId: null, jumpMessageLoaded: false }),
+}));
+vi.mock("./threadMessageJump", () => ({ finishThreadMessageJump: vi.fn() }));
+vi.mock("./threadStreamHaptics", () => ({ threadStreamHaptics: () => ({}) }));
+vi.mock("./threadVisitTracker", () => ({ threadVisitTracker: () => ({}) }));
+vi.mock("./use-thread-transcript-skills", () => ({ useThreadTranscriptSkills: () => [] }));
+vi.mock("./ThreadAgentsSheet", () => ({ useThreadTurnSubagents: () => null }));
+vi.mock("./ThreadQueueControl", () => ({ useThreadQueuedCount: () => 0 }));
+vi.mock("./composerTasksPresentation", () => ({ useThreadComposerTasks: () => null }));
+vi.mock("./floating-working-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./floating-working-status")>();
+  return {
+    ...actual,
+    useRunStopAndStartHold: () => ({ runStop: null, startHold: null }),
+  };
+});
+vi.mock("./floating-working-control", () => ({
+  FLOATING_WORKING_CONTROL_COVERAGE: 48,
+  FloatingWorkingControl: (props: { readonly status: { readonly kind: string; readonly label?: string } | null }) => {
+    mocks.floatingStatus = props.status;
+    return createElement(
+      "div",
+      { "data-testid": "floating-status", "data-kind": props.status?.kind ?? "none" },
+      props.status && "label" in props.status ? props.status.label : "",
+    );
+  },
+}));
+vi.mock("./ComposerStatusBanners", () => ({
+  ComposerStatusBanners: (props: {
+    readonly onSendGoalCommand?: (text: string, failureMessage: string) => void;
+    readonly hasBlockingTopDrawer?: boolean;
+  }) => {
+    mocks.onBannerGoalCommand = props.onSendGoalCommand ?? null;
+    mocks.hasBlockingTopDrawer = props.hasBlockingTopDrawer;
+    return null;
+  },
+}));
+vi.mock("./ComposerSlot", () => ({
+  ComposerCards: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
+  ComposerSlot: (props: { readonly children?: ReactNode }) => createElement("div", null, props.children),
+  useSettledComposerHeight: () => ({
+    height: 60,
+    heightBesidePending: 60,
+    onSlotHeight: vi.fn(),
+    onCardsHeight: vi.fn(),
+    onPendingHeight: vi.fn(),
+    cancel: vi.fn(),
+  }),
+}));
+vi.mock("./ComposerPopoverHost", () => ({
+  ComposerPopoverHost: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
+}));
+vi.mock("./WorkspaceMutationIdProvider", () => ({
+  WorkspaceMutationIdProvider: (props: { readonly children?: ReactNode }) =>
+    createElement("div", null, props.children),
+}));
+vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
+vi.mock("./PendingUserInputCard", () => ({ PendingUserInputCard: () => null }));
+vi.mock("./ComposerErrorNotice", () => ({ ComposerErrorNotice: () => null }));
+vi.mock("./LiveThreadWorkspaceBanner", () => ({ LiveThreadWorkspaceBanner: () => null }));
+vi.mock("./ComposerFeedback", () => ({ ComposerFeedback: () => null }));
+vi.mock("./ComposerUsageLimits", () => ({ ComposerUsageLimits: () => null }));
+vi.mock("./ProviderSubagentBar", () => ({ ProviderSubagentBar: () => null }));
+vi.mock("./SideChatParentRow", () => ({ SideChatParentRow: () => null }));
+vi.mock("./ThreadCreationFailedSlot", () => ({ ThreadCreationFailedSlot: () => null }));
+vi.mock("./CompactBeforeSendNotice", () => ({ CompactBeforeSendNotice: () => null }));
+vi.mock("./ComposerQueuedEdit", () => ({ ComposerQueuedEditBanner: () => null }));
+vi.mock("./ComposerThreadBars", () => ({ ComposerThreadBars: () => null }));
+vi.mock("./ChildThreadApprovals", () => ({ ChildThreadApprovals: () => null }));
+vi.mock("./CloudTaskStatus", () => ({ CloudTaskStatus: () => null }));
+vi.mock("./UsageLimitRecoveryCard", () => ({ UsageLimitRecoveryCard: () => null }));
+vi.mock("./redirectDecline", () => ({ redirectDecline: () => null }));
+vi.mock("./ThreadFeed", () => ({ ThreadFeed: () => null }));
+vi.mock("../browser/ThreadBrowserFloat", () => ({ ThreadBrowserFloat: () => null }));
+vi.mock("./ThreadComposer", () => ({
+  COMPOSER_COLLAPSED_CHROME: 56,
+  THREAD_COMPOSER_BOTTOM_GUTTER: 8,
+  ThreadComposer: (props: { readonly onStopThread: () => void }) =>
+    createElement(
+      "button",
+      {
+        type: "button",
+        "data-testid": "composer-stop",
+        onClick: props.onStopThread,
+      },
+      "Stop",
+    ),
+}));
+
+import { ThreadDetailScreen } from "./ThreadDetailScreen";
+
+const ENV_ID = EnvironmentId.make("pen:mac-studio");
+const PROJECT_ID = ProjectId.make("proj_1");
+const THREAD_ID = ThreadId.make("thr_1");
+
+function makeProps(
+  runId: string | null,
+  extra?: Partial<ThreadDetailScreenProps>,
+): ThreadDetailScreenProps {
+  const thread = {
+    id: THREAD_ID,
+    environmentId: ENV_ID,
+    projectId: PROJECT_ID,
+    title: "Thread",
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: "main",
+    worktreePath: null,
+    latestRun: null,
+    status: runId ? "running" : "idle",
+    pendingBackgroundTasks: [],
+    pendingRuntimeRequest: null,
+    pullRequests: [],
+    lastVisitedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    pinnedAt: null,
+    pinOrderKey: null,
+    autoSettleDisabledAt: null,
+    source: {
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: THREAD_ID },
+      creationSource: "mobile",
+    },
+    limitRecovery: null,
+    goal: { objective: "Finish task", status: "active" },
+    runtime: runId
+      ? { status: "running", activeRunId: RunId.make(runId), activeRunStartedAt: null }
+      : { status: "idle", activeRunId: null, activeRunStartedAt: null },
+  } as unknown as EnvironmentThreadShell;
+
+  return {
+    cloudState: { showLocalWorkspace: true } as ThreadDetailScreenProps["cloudState"],
+    canOperateThread: true,
+    selectedThread: thread,
+    selectedThreadDetailRef: { environmentId: ENV_ID, threadId: THREAD_ID },
+    contentPresentation: { kind: "ready" },
+    screenTone: { label: "Connected", pillClassName: "", textClassName: "" },
+    connectionError: null,
+    environmentLabel: "Mac Studio",
+    feedbackSubmissions: [],
+    onDismissFeedback: () => {},
+    selectedThreadFeed: [],
+    activityRun: runId
+      ? ({ runId: RunId.make(runId), status: "running" } as ThreadDetailScreenProps["activityRun"])
+      : null,
+    activeWorkStartedAt: runId ? "2026-12-04T00:00:00.000Z" : null,
+    isCompacting: false,
+    creationState: null,
+    activePendingApproval: null,
+    activePendingApprovals: [],
+    respondingApprovalId: null,
+    activePendingUserInput: null,
+    activePendingUserInputDrafts: {},
+    activePendingUserInputAnswers: null,
+    respondingUserInputId: null,
+    connectionStateLabel: "connected",
+    activeThreadBusy: runId !== null,
+    canStopThread: runId !== null,
+    queuedRunEdit: null,
+    composerDraftKey: `thread:${ENV_ID}:${THREAD_ID}`,
+    followUpBehavior: "queue",
+    canSteerActiveTurn: false,
+    isSavingQueuedEdit: false,
+    onCancelQueuedRunEdit: () => {},
+    onRemoveQueuedEditAttachment: () => {},
+    environmentId: ENV_ID,
+    projectWorkspaceRoot: "/repo",
+    threadCwd: "/repo",
+    selectedThreadQueueCount: 0,
+    queuedMessages: [],
+    dispatchingMessageId: null,
+    serverConfig: null,
+    onOpenConnectionEditor: () => {},
+    onChangeDraftMessage: () => {},
+    onPickDraftMedia: async () => {},
+    onPickDraftFiles: async () => {},
+    onNativePasteImages: async () => {},
+    onNativePasteText: async () => {},
+    onRemoveDraftImage: () => {},
+    onStopThread: () => {},
+    onResumeQueue: null,
+    onSendMessage: async () => null,
+    onReconnectEnvironment: () => {},
+    canSwitchThreadProvider: false,
+    onUpdateThreadModelSelection: () => {},
+    onUpdateThreadRuntimeMode: () => {},
+    onUpdateThreadInteractionMode: () => {},
+    onRespondToApproval: async () => {},
+    onSelectUserInputOption: () => {},
+    onChangeUserInputCustomAnswer: () => {},
+    onSubmitUserInput: async () => {},
+    onDismissUserInput: async () => {},
+    ...extra,
+  };
+}
+
+describe("ThreadDetailScreen stop & goal dispatch parity", () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mocks.startTurnCalls = [];
+    mocks.floatingStatus = null;
+    mocks.onBannerGoalCommand = null;
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("shows Stopping... on FloatingWorkingControl and guards duplicate Stop taps until run changes", async () => {
+    const onStop = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    await act(async () =>
+      root.render(createElement(ThreadDetailScreen, makeProps("run-1", { onStopThread: onStop }))),
+    );
+    const stopBtn = container.querySelector<HTMLButtonElement>('[data-testid="composer-stop"]');
+    expect(stopBtn).not.toBeNull();
+
+    await act(async () => {
+      stopBtn?.click();
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(mocks.floatingStatus).toMatchObject({ kind: "stop", label: "Stopping…" });
+
+    // Duplicate tap while pending on run-1 does not re-trigger onStop.
+    await act(async () => {
+      stopBtn?.click();
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    // Switching to run-2 clears pendingStop so Stop becomes active again.
+    await act(async () =>
+      root.render(createElement(ThreadDetailScreen, makeProps("run-2", { onStopThread: onStop }))),
+    );
+    expect(mocks.floatingStatus?.kind).not.toBe("stop");
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="composer-stop"]')?.click();
+    });
+    expect(onStop).toHaveBeenCalledTimes(2);
+    await act(async () => root.unmount());
+  });
+
+  it("dispatches /goal clear and /goal pause with steer or restart when activeThreadBusy is true", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    await act(async () =>
+      root.render(
+        createElement(
+          ThreadDetailScreen,
+          makeProps("run-1", { activeThreadBusy: true, canSteerActiveTurn: true }),
+        ),
+      ),
+    );
+    await act(async () => {
+      mocks.onBannerGoalCommand?.("/goal clear", "Failed to clear goal.");
+    });
+    expect(mocks.startTurnCalls.at(-1)).toMatchObject({
+      input: expect.objectContaining({ dispatchMode: "steer" }),
+    });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          ThreadDetailScreen,
+          makeProps("run-1", { activeThreadBusy: true, canSteerActiveTurn: false }),
+        ),
+      ),
+    );
+    await act(async () => {
+      mocks.onBannerGoalCommand?.("/goal pause", "Failed to pause goal.");
+    });
+    expect(mocks.startTurnCalls.at(-1)).toMatchObject({
+      input: expect.objectContaining({ dispatchMode: "restart" }),
+    });
+
+    await act(async () => root.unmount());
+  });
+
+  it("passes hasBlockingTopDrawer=true when approval or user-input drawer is open", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    await act(async () => root.render(createElement(ThreadDetailScreen, makeProps("run-1"))));
+    expect(mocks.hasBlockingTopDrawer).toBe(false);
+
+    await act(async () =>
+      root.render(
+        createElement(
+          ThreadDetailScreen,
+          makeProps("run-1", {
+            activePendingApproval: {
+              requestId: "req-1",
+            } as ThreadDetailScreenProps["activePendingApproval"],
+          }),
+        ),
+      ),
+    );
+    expect(mocks.hasBlockingTopDrawer).toBe(true);
+
+    await act(async () => root.unmount());
+  });
+});

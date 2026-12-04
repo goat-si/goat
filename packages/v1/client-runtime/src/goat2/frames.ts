@@ -4,7 +4,7 @@ import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
 export type FrameOf<U, T extends string> = Extract<U, { type: T }>;
 export type CommandFrame = Extract<ClientFrame, { clientRequestId: string }>;
 export type CommandBody = CommandFrame extends infer F ? F extends CommandFrame ? Omit<F, "reqId" | "clientRequestId"> : never : never;
-export type ReadFrame = Extract<ClientFrame, { type: "read_page" | "vcs_diff" | "vcs_patch" }>;
+export type ReadFrame = Extract<ClientFrame, { type: "read_page" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" }>;
 export type ReadBody = ReadFrame extends infer F ? F extends ReadFrame ? Omit<F, "reqId"> : never : never;
 export type SubscribeFrame = Extract<ClientFrame, { type: `subscribe_${string}` }>;
 export type SubscribeBody = SubscribeFrame extends infer F ? F extends SubscribeFrame ? Omit<F, "subId"> : never : never;
