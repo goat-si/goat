@@ -407,6 +407,8 @@ export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast =
 export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
 export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
+import { RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
+export const RailHostPressureWarning: typeof Api.RailHostPressureWarning = RailHostPressureWarningComp;
 export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
 
 import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";

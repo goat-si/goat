@@ -22,6 +22,7 @@ import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../../../components/chat/
 import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../../../components/solar";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
+import { ThreadDetailsMachineLoad } from "../../components/chat/ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../../../components/ui/popover";
 import { Toggle } from "../../../components/ui/toggle";
@@ -220,6 +221,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>
     </ThreadDetailsSection>}
     {density !== "essential" ? <StartedThreadLimits card={card} /> : null}
+    {density === "full" ? <ThreadDetailsMachineLoad nodeId={card.machine?.nodeId ?? null} /> : null}
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
     {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}

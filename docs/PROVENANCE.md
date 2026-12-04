@@ -4101,3 +4101,14 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 |---|---|---|
 | `apps/web/src/v1/components/PublishRepositoryDialog.tsx`, `apps/web/src/v1/seam/goat2/forge/V1GitActionsControl.tsx` | `apps/web/src/components/PublishRepositoryDialog.tsx`, `GitActionsControl.tsx:730-731,852-861,1283-1290` | Adapted the provider/repository/summary wizard and menu trigger to GOAT 2's forge port; publishing currently supports GitHub CLI only. |
 | `crates/goat2-contracts/src/forge.rs`, `subscribe.rs`, `crates/goat2-host-forge/src/forge/host.rs` | `packages/contracts/src/sourceControl.ts:85-105`, `apps/server/src/sourceControl/SourceControlRepositoryService.ts:529-633` | Ported the publish input/result and create/add/push sequence to the Rust host with GOAT 2 thread, permission and peer routing. |
+
+## Host load warnings (`goat2_perf_load_warnings`, P1-03.7 (c), 2026-12-04)
+
+GOAT 1 @ `916b5ccc1b2` has no sidebar warning or thread-details load panel (its pressure reading is the Fleet hub's,
+`apps/web/src/components/fleet/fleetTelemetry.ts:592-610`); these come from upstream t3code (MIT).
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/hostLoad.ts` | t3code `70709c4d4d` (#44713) `packages/contracts` `severeHostPressureKinds`; GOAT 1 `fleetTelemetry.ts:592-610` | New: reads each machine's `HostSample` from the fleet feed; a reason's signal maps to memory / disk / CPU (cpu, load, event_loop), only `critical` warns, offline or cached samples and a closed connection show nothing. |
+| `apps/web/src/v1/seam/goat2/RailHostPressureWarning.tsx` | t3code `70709c4d4d` `apps/web/src/components/sidebar/SidebarHostPressureWarning.tsx` | Adapted: titles and explanations lifted ("T3 Code" -> "GOAT"); a rail icon with a popover beside ProviderUpdatesAction instead of a sidebar pill; no heaviest-agents list or Force stop (the host sends no per-agent memory or CPU). |
+| `apps/web/src/v1/seam/components/chat/ThreadDetailsMachineLoad.tsx`, `seam/goat2/details/V1ThreadDetailsPopover.tsx` | t3code `9f887c5a39` (#44714) `apps/web/src/components/chat/ThreadDetailsMachineLoad.tsx` | Adapted: CPU, memory and disk of the thread's machine (the card's machine, else this one) from the fleet sample, colored by that machine's pressure reasons; shown at full density (GOAT 2's details have no item toggles). |
