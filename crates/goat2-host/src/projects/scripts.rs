@@ -49,7 +49,7 @@ const PARTIAL_LINE_MAX: usize = 4_096;
 #[cfg(unix)]
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
 /// How long a sandboxed script's launcher may take to exec the program (it reads the policy and
-/// applies the sandbox: milliseconds) before the start is reported as failed. It blocks the caller.
+/// applies the sandbox: milliseconds) before the start is reported as failed.
 #[cfg(unix)]
 const SANDBOX_LAUNCH_WAIT: Duration = Duration::from_secs(10);
 
@@ -499,7 +499,7 @@ impl ProjectScripts {
     /// `tokio::process::Child` handle in the registry (preventing OS PID reuse while tracked),
     /// and returns a [`TrackedScriptHandle`].
     #[allow(clippy::too_many_arguments)]
-    pub fn spawn_tracked_script(
+    pub async fn spawn_tracked_script(
         &self,
         thread_id: ThreadId,
         worktree_path: impl Into<String>,
@@ -592,20 +592,10 @@ impl ProjectScripts {
         let mut child = cmd.spawn()?;
         #[cfg(unix)]
         if let Some(launch) = sandboxed.take().map(|p| p.into_launch_status())
-            && let Err(reason) = launch.wait(SANDBOX_LAUNCH_WAIT)
+            && let Err(reason) =
+                crate::sandbox::confirm_launch(&mut child, launch, SANDBOX_LAUNCH_WAIT).await
         {
-            if let Some(pid) = child.id() {
-                // SAFETY: signals the process group of our own unreaped child (process_group(0)).
-                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-            }
-            let exit = (0..50).find_map(|_| {
-                let status = child.try_wait().ok().flatten();
-                if status.is_none() {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                status
-            });
-            tracing::warn!(script = %script_id, exit = ?exit, %reason, "sandboxed project script did not start");
+            tracing::warn!(script = %script_id, %reason, "sandboxed project script did not start");
             return Err(std::io::Error::other(format!(
                 "the sandbox did not start the script: {reason}"
             )));
@@ -963,7 +953,7 @@ impl Host {
     /// Starts a configured project script for `thread_id`, tracking its owned child handle in
     /// [`ProjectScripts`] so scripts with `stop_on_settle == Some(true)` are terminated and
     /// reaped cleanly when the thread settles.
-    pub fn run_project_script(
+    pub async fn run_project_script(
         &self,
         thread_id: &ThreadId,
         script_id: &str,
@@ -1044,6 +1034,7 @@ impl Host {
                 &project_root,
                 script.stop_on_settle.unwrap_or(false),
             )
+            .await
             .map_err(|err| {
                 Refusal::new(
                     Reason::Internal,

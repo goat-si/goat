@@ -1584,15 +1584,20 @@ fn spawn_async_setup(
             return;
         }
         if stop_on_settle {
-            match host.inner.project_scripts.spawn_tracked_script(
-                thread_id,
-                worktree_path.to_string_lossy().into_owned(),
-                script.id.clone(),
-                &shell,
-                &script.command,
-                &project_root,
-                true,
-            ) {
+            match host
+                .inner
+                .project_scripts
+                .spawn_tracked_script(
+                    thread_id,
+                    worktree_path.to_string_lossy().into_owned(),
+                    script.id.clone(),
+                    &shell,
+                    &script.command,
+                    &project_root,
+                    true,
+                )
+                .await
+            {
                 Ok(handle) => {
                     // Hold `_hold` (the shared worktree lease) until the tracked setup script
                     // exits or is terminated on settle, and log non-zero exits like the
