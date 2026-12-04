@@ -672,7 +672,8 @@ impl WorkLedger {
             until_ms,
         });
         let before = self.running(bot);
-        self.entries.retain(|e| !(&e.bot_id == bot && e.work_key == key));
+        self.entries
+            .retain(|e| !(&e.bot_id == bot && e.work_key == key));
         if self.running(bot) < before {
             self.promote(bot, now_ms)
         } else {
@@ -807,4 +808,3 @@ pub fn stop(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::R
 pub fn resume(host: &Host, bot: &BotId, work_key: &str) -> std::io::Result<bool> {
     change(host, |l| l.resume(bot, work_key))
 }
-

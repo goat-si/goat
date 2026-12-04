@@ -563,10 +563,9 @@ pub async fn flush(host: &Host) {
 
 async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
     if let Notice::Alert {
-        alert:
-            WatchdogAlert::OrphanedAsk {
-                item_id, thread_id, ..
-            },
+        alert: WatchdogAlert::OrphanedAsk {
+            item_id, thread_id, ..
+        },
     } = &o.notice
     {
         // Asked of the bot first and still unanswered: it goes to the person now. An item
@@ -665,4 +664,3 @@ pub(crate) fn shutdown(host: &Host) {
         tracing::warn!(%err, "bot work ledger not written at shutdown");
     }
 }
-

@@ -203,7 +203,9 @@ fn stopping_running_work_promotes_the_queue_and_a_queued_stop_frees_nothing() {
     l.request(req("b", "b", WorkOrigin::Bot), T0);
     l.request(req("b", "c", WorkOrigin::Bot), T0);
     assert_eq!(l.stop_by_person(&bot("b"), "c", T0 + 1), None, "queued");
-    let p = l.stop_by_person(&bot("b"), "a", T0 + 2).expect("lane freed");
+    let p = l
+        .stop_by_person(&bot("b"), "a", T0 + 2)
+        .expect("lane freed");
     assert_eq!(p.work_key, "b");
     assert!(l.queued(&bot("b")).is_empty());
 }
@@ -269,7 +271,10 @@ fn a_worker_waiting_on_an_ask_is_not_stalled_but_the_ask_is_orphaned_after_30_mi
     started(&mut l, "b", "w", "t1", T0);
     assert!(l.sync_asks(&thread("t1"), &["pending:t1:r1".into()], T0 + MIN));
     assert!(!l.sync_asks(&thread("t1"), &["pending:t1:r1".into()], T0 + 2 * MIN));
-    assert!(scan(&mut l, T0 + 31 * MIN - 1).is_empty(), "no stall while asking");
+    assert!(
+        scan(&mut l, T0 + 31 * MIN - 1).is_empty(),
+        "no stall while asking"
+    );
     let alerts = scan(&mut l, T0 + 31 * MIN);
     assert!(
         matches!(&alerts[..], [WatchdogAlert::OrphanedAsk { item_id, opened_at_ms, .. }]
@@ -360,7 +365,11 @@ fn runaway_fanout_pauses_automatic_delegation_and_is_reported_once() {
             .all(|a| !matches!(a, WatchdogAlert::RunawayFanout { .. })),
         "the pause ran out"
     );
-    assert!(l.fanout.get(&bot("b")).is_none_or(|f| f.paused_until_ms.is_none()));
+    assert!(
+        l.fanout
+            .get(&bot("b"))
+            .is_none_or(|f| f.paused_until_ms.is_none())
+    );
     assert!(matches!(
         l.request(req("b", "w3", WorkOrigin::Bot), until),
         Admission::Start { .. }
@@ -376,11 +385,18 @@ fn spread_out_delegation_never_trips_the_fanout_pause() {
     });
     for i in 0..12 {
         assert!(matches!(
-            l.request(req("b", &format!("w{i}"), WorkOrigin::Bot), T0 + i * 4 * MIN),
+            l.request(
+                req("b", &format!("w{i}"), WorkOrigin::Bot),
+                T0 + i * 4 * MIN
+            ),
             Admission::Start { .. }
         ));
     }
-    assert!(scan(&mut l, T0 + HOUR).iter().all(|a| !matches!(a, WatchdogAlert::RunawayFanout { .. })));
+    assert!(
+        scan(&mut l, T0 + HOUR)
+            .iter()
+            .all(|a| !matches!(a, WatchdogAlert::RunawayFanout { .. }))
+    );
 }
 
 #[test]
@@ -445,23 +461,38 @@ fn the_ledger_survives_a_restart_without_repeating_alerts() {
     started(&mut l, "c", "dead", "t2", T0);
     l.ended(&thread("t2"), false, T0);
     l.stop_by_person(&bot("c"), "halted", T0);
-    assert_eq!(scan(&mut l, T0 + 15 * MIN).len(), 2, "stalled + silent death");
+    assert_eq!(
+        scan(&mut l, T0 + 15 * MIN).len(),
+        2,
+        "stalled + silent death"
+    );
     l.save(&file).unwrap();
 
     let mut back = WorkLedger::load(&file).unwrap();
     assert_eq!(back, l);
-    assert!(scan(&mut back, T0 + 16 * MIN).is_empty(), "no repeat after restart");
+    assert!(
+        scan(&mut back, T0 + 16 * MIN).is_empty(),
+        "no repeat after restart"
+    );
     assert_eq!(
         back.request(req("c", "halted", WorkOrigin::Bot), T0 + HOUR),
         Admission::StoppedAgain {
             until_ms: T0 + 24 * HOUR
         }
     );
-    let p = back.ended(&thread("t1"), true, T0 + 20 * MIN).expect("queue kept");
+    let p = back
+        .ended(&thread("t1"), true, T0 + 20 * MIN)
+        .expect("queue kept");
     assert_eq!(p.work_key, "next");
     // The sequence goes on, so FIFO order holds across restarts.
     back.request(req("b", "later", WorkOrigin::Bot), T0 + 21 * MIN);
-    assert!(back.entries.iter().map(|e| e.seq).collect::<Vec<_>>().is_sorted());
+    assert!(
+        back.entries
+            .iter()
+            .map(|e| e.seq)
+            .collect::<Vec<_>>()
+            .is_sorted()
+    );
     assert_eq!(
         WorkLedger::load(&dir.path().join("missing.json")).unwrap(),
         WorkLedger::default()
@@ -483,7 +514,10 @@ fn notices_are_queued_once_even_after_delivery() {
     watchdog::enqueue_promotion(&mut l, promotion.clone(), T0);
     assert_eq!(l.outbox.len(), 1);
     let text = watchdog::bot_text(&l.outbox[0].notice).unwrap();
-    assert!(text.contains("do w") && text.contains("Joined note: note"), "{text}");
+    assert!(
+        text.contains("do w") && text.contains("Joined note: note"),
+        "{text}"
+    );
     l.sent.push(l.outbox.remove(0).id);
     watchdog::enqueue_promotion(&mut l, promotion, T0);
     assert!(l.outbox.is_empty(), "delivered ids are remembered");
@@ -620,7 +654,9 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
     work_ledger::with(&host, |l| {
         assert!(l.queued(&b).is_empty());
         assert_eq!(l.running(&b), 4);
-        assert!(matches!(&l.outbox[..], [o] if matches!(&o.notice, Notice::Promoted { promotion } if promotion.work_key == "w4")));
+        assert!(
+            matches!(&l.outbox[..], [o] if matches!(&o.notice, Notice::Promoted { promotion } if promotion.work_key == "w4"))
+        );
     });
     assert!(work_ledger::resume(&host, &b, "w0").unwrap());
     host.shutdown().await;
@@ -634,24 +670,38 @@ async fn a_worker_that_dies_without_a_report_wakes_its_bot_once() {
     assert!(!watchdog::observe(&host, &running(&card), T0));
     work_ledger::with(&host, |l| {
         let e = l.entry_for_thread(&card.id).expect("tracked");
-        assert_eq!((e.bot_id.clone(), e.work_key.as_str()), (b.clone(), "build release"));
+        assert_eq!(
+            (e.bot_id.clone(), e.work_key.as_str()),
+            (b.clone(), "build release")
+        );
     });
     watchdog::observe(&host, &running(&card), T0 + MIN);
     // The run ends; the bot's log still lists the worker as unreported.
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Failed), T0 + 2 * MIN);
-    assert!(watchdog::tick(&host, T0 + 3 * MIN).is_empty(), "inside the grace");
+    assert!(
+        watchdog::tick(&host, T0 + 3 * MIN).is_empty(),
+        "inside the grace"
+    );
     let alerts = watchdog::tick(&host, T0 + 4 * MIN);
-    assert!(matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &card.id));
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::SilentDeath { thread_id, .. }] if thread_id == &card.id)
+    );
     watchdog::flush(&host).await;
     let id = format!("bot-watchdog:silent:{}", card.id);
     assert_eq!(
-        input_ids(&host, &bot_thread).iter().filter(|i| **i == id).count(),
+        input_ids(&host, &bot_thread)
+            .iter()
+            .filter(|i| **i == id)
+            .count(),
         1
     );
     assert!(watchdog::tick(&host, T0 + HOUR).is_empty());
     watchdog::flush(&host).await;
     assert_eq!(
-        input_ids(&host, &bot_thread).iter().filter(|i| **i == id).count(),
+        input_ids(&host, &bot_thread)
+            .iter()
+            .filter(|i| **i == id)
+            .count(),
         1,
         "woken once"
     );
@@ -695,7 +745,11 @@ async fn a_person_stop_seen_on_the_card_blocks_the_work_for_a_day() {
     let host = test_host(dir.path()).await;
     let (b, bot_thread, card) = worker(&host, "Migrate DB");
     watchdog::observe(&host, &running(&card), T0);
-    watchdog::observe(&host, &ended(&card, LatestRunOutcome::StoppedByPerson), T0 + MIN);
+    watchdog::observe(
+        &host,
+        &ended(&card, LatestRunOutcome::StoppedByPerson),
+        T0 + MIN,
+    );
     let blocked = work_ledger::with(&host, |l| l.stopped_until(&b, "migrate db", T0 + HOUR));
     assert_eq!(blocked, Some(T0 + MIN + 24 * HOUR));
     // The bot starts the same work again in a new worker: it is told, once.
@@ -745,7 +799,9 @@ async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
     watchdog::observe(&host, &live, T0);
     assert!(watchdog::tick(&host, T0 + 29 * MIN).is_empty());
     let alerts = watchdog::tick(&host, T0 + 30 * MIN);
-    assert!(matches!(&alerts[..], [WatchdogAlert::OrphanedAsk { item_id, .. }] if item_id == &item));
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::OrphanedAsk { item_id, .. }] if item_id == &item)
+    );
     watchdog::flush(&host).await;
     let escalation = super::routing::route(&host, &item).and_then(|r| r.escalation);
     assert_eq!(escalation.map(|e| e.by), Some("GOAT watchdog".to_owned()));
@@ -782,7 +838,10 @@ async fn the_supervisor_follows_the_cards_stream() {
             .send(crate::api::CardUpdate::Changed(Arc::new(c)));
     };
     send(running(&card));
-    assert!(tracked(Some(WorkState::Running)).await, "a running worker is tracked");
+    assert!(
+        tracked(Some(WorkState::Running)).await,
+        "a running worker is tracked"
+    );
     send(ended(&card, LatestRunOutcome::Failed));
     assert!(tracked(Some(WorkState::Ended)).await, "its end is seen");
     let _ = host.inner.cards_tx.send(crate::api::CardUpdate::Removed {
@@ -791,4 +850,3 @@ async fn the_supervisor_follows_the_cards_stream() {
     });
     host.shutdown().await;
 }
-
