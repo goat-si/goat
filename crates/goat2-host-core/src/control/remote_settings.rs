@@ -60,19 +60,32 @@ pub(crate) fn resolve_target(
     }
     let local_machine = WsHost::this_machine(host);
     if target.eq_ignore_ascii_case("local")
-        || local_machine.as_ref().is_some_and(|m| {
-            m.node_id == target
-                || (!m.name.trim().is_empty() && m.name.trim().eq_ignore_ascii_case(target))
-        })
+        || local_machine.as_ref().is_some_and(|m| m.node_id == target)
     {
         return Ok(None);
     }
+    let local_name_match = local_machine
+        .as_ref()
+        .is_some_and(|m| !m.name.trim().is_empty() && m.name.trim().eq_ignore_ascii_case(target));
 
     let links = host.inner.pen_links.lock().expect("pen links").clone();
     if let Some(links) = links {
         let (_pen_node_id, device_id) = match links.resolve_host_target(target) {
-            Ok(resolved) => resolved,
+            Ok((pen_node_id, device_id)) => {
+                if local_name_match && pen_node_id != target && device_id != target {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "ambiguous_host",
+                        "More than one machine (including this machine) matches that name; pass the device id or 'local'",
+                        false,
+                    ));
+                }
+                (pen_node_id, device_id)
+            }
             Err(PeerStatusError::NotFound) => {
+                if local_name_match {
+                    return Ok(None);
+                }
                 return Err(SurfaceResult::err(
                     ErrorCode::NotFound,
                     "machine_not_found",
@@ -84,7 +97,7 @@ pub(crate) fn resolve_target(
                 return Err(SurfaceResult::err(
                     ErrorCode::InvalidRequest,
                     "ambiguous_host",
-                    "More than one remote machine matches that name; pass the device id",
+                    "More than one machine matches that name; pass the device id",
                     false,
                 ));
             }
@@ -112,6 +125,9 @@ pub(crate) fn resolve_target(
 
     // Fallback for hosts with an injected PeerDialer (tests without live PenLinks).
     let Some(dialer) = WsHost::peer_dialer(host) else {
+        if local_name_match {
+            return Ok(None);
+        }
         return Err(SurfaceResult::err(
             ErrorCode::Unavailable,
             "remote_hosts_unavailable",
@@ -119,6 +135,57 @@ pub(crate) fn resolve_target(
             false,
         ));
     };
+    // Check ambiguity across bound peers and local display name before resolving by name.
+    let mut exact_remote: Option<MachineRef> = None;
+    let mut name_matches: Vec<MachineRef> = Vec::new();
+    for peer_node_id in dialer.bound_peers() {
+        let Some((device_id, name)) = dialer.bound_peer_identity(&peer_node_id) else {
+            continue;
+        };
+        let display = if name.trim().is_empty() {
+            device_id.clone()
+        } else {
+            name.clone()
+        };
+        if peer_node_id == target || device_id == target {
+            exact_remote = Some(MachineRef {
+                node_id: device_id,
+                name: display,
+            });
+            break;
+        }
+        if !name.trim().is_empty() && name.trim().eq_ignore_ascii_case(target) {
+            name_matches.push(MachineRef {
+                node_id: device_id,
+                name: display,
+            });
+        }
+    }
+    if let Some(matched) = exact_remote {
+        return Ok(Some(matched));
+    }
+    if local_name_match {
+        if !name_matches.is_empty() {
+            return Err(SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "ambiguous_host",
+                "More than one machine (including this machine) matches that name; pass the device id or 'local'",
+                false,
+            ));
+        }
+        return Ok(None);
+    }
+    if name_matches.len() > 1 {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "ambiguous_host",
+            "More than one remote machine matches that name; pass the device id",
+            false,
+        ));
+    }
+    if let Some(matched) = name_matches.pop() {
+        return Ok(Some(matched));
+    }
     if let Some((device_id, name)) = dialer.bound_peer_identity(target) {
         return Ok(Some(MachineRef {
             node_id: device_id,
@@ -174,6 +241,8 @@ struct RemoteSettingsSnapshot {
 #[serde(rename_all = "camelCase")]
 struct RemoteProvidersSnapshot {
     providers: Vec<ServerProviderEntry>,
+    #[serde(default)]
+    addable_drivers: Option<Vec<String>>,
 }
 
 /// Reads current `HostSettings` from `target` over `/mesh/rpc` (`PeerRpcBody::UiSettings`).
@@ -204,11 +273,11 @@ pub(crate) async fn fetch_remote_settings(
     Ok((snapshot.settings, machine))
 }
 
-/// Reads current `ServerProviderEntry` list from `target` over `/mesh/rpc`.
-pub(crate) async fn fetch_remote_providers(
+/// Reads current `ServerProviderEntry` list and addable drivers from `target` over `/mesh/rpc`.
+pub(crate) async fn fetch_remote_providers_with_drivers(
     host: &Host,
     target: &MachineRef,
-) -> Result<(Vec<ServerProviderEntry>, MachineRef), SurfaceResult> {
+) -> Result<(Vec<ServerProviderEntry>, Option<Vec<String>>, MachineRef), SurfaceResult> {
     let (value, machine) = call_remote(
         host,
         target,
@@ -229,7 +298,16 @@ pub(crate) async fn fetch_remote_providers(
             false,
         )
     })?;
-    Ok((snapshot.providers, machine))
+    Ok((snapshot.providers, snapshot.addable_drivers, machine))
+}
+
+/// Reads current `ServerProviderEntry` list from `target` over `/mesh/rpc`.
+pub(crate) async fn fetch_remote_providers(
+    host: &Host,
+    target: &MachineRef,
+) -> Result<(Vec<ServerProviderEntry>, MachineRef), SurfaceResult> {
+    let (providers, _, machine) = fetch_remote_providers_with_drivers(host, target).await?;
+    Ok((providers, machine))
 }
 
 /// Refreshes provider probes on `target` over `/mesh/rpc` and returns the refreshed list.

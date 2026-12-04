@@ -421,27 +421,85 @@ pub(crate) async fn set_default(
             Ok(guard) => guard,
             Err(res) => return res,
         };
-        let enable_frame = ClientFrame::SetProviderInstance {
-            req_id: "mcp".to_owned(),
-            client_request_id: crate::control::command_key(
-                caller,
-                PATH,
-                &format!("{}:enable", args.client_request_id),
-            ),
-            instance_id: entry.instance_id.clone(),
-            driver: entry.driver.clone(),
-            acp_agent_id: entry.acp_agent_id.clone(),
-            enabled: true,
-            display_name: entry.display_name.clone(),
-            config: ProviderConfigPatch::default(),
-            environment: Vec::new(),
-            machine: None,
+        let wrap_after_partial_enable = |res: SurfaceResult| -> SurfaceResult {
+            let SurfaceResult::Error { mut error } = res else {
+                return res;
+            };
+            let label = super::remote_settings::safe_machine_label(&actual_machine);
+            let cause_reason = error.reason.clone();
+            let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
+            // Enable has already succeeded on the remote machine; never return a nothing-ran or
+            // key-releasing failure class that would let MCP release the caller's clientRequestId.
+            if let Some(fc) = class
+                && (fc.nothing_ran || fc.releases_key)
+            {
+                let transient = matches!(
+                    fc.code,
+                    ErrorCode::Unavailable
+                        | ErrorCode::Timeout
+                        | ErrorCode::ResourceExhausted
+                        | ErrorCode::Internal
+                );
+                if transient {
+                    error.code = ErrorCode::Unavailable;
+                    error.reason = "host_unavailable".to_owned();
+                    error.retryable = false;
+                } else {
+                    error.code = ErrorCode::FailedPrecondition;
+                    error.reason = "remote_refused".to_owned();
+                    error.retryable = false;
+                }
+            }
+            error.message = format!(
+                "Provider '{}' was enabled on {label}, but setting it as the default did not complete: {}",
+                entry.instance_id.as_str(),
+                error.message
+            );
+            let mut details = json!({
+                "partialSideEffect": true,
+                "enabledApplied": true,
+                "defaultUpdated": false,
+                "instanceId": entry.instance_id.as_str(),
+                "machine": actual_machine,
+                "cause": cause_reason,
+            });
+            crate::control::redact_host_value(host, &mut details);
+            error.details = Some(details);
+            SurfaceResult::Error { error }
         };
-        if let Err(res) =
-            super::remote_settings::call_remote(host, &actual_machine, enable_frame).await
-        {
-            return res;
+
+        let mut enabled_applied = false;
+        if !entry.enabled {
+            let enable_frame = ClientFrame::SetProviderInstance {
+                req_id: "mcp".to_owned(),
+                client_request_id: crate::control::command_key(
+                    caller,
+                    PATH,
+                    &format!("{}:enable", args.client_request_id),
+                ),
+                instance_id: entry.instance_id.clone(),
+                driver: entry.driver.clone(),
+                acp_agent_id: entry.acp_agent_id.clone(),
+                enabled: true,
+                display_name: entry.display_name.clone(),
+                config: ProviderConfigPatch::default(),
+                environment: Vec::new(),
+                machine: None,
+            };
+            if let Err(res) =
+                super::remote_settings::call_remote(host, &actual_machine, enable_frame).await
+            {
+                return res;
+            }
+            enabled_applied = true;
         }
+        let maybe_wrap = |res: SurfaceResult| {
+            if enabled_applied {
+                wrap_after_partial_enable(res)
+            } else {
+                res
+            }
+        };
         let model = match explicit_model {
             Some(model) => model,
             None => {
@@ -468,18 +526,18 @@ pub(crate) async fn set_default(
                         .await
                         {
                             Ok(res) => res,
-                            Err(res) => return res,
+                            Err(res) => return maybe_wrap(res),
                         };
                         match find_provider_entry(refreshed, &args.instance_id) {
                             Ok(refreshed_entry) => pick_default_model(&refreshed_entry),
-                            Err(res) => return res,
+                            Err(res) => return maybe_wrap(res),
                         }
                     }
                 };
                 match candidate {
                     Some(slug) => slug,
                     None => {
-                        return SurfaceResult::err(
+                        return maybe_wrap(SurfaceResult::err(
                             ErrorCode::InvalidRequest,
                             "model_required",
                             format!(
@@ -487,7 +545,7 @@ pub(crate) async fn set_default(
                                 args.instance_id
                             ),
                             false,
-                        );
+                        ));
                     }
                 }
             }
@@ -508,7 +566,7 @@ pub(crate) async fn set_default(
         let (_, machine) =
             match super::remote_settings::call_remote(host, &actual_machine, update_frame).await {
                 Ok(res) => res,
-                Err(res) => return res,
+                Err(res) => return maybe_wrap(res),
             };
         let mut out = json!({
             "machine": machine,

@@ -306,13 +306,13 @@ pub(crate) async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> 
     };
 
     if let Some(remote) = target {
-        let (entries, actual_machine) =
-            match super::remote_settings::fetch_remote_providers(host, &remote).await {
+        let (entries, remote_addable_drivers, actual_machine) =
+            match super::remote_settings::fetch_remote_providers_with_drivers(host, &remote).await {
                 Ok(res) => res,
                 Err(res) => return res,
             };
         let mut driver_set: BTreeSet<String> =
-            host.inner.providers.addable_drivers().into_iter().collect();
+            remote_addable_drivers.unwrap_or_default().into_iter().collect();
         for entry in &entries {
             driver_set.insert(entry.driver.clone());
         }
