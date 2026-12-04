@@ -26,3 +26,16 @@ it("opens the remote parent when a local parent has the same id", () => {
     act(() => root.unmount());
     container.remove();
   });
+
+it("counts unread failures from the scoped child when a local id collides", () => {
+  const machine = { nodeId: "peer", name: "Peer" };
+  const parent = makeCard("parent", { machine });
+  const local = makeCard("child", { unread: false });
+  const remote = makeCard("child", { machine, parent: { threadId: "parent", byItemId: "item" }, status: "failed", latestRunOutcome: "failed", unread: true });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(createElement(V1AgentsDetailsSection, { threadId: "parent", card: parent, cards: { parent, child: local, [threadKey("child", machine)]: remote }, onOpenThread: vi.fn() })));
+    expect(container.querySelector("[data-lineage-previous-open]")?.textContent).toContain("1 failed");
+  } finally { act(() => root.unmount()); }
+});

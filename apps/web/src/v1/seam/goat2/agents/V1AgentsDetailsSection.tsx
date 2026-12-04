@@ -681,7 +681,7 @@ export function V1AgentsDetailsSection({
   // A failure the person has read no longer shouts: an agent with its own thread follows that thread's read state, one
   // without (a native subagent) follows this thread's.
   const failureUnread = (entry: AgentEntry) => {
-    const own = (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined) ?? (entry.viewThreadId ? cards[entry.viewThreadId] : undefined);
+    const own = (entry.viewThreadId ? cards[entry.viewThreadId] : undefined) ?? (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined);
     return (own ?? card).unread === true;
   };
   const failedCount = previousAgents.filter((entry) => entry.lifecycle === "failed" && failureUnread(entry)).length;
