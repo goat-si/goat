@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { updateClientSettings } from "../../hooks/useSettings.ts";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
@@ -13,7 +14,16 @@ import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 const revision = { baseSha: "base123", headSha: "head123" };
 const patch = (path: string, line: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
 let cleanup = () => {};
-afterEach(() => { cleanup(); installForgePort(null); });
+const NativeIntersectionObserver = window.IntersectionObserver;
+beforeEach(async () => {
+  await updateClientSettings({ diffLayout: "stacked", wordWrap: false, diffFilesCollapsed: false });
+  window.localStorage.clear();
+  class ManualPageObserver extends NativeIntersectionObserver {
+    override observe(target: Element) { if (!target.hasAttribute("data-pr-diff-page-sentinel")) super.observe(target); }
+  }
+  vi.stubGlobal("IntersectionObserver", ManualPageObserver);
+});
+afterEach(() => { cleanup(); installForgePort(null); vi.unstubAllGlobals(); });
 function mount(port: ReturnType<typeof createTestForgePort>) {
   installForgePort(port);
   const el = document.createElement("div"); el.style.cssText = "width:1000px;height:800px;display:flex"; document.body.append(el);

@@ -551,6 +551,9 @@
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"
       ],
+      "@goat/shared/pullRequestAnchor": [
+        "./src/v1/packages/shared/src/pullRequestAnchor.ts"
+      ],
       "@goat/shared/qrCode": [
         "./src/v1/packages/shared/src/qrCode.ts"
       ],

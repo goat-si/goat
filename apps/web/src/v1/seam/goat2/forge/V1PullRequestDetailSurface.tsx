@@ -2,6 +2,7 @@
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
 import { useEffect, useRef, useState } from "react";
+import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
 import type {
   PullRequestDetail,
   PullRequestDetailTab,
@@ -22,6 +23,7 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 import { V1PullRequestCode } from "./V1PullRequestCode.tsx";
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
@@ -51,6 +53,8 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly onChangeDetailTab: (tab: PullRequestDetailTab) => void;
   readonly onBackToList: () => void;
   readonly onOpenDiffTab?: (() => void) | undefined;
+  readonly revealUrl?: string | undefined;
+  readonly onRevealSettled?: ((url: string) => void) | undefined;
 }
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
@@ -68,6 +72,8 @@ export function V1PullRequestDetailSurface({
   onChangeDetailTab,
   onBackToList,
   onOpenDiffTab,
+  revealUrl,
+  onRevealSettled,
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -76,9 +82,16 @@ export function V1PullRequestDetailSurface({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
   const refKey = pullRequestKey(reference);
   const lastRefKeyRef = useRef(refKey);
   const lastForcedRefreshRef = useRef(0);
+
+  // ratchet-allow react-effect-hooks -- opens the Code tab when the right-panel store delivers a linked diff destination.
+  useEffect(() => {
+    const anchor = parsePullRequestAnchor(revealUrl);
+    if (anchor?.kind === "diff" || anchor?.kind === "code") onChangeDetailTab("code");
+  }, [revealUrl]);
 
   // ratchet-allow react-effect-hooks -- clears stale detail on reference change and fetches via pull_request_get only while visible and forge enabled
   useEffect(() => {
@@ -88,6 +101,7 @@ export function V1PullRequestDetailSurface({
       lastRefKeyRef.current = refKey;
       setDetail(null);
       setError(null);
+      setSelectedCommit(null);
     }
     if (!enabled || !visible) return;
     if (!cwd) {
@@ -296,7 +310,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <V1PullRequestCode key={`${refKey}:${version}:${refreshTick}`} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} />
+        <V1PullRequestCode key={`${refKey}:${version}:${refreshTick}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} />
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-3 text-sm">
           {error ? (
@@ -370,10 +384,11 @@ export function V1PullRequestDetailSurface({
                 ) : (
                   <p className="text-muted-foreground text-xs">No description provided.</p>
                 )}
+                {enabled && visible && cwd && port.supportsPullRequestTimeline?.() ? <V1PullRequestDescriptionReactions key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
             </>
           ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (
-            <V1PullRequestTimeline key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} />
+            <V1PullRequestTimeline key={refKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={port.supportsPullRequestDiff?.() ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">

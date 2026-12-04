@@ -7,7 +7,7 @@ import { PullRequestMarkdownContext } from "../../../components/pullRequest/Pull
 import { pullRequestMarkdownPlugins } from "../../../components/pullRequest/pullRequestMarkdown.logic";
 import { PullRequestTimelineTab } from "../../../components/pullRequest/PullRequestTimelineTab";
 import type { ForgePort } from "./forgePort.ts";
-export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, refreshTick, version }: { port: ForgePort; cwd: string; threadId: string | null; reference: PullRequestRef; detail: PullRequestDetail; refreshTick: number; version: number }) {
+export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, refreshTick, version, onOpenCommit }: { port: ForgePort; cwd: string; threadId: string | null; reference: PullRequestRef; detail: PullRequestDetail; refreshTick: number; version: number; onOpenCommit?: ((oid: string) => void) | undefined }) {
   const [activity, setActivity] = useState<PullRequestActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -27,5 +27,5 @@ export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, 
     threadRef: null,
     repository: detail.summary.repository,
   };
-  return <PullRequestMarkdownContext value={markdownContext}><PullRequestTimelineTab activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} /></PullRequestMarkdownContext>;
+  return <PullRequestMarkdownContext value={markdownContext}><PullRequestTimelineTab onOpenCommit={onOpenCommit} activity={activity} summary={detail.summary} cwd={cwd} lifecycle={detail as PullRequestDetail & { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }} /></PullRequestMarkdownContext>;
 }

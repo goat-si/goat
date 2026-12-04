@@ -772,6 +772,8 @@ function PresentRightPanel(
         number: activeSurface.number,
       }}
       detailTab={activeSurface.detailTab ?? "summary"}
+      revealUrl={activeSurface.revealUrl}
+      onRevealSettled={(url) => store().settlePullRequestReveal(ref, activeSurface.id, url)}
       visible={open}
       onChangeDetailTab={(tab) => {
         if (tab === "summary") store().setPullRequestDetailTab(ref, activeSurface.id, "summary");

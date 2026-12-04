@@ -181,6 +181,7 @@
   "@goat/shared/projectScripts": "apps/web/src/v1/packages/shared/src/projectScripts.ts",
   "@goat/shared/projectSettings": "apps/web/src/v1/packages/shared/src/projectSettings.ts",
   "@goat/shared/proposedPlanText": "apps/web/src/v1/packages/shared/src/proposedPlanText.ts",
+  "@goat/shared/pullRequestAnchor": "apps/web/src/v1/packages/shared/src/pullRequestAnchor.ts",
   "@goat/shared/qrCode": "apps/web/src/v1/packages/shared/src/qrCode.ts",
   "@goat/shared/quotaVerdict": "apps/web/src/v1/packages/shared/src/quotaVerdict.ts",
   "@goat/shared/searchRanking": "apps/web/src/v1/packages/shared/src/searchRanking.ts",

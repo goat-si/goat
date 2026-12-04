@@ -1,5 +1,12 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as Schema from "effect/Schema";
+import { parsePullRequestAnchor, pullRequestDiffPathMatches, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { isTestChangedFile } from "@goat/shared/changedFileKind";
+import { isWorkspaceImagePreviewPath } from "@goat/shared/mediaPreview";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useClientSettings, updateClientSettings } from "../../hooks/useSettings";
+import { useHideTestFiles } from "../diffs/useHideTestFiles";
 import { hasCutLines } from "@goat/shared/diffCutLines";
 import type { PullRequestCommit, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { useRenderedAppearance } from "../../hooks/useTheme";
@@ -14,22 +21,32 @@ import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DIFF_SURFACE_TOOLBAR_CLASS } from "../DiffPanelShell";
-import { PilcrowIcon, Rows3Icon, Columns2Icon, TextWrapIcon, FolderTreeIcon, ChevronsDownUpIcon, ChevronsUpDownIcon } from "../solar";
+import { PilcrowIcon, Rows3Icon, Columns2Icon, TextWrapIcon, FolderTreeIcon, FlaskConicalIcon, ChevronsDownUpIcon, ChevronsUpDownIcon } from "../solar";
 import { isFileDiffCollapsed, flipFileDiffFold, withFileDiffFold, type DiffFoldOverride } from "./pullRequestDiff.logic";
 import { PullRequestDiffCommitMenu } from "./PullRequestDiffCommitMenu";
 import { diffModel, type DiffSlice } from "./pullRequestDiffModel";
 import type { ForgePort } from "../../seam/goat2/forge/forgePort";
 
-export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld }: {
+export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitChange, loading, error, nextCursor, onLoadMore, onRetry, port, input, withheld, onLoadWithheld, revealUrl, onRevealSettled }: {
+  revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined;
   pages: PullRequestDiffResult[]; commits: readonly PullRequestCommit[]; commit: string | null;
   onSelectedCommitChange: (oid: string | null) => void; loading: boolean; error: string | null; nextCursor: string | null;
   withheld: Record<string, { status: "loading" | "error" | "empty" | "loaded"; result?: PullRequestDiffResult }>; onLoadWithheld: (path: string) => void;
   onLoadMore: () => void; onRetry: () => void; port: ForgePort; input: { cwd: string; pullRequest: PullRequestRef; threadId?: string };
 }) {
   const [visibleCommitCount, setVisibleCommitCount] = useState(30);
-  const [fileTreeOpen, setFileTreeOpen] = useState(true);
-  const [wordWrap, setWordWrap] = useState(false);
-  const [diffLayout, setDiffLayout] = useState<"stacked" | "split">("stacked");
+  const settings = useClientSettings((value) => ({ diffLayout: value.diffLayout, wordWrap: value.wordWrap, diffFilesCollapsed: value.diffFilesCollapsed }));
+  const [fileTreeOpen, setFileTreeOpen] = useLocalStorage("goat.pullRequestFileTreeOpen", true, Schema.Boolean);
+  const [hideTestFiles, setHideTestFiles] = useHideTestFiles();
+  const { wordWrap, diffLayout } = settings;
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  // ratchet-allow react-effect-hooks -- v1 observes the viewer footer and pages only while it is visible and the prior request has settled.
+  useEffect(() => {
+    if (!sentinel || !nextCursor || loading || error) return;
+    const observer = new IntersectionObserver((observed) => { if (observed.some((entry) => entry.isIntersecting)) onLoadMore(); }, { rootMargin: "240px" });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [sentinel, nextCursor, loading, error, onLoadMore]);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
   const [foldOverride, setFoldOverride] = useState<DiffFoldOverride>(null);
   const [foldChoices, setFoldChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -46,16 +63,50 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
     const replacement = parsed?.kind === "files" && parsed.files.length === 1 ? parsed.files[0] : undefined;
     return replacement && replacement.hunks.length > 0 && resolveFileDiffPath(replacement) === path && replacement.prevName === file.prevName ? replacement : file;
   });
-  const entries = diffFileTreeEntries(loadedFiles);
-  const items = loadedFiles.map((fileDiff) => {
+  const anchor = parsePullRequestAnchor(revealUrl);
+  const pendingFile = anchor?.kind === "diff" ? loadedFiles.find((file) => pullRequestDiffPathMatches(anchor.digest, resolveFileDiffPath(file))) : undefined;
+  const [revealedPath, setRevealedPath] = useState<string | null>(null);
+  const pendingPath = pendingFile ? resolveFileDiffPath(pendingFile) : null;
+  const files = hideTestFiles ? loadedFiles.filter((file) => { const path = resolveFileDiffPath(file); return path === pendingPath || path === revealedPath || !isTestChangedFile(path); }) : loadedFiles;
+  const testFileCount = loadedFiles.length - loadedFiles.filter((file) => !isTestChangedFile(resolveFileDiffPath(file))).length;
+  const imageFiles = files.filter((file) => file.hunks.length === 0 && file.type !== "deleted" && isWorkspaceImagePreviewPath(resolveFileDiffPath(file)));
+  const entries = diffFileTreeEntries(files);
+  const items = files.map((fileDiff) => {
     const id = buildFileDiffRenderKey(fileDiff);
-    return { id, type: "diff" as const, fileDiff, collapsed: isFileDiffCollapsed(id, foldOverride, foldChoices) };
+    return { id, type: "diff" as const, fileDiff, collapsed: isFileDiffCollapsed(id, foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded"), foldChoices) };
   });
   const allFilesCollapsed = items.length > 0 && items.every((item) => item.collapsed);
+  // The host contents frame is safe only when it names an immutable commit.
+  const immutableCommit = commit !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit);
+  const canExpandContext = immutableCommit && port.supportsPullRequestDiffFileContents?.() === true && Boolean(port.getPullRequestDiffFileContents);
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  const handledLink = useRef<string | null>(null);
+  // ratchet-allow react-effect-hooks -- v1 pages and scrolls the virtual viewer to a requested PR diff link.
+  useEffect(() => {
+    if (!revealUrl || anchor?.kind !== "diff") { handledLink.current = null; return; }
+    const linkCommit = pullRequestLinkCommit(revealUrl);
+    if (linkCommit && linkCommit !== commit) return;
+    if (handledLink.current === revealUrl || loading || error) return;
+    const item = pendingPath ? items.find((entry) => resolveFileDiffPath(entry.fileDiff) === pendingPath) : undefined;
+    if (!item) {
+      if (nextCursor) onLoadMore();
+      else if (pages.length) { handledLink.current = revealUrl; onRevealSettled?.(revealUrl); }
+      return;
+    }
+    handledLink.current = revealUrl;
+    setRevealedPath(pendingPath);
+    setFoldChoices((choices) => withFileDiffFold(choices, item.id, false));
+    const range = anchor.range;
+    const withheldPatch = pendingPath ? withheld[pendingPath]?.result?.patch : undefined;
+    const shortened = (withheldPatch !== undefined && hasCutLines(withheldPatch)) || pages.some((page) => hasCutLines(page.patch));
+    const canRevealRange = range !== null && canExpandContext && !shortened;
+    setLinkNotice(range && !canRevealRange ? "The linked line cannot be opened without immutable file contents; showing the file instead." : null);
+    reveal.request(item.id, range && canRevealRange ? { start: range.start, end: range.end, side: range.side === "left" ? "deletions" : "additions", endSide: range.endSide === "left" ? "deletions" : "additions" } : undefined);
+    onRevealSettled?.(revealUrl);
+  }, [revealUrl, pendingPath, nextCursor, loading, error, commit, pages.length, onLoadMore, onRevealSettled]);
   // Aggregate PR comparisons have no revision-pinned contents frame: hunk matching alone cannot
   // detect changes outside the hunk. Only immutable single-commit reads may expand context.
-  const immutableCommit = commit !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit);
-  const loadDiffFiles = immutableCommit && port.supportsPullRequestDiffFileContents?.() && port.getPullRequestDiffFileContents
+  const loadDiffFiles = canExpandContext && port.getPullRequestDiffFileContents
     ? createDiffFileContentsLoader(async (file) => {
         if (!port.getPullRequestDiffFileContents) throw new Error("File contents unavailable.");
         return port.getPullRequestDiffFileContents({ ...input, ...(commit ? { commit } : {}), ...(pages[0]?.revision ? { cacheRevision: pages[0].revision } : {}), ...file });
@@ -70,12 +121,13 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div data-glass-layer className={DIFF_SURFACE_TOOLBAR_CLASS}>
         <PullRequestDiffCommitMenu commits={commits} commit={commit} visibleCommitCount={visibleCommitCount} onSelectedCommitChange={onSelectedCommitChange} onShowMore={() => setVisibleCommitCount((count) => count + 30)} />
-        <span className="min-w-0 flex-1 text-xs">{loadedFiles.length} {loadedFiles.length === 1 ? "file" : "files"}{nextCursor ? "+" : ""}</span>
+        <span className="min-w-0 flex-1 text-xs">{files.length} {files.length === 1 ? "file" : "files"}{nextCursor ? "+" : ""}{hideTestFiles && testFileCount ? ` · ${testFileCount} test ${testFileCount === 1 ? "file" : "files"} hidden` : ""}</span>
         <div className="flex shrink-0 items-center gap-1">
           <Tooltip><TooltipTrigger render={<Toggle aria-label={ignoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"} variant="ghost" size="sm" pressed={ignoreWhitespace} onPressedChange={(pressed) => setIgnoreWhitespace(Boolean(pressed))} />}><PilcrowIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{ignoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"}</TooltipPopup></Tooltip>
-          <ToggleGroup aria-label="Diff layout" className="shrink-0" variant="segmented" value={[diffLayout]} onValueChange={(value) => { const next = value[0]; if (next === "stacked" || next === "split") setDiffLayout(next); }}><Toggle aria-label="Stacked diff view" value="stacked"><Rows3Icon className="size-3.5" /></Toggle><Toggle aria-label="Split diff view" value="split"><Columns2Icon className="size-3.5" /></Toggle></ToggleGroup>
-          <Tooltip><TooltipTrigger render={<Toggle aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"} variant="ghost" size="sm" pressed={wordWrap} onPressedChange={(pressed) => setWordWrap(Boolean(pressed))} />}><TextWrapIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{wordWrap ? "Disable line wrapping" : "Enable line wrapping"}</TooltipPopup></Tooltip>
-          {items.length ? <Tooltip><TooltipTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={allFilesCollapsed ? "Expand all files" : "Collapse all files"} onClick={() => { setFoldOverride(allFilesCollapsed ? "expanded" : "folded"); setFoldChoices(new Map()); }} />}>{allFilesCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}</TooltipTrigger><TooltipPopup side="top">{allFilesCollapsed ? "Expand all files" : "Collapse all files"}</TooltipPopup></Tooltip> : null}
+          <ToggleGroup aria-label="Diff layout" className="shrink-0" variant="segmented" value={[diffLayout]} onValueChange={(value) => { const next = value[0]; if (next === "stacked" || next === "split") void updateClientSettings({ diffLayout: next }); }}><Toggle aria-label="Stacked diff view" value="stacked"><Rows3Icon className="size-3.5" /></Toggle><Toggle aria-label="Split diff view" value="split"><Columns2Icon className="size-3.5" /></Toggle></ToggleGroup>
+          <Tooltip><TooltipTrigger render={<Toggle aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"} variant="ghost" size="sm" pressed={wordWrap} onPressedChange={(pressed) => void updateClientSettings({ wordWrap: Boolean(pressed) })} />}><TextWrapIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{wordWrap ? "Disable line wrapping" : "Enable line wrapping"}</TooltipPopup></Tooltip>
+          {items.length ? <Tooltip><TooltipTrigger render={<Button type="button" size="icon-sm" variant="ghost" aria-label={allFilesCollapsed ? "Expand all files" : "Collapse all files"} onClick={() => { setFoldOverride(allFilesCollapsed ? "expanded" : "folded"); setFoldChoices(new Map()); void updateClientSettings({ diffFilesCollapsed: !allFilesCollapsed }); }} />}>{allFilesCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}</TooltipTrigger><TooltipPopup side="top">{allFilesCollapsed ? "Expand all files" : "Collapse all files"}</TooltipPopup></Tooltip> : null}
+          {testFileCount > 0 ? <Tooltip><TooltipTrigger render={<Toggle aria-label="Hide test files" variant="ghost" size="sm" pressed={hideTestFiles} onPressedChange={(pressed) => setHideTestFiles(Boolean(pressed))} />}><FlaskConicalIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{hideTestFiles ? "Show test files" : "Hide test files"}</TooltipPopup></Tooltip> : null}
           {items.length ? <Tooltip><TooltipTrigger render={<Toggle aria-label={fileTreeOpen ? "Hide file tree" : "Show file tree"} variant="ghost" size="sm" pressed={fileTreeOpen} onPressedChange={(pressed) => setFileTreeOpen(Boolean(pressed))} />}><FolderTreeIcon className="size-3.5" /></TooltipTrigger><TooltipPopup side="top">{fileTreeOpen ? "Hide file tree" : "Show file tree"}</TooltipPopup></Tooltip> : null}
         </div>
       </div>
@@ -85,10 +137,15 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
         const readable = pages[0]?.withheldFilesReadable === true && (commit !== null || pages[0]?.revision !== undefined);
         return <div key={file.path} className="flex items-center gap-2 py-1"><span>{file.path} +{file.additions} −{file.deletions}</span><span role="status">{status === "loading" ? "Loading diff…" : status === "error" ? "This file’s diff could not be loaded." : status === "empty" ? "No text diff is available for this file." : status === "loaded" ? "File diff loaded" : "This file’s diff is too large to display."}</span>{readable && (status === "idle" || status === "error") ? <Button size="xs" variant="outline" onClick={() => onLoadWithheld(file.path)}>{status === "error" ? "Retry" : "Load file diff"}</Button> : null}</div>;
       })}</div> : null}
+      {imageFiles.map((file) => <p key={resolveFileDiffPath(file)} role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Image preview unavailable for {resolveFileDiffPath(file)}.</p>)}
+      {linkNotice ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">{linkNotice}</p> : null}
       {commit === null && items.length > 0 ? <p role="status" className="border-b px-4 py-2 text-xs text-muted-foreground">Unchanged context is unavailable for the complete pull request diff.</p> : null}
       {error ? <div className="px-4 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button></div> : null}
       {loading && !pages.length ? <p role="status" className="px-4 py-5 text-xs">Loading diff...</p> : null}
-      {!loading && pages.length > 0 && !items.length && !nextCursor ? <p className="px-4 py-5 text-sm text-muted-foreground">{commit === null ? "This pull request has no file changes." : "This commit has no file changes."}</p> : null}
+      {!loading && pages.length > 0 && !items.length && !nextCursor ? (
+        hideTestFiles && testFileCount ? <div className="flex flex-wrap items-center gap-2 px-4 py-5 text-sm text-muted-foreground"><p>{testFileCount} test {testFileCount === 1 ? "file" : "files"} hidden</p><Button size="xs" variant="link" onClick={() => setHideTestFiles(false)}>Show test files</Button></div>
+          : <p className="px-4 py-5 text-sm text-muted-foreground">{commit === null ? "This pull request has no file changes." : "This commit has no file changes."}</p>
+      ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative min-h-0 min-w-0 flex-1" onClickCapture={(event) => {
           for (const node of event.nativeEvent.composedPath()) {
@@ -97,11 +154,11 @@ export function PullRequestCodeTab({ pages, commits, commit, onSelectedCommitCha
             if (node.hasAttribute("data-diffs-header")) {
               const path = node.querySelector("[data-title]")?.textContent?.trim();
               const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
-              if (item) setFoldChoices((choices) => flipFileDiffFold(choices, item.id, foldOverride, false));
+              if (item) setFoldChoices((choices) => flipFileDiffFold(choices, item.id, foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded"), false));
               return;
             }
           }
-        }}><StyledDiffCodeView className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} /></div>
+        }}><StyledDiffCodeView className="@container h-full overflow-auto [scrollbar-gutter:stable]" viewerRef={reveal.attach} items={items} options={options} renderCodeViewFooter={() => nextCursor ? <div ref={setSentinel} data-pr-diff-page-sentinel="" className="h-5" /> : null} /></div>
         {fileTreeOpen ? <aside className="flex w-[min(20rem,40%)] min-w-48 shrink-0 border-l border-border/60"><DiffFileTree ariaLabel={`Pull request #${input.pullRequest.number} files`} entries={entries} onSelectFile={(path) => { const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path); if (item) { setFoldChoices((choices) => withFileDiffFold(choices, item.id, false)); reveal.request(item.id); } }} /></aside> : null}
       </div>
       {nextCursor ? <div className="shrink-0 border-t border-border/60 p-2"><Button type="button" size="xs" variant="outline" className="w-full" disabled={loading} onClick={error ? onRetry : onLoadMore}>{error ? "Retry" : loading ? "Loading more files..." : "Load more files"}</Button></div> : null}

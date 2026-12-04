@@ -229,7 +229,7 @@ function ReviewStateBadge({ state }: { state: string }) {
 
 
 const reactionIcons: Record<PullRequestReaction["content"], string> = { "thumbs-up": "👍", "thumbs-down": "👎", laugh: "😄", hooray: "🎉", confused: "😕", heart: "❤️", rocket: "🚀", eyes: "👀" };
-function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<PullRequestReaction> }) {
+export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<PullRequestReaction> }) {
   if (reactions.length === 0) return null;
   return (
     <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
@@ -446,12 +446,18 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
 
 function CommitEvent({
   event,
+  onOpen,
 }: {
   event: PullRequestTimelineEvent;
+  onOpen?: ((oid: string) => void) | undefined;
 }) {
   return (
-    <div
-      className="relative mb-5 block w-full pl-12 text-left [contain-intrinsic-block-size:48px] [content-visibility:auto]"
+    <button
+      type="button"
+      disabled={!onOpen}
+      aria-label={`View commit ${event.id}`}
+      onClick={() => onOpen?.(event.id)}
+      className="group relative mb-5 block w-full rounded-sm pl-12 text-left outline-none [contain-intrinsic-block-size:48px] [content-visibility:auto] enabled:cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <ActorTimelineMarker
         actors={event.commitAuthors}
@@ -477,7 +483,7 @@ function CommitEvent({
           />
         ) : null}
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -584,7 +590,7 @@ function ReviewVerdictEvent({
 }
 
 
-export function PullRequestTimelineTab({ activity, summary, cwd, lifecycle }: { activity: PullRequestActivity; summary: TimelineSummary; cwd: string; lifecycle: { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null } }) {
+export function PullRequestTimelineTab({ activity, summary, cwd, lifecycle, onOpenCommit }: { activity: PullRequestActivity; summary: TimelineSummary; cwd: string; lifecycle: { createdAt?: string | null; mergedAt?: string | null; closedAt?: string | null }; onOpenCommit?: ((oid: string) => void) | undefined }) {
   const events = buildPullRequestTimeline({ ...activity, summary, ...lifecycle });
   const rows = groupPullRequestTimelineConversations(events);
   const newestCommitAt = newestPullRequestCommitAt(activity.commits);
@@ -592,7 +598,7 @@ export function PullRequestTimelineTab({ activity, summary, cwd, lifecycle }: { 
     if (row.kind === "comments") return <ConversationGroup events={row.events} cwd={cwd} />;
     const event = row.event;
     if (event.thread !== undefined) return <ReviewThreadEvent event={event} thread={event.thread} cwd={cwd} />;
-    if (event.kind === "commit") return <CommitEvent event={event} />;
+    if (event.kind === "commit") return <CommitEvent event={event} onOpen={onOpenCommit} />;
     const outcome = pullRequestReviewOutcome(event.reviewState);
     if (outcome !== null) return <ReviewVerdictEvent event={event} outcome={outcome} stale={isPullRequestVerdictStale(event.at, newestCommitAt)} cwd={cwd} />;
     return <LifecycleEvent event={event} term="pull request" />;
