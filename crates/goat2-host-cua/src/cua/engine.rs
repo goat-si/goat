@@ -12908,7 +12908,9 @@ for raw in sys.stdin:
         );
     }
 
-    #[cfg(unix)]
+    // macOS only: the click below uses screenshot-relative points, which the host refuses with
+    // "unsupported" off macOS (desktop/target_points.rs UNSUPPORTED_NON_MAC_POINTS).
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn live_cursor_hub_drives_fd3_overlay_with_owner_point_settings_and_nonfatal_run_end() {
         let dir = tempfile::tempdir().unwrap();
