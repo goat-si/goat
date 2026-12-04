@@ -105,6 +105,26 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::UnlinkThreadPullRequest { .. } => {
             Box::pin(execute_forge_panel(host, &thread_id, frame)).await
         }
+        // A person's composer on another machine: this thread's skills (global and workspace roots).
+        // Only the thread names the workspace; a cwd from the sender is never read.
+        ClientFrame::RescanGlobalSkills {
+            req_id,
+            client_request_id,
+            include_built_in,
+            ..
+        } => {
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Read).await?;
+            let frame = ClientFrame::RescanGlobalSkills {
+                req_id: req_id.clone(),
+                client_request_id: client_request_id.clone(),
+                thread_id: Some(thread_id.clone()),
+                machine: None,
+                cwd: None,
+                include_built_in: *include_built_in,
+            };
+            let value = WsHost::command(host, frame).await?;
+            serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",

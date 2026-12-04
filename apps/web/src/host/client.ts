@@ -423,6 +423,8 @@ export class HostClient {
   private remoteSecretAnswersSupported: boolean | null = null;
   /** The host serves images and files of another machine's thread (host_status remoteAssets). */
   private remoteAssetsSupported: boolean | null = null;
+  /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
+  private remoteSkillsSupported: boolean | null = null;
   private readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   private readonly forwardReadReqIds = new Set<string>();
@@ -530,7 +532,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; softDeleteReceipts?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       const prevRemotePanelsSupported = this.remotePanelsSupported;
       this.remotePanelsSupported =
@@ -551,6 +553,7 @@ export class HostClient {
       this.softDeleteReceiptsValue = event === "status" && typeof typed?.softDeleteReceipts === "boolean" ? typed.softDeleteReceipts : null;
       this.remoteSecretAnswersSupported = event === "status" ? typed?.remoteSecretAnswers === true : null;
       this.remoteAssetsSupported = event === "status" ? typed?.remoteAssets === true : null;
+      this.remoteSkillsSupported = event === "status" ? typed?.remoteSkills === true : null;
       this.remoteThreadContextSupported =
         event === "status"
           ? typed?.remoteThreadContext === true
@@ -1898,6 +1901,11 @@ export class HostClient {
     return this.remoteThreadCommandsSupported;
   }
 
+  /** Whether this host reads a remote thread's skills from its machine (host_status remoteSkills); null before a status. */
+  remoteSkills(): boolean | null {
+    return this.remoteSkillsSupported;
+  }
+
   /**
    * The connected host's `host_status.softDeleteReceipts`: false when its delete is permanent (the delete dialog says
    * so), true for the 7-day Recently deleted list, null while no status has arrived or from a host before the field.
@@ -1932,7 +1940,7 @@ export class HostClient {
 
   /** The host status flags REMOTE_THREAD_OPS reads ("since"). */
   private remoteHostCapabilities() {
-    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported };
+    return { remoteThreadCommands: this.remoteThreadCommandsSupported, remoteSecretAnswers: this.remoteSecretAnswersSupported, remoteAssets: this.remoteAssetsSupported, remoteSkills: this.remoteSkillsSupported };
   }
 
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath).
@@ -3017,16 +3025,22 @@ export class HostClient {
    * Gracefully reports `{ ok: false, unsupported: true }` when connected to an older host.
    */
   async listComposerSkills(
-    input: { readonly threadId?: string | null; readonly cwd?: string | null } = {},
+    input: { readonly threadId?: string | null; readonly cwd?: string | null; readonly machine?: MachineRef | null } = {},
     clientRequestId = newId(),
   ): Promise<ComposerSkillCatalogAnswer> {
+    // A thread on another machine: that machine's skills for the thread (its own workspace; no cwd from here), only
+    // through a host that reads them there (REMOTE_THREAD_OPS rescan_global_skills since remoteSkills).
+    const target = input.threadId ? this.resolveThreadTarget(input.threadId, input.machine ?? undefined) : null;
+    if (target?.machine && this.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
     const result = await this.forwardReadCommand(
-      {
-        type: "rescan_global_skills",
-        ...(input.threadId ? { threadId: input.threadId } : {}),
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-        includeBuiltIn: true,
-      },
+      target?.machine
+        ? { type: "rescan_global_skills", threadId: target.threadId, machine: target.machine, includeBuiltIn: true }
+        : {
+            type: "rescan_global_skills",
+            ...(input.threadId ? { threadId: input.threadId } : {}),
+            ...(input.cwd ? { cwd: input.cwd } : {}),
+            includeBuiltIn: true,
+          },
       clientRequestId,
     );
     if (!result.ok) {
@@ -3036,7 +3050,7 @@ export class HostClient {
         ...(result.error ? { error: result.error } : {}),
       };
     }
-    const parsed = parseComposerSkillCatalog(result.value, input.cwd);
+    const parsed = parseComposerSkillCatalog(result.value, target?.machine ? undefined : input.cwd);
     if (!parsed) {
       return { ok: false, unsupported: true };
     }

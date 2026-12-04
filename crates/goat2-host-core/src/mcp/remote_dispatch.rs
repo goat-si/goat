@@ -794,6 +794,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_secret_answers: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
     supports_ui_assets: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
+    supports_ui_remote_skills: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -979,6 +981,11 @@ async fn open_and_handshake_peer_rpc(
             .iter()
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         supports_ui_secret_answers,
+        supports_ui_remote_skills: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS),
         supports_ui_assets: hello
             .hello
             .capabilities
@@ -4950,6 +4957,20 @@ pub(crate) async fn ui_thread_panel(
             message: format!(
                 "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
             ),
+            retryable: false,
+            details: None,
+        });
+    }
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
+    ) && !client.supports_ui_remote_skills
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to use its skills from here"),
             retryable: false,
             details: None,
         });
