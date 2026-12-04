@@ -674,6 +674,9 @@ pub struct LineState {
     pub open_keys: Vec<String>,
     /// Every later non-blank line is hidden.
     hidden: bool,
+    /// The previous line ended in an escaped newline: its text (bounded), which the shell joins
+    /// to this line, so a name, flag or value split over both is judged whole.
+    continued: Option<String>,
 }
 
 impl LineState {
@@ -844,8 +847,10 @@ pub fn names_credential(text: &str) -> bool {
 /// Complete escape sequences and invisible characters are dropped first, so none can split a name
 /// or a value from the patterns; a line with an escape left over (incomplete or unknown) is
 /// hidden with the rest. A line naming a credential ([`CREDENTIAL_WORDS`] in [`detection_form`]) is
-/// hidden whole, with the rest, except git's own sign-in failures ([`sign_in_failure`]). A line
-/// too long to scan hides the rest. Scope: output a person or a tool printed by accident; text
+/// hidden whole, with the rest, except git's own sign-in failures ([`sign_in_failure`]); so is a
+/// command line passing a credential by a flag or variable that names none ([`shell_credential`]).
+/// A line continued by a trailing backslash is judged joined to the next. A line too long to scan
+/// hides the rest. Scope: output a person or a tool printed by accident; text
 /// shaped on purpose to slip past (look-alike letters, say) is not, since the setup script is the
 /// person's own code and runs with their access.
 pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
@@ -869,6 +874,21 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         state.hidden = true;
         return MASK.to_string();
     }
+    // A shell continuation (a trailing backslash) can split a credential's name, flag or value:
+    // this line is judged joined to the one it continues.
+    let joined = match state.continued.take() {
+        Some(head) => format!("{head}{text}"),
+        None => text.to_string(),
+    };
+    if let Some(head) = text.trim_end().strip_suffix('\\') {
+        let head_len = joined.len() - (text.len() - head.len());
+        if head_len > MAX_CONTINUED {
+            // Too long to keep judging joined: hide the rest (fail closed).
+            state.hidden = true;
+            return MASK.to_string();
+        }
+        state.continued = Some(joined[..head_len].to_string());
+    }
     let form = detection_form(text);
     // Git's sign-in failures are shown rebuilt (fixed words and the URL origin) whatever their
     // URL held, whether or not they name a credential.
@@ -886,7 +906,8 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         }
         return MASK.to_string();
     }
-    if CREDENTIAL_WORDS.iter().any(|w| form.contains(w)) {
+    let joined_form = detection_form(&joined);
+    if CREDENTIAL_WORDS.iter().any(|w| joined_form.contains(w)) || shell_credential(&joined) {
         // Its value may be on this line in a shape the patterns miss, or go on over later lines.
         state.hidden = true;
         return MASK.to_string();
@@ -896,6 +917,26 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
         state.hidden = true;
     }
     v1_pass(&reduce_urls(text), &mut state.open_keys)
+}
+
+/// How much of a shell continuation is kept to judge the next line with.
+const MAX_CONTINUED: usize = 4_096;
+
+/// A command line that passes a credential to a common tool in a way that names no credential
+/// word: a password flag (`mysql -p...`, `docker login -p`, `redis-cli -a`), a credential
+/// variable without one (`MYSQL_PWD=`, `REDISCLI_AUTH=`), or an npm `_auth` setting. Seen in
+/// setup output when a script echoes or traces (`set -x`) its commands.
+fn shell_credential(text: &str) -> bool {
+    static SHELL_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"(?i)\b(?:mysql|mariadb|mysqldump|mysqladmin)\b[^\r\n;|&]*[ \t](?-i:-p)[ \t]*\S",
+            r"|\bdocker\b[^\r\n;|&]*\blogin\b[^\r\n;|&]*[ \t](?-i:-p)[ \t=]*\S",
+            r"|\bredis-cli\b[^\r\n;|&]*[ \t](?-i:-a)[ \t]+\S",
+            r"|\b(?:MYSQL_PWD|REDISCLI_AUTH)[ \t]*=",
+            r"|:_auth\b|(?:^|[\s/:])_auth[ \t]*=",
+        ))
+    });
+    SHELL_CREDENTIAL.is_match(text)
 }
 
 /// v1's passes over one text, in v1's order; `open_keys` carries PEM blocks across lines.
@@ -985,6 +1026,120 @@ mod shared_ruleset_tests {
             assert!(!log.render().unwrap().contains(secret));
         }
         assert_eq!(setup_name_preview(&"x".repeat(201)), MASK);
+    }
+
+    #[test]
+    fn setup_credentials_do_not_leak_in_preview_or_trace() {
+        for (command, secret) in [
+            (
+                "docker login -u user -p example-docker-value registry.example",
+                "example-docker-value",
+            ),
+            (
+                "docker --context test login -p example-docker-value registry.example",
+                "example-docker-value",
+            ),
+            (
+                "redis-cli -h cache -a example-redis-value ping",
+                "example-redis-value",
+            ),
+            (
+                "mysql -u root -pexample-mysql-value db",
+                "example-mysql-value",
+            ),
+            (
+                "mariadb -u root -p example-maria-value db",
+                "example-maria-value",
+            ),
+            ("MYSQL_PWD=example-mysql-value mysql", "example-mysql-value"),
+            (
+                "REDISCLI_AUTH=example-redis-value redis-cli ping",
+                "example-redis-value",
+            ),
+            (
+                "npm config set //registry.example/:_auth example-npm-value",
+                "example-npm-value",
+            ),
+            (
+                "echo //registry.example/:_auth=example-npm-value >> .npmrc",
+                "example-npm-value",
+            ),
+        ] {
+            // The approval preview stays opaque.
+            assert_eq!(setup_command_preview(command), MASK);
+            // An echoed or traced command is hidden, and so is what follows (its value may go
+            // on over later lines), as for a line naming a credential.
+            let mut state = LineState::default();
+            let trace = redact_log_line(&format!("+ {command}"), &mut state);
+            assert!(!trace.contains(secret), "{command:?}");
+            assert_eq!(redact_log_line("ordinary output", &mut state), MASK);
+            let mut log = super::super::prep_log::PreparationLog::new();
+            log.append(&format!("+ {command}"));
+            assert!(!log.render().unwrap().contains(secret));
+            assert!(!redact_preview(&format!("echo start\n{command}")).contains(secret));
+        }
+        // Lookalikes that carry no credential stay readable.
+        for line in [
+            "mysql -P 3306 -u root db",
+            "docker --context test ps",
+            "redis-cli ping",
+            "npm config set color always",
+        ] {
+            let mut state = LineState::default();
+            assert_eq!(redact_log_line(line, &mut state), line);
+        }
+    }
+
+    #[test]
+    fn unquoted_trace_credential_fails_closed_across_lines() {
+        for name in ["AWS_SECRET_ACCESS_KEY", "MYSQL_PWD", "REDISCLI_AUTH"] {
+            let mut state = LineState::default();
+            let mut log = super::super::prep_log::PreparationLog::new();
+            for line in [
+                format!("+ {name}=synthetic-first"),
+                "synthetic-second".to_owned(),
+                "ordinary output".to_owned(),
+            ] {
+                log.append(&redact_log_line(&line, &mut state));
+            }
+            let persisted = log.render().unwrap();
+            assert!(!persisted.contains("synthetic-first"), "{name}");
+            assert!(!persisted.contains("synthetic-second"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_credential_name_split_by_an_escaped_newline_is_hidden() {
+        for lines in [
+            ["+ PGPASS\\", "WORD=synthetic-split-value psql"],
+            ["MYSQL_P\\", "WD=synthetic-split-value mysql"],
+            [
+                "docker login -u user \\",
+                "-p synthetic-split-value registry",
+            ],
+        ] {
+            let mut state = LineState::default();
+            let shown: Vec<String> = lines
+                .iter()
+                .map(|line| redact_log_line(line, &mut state))
+                .collect();
+            assert!(
+                !shown.iter().any(|l| l.contains("synthetic-split-value")),
+                "{lines:?}"
+            );
+            assert_eq!(redact_log_line("ordinary output", &mut state), MASK);
+        }
+        // A continued line that names nothing keeps the following output readable.
+        let mut state = LineState::default();
+        assert_eq!(
+            redact_log_line("cargo build \\", &mut state),
+            "cargo build \\"
+        );
+        assert_eq!(redact_log_line("  --release", &mut state), "  --release");
+        assert_eq!(
+            redact_log_line("ordinary output", &mut state),
+            "ordinary output"
+        );
     }
 
     #[test]
