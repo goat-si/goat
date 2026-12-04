@@ -184,6 +184,53 @@ pub(crate) struct PendingBrief {
     record: Option<brief::SessionRecord>,
     /// A worker's brief: the worker and the engine session that takes it.
     worker: Option<(ThreadId, EngineRef)>,
+    /// The notes text this brief put into the first input and what replaces it when they must
+    /// not go after all (P0-01.8), and whether it is the last copy of that text in the input (a
+    /// worker prefix appends its notes after the task, which may quote the same words) or the
+    /// first (a bot brief renders its notes section before the conversation and the message).
+    notes: Option<(String, String, NotesAt)>,
+}
+
+/// Where a brief's notes text sits in the first input (see [PendingBrief::notes]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotesAt {
+    First,
+    Last,
+}
+
+/// Replaces the brief's own copy of `with` (the first or the last one, per `at`) by
+/// `without`; None when `text` does not contain it.
+fn swap_notes(text: &str, with: &str, without: &str, at: NotesAt) -> Option<String> {
+    let start = match at {
+        NotesAt::First => text.find(with)?,
+        NotesAt::Last => text.rfind(with)?,
+    };
+    Some(format!(
+        "{}{without}{}",
+        &text[..start],
+        &text[start + with.len()..]
+    ))
+}
+
+impl PendingBrief {
+    /// P0-01.8: memory was turned off (or the thread's ceiling changed) after this brief was
+    /// built and before its turn is sent: take the bot's notes out of `text` (the first
+    /// input) and record that the session was given none. True when notes were taken out.
+    pub(crate) fn withhold_notes(&mut self, text: &mut String) -> bool {
+        let Some((with, without, at)) = self.notes.take() else {
+            return false;
+        };
+        let Some(swapped) = swap_notes(text, &with, &without, at) else {
+            return false;
+        };
+        *text = swapped;
+        if let Some(record) = self.record.as_mut() {
+            record.standing_notes.clear();
+            record.delivered_notes = Some(Vec::new());
+            record.notes_section = None;
+        }
+        true
+    }
 }
 
 /// Hook (first turn of a new engine session): a bot thread's first message carries the frozen
@@ -207,22 +254,33 @@ pub(crate) fn apply_brief(
             let (prefix, mut record) =
                 brief::build_with_handoff(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
+            let notes = record.notes_section.clone().map(|with| {
+                (
+                    with,
+                    brief::section(brief::SESSION_PREFIX_HEADINGS[1], ""),
+                    NotesAt::First,
+                )
+            });
             first.text = prefix;
             Some(PendingBrief {
                 bot,
                 record: Some(record),
                 worker: None,
+                notes,
             })
         }
         ThreadKind::Worker => {
             let parent = card.parent.as_ref()?;
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
-            first.text = brief::worker_prefix(host, &bot, &first.text, &card.id);
+            let (prefix, notes) =
+                brief::worker_prefix_with_notes(host, &bot, &first.text, &card.id);
+            first.text = prefix;
             Some(PendingBrief {
                 bot,
                 record: None,
                 worker: Some((card.id.clone(), engine_ref.clone())),
+                notes: notes.map(|line| (line, String::new(), NotesAt::Last)),
             })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
@@ -274,5 +332,46 @@ pub(crate) fn run_finished(
     if card_kind == ThreadKind::Bot {
         brief::note_activity(host, thread, chrono::Utc::now());
         guards::run_finished(host, thread, run, outcome, last_answer);
+    }
+}
+
+#[cfg(test)]
+mod withhold_notes_tests {
+    use super::{NotesAt, swap_notes};
+
+    /// Final review P2 (P0-01.8): a worker's task that quotes its notes line word for word keeps
+    /// it; the notes line the prefix appended after the task is the one taken out.
+    #[test]
+    fn a_worker_prefix_loses_its_own_notes_line_not_the_tasks_quote() {
+        let line =
+            "\nStanding notes from the person; follow them. Notes in force:\n- ship on Fridays";
+        let text = format!(
+            "Task: copy this:{line}\n---\nThis work came in through GOAT.{line}\nLeave the bot's notes unchanged."
+        );
+        let swapped = swap_notes(&text, line, "", NotesAt::Last).unwrap();
+        assert_eq!(
+            swapped,
+            format!(
+                "Task: copy this:{line}\n---\nThis work came in through GOAT.\nLeave the bot's notes unchanged."
+            )
+        );
+    }
+
+    /// A bot brief's notes section comes before the conversation and the message, which may
+    /// repeat it: the brief's own (first) copy is the one swapped.
+    #[test]
+    fn a_bot_brief_swaps_its_own_section_not_a_later_quote() {
+        let with = "## Standing notes\n- ship on Fridays";
+        let without = "## Standing notes\n(none)";
+        let text = format!("## Identity\nx\n\n{with}\n\n## Current message\n{with}");
+        let swapped = swap_notes(&text, with, without, NotesAt::First).unwrap();
+        assert_eq!(
+            swapped,
+            format!("## Identity\nx\n\n{without}\n\n## Current message\n{with}")
+        );
+        assert_eq!(
+            swap_notes("no notes here", with, without, NotesAt::First),
+            None
+        );
     }
 }

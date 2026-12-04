@@ -244,6 +244,10 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_notes: Option<Vec<String>>,
     pub started_at: String,
+    /// The `## Standing notes` section this brief rendered with notes in it (this host only,
+    /// never stored), so a memory pause that lands before the send can take them out (P0-01.8).
+    #[serde(skip)]
+    pub notes_section: Option<String>,
 }
 
 fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
@@ -810,7 +814,11 @@ pub fn build_with_handoff_options(
     l1_delivered_lines: &[String],
 ) -> (String, SessionRecord) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    let snap = notes_or_warn(&path, query, bot);
+    let snap = if notes_allowed(host, &bot.session_thread_id) {
+        notes_or_warn(&path, query, bot)
+    } else {
+        notes::NotesSnapshot::default()
+    };
     let bot_memory_revision =
         notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
     let filtered_section = filter_notes_covered_by_l1(&snap.section(), l1_delivered_lines);
@@ -865,6 +873,8 @@ pub fn build_with_handoff_options(
             ),
         }
     });
+    let notes_section =
+        (!notes_text.is_empty()).then(|| section(SESSION_PREFIX_HEADINGS[1], &notes_text));
     let parts = Parts {
         identity: identity_section(bot),
         standing: SESSION_RULES.join("\n"),
@@ -884,6 +894,7 @@ pub fn build_with_handoff_options(
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
         started_at: crate::util::now_rfc3339(),
+        notes_section,
     };
     (frozen_prefix(&parts), record)
 }
@@ -944,8 +955,23 @@ pub const FINISH: &str = "When you finish, end with a short summary of the resul
 /// where it came from, the bot's notes in force, and the worker rules. Adapted: no notes file
 /// path or skills folder (the bot's notes are given inline; GOAT 2 has no skills folder yet).
 pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadId) -> String {
+    worker_prefix_with_notes(host, bot, task, worker).0
+}
+
+/// [worker_prefix], and the notes line it carries (None = no notes), so a memory pause that
+/// lands before the send can take it out again (P0-01.8).
+pub fn worker_prefix_with_notes(
+    host: &Host,
+    bot: &BotProfile,
+    task: &str,
+    worker: &ThreadId,
+) -> (String, Option<String>) {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    let snap = notes_or_warn(&path, task, bot);
+    let snap = if notes_allowed(host, worker) {
+        notes_or_warn(&path, task, bot)
+    } else {
+        notes::NotesSnapshot::default()
+    };
     let notes_rule = if snap.section().is_empty() {
         String::new()
     } else {
@@ -964,6 +990,7 @@ pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadI
             bot.name
         ),
     ];
+    let notes_line = (!notes_rule.is_empty()).then(|| format!("\n{notes_rule}"));
     if !notes_rule.is_empty() {
         lines.push(notes_rule);
     }
@@ -978,7 +1005,25 @@ pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadI
         ]
         .map(str::to_owned),
     );
-    format!("{}{}", identity_section(bot), lines.join("\n"))
+    (
+        format!("{}{}", identity_section(bot), lines.join("\n")),
+        notes_line,
+    )
+}
+
+/// P0-01.8 (GOAT 1 channelBotNotes.ts:164 reads notes only when the memory ceiling is not
+/// none): a bot's notes go to a session only while memory can be read there: memory is on
+/// (the host setting and the memory service) and the thread's effective ceiling is not None.
+pub(crate) fn notes_allowed(host: &Host, thread: &ThreadId) -> bool {
+    let Some(card) = host.inner.store.card(thread) else {
+        return false;
+    };
+    let enabled = host.inner.settings.get().memory_enabled && host.inner.memory.is_enabled();
+    host.inner
+        .memory
+        .thread_ceiling(thread)
+        .resolve(enabled, &card.kind)
+        != MemoryAccessCeiling::None
 }
 
 #[cfg(test)]
@@ -1153,6 +1198,50 @@ mod tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host
+    }
+
+    /// P0-01.8 (GOAT 1 channelBotNotes.ts:164 reads notes only when the memory ceiling is not
+    /// none): with memory off, or the session thread's ceiling None, the bot's notes are not in
+    /// its session brief, and the record says the session was given none.
+    #[tokio::test]
+    async fn notes_stay_out_of_the_brief_while_memory_is_off_or_the_ceiling_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        // A legacy standing note (not one L1 carries, which the brief leaves out as delivered).
+        let legacy = notes::legacy_notes_path(dir.path(), bot.bot_id.as_str());
+        notes::append(
+            &legacy,
+            "NOTE_UNDER_MEMORY_SWITCH",
+            "2026-12-01",
+            None,
+            None,
+        )
+        .unwrap();
+        let (with_memory, record) = build(&host, &bot, "deploy now", &[]);
+        assert!(
+            with_memory.contains("NOTE_UNDER_MEMORY_SWITCH"),
+            "{with_memory}"
+        );
+        let section = record.notes_section.expect("the rendered notes section");
+        assert!(with_memory.contains(&section));
+
+        host.inner.memory.update_settings(false, false);
+        let (off, record) = build(&host, &bot, "deploy now", &[]);
+        assert!(!off.contains("NOTE_UNDER_MEMORY_SWITCH"), "{off}");
+        assert!(off.contains("## Standing notes\n(none)"), "{off}");
+        assert!(record.standing_notes.is_empty() && record.notes_section.is_none());
+
+        host.inner.memory.update_settings(true, false);
+        host.inner
+            .memory
+            .set_thread_ceiling(bot.session_thread_id.clone(), MemoryAccessCeiling::None);
+        let (no_ceiling, _) = build(&host, &bot, "deploy now", &[]);
+        assert!(
+            !no_ceiling.contains("NOTE_UNDER_MEMORY_SWITCH"),
+            "{no_ceiling}"
+        );
+        host.shutdown().await;
     }
 
     /// Editing the bot's notes (legacy standing notes or memory/bots/<id>/MEMORY.md) keeps the

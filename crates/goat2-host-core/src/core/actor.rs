@@ -976,6 +976,12 @@ fn portable_fork_input(
     }))
 }
 
+/// Test-only fault injection: the next preparation task of each listed thread panics.
+#[cfg(test)]
+static PANIC_PREPARATION: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<ThreadId>>,
+> = std::sync::LazyLock::new(Default::default);
+
 enum Phase {
     Idle,
     WaitingPermit,
@@ -4085,43 +4091,71 @@ impl Actor {
             .and_then(|c| c.project_id);
         let task = tokio::spawn(async move {
             let _activity = activity;
-            let result = match request {
-                Ok(request) => {
-                    if let Some(pid) = project_id.as_ref()
-                        && matches!(
-                            request.strategy,
-                            goat2_contracts::WorkspaceStrategy::Worktree {
-                                start_from_origin: Some(false),
-                                ..
-                            }
-                        )
-                    {
-                        let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
-                            &prep_host, pid,
-                        )
-                        .await;
-                    }
-                    let created_tx = tx.clone();
-                    let on_progress = move |progress: crate::worktree::prepare::PrepareProgress| {
-                        crate::worktree::wiring::record_progress(&data_dir, &id, &progress)?;
-                        if let crate::worktree::prepare::PrepareProgress::Created(created) =
-                            progress
-                        {
-                            let _ = created_tx.send(Msg::PreparationCreated(generation, created));
-                        }
-                        Ok(())
-                    };
-                    crate::worktree::prepare::prepare_cancellable(
-                        &crate::worktree::git::Git::default(),
-                        &request,
-                        &on_progress,
-                        cancel_rx,
-                    )
-                    .await
+            let done = tx.clone();
+            let work = async move {
+                #[cfg(test)]
+                if PANIC_PREPARATION.lock().unwrap().remove(&id) {
+                    panic!("injected preparation panic");
                 }
-                Err(failure) => Err(failure),
+                match request {
+                    Ok(request) => {
+                        if let Some(pid) = project_id.as_ref()
+                            && matches!(
+                                request.strategy,
+                                goat2_contracts::WorkspaceStrategy::Worktree {
+                                    start_from_origin: Some(false),
+                                    ..
+                                }
+                            )
+                        {
+                            let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
+                                &prep_host, pid,
+                            )
+                            .await;
+                        }
+                        let created_tx = tx.clone();
+                        let on_progress =
+                            move |progress: crate::worktree::prepare::PrepareProgress| {
+                                crate::worktree::wiring::record_progress(
+                                    &data_dir, &id, &progress,
+                                )?;
+                                if let crate::worktree::prepare::PrepareProgress::Created(created) =
+                                    progress
+                                {
+                                    let _ = created_tx
+                                        .send(Msg::PreparationCreated(generation, created));
+                                }
+                                Ok(())
+                            };
+                        crate::worktree::prepare::prepare_cancellable(
+                            &crate::worktree::git::Git::default(),
+                            &request,
+                            &on_progress,
+                            cancel_rx,
+                        )
+                        .await
+                    }
+                    Err(failure) => Err(failure),
+                }
             };
-            let _ = tx.send(Msg::Prepared(generation, result));
+            // P0-03.3 (v1 #3595): a preparation that panics still settles, as a failed
+            // preparation with Retry, instead of leaving the card `preparing` with nothing behind
+            // it. Caught in this task, so a shutdown abort still drops it (and its children).
+            let result = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(crate::worktree::prepare::PreparationFailure {
+                        error:
+                            "Preparing this worktree stopped unexpectedly. Retry prepares it again."
+                                .into(),
+                        can_retry: true,
+                        reason: goat2_contracts::PreparationFailureReason::Add,
+                        log: None,
+                        created: None,
+                        setup_script_approval: None,
+                    })
+                });
+            let _ = done.send(Msg::Prepared(generation, result));
         });
         registry.insert(self.id.clone(), task);
     }
@@ -5103,6 +5137,10 @@ impl Actor {
                     })
                     .await
                     .unwrap_or_default();
+                    // P0-01.8: the memory policy this session's memory is gathered under; checked
+                    // again right before the engine starts.
+                    let memory_generation = host.inner.memory.policy_generation();
+                    let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
@@ -5151,7 +5189,7 @@ impl Actor {
                         None => None,
                     };
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
-                    let instr_ctx = super::instructions::SessionInstructionsContext {
+                    let mut instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
                         model: Some(spec.engine.model_selection.model.clone()),
@@ -5256,6 +5294,38 @@ impl Actor {
                         approval_guards.clear();
                         Err("thread disappeared before engine start".to_owned())
                     } else {
+                        #[cfg(test)]
+                        if frozen_l1.is_some() {
+                            super::commands::pause_test_memory(&format!(
+                                "start-memory-pause:{}",
+                                spec.thread_id
+                            ))
+                            .await;
+                        }
+                        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed,
+                        // while the session was being prepared (skills, MCP servers: awaits since
+                        // the L1 block was built): the session starts without that memory.
+                        if frozen_l1.is_some()
+                            && !memory_send_allowed(
+                                &host,
+                                &spec.thread_id,
+                                memory_generation,
+                                memory_ceiling_at_build,
+                            )
+                        {
+                            frozen_l1 = None;
+                            resumed_memory_state = None;
+                            instr_ctx.memory_block = None;
+                            spec.instructions = Some(crate::engine::Instructions {
+                                append_system_prompt: Some(
+                                    super::instructions::compose_session_instructions(
+                                        &instr_ctx,
+                                        crate::mcp::listed,
+                                    ),
+                                ),
+                                first_message_preamble: None,
+                            });
+                        }
                         let started = factory.start(spec).await.map_err(|e| start_failure(&e));
                         if started.is_err() {
                             approval_guards.clear();
@@ -5929,7 +5999,11 @@ impl Actor {
         } else {
             None
         };
-        let brief = (!native_compact)
+        // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
+        // block) is gathered under; checked again right before the send.
+        let turn_memory_generation = self.host.inner.memory.policy_generation();
+        let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
+        let mut brief = (!native_compact)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
@@ -6069,6 +6143,10 @@ impl Actor {
             crate::memory::recall::TurnRecallRequest,
             crate::memory::recall::TurnRecallOutput,
         )> = None;
+        // P0-01.8: what to restore if memory was turned off (or the ceiling changed) before the
+        // send: (the input's text before the recalled block, the session's recalled chunks
+        // before this turn).
+        let mut recall_fence = None;
         if portable.is_ok() && continuation.is_none() {
             let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
                 if let Some(live) = self.session.as_ref() {
@@ -6118,6 +6196,7 @@ impl Actor {
                     prior_recall_turns,
                     brief_included_bot_notes,
                 };
+                let prior_chunks = prior_recalled_chunks.clone();
                 let mut dedup_set = prior_recalled_chunks;
                 if let Some(recalled) = crate::memory::recall::recall_for_turn(
                     &self.host.inner.memory,
@@ -6127,6 +6206,7 @@ impl Actor {
                 .await
                     && let Some(last_input) = inputs.last_mut()
                 {
+                    recall_fence = Some((last_input.text.clone(), prior_chunks));
                     if last_input.text.is_empty() {
                         last_input.text = recalled.rendered_block.clone();
                     } else {
@@ -6143,6 +6223,34 @@ impl Actor {
                         live.recalled_chunks = dedup_set;
                     }
                 }
+            }
+        }
+        #[cfg(test)]
+        super::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
+        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, after this
+        // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
+        // to 120 ms): the turn goes without it, and nothing of it counts as delivered. Nothing
+        // awaits between this check and start_turn below.
+        if !memory_send_allowed(
+            &self.host,
+            &self.id,
+            turn_memory_generation,
+            turn_memory_ceiling,
+        ) {
+            if let Some((before, prior_chunks)) = recall_fence.take() {
+                if let Some(last_input) = inputs.last_mut() {
+                    last_input.text = before;
+                }
+                newly_recalled_keys.clear();
+                pending_recall_receipt = None;
+                if let Some(live) = self.session.as_mut() {
+                    live.recalled_chunks = prior_chunks;
+                }
+            }
+            if let Some((_, pending)) = brief.as_mut()
+                && let Some(first) = inputs.first_mut()
+            {
+                pending.withhold_notes(&mut first.text);
             }
         }
         let current = self.host.inner.store.card(&self.id);
@@ -9465,6 +9573,22 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
+/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
+/// memory-off or ceiling change happened in between (the policy generation did not move).
+fn memory_send_allowed(
+    host: &Host,
+    thread: &ThreadId,
+    generation: u64,
+    ceiling: crate::memory::LaunchMemoryCeiling,
+) -> bool {
+    let memory = &host.inner.memory;
+    memory.policy_generation() == generation
+        && memory.is_enabled()
+        && host.inner.settings.get().memory_enabled
+        && memory.thread_ceiling(thread) == ceiling
+}
+
 /// Queued work held by the session's terminal UI looks again this often when no terminal event
 /// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
 const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -9945,6 +10069,94 @@ mod preparation_fence_tests {
             done_rx.await.unwrap(),
             (Some(WorktreePreparation::Ready), false, true)
         );
+        host.shutdown().await;
+    }
+
+    /// Records a preparing workspace on the card the way a start stages it (its strategy is
+    /// known to this process), without queueing any input or starting a preparation.
+    async fn stage_preparing(
+        host: &Host,
+        actor: &mpsc::UnboundedSender<Msg>,
+        dir: &std::path::Path,
+    ) {
+        let workspace = preparing_workspace(dir);
+        let strategy = crate::worktree::prepare::strategy_of(&workspace).unwrap();
+        let (tx, rx) = oneshot::channel();
+        let staged = workspace.clone();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor
+                    .host
+                    .inner
+                    .workspace_strategies
+                    .lock()
+                    .unwrap()
+                    .insert(actor.id.clone(), strategy);
+                actor
+                    .append(vec![crate::worktree::wiring::workspace_changed(staged)])
+                    .unwrap();
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        let _ = host;
+    }
+
+    /// The card's preparation state once it is no longer `preparing`, polled for up to 10 s.
+    async fn settled_preparation(host: &Host, id: &ThreadId) -> Option<WorktreePreparation> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let preparation = host
+                .inner
+                .store
+                .card(id)
+                .and_then(|c| c.workspace)
+                .and_then(|w| w.preparation);
+            if preparation != Some(WorktreePreparation::Preparing)
+                || tokio::time::Instant::now() >= deadline
+            {
+                return preparation;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// P0-03.3: a preparation task that panics settles as a failed preparation with Retry (it
+    /// used to leave the card `preparing` and the actor waiting for a result that never came).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_preparation_settles_failed_with_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("preparation-panic");
+        let host = host_with_thread(dir.path(), &id).await;
+        let actor = host.actor(&id).unwrap();
+        stage_preparing(&host, &actor, dir.path()).await;
+        PANIC_PREPARATION.lock().unwrap().insert(id.clone());
+        let (tx, rx) = oneshot::channel();
+        let workspace = preparing_workspace(dir.path());
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                actor.start_preparation(&workspace);
+                tx.send(()).unwrap();
+            })))
+            .unwrap();
+        rx.await.unwrap();
+        let settled = settled_preparation(&host, &id).await;
+        assert_eq!(settled, Some(WorktreePreparation::Failed), "{settled:?}");
+        let (done_tx, done_rx) = oneshot::channel();
+        actor
+            .send(Msg::InspectPreparation(Box::new(move |actor| {
+                let registered = actor
+                    .host
+                    .inner
+                    .preparations
+                    .lock()
+                    .unwrap()
+                    .contains_key(&actor.id);
+                done_tx.send((actor.preparing, registered)).unwrap();
+            })))
+            .unwrap();
+        let (preparing, registered) = done_rx.await.unwrap();
+        assert!(!preparing && !registered, "{preparing} {registered}");
         host.shutdown().await;
     }
 }
@@ -11576,6 +11788,226 @@ mod switch_blocker_tests {
         );
 
         host.shutdown().await;
+    }
+
+    /// P0-01.8 review r1 P1: the bot brief's standing notes, gathered before the person turned
+    /// memory off, are taken out of the turn before it is sent.
+    #[tokio::test]
+    async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{ClientFrame, InputMode};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let main = host.bots_snapshot()[0].clone();
+        // A legacy standing note, not yet migrated: the session's L1 does not carry it, so the
+        // brief's Standing notes deliver it (the brief migrates it as it reads it).
+        let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
+        crate::bot::notes::append(&legacy, "NOTE_FENCED_BY_PAUSE", "2026-12-01", None, None)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("recall-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "bot-notes-pause-1".into(),
+            thread_id: tid.clone(),
+            text: "deploy now please".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("the turn was prepared")
+            .unwrap();
+        host.inner.memory.update_settings(false, false);
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn started");
+        let turn = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            !turn.contains("NOTE_FENCED_BY_PAUSE"),
+            "bot notes sent after memory was turned off: {turn}"
+        );
+        assert!(turn.contains("## Standing notes\n(none)"), "{turn}");
+        assert!(turn.contains("deploy now please"), "{turn}");
+        host.shutdown().await;
+    }
+
+    /// P0-01.8 (v1 #3973): the user turns memory off while the per-turn recall runs (the await
+    /// before the send) or while the engine session is prepared: that memory is not sent. The
+    /// turn reaches the engine without `<recalled_memories>` and the session starts without the
+    /// `<goat_memory>` block. Holds at the test pause points after each gather.
+    #[tokio::test]
+    async fn memory_turned_off_before_the_send_is_not_sent() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode,
+        };
+        use std::time::Duration;
+
+        for at_start in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mem_root = dir.path().join("memory");
+            std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+            std::fs::write(
+                mem_root.join("USER.md"),
+                "- Prefers Rust and strict gates.\n",
+            )
+            .unwrap();
+            std::fs::write(
+                mem_root.join("projects/goat2.md"),
+                "---\nid: 01JE9ACTOR0000000000000002\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+            )
+            .unwrap();
+            let fake = Arc::new(FakeEngine::new(Default::default()));
+            let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+            let host = Host::open(
+                HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+                Arc::new(store),
+                fake.clone(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            host.inner.memory.rebuild_index().await.unwrap();
+            let created = host
+                .command(ClientFrame::StartThread {
+                    context_records: None,
+                    interaction_mode: None,
+                    attachments: None,
+                    machine: None,
+                    req_id: "r".into(),
+                    client_request_id: "mem-off-create".into(),
+                    kind: ThreadKind::User,
+                    title: Some("Memory off".into()),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    model_selection: Some(ModelSelection {
+                        instance_id: ProviderInstanceId::new("codex"),
+                        model: "gpt-5".into(),
+                        options: None,
+                    }),
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    cwd: Some("/tmp".into()),
+                    text: None,
+                    mode: None,
+                    workspace_strategy: None,
+                    project_id: None,
+                })
+                .await
+                .unwrap();
+            let tid = created.thread_id.unwrap();
+            let key = if at_start {
+                format!("start-memory-pause:{tid}")
+            } else {
+                format!("recall-pause:{tid}")
+            };
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            super::super::commands::MEMORY_TEST_PAUSE
+                .lock()
+                .unwrap()
+                .insert(
+                    key,
+                    super::super::commands::MergeTestPause {
+                        entered: entered_tx,
+                        release: release_rx,
+                    },
+                );
+            host.command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r".into(),
+                client_request_id: "mem-off-in-1".into(),
+                thread_id: tid.clone(),
+                text: "Where does Pen 2 memory sync mount?".into(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), entered_rx)
+                .await
+                .expect("the memory was gathered")
+                .unwrap();
+            // The person turns memory off (Settings), after the memory was gathered.
+            let generation = host.inner.memory.policy_generation();
+            host.inner.memory.update_settings(false, false);
+            assert_ne!(host.inner.memory.policy_generation(), generation);
+            release_tx.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.active_turn(&tid).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the turn started");
+            let turn = fake.turn_texts(&tid)[0].clone();
+            let instructions = fake.start_instructions()[0]
+                .as_ref()
+                .and_then(|i| i.append_system_prompt.clone())
+                .unwrap_or_default();
+            if at_start {
+                assert!(
+                    !instructions.contains("<goat_memory")
+                        && !instructions.contains("Prefers Rust"),
+                    "session started with memory after it was turned off: {instructions}"
+                );
+            } else {
+                assert!(
+                    instructions.contains("<goat_memory"),
+                    "the session started before the change keeps its block: {instructions}"
+                );
+                assert!(
+                    !turn.contains("<recalled_memories") && !turn.contains("/mesh/memory"),
+                    "turn sent recalled memory after memory was turned off: {turn}"
+                );
+                assert!(
+                    turn.contains("Where does Pen 2 memory sync mount?"),
+                    "{turn}"
+                );
+            }
+            host.shutdown().await;
+        }
     }
 
     /// Memory v2 Invariant #6 + §4.1/§4.2 end-to-end actor proof:
