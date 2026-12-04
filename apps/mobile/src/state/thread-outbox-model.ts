@@ -174,7 +174,7 @@ export function resolveQueuedThreadSettings(
     modelSelection,
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
     interactionMode:
-      provider?.showInteractionModeToggle === true
+      message.interactionMode === "plan" || provider?.showInteractionModeToggle === true
         ? (message.interactionMode ?? thread.interactionMode)
         : thread.interactionMode,
   };

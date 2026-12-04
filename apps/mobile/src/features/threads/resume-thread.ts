@@ -40,25 +40,17 @@ interface ModeCommands<E> {
 }
 
 /**
- * Turns on an existing thread, continued or released from the queue, run with its saved modes.
- * Resolves to the failed command's result, so a refused mode resumes nothing.
+ * Saves a changed runtime mode before resuming; the host card supplies the interaction mode.
  */
 async function saveComposerModes<E>(
   input: ModeCommands<E>,
 ): Promise<AtomCommandResult<unknown, E> | null> {
-  const { thread, runtimeMode, interactionMode, createdAt } = input;
+  const { thread, runtimeMode, createdAt } = input;
   const environmentId = thread.environmentId;
   if (runtimeMode !== thread.runtimeMode) {
     const saved = await input.setRuntimeMode({
       environmentId,
       input: { threadId: thread.id, runtimeMode, createdAt },
-    });
-    if (saved._tag === "Failure") return saved;
-  }
-  if (interactionMode !== thread.interactionMode) {
-    const saved = await input.setInteractionMode({
-      environmentId,
-      input: { threadId: thread.id, interactionMode, createdAt },
     });
     if (saved._tag === "Failure") return saved;
   }
@@ -76,9 +68,10 @@ export async function resumeThread<E>(
     readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
   },
 ): Promise<AtomCommandResult<unknown, E>> {
-  const { thread, runtimeMode, interactionMode } = input;
+  const { thread, runtimeMode } = input;
+  const interactionMode = thread.interactionMode;
   const environmentId = thread.environmentId;
-  const failed = await saveComposerModes(input);
+  const failed = await saveComposerModes({ ...input, interactionMode });
   if (failed !== null) return failed;
   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
   if (input.resumableRunId !== null) {
@@ -107,7 +100,7 @@ export async function resumeThread<E>(
 }
 
 /**
- * The queue sheet's Resume queue: the composer draft's modes, as the composer's Resume. The sheet
+ * The queue sheet's Resume uses the host interaction mode. The sheet
  * can open before the thread has loaded; that press sends nothing and says so.
  */
 export async function resumeHeldQueue<E>(
@@ -130,9 +123,7 @@ export async function resumeHeldQueue<E>(
     ...input,
     thread,
     runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-    interactionMode: input.provider?.showInteractionModeToggle === true
-      ? (draft.interactionMode ?? thread.interactionMode)
-      : thread.interactionMode,
+    interactionMode: thread.interactionMode,
   });
   if (failed !== null) return failed;
   return input.resumeQueue({
