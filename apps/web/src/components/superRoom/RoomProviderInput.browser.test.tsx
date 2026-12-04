@@ -1,3 +1,4 @@
+import "~/index.css";
 import { ProviderInstanceId } from "@goat/contracts";
 import { useState } from "react";
 import { expect, it } from "vite-plus/test";
@@ -38,7 +39,8 @@ it("inserts an account before an existing instruction without erasing its first 
   await using screen = await render(<Composer />);
   const input = screen.getByRole("textbox", { name: "Room message" });
   await userEvent.type(input, "review only");
-  await userEvent.keyboard("{Home}@wor{Enter}");
+  (input.element() as HTMLTextAreaElement).setSelectionRange(0, 0);
+  await userEvent.keyboard("@wor{Enter}");
   await expect.element(input).toHaveValue("@Work account review only");
 });
 
@@ -46,6 +48,34 @@ it("replaces the whole previous multiword mention from inside its name", async (
   await using screen = await render(<Composer />);
   const input = screen.getByRole("textbox", { name: "Room message" });
   await userEvent.type(input, "@Work account review");
-  await userEvent.keyboard("{Home}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}{Enter}");
+  (input.element() as HTMLTextAreaElement).setSelectionRange(5, 5);
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(screen.getByRole("option", { name: /Work account/ })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
   await expect.element(input).toHaveValue("@Work account review");
+});
+
+it("floats above the composer without resizing it and shares one pointer and keyboard highlight", async () => {
+  await using screen = await render(
+    <form className="relative mt-64 w-[30rem] max-w-full">
+      <Composer />
+    </form>,
+  );
+  const form = screen.container.querySelector("form")!;
+  const input = screen.getByRole("textbox");
+  const height = form.offsetHeight;
+  await userEvent.type(input, "@");
+  const menu = screen.getByRole("listbox").element().getBoundingClientRect();
+  expect(form.offsetHeight).toBe(height);
+  expect(menu.bottom).toBeLessThanOrEqual(form.getBoundingClientRect().top);
+  expect(menu.width).toBeLessThan(form.offsetWidth);
+  const second = screen.getByRole("option", { name: /Work account/ });
+  await second.hover();
+  await expect.element(second).toHaveAttribute("aria-selected", "true");
+  expect(form.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  await userEvent.keyboard("{ArrowUp}{Enter}");
+  await expect.element(input).toHaveValue("@Personal ");
+  await userEvent.type(input, "@wor");
+  await second.click();
+  await expect.element(input).toHaveValue("@Personal @Work account ");
 });

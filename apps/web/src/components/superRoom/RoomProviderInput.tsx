@@ -77,6 +77,7 @@ export function RoomProviderInput({
         aria-controls={candidates.length ? listId : undefined}
         aria-activedescendant={highlighted ? listId + highlighted.handle : undefined}
         maxLength={ROOM_MESSAGE_LIMIT}
+        onBlur={() => setDismissed(true)}
         onSelect={(e) => {
           setCaret(e.currentTarget.selectionStart);
         }}
@@ -97,9 +98,12 @@ export function RoomProviderInput({
           }
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
-            setIndex(
-              (active + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length,
-            );
+            const next =
+              (active + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length;
+            setIndex(next);
+            document
+              .getElementById(listId + candidates[next]!.handle)
+              ?.scrollIntoView({ block: "nearest" });
           } else if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             insert(highlighted);
@@ -118,7 +122,7 @@ export function RoomProviderInput({
           id={listId}
           role="listbox"
           aria-label={gt("Providers")}
-          className="max-h-40 overflow-auto rounded-lg border p-1"
+          className="dropdown-glass absolute bottom-full left-0 z-40 mb-2 max-h-[min(12rem,40dvh)] w-64 max-w-full overflow-y-auto overscroll-contain rounded-lg border border-border p-1 text-popover-foreground shadow-lg"
         >
           {candidates.map((p, i) => (
             <button
@@ -127,12 +131,17 @@ export function RoomProviderInput({
               aria-selected={i === active}
               id={listId + p.handle}
               key={p.handle}
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerMove={() => setIndex(i)}
               onClick={() => insert(p)}
-              className="flex w-full items-baseline justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-muted aria-selected:bg-muted"
+              className="flex w-full items-baseline justify-between gap-2 rounded px-2 py-1 text-left text-sm aria-selected:bg-accent"
             >
-              <span>{p.label}</span>
+              <span className="min-w-0 truncate">{p.label}</span>
               {address(p.handle) !== p.label && (
-                <span className="text-xs text-muted-foreground">@{address(p.handle)}</span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  @{address(p.handle)}
+                </span>
               )}
             </button>
           ))}
