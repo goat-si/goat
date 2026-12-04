@@ -1161,6 +1161,7 @@ mod tests {
                 bot_memory_included: true,
                 exclude_shared_memory: false,
                 slots: Vec::new(),
+                policy: None,
             }),
             provided_receipt_recorded: false,
             recalled_chunks: Vec::new(),

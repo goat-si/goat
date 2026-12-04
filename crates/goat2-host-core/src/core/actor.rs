@@ -558,29 +558,29 @@ mod screen_driver_tests {
             (
                 "codex",
                 Arc::new(crate::engine::codex::codex_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "claudeAgent",
                 Arc::new(crate::engine::claude::claude_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "antigravity",
                 Arc::new(crate::engine::acp::antigravity_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "grok",
                 Arc::new(crate::engine::acp::grok_factory(dir.path(), None)),
-                false,
+                true,
             ),
             (
                 "fx",
                 Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),
-                false,
+                true,
             ),
-            ("acpRegistry", registry.factory("test-agent"), false),
+            ("acpRegistry", registry.factory("test-agent"), true),
             ("pi", sdk["pi"].clone(), false),
             ("omo", sdk["omo"].clone(), false),
             ("cursor", sdk["cursor"].clone(), false),
@@ -843,6 +843,8 @@ pub enum Msg {
         /// Restored session memory state when resuming an existing `EngineRef` after idle stop /
         /// restart (preserves `l1_hash`, `recalled_chunks`, and `provided_receipt_recorded`).
         resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
+        /// P0-01.8: the memory policy `frozen_l1` was built under (see [Session::memory_policy]).
+        memory_policy: Option<MemoryPolicy>,
     },
     Engine {
         pgen: u64,
@@ -1102,6 +1104,7 @@ struct StartedPayload {
     approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
+    memory_policy: Option<MemoryPolicy>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1137,6 +1140,12 @@ struct Session {
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
     /// Frozen session-start L1 snapshot (`l1_hash` immutable for the lifetime of this session).
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+    /// P0-01.8 (v1 #3973): the memory policy (generation, ceiling) `frozen_l1` was built under.
+    /// Some engines send the session's instructions again with every turn (Codex: turn/start
+    /// additionalContext), so once that policy no longer holds (memory turned off, the ceiling
+    /// changed) the session is not used again: the next turn goes on a fresh session without
+    /// that memory ([Actor::session_memory_withdrawn]).
+    memory_policy: Option<MemoryPolicy>,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -2126,6 +2135,7 @@ impl Actor {
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
+                    memory_policy,
                 } => {
                     self.on_started(StartedPayload {
                         pgen,
@@ -2137,6 +2147,7 @@ impl Actor {
                         approval_guards,
                         frozen_l1,
                         resumed_memory_state,
+                        memory_policy,
                     })
                     .await;
                     self.pending_starts -= 1;
@@ -2589,6 +2600,7 @@ impl Actor {
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
+                memory_policy,
             } => {
                 self.on_started(StartedPayload {
                     pgen,
@@ -2600,6 +2612,7 @@ impl Actor {
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
+                    memory_policy,
                 })
                 .await;
                 self.pending_starts -= 1;
@@ -5015,7 +5028,11 @@ impl Actor {
         let pending_handoff_fresh = card.handoff_pending.is_some();
         let desired_cwd = engine.cwd.clone();
         let session_cwd_changed = self.session.as_ref().is_some_and(|s| s.cwd != desired_cwd);
-        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed)
+        // P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
+        // memory that was turned off (or whose ceiling changed) since it started: a fresh session
+        // without it, resuming the same conversation, takes this turn.
+        let memory_withdrawn = self.session_memory_withdrawn();
+        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed || memory_withdrawn)
             && self.session.is_some()
         {
             let reason = match rotate {
@@ -5023,6 +5040,7 @@ impl Actor {
                 None if pending_handoff_fresh => {
                     "pending provider handoff requires a fresh session".to_owned()
                 }
+                None if memory_withdrawn => MEMORY_WITHDRAWN_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
             self.stop_session(&reason).await;
@@ -5118,6 +5136,7 @@ impl Actor {
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
+                    memory_policy: None,
                 });
                 return;
             }
@@ -5131,6 +5150,7 @@ impl Actor {
             let mut resumed_memory_state: Option<
                 crate::memory::context::PersistedSessionMemoryState,
             > = None;
+            let mut memory_policy: Option<MemoryPolicy> = None;
             let mut started_caps = StartedSessionCapabilities {
                 provider_instance_id: instance.clone(),
                 ..Default::default()
@@ -5212,7 +5232,8 @@ impl Actor {
                     .unwrap_or_default();
                     // P0-01.8: the memory policy this session's memory is gathered under; checked
                     // again right before the engine starts.
-                    let memory_generation = host.inner.memory.policy_generation();
+                    let memory_generation =
+                        host.inner.memory.policy_generation_for(&spec.thread_id);
                     let memory_ceiling_at_build = host.inner.memory.thread_ceiling(&spec.thread_id);
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
@@ -5234,6 +5255,7 @@ impl Actor {
                                         &spec.thread_id,
                                         resume_ref,
                                         exclude_shared_memory,
+                                        effective,
                                     )
                                     .await
                             {
@@ -5250,6 +5272,7 @@ impl Actor {
                                         .map(|b| b.bot_id.as_str().to_owned()),
                                     exclude_shared_memory,
                                     incognito: false,
+                                    thread_id: Some(spec.thread_id.clone()),
                                 };
                                 crate::memory::context::build_frozen_session_l1(
                                     &host.inner.memory,
@@ -5261,6 +5284,9 @@ impl Actor {
                         // Fail closed when the thread card is missing.
                         None => None,
                     };
+                    memory_policy = frozen_l1
+                        .is_some()
+                        .then_some((memory_generation, memory_ceiling_at_build));
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
                     let mut instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
@@ -5406,8 +5432,7 @@ impl Actor {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
-                                generation: memory_generation,
-                                ceiling: memory_ceiling_at_build,
+                                policies: vec![(memory_generation, memory_ceiling_at_build)],
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -5464,6 +5489,7 @@ impl Actor {
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
+                    memory_policy: None,
                 });
                 return;
             }
@@ -5477,6 +5503,7 @@ impl Actor {
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
+                memory_policy,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -5493,6 +5520,7 @@ impl Actor {
             approval_guards,
             frozen_l1,
             resumed_memory_state,
+            memory_policy,
         } = started;
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -5579,6 +5607,7 @@ impl Actor {
                         provider_instance_id: capabilities.provider_instance_id,
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
+                        memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
                         frozen_l1,
                         provided_receipt_recorded,
                         recalled_chunks,
@@ -6110,7 +6139,7 @@ impl Actor {
         };
         // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
         // block) is gathered under; checked again right before the send.
-        let turn_memory_generation = self.host.inner.memory.policy_generation();
+        let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
         let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
         let mut brief = (!native_compact)
             .then(|| self.brief_due.take())
@@ -6344,12 +6373,22 @@ impl Actor {
         // that checks the same policy again under the memory send fence (the engine half of
         // P0-01.8); for the others this check is the last one.
         let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;
-        if !memory_send_allowed(
+        // The session's own frozen memory (coordinator decision 2026-12-04): withdrawn since the
+        // session started, this turn does not go on it (the run ends unsent, its inputs go back to
+        // the queue, and a fresh session without that memory takes them); still allowed, a
+        // supporting engine passes it through the gate with the turn.
+        let session_policy = self
+            .session
+            .as_ref()
+            .filter(|s| s.frozen_l1.is_some())
+            .and_then(|s| s.memory_policy);
+        let turn_memory_allowed = memory_send_allowed(
             &self.host,
             &self.id,
             turn_memory_generation,
             turn_memory_ceiling,
-        ) {
+        );
+        if !turn_memory_allowed {
             if let Some((before, prior_chunks)) = recall_fence.take() {
                 if let Some(last_input) = inputs.last_mut() {
                     last_input.text = before;
@@ -6365,12 +6404,23 @@ impl Actor {
             {
                 pending.withhold_notes(&mut first.text);
             }
-        } else if session.send_gate_support() && (recall_fence.is_some() || brief.is_some()) {
+        }
+        #[cfg(test)]
+        super::commands::pause_test_memory(&format!("session-check-pause:{}", self.id)).await;
+        // After the turn's check: a change that lands between the two is seen here, and one
+        // after this by the gate below (whatever the turn check found, the session's own memory
+        // is gated on its own policy).
+        let mut withdraw_session = self.session_memory_withdrawn();
+        let mut policies: Vec<MemoryPolicy> = Vec::new();
+        if turn_memory_allowed && (recall_fence.is_some() || brief.is_some()) {
+            policies.push((turn_memory_generation, turn_memory_ceiling));
+        }
+        policies.extend(session_policy);
+        if session.send_gate_support() && !policies.is_empty() && !withdraw_session {
             memory_gate = Some(Arc::new(MemorySendGate {
                 host: self.host.clone(),
                 thread: self.id.clone(),
-                generation: turn_memory_generation,
-                ceiling: turn_memory_ceiling,
+                policies,
             }));
         }
         let current = self.host.inner.store.card(&self.id);
@@ -6396,6 +6446,10 @@ impl Actor {
         } else if current.is_none() {
             TurnStartResult::Declined {
                 reason: "thread disappeared before turn start".to_owned(),
+            }
+        } else if withdraw_session {
+            TurnStartResult::Declined {
+                reason: crate::engine::SEND_REFUSED_MEMORY_WITHDRAWN.to_owned(),
             }
         } else {
             match portable {
@@ -6424,8 +6478,19 @@ impl Actor {
                     };
                     match first {
                         // P0-01.8 (v1 #3973): memory was turned off after the check above but
-                        // before the engine wrote the turn, and nothing reached the provider: send
-                        // the turn without its memory, as the check above would have.
+                        // before the engine wrote the turn, and nothing reached the provider. The
+                        // session carries frozen memory that is now withdrawn: the turn is not
+                        // resent on it (it goes on a fresh session, below).
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some()
+                                && crate::engine::is_send_refused(&reason)
+                                && self.session_memory_withdrawn() =>
+                        {
+                            withdraw_session = true;
+                            TurnStartResult::Declined { reason }
+                        }
+                        // Only this turn's memory (recall, brief notes) was withdrawn: send the
+                        // turn without it, as the check above would have.
                         TurnStartResult::Declined { reason }
                             if memory_gate.is_some() && crate::engine::is_send_refused(&reason) =>
                         {
@@ -6618,6 +6683,34 @@ impl Actor {
                 )
                 .await;
                 self.apply_deferred_bot_switch().await;
+                self.maybe_start();
+            }
+            TurnStartResult::Declined { reason }
+                if withdraw_session
+                    && continuation.is_none()
+                    && crate::engine::is_send_refused(&reason) =>
+            {
+                // P0-01.8 (coordinator decision 2026-12-04): the session's frozen memory was
+                // withdrawn and nothing was sent. The run ends unsent; its inputs go back to the
+                // front of the queue (declined in their send window) and run on a fresh session
+                // started without that memory, never on this one, with no resend request.
+                crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
+                let run_id_for_report = run_id.clone();
+                let mut events = delivered(DeliveryOutcome::Declined);
+                events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
+                    token_usage: None,
+                    run_id,
+                    outcome: RunOutcome::Failed,
+                    reason: Some(MEMORY_WITHDRAWN_RESTART.to_owned()),
+                }));
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                drop(permit);
+                self.phase = Phase::Idle;
+                self.stop_session(MEMORY_WITHDRAWN_RESTART).await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
@@ -9697,6 +9790,21 @@ impl Actor {
     /// finishing that login, and stopping would decline it. A queued engine continuation also
     /// keeps the session: only this session can run it, and stopping would drop it. Callers
     /// check the phase; a running turn is never stopped for this.
+    /// P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
+    /// `<goat_memory>` gathered under a memory policy that no longer holds (memory turned off,
+    /// the thread's ceiling changed): it takes no further turn, because some engines send the
+    /// session's instructions again with every turn (Codex: turn/start additionalContext).
+    /// Callers stop it and start a fresh session without that memory (resuming the same
+    /// conversation); like a bot rotation, this stops it whatever else it still holds.
+    fn session_memory_withdrawn(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.frozen_l1.is_some()
+                && s.memory_policy.is_none_or(|(generation, ceiling)| {
+                    !memory_send_allowed(&self.host, &self.id, generation, ceiling)
+                })
+        })
+    }
+
     fn stale_session_restartable(&mut self) -> bool {
         let Some(s) = &self.session else {
             return false;
@@ -9756,26 +9864,26 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
-/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
-/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
-/// memory-off or ceiling change happened in between (the policy generation did not move).
 /// P0-01.8 (v1 #3973): the engine half. An engine passes its real provider write of memory it
 /// was handed (a recalled block, a session's frozen memory) through this gate: under the memory
 /// send fence (shared; a memory-off change holds it exclusively around storing the change) it
 /// checks [memory_send_allowed] again, so no memory gathered before a change reaches the
-/// provider after it.
+/// provider after it. A turn on a session that carries frozen memory checks that session's
+/// policy too: the engine may send the session's instructions with the turn.
 struct MemorySendGate {
     host: Host,
     thread: ThreadId,
-    generation: u64,
-    ceiling: crate::memory::LaunchMemoryCeiling,
+    /// Every policy the write's memory was gathered under (the turn's, the session's).
+    policies: Vec<MemoryPolicy>,
 }
 
 #[async_trait::async_trait]
 impl crate::engine::SendGate for MemorySendGate {
     async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
         let fence = self.host.inner.memory.send_fence_read().await;
-        if memory_send_allowed(&self.host, &self.thread, self.generation, self.ceiling) {
+        if self.policies.iter().all(|&(generation, ceiling)| {
+            memory_send_allowed(&self.host, &self.thread, generation, ceiling)
+        }) {
             Ok(crate::engine::SendPermit::new(fence))
         } else {
             Err(crate::engine::SendRefused)
@@ -9783,6 +9891,18 @@ impl crate::engine::SendGate for MemorySendGate {
     }
 }
 
+/// P0-01.8: the memory policy (generation, ceiling) some memory was gathered under.
+type MemoryPolicy = (u64, crate::memory::LaunchMemoryCeiling);
+
+/// P0-01.8: why a session whose frozen memory was withdrawn stops, and why a run that found it
+/// out in its send window ends without sending (its inputs go back to the queue and run on the
+/// fresh session).
+const MEMORY_WITHDRAWN_RESTART: &str =
+    "memory was turned off: the engine session restarts without its memory before the next turn";
+
+/// P0-01.8 (v1 #3973): whether memory gathered under `generation` and `ceiling` may still go to
+/// the provider: memory is on, the thread's ceiling is the one it was gathered under, and no
+/// memory-off or ceiling change happened in between (the policy generation did not move).
 fn memory_send_allowed(
     host: &Host,
     thread: &ThreadId,
@@ -9790,7 +9910,7 @@ fn memory_send_allowed(
     ceiling: crate::memory::LaunchMemoryCeiling,
 ) -> bool {
     let memory = &host.inner.memory;
-    memory.policy_generation() == generation
+    memory.policy_generation_for(thread) == generation
         && memory.is_enabled()
         && host.inner.settings.get().memory_enabled
         && memory.thread_ceiling(thread) == ceiling
@@ -12210,10 +12330,10 @@ mod switch_blocker_tests {
                     "session started with memory after it was turned off: {instructions}"
                 );
             } else {
-                assert!(
-                    instructions.contains("<goat_memory"),
-                    "the session started before the change keeps its block: {instructions}"
-                );
+                // The session started before the change carried `<goat_memory>`: the turn goes
+                // on a fresh session without it (coordinator decision 2026-12-04).
+                assert!(instructions.contains("<goat_memory"), "{instructions}");
+                assert_turn_on_a_fresh_session_without_memory(&fake, &tid);
                 assert!(
                     !turn.contains("<recalled_memories") && !turn.contains("/mesh/memory"),
                     "turn sent recalled memory after memory was turned off: {turn}"
@@ -12422,8 +12542,702 @@ kind: project
                 );
             }
             assert_eq!(fake.refused_sends(), 1, "at_start={at_start}");
+            if !at_start {
+                assert_turn_on_a_fresh_session_without_memory(&fake, &tid);
+            }
             host.shutdown().await;
         }
+    }
+
+    /// P0-01.8 (coordinator decision 2026-12-04): the thread's only turn went out on a second
+    /// engine session, started after the first one (which carried `<goat_memory>`) was shut
+    /// down, resuming the same conversation without that memory.
+    fn assert_turn_on_a_fresh_session_without_memory(
+        fake: &crate::engine::fake::FakeEngine,
+        tid: &ThreadId,
+    ) {
+        use crate::engine::fake::FakeCall;
+        let calls: Vec<FakeCall> = fake
+            .calls()
+            .into_iter()
+            .filter(|c| match c {
+                FakeCall::Start { thread_id, .. }
+                | FakeCall::Turn { thread_id, .. }
+                | FakeCall::Shutdown { thread_id } => thread_id == tid,
+                _ => false,
+            })
+            .collect();
+        let shape: Vec<&str> = calls
+            .iter()
+            .map(|c| match c {
+                FakeCall::Start { .. } => "start",
+                FakeCall::Turn { .. } => "turn",
+                _ => "shutdown",
+            })
+            .collect();
+        assert_eq!(shape, ["start", "shutdown", "start", "turn"], "{calls:?}");
+        let starts = fake.start_instructions();
+        let first = starts[0]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
+        assert!(first.contains("<goat_memory"), "{first}");
+        let second = starts[1]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
+        assert!(
+            !second.contains("<goat_memory") && !second.contains("Prefers Rust"),
+            "the session the turn went on still carries memory: {second}"
+        );
+    }
+
+    /// P0-01.8 (v1 #3973; coordinator decision 2026-12-04): a live session keeps its frozen
+    /// `<goat_memory>` only while memory stays on. Codex sends a session's instructions with
+    /// every turn (turn/start additionalContext), so after the person turns memory off the next
+    /// turn goes on a fresh session started without memory (the same conversation, resumed),
+    /// never on the old one. A steer into the turn that was already running carries no memory.
+    #[tokio::test]
+    async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeCall, FakeEngine};
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadStatus,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- Prefers Rust and strict gates.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mem_root.join("projects/goat2.md"),
+            "---\nid: 01JE9ACTOR0000000000000004\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+        )
+        .unwrap();
+        let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+            // The test finishes each turn itself: a turn that ends on its own (the default
+            // script, after 50 ms) races it under load.
+            auto_finish: false,
+            ..Default::default()
+        }));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+        let created = host
+            .command(ClientFrame::StartThread {
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "withdraw-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Memory withdrawn".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = created.thread_id.unwrap();
+        let send = |id: &str, text: &str, mode: InputMode| ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: id.into(),
+            thread_id: tid.clone(),
+            text: text.into(),
+            mode,
+            attachments: None,
+            workspace_strategy: None,
+        };
+        host.command(send(
+            "withdraw-in-1",
+            "Where does Pen 2 memory sync mount?",
+            InputMode::Followup,
+        ))
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 started");
+        let first = fake.start_instructions()[0]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
+        assert!(first.contains("<goat_memory"), "{first}");
+
+        // The person turns memory off (Settings) while turn 1 runs, then steers it.
+        let memory_off: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": "withdraw-memory-off",
+            "memoryEnabled": false
+        }))
+        .unwrap();
+        host.command(memory_off).await.unwrap();
+        host.command(send(
+            "withdraw-steer",
+            "Also say which capability it needs.",
+            InputMode::Steer,
+        ))
+        .await
+        .unwrap();
+        let steer = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(texts) = fake.calls().into_iter().find_map(|c| match c {
+                    FakeCall::Steer { texts, .. } => Some(texts),
+                    _ => None,
+                }) {
+                    return texts.join("\n");
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the steer reached the running turn");
+        assert!(
+            !steer.contains("<goat_memory")
+                && !steer.contains("<recalled_memories")
+                && !steer.contains("Prefers Rust"),
+            "the steer carried memory after memory was turned off: {steer}"
+        );
+        assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 settled");
+
+        host.command(send(
+            "withdraw-in-2",
+            "And where does it mount on the phone?",
+            InputMode::Followup,
+        ))
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.turn_texts(&tid).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 started");
+        let calls: Vec<FakeCall> = fake
+            .calls()
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    FakeCall::Start { .. } | FakeCall::Turn { .. } | FakeCall::Shutdown { .. }
+                )
+            })
+            .collect();
+        let shape: Vec<&str> = calls
+            .iter()
+            .map(|c| match c {
+                FakeCall::Start { .. } => "start",
+                FakeCall::Turn { .. } => "turn",
+                _ => "shutdown",
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            ["start", "turn", "shutdown", "start", "turn"],
+            "turn 2 must go on a fresh session: {calls:?}"
+        );
+        let FakeCall::Start { resume, .. } = &calls[3] else {
+            unreachable!()
+        };
+        assert!(
+            resume.is_some(),
+            "the fresh session resumes the conversation"
+        );
+        let second = fake.start_instructions()[1]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.clone())
+            .unwrap_or_default();
+        assert!(
+            !second.contains("<goat_memory") && !second.contains("Prefers Rust"),
+            "the fresh session started with memory: {second}"
+        );
+        let turn2 = fake.turn_texts(&tid)[1].clone();
+        assert!(
+            !turn2.contains("<goat_memory") && !turn2.contains("<recalled_memories"),
+            "{turn2}"
+        );
+        host.shutdown().await;
+    }
+
+    /// P0-01.8: a session withdrawn because the thread's ceiling changed (memory still on)
+    /// restarts with memory built afresh under the new ceiling; it never reuses the frozen block
+    /// persisted for the conversation it resumes (built under the old ceiling).
+    #[tokio::test]
+    async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, MemoryAccessCeiling, ModelSelection, ProviderInstanceId,
+            RuntimeMode, ThreadStatus,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(&mem_root).unwrap();
+        std::fs::write(mem_root.join("USER.md"), "- OLD_CEILING_FACT.\n").unwrap();
+        let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+            // The test finishes each turn itself: a turn that ends on its own (the default
+            // script, after 50 ms) races it under load.
+            auto_finish: false,
+            ..Default::default()
+        }));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+        let created = host
+            .command(ClientFrame::StartThread {
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "ceiling-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Ceiling change".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = created.thread_id.unwrap();
+        let send = |id: &str| ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: id.into(),
+            thread_id: tid.clone(),
+            text: "hello".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        };
+        host.command(send("ceiling-in-1")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 started");
+        assert!(fake.finish_turn(&tid, "hi"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 settled");
+        std::fs::write(mem_root.join("USER.md"), "- NEW_CEILING_FACT.\n").unwrap();
+        host.inner
+            .memory
+            .set_thread_ceiling(tid.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        host.command(send("ceiling-in-2")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.turn_texts(&tid).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 started");
+        let starts: Vec<String> = fake
+            .start_instructions()
+            .into_iter()
+            .map(|i| i.and_then(|i| i.append_system_prompt).unwrap_or_default())
+            .collect();
+        assert_eq!(starts.len(), 2, "turn 2 goes on a fresh session");
+        assert!(starts[0].contains("OLD_CEILING_FACT"), "{}", starts[0]);
+        assert!(
+            starts[1].contains("<goat_memory")
+                && starts[1].contains("NEW_CEILING_FACT")
+                && !starts[1].contains("OLD_CEILING_FACT"),
+            "the fresh session reused the block built under the old ceiling: {}",
+            starts[1]
+        );
+        host.shutdown().await;
+    }
+
+    /// A host with `USER.md` = `user_md` and one project fact, and a Codex user thread on it.
+    async fn memory_host(
+        user_md: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<crate::engine::fake::FakeEngine>,
+        Host,
+        ThreadId,
+    ) {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use goat2_contracts::{ClientFrame, ModelSelection, ProviderInstanceId, RuntimeMode};
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(mem_root.join("USER.md"), user_md).unwrap();
+        std::fs::write(
+            mem_root.join("projects/goat2.md"),
+            "---\nid: 01JE9ACTOR0000000000000005\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+        )
+        .unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                // The test finishes each turn itself: a turn that ends on its own (the default
+                // script, after 50 ms) races it under load.
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+        let created = host
+            .command(ClientFrame::StartThread {
+                context_records: None,
+                interaction_mode: None,
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "memory-host-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Memory".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        (dir, fake, host, created.thread_id.unwrap())
+    }
+
+    /// Sends a followup and waits until the fake has `turns` turns for the thread.
+    async fn memory_turn(
+        host: &Host,
+        fake: &crate::engine::fake::FakeEngine,
+        tid: &ThreadId,
+        id: &str,
+        text: &str,
+        turns: usize,
+    ) {
+        use crate::api::WsHost;
+        use goat2_contracts::{ClientFrame, InputMode};
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: id.into(),
+            thread_id: tid.clone(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while fake.turn_texts(tid).len() < turns {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn started");
+    }
+
+    /// Finishes the running turn and waits until the thread is idle.
+    async fn memory_turn_done(host: &Host, fake: &crate::engine::fake::FakeEngine, tid: &ThreadId) {
+        assert!(fake.finish_turn(tid, "done"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while host.store().card(tid).unwrap().status != goat2_contracts::ThreadStatus::Idle {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn settled");
+    }
+
+    /// The thread's engine calls as "start" / "turn" / "shutdown".
+    fn memory_call_shape(
+        fake: &crate::engine::fake::FakeEngine,
+        tid: &ThreadId,
+    ) -> Vec<&'static str> {
+        use crate::engine::fake::FakeCall;
+        fake.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                FakeCall::Start { thread_id, .. } if &thread_id == tid => Some("start"),
+                FakeCall::Turn { thread_id, .. } if &thread_id == tid => Some("turn"),
+                FakeCall::Shutdown { thread_id } if &thread_id == tid => Some("shutdown"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn memory_start_prompts(fake: &crate::engine::fake::FakeEngine) -> Vec<String> {
+        fake.start_instructions()
+            .into_iter()
+            .map(|i| i.and_then(|i| i.append_system_prompt).unwrap_or_default())
+            .collect()
+    }
+
+    /// P0-01.8 (run-lifecycle lane review): every child launch records a ceiling for its new
+    /// thread. Another thread's ceiling (recorded or changed) neither restarts this thread's
+    /// session with frozen memory nor drops the memory this thread's turn recalled.
+    #[tokio::test]
+    async fn a_ceiling_on_another_thread_neither_restarts_this_session_nor_drops_its_recall() {
+        use goat2_contracts::MemoryAccessCeiling;
+        let (_dir, fake, host, tid) = memory_host("- Prefers Rust and strict gates.\n").await;
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("recall-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        // The turn runs on a live session with frozen memory (started for it), and recalls.
+        let sent = {
+            let (host, fake, tid) = (host.clone(), fake.clone(), tid.clone());
+            tokio::spawn(async move {
+                memory_turn(
+                    &host,
+                    &fake,
+                    &tid,
+                    "other-1",
+                    "Where does Pen 2 memory sync mount?",
+                    1,
+                )
+                .await
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .expect("the memory was gathered")
+            .unwrap();
+        // A child is launched (its ceiling recorded), and that ceiling changes.
+        let child = ThreadId::new("thr_child_of_someone");
+        for ceiling in [MemoryAccessCeiling::Read, MemoryAccessCeiling::None] {
+            host.inner
+                .memory
+                .set_thread_ceiling(child.clone(), ceiling)
+                .await
+                .unwrap();
+        }
+        release_tx.send(()).unwrap();
+        sent.await.unwrap();
+        assert_eq!(
+            memory_call_shape(&fake, &tid),
+            ["start", "turn"],
+            "another thread's ceiling restarted this session"
+        );
+        let first = memory_start_prompts(&fake)[0].clone();
+        assert!(first.contains("<goat_memory"), "{first}");
+        let turn = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            turn.contains("<recalled_memories") && turn.contains("/mesh/memory"),
+            "another thread's ceiling dropped this turn's recall: {turn}"
+        );
+        host.shutdown().await;
+    }
+
+    /// P0-01.8 (review R1 P1): a frozen block persisted for a conversation is never reused once
+    /// memory was turned off (and on again) or the thread's ceiling changed, also when no session
+    /// was live at the change (idle stop, crash, a failed replacement start): the resumed session
+    /// builds its memory afresh under the current policy.
+    #[tokio::test]
+    async fn a_resumed_session_never_reuses_a_block_built_before_a_policy_change() {
+        use crate::api::WsHost;
+        use goat2_contracts::{ClientFrame, MemoryAccessCeiling};
+        for off_and_on in [true, false] {
+            let (dir, fake, host, tid) = memory_host("- OLD_POLICY_FACT.\n").await;
+            memory_turn(&host, &fake, &tid, "durable-1", "hello there", 1).await;
+            memory_turn_done(&host, &fake, &tid).await;
+            // The engine process goes away: no live session sees the change below.
+            assert!(fake.crash(&tid, "gone"));
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while host.inner.sessions.lock().unwrap().contains_key(&tid) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the session ended");
+            if off_and_on {
+                for (id, on) in [("durable-off", false), ("durable-on", true)] {
+                    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+                        "type": "update_settings",
+                        "reqId": "r",
+                        "clientRequestId": id,
+                        "memoryEnabled": on
+                    }))
+                    .unwrap();
+                    host.command(frame).await.unwrap();
+                }
+            } else {
+                host.inner
+                    .memory
+                    .set_thread_ceiling(tid.clone(), MemoryAccessCeiling::Read)
+                    .await
+                    .unwrap();
+            }
+            std::fs::write(dir.path().join("memory/USER.md"), "- NEW_POLICY_FACT.\n").unwrap();
+            memory_turn(&host, &fake, &tid, "durable-2", "hello again", 2).await;
+            let starts = memory_start_prompts(&fake);
+            assert_eq!(starts.len(), 2, "off_and_on={off_and_on}");
+            assert!(starts[0].contains("OLD_POLICY_FACT"), "{}", starts[0]);
+            assert!(
+                starts[1].contains("<goat_memory")
+                    && starts[1].contains("NEW_POLICY_FACT")
+                    && !starts[1].contains("OLD_POLICY_FACT"),
+                "off_and_on={off_and_on}: the resumed session reused the block built before the change: {}",
+                starts[1]
+            );
+            host.shutdown().await;
+        }
+    }
+
+    /// P0-01.8 (review R1 P1): memory turned off between the actor's two checks (the turn's
+    /// memory, the session's frozen memory) still keeps the turn off the old session.
+    #[tokio::test]
+    async fn memory_off_between_the_actor_checks_still_keeps_the_turn_off_the_old_session() {
+        use crate::api::WsHost;
+        use goat2_contracts::ClientFrame;
+        let (_dir, fake, host, tid) = memory_host("- Prefers Rust and strict gates.\n").await;
+        memory_turn(&host, &fake, &tid, "between-1", "hello there", 1).await;
+        memory_turn_done(&host, &fake, &tid).await;
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("session-check-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let sent = {
+            let (host, fake, tid) = (host.clone(), fake.clone(), tid.clone());
+            tokio::spawn(async move {
+                memory_turn(
+                    &host,
+                    &fake,
+                    &tid,
+                    "between-2",
+                    "Where does Pen 2 memory sync mount?",
+                    2,
+                )
+                .await
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered_rx)
+            .await
+            .expect("between the checks")
+            .unwrap();
+        let off: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": "between-off",
+            "memoryEnabled": false
+        }))
+        .unwrap();
+        host.command(off).await.unwrap();
+        release_tx.send(()).unwrap();
+        sent.await.unwrap();
+        assert_eq!(
+            memory_call_shape(&fake, &tid),
+            ["start", "turn", "shutdown", "start", "turn"],
+            "the turn went on the session that carries memory"
+        );
+        let starts = memory_start_prompts(&fake);
+        assert!(!starts[1].contains("<goat_memory"), "{}", starts[1]);
+        let turn = fake.turn_texts(&tid)[1].clone();
+        assert!(!turn.contains("<recalled_memories"), "{turn}");
+        host.shutdown().await;
     }
 
     /// Memory v2 Invariant #6 + §4.1/§4.2 end-to-end actor proof:

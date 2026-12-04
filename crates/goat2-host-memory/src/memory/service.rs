@@ -79,6 +79,26 @@ pub enum SyncTrigger {
     LocalWrite,
 }
 
+/// A memory policy change refused (P0-01.8); nothing was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyChangeRefused {
+    /// A provider write that carries memory did not finish within [SEND_FENCE_PAUSE_BOUND].
+    SendFenceBusy,
+    /// The durable revocation of the thread's frozen session memory could not be recorded.
+    NotRecorded(String),
+}
+
+impl std::fmt::Display for PolicyChangeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SendFenceBusy => SendFenceBusy.fmt(f),
+            Self::NotRecorded(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for PolicyChangeRefused {}
+
 /// A memory policy change refused because a provider write that carries memory did not finish
 /// within [SEND_FENCE_PAUSE_BOUND] (P0-01.8); nothing was changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,10 +136,22 @@ pub struct MemoryService {
     enabled: AtomicBool,
     /// P0-01.8 (v1 #3973): bumped on every turn-off of memory (also one that finds it already
     /// off: the host setting and this service are updated separately, so concurrent changes can
-    /// leave them apart) and whenever a thread's memory ceiling changes, after the change is
-    /// stored. Memory gathered for a provider send under one generation is dropped from that
-    /// send when the generation moved ([Self::policy_generation]).
+    /// leave them apart), after the change is stored. Host-wide; a thread's ceiling changes move
+    /// only that thread's version ([Self::ceiling_versions]). Memory gathered for a provider send
+    /// under one generation is dropped from that send when the generation moved
+    /// ([Self::policy_generation_for]).
     policy_generation: std::sync::atomic::AtomicU64,
+    /// P0-01.8: per thread, moved when that thread's recorded ceiling changes to another value
+    /// (a first ceiling is not a change: callers compare the ceiling itself too).
+    ceiling_versions: Mutex<HashMap<ThreadId, u64>>,
+    /// P0-01.8: the durable revocation record of frozen session memory
+    /// (`<data_dir>/memory_policy_stamps.json`): a random stamp replaced on every memory turn-off,
+    /// and one per thread replaced when that thread's ceiling changes. A frozen session block
+    /// records the stamps it was built under and is reused for a resumed session only while they
+    /// are current ([Self::frozen_policy_stamps]). Fails closed: a missing or unreadable record
+    /// reads as fresh random stamps, and a change removes the old record before it moves on. The
+    /// lock also serializes the record's writes.
+    policy_stamps: Mutex<PolicyStamps>,
     /// P0-01.8 (v1 #3973): a provider write that carries memory holds this shared while it
     /// writes ([Self::send_fence_read]); a memory-off change holds it exclusively around storing
     /// the change and moving the generation ([Self::send_fence_pause]), so no write gathered
@@ -399,6 +431,7 @@ impl MemoryService {
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
         let receipts = Arc::new(TurnMemoryReceiptStore::with_memory_root(root.clone()));
+        let policy_stamps = read_policy_stamps(&data_dir);
         Ok(Arc::new(Self {
             data_dir,
             memory_root: root,
@@ -415,6 +448,8 @@ impl MemoryService {
             tombstone_ack_lock: Mutex::new(()),
             enabled: AtomicBool::new(memory_enabled),
             policy_generation: std::sync::atomic::AtomicU64::new(0),
+            ceiling_versions: Mutex::new(HashMap::new()),
+            policy_stamps: Mutex::new(policy_stamps),
             send_fence: Arc::new(tokio::sync::RwLock::new(())),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
@@ -1517,6 +1552,12 @@ impl MemoryService {
     pub fn update_settings(&self, memory_enabled: bool, memory_sync_enabled: bool) {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
         if !memory_enabled {
+            // Callers that can refuse the change revoke first ([Self::revoke_frozen_memory]);
+            // here a turn-off by any other path revokes too (this process fails closed whatever
+            // the record write does).
+            if prev_en && let Err(err) = self.revoke_frozen_memory() {
+                tracing::warn!(%err, "memory turned off without a durable revocation record");
+            }
             self.policy_generation.fetch_add(1, Ordering::SeqCst);
         }
         let prev_sync = self
@@ -1583,24 +1624,111 @@ impl MemoryService {
         &self,
         thread_id: ThreadId,
         ceiling: MemoryAccessCeiling,
-    ) -> Result<(), SendFenceBusy> {
-        let _fence = self.send_fence_pause().await.ok_or(SendFenceBusy)?;
+    ) -> Result<(), PolicyChangeRefused> {
+        let _fence = self
+            .send_fence_pause()
+            .await
+            .ok_or(PolicyChangeRefused::SendFenceBusy)?;
         let previous = self
             .ceilings
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(thread_id, ceiling);
-        if previous != Some(ceiling) {
-            self.policy_generation.fetch_add(1, Ordering::SeqCst);
+            .get(&thread_id)
+            .copied();
+        // A changed ceiling revokes this thread's frozen blocks durably before it is stored.
+        if previous.is_some_and(|p| p != ceiling) {
+            self.revoke_policy_stamp(Some(&thread_id))
+                .map_err(PolicyChangeRefused::NotRecorded)?;
+        }
+        self.ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(thread_id.clone(), ceiling);
+        // A change of this thread's ceiling moves only this thread's generation: other threads'
+        // memory (and their live sessions' frozen blocks) is not affected. A first ceiling is no
+        // change (a check compares the ceiling itself).
+        if previous.is_some_and(|p| p != ceiling) {
+            *self
+                .ceiling_versions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(thread_id)
+                .or_default() += 1;
         }
         Ok(())
     }
 
-    /// The memory policy generation (P0-01.8): it moves when memory is turned off or a thread's
-    /// ceiling changes. A caller captures it before it gathers memory for a provider send and
-    /// sends that memory only if it is unchanged right before the send.
+    /// The host-wide memory policy generation (P0-01.8): it moves when memory is turned off.
     pub fn policy_generation(&self) -> u64 {
         self.policy_generation.load(Ordering::SeqCst)
+    }
+
+    /// The memory policy generation of `thread` (P0-01.8): it moves when memory is turned off or
+    /// this thread's ceiling changes (both counters only grow, so their sum moves iff either
+    /// does). A caller captures it before it gathers memory for a provider send and sends that
+    /// memory only if it is unchanged right before the send.
+    pub fn policy_generation_for(&self, thread: &ThreadId) -> u64 {
+        let version = self
+            .ceiling_versions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(thread)
+            .copied()
+            .unwrap_or(0);
+        self.policy_generation.load(Ordering::SeqCst) + version
+    }
+
+    /// The current memory turn-off stamp (P0-01.8; [Self::frozen_policy_stamps]).
+    pub fn withdrawal_epoch(&self) -> u64 {
+        self.policy_stamps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .global
+    }
+
+    /// The stamps (turn-off, this thread's ceiling) a frozen session block of `thread` built now
+    /// records (P0-01.8): it is reused for a resumed session only while both are current.
+    pub fn frozen_policy_stamps(&self, thread: Option<&ThreadId>) -> (u64, u64) {
+        let stamps = self.policy_stamps.lock().unwrap_or_else(|p| p.into_inner());
+        let thread_stamp = thread
+            .and_then(|t| stamps.threads.get(t.as_str()).copied())
+            .unwrap_or(0);
+        (stamps.global, thread_stamp)
+    }
+
+    /// P0-01.8: revokes every frozen session block built so far (memory is being turned off).
+    /// This process stops reusing them at once; an error means the old durable record could not
+    /// be removed, so after a restart they could be reused: the caller refuses the change.
+    pub fn revoke_frozen_memory(&self) -> Result<(), String> {
+        self.revoke_policy_stamp(None)
+    }
+
+    fn revoke_policy_stamp(&self, thread: Option<&ThreadId>) -> Result<(), String> {
+        let mut stamps = self.policy_stamps.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = stamps.clone();
+        match thread {
+            None => next.global = fresh_stamp(next.global),
+            Some(thread) => {
+                let old = next.threads.get(thread.as_str()).copied().unwrap_or(0);
+                next.threads
+                    .insert(thread.as_str().to_owned(), fresh_stamp(old));
+            }
+        }
+        // Moved in this process first; then the old record goes, so a crash or a failed write
+        // below leaves no record, which reads as fresh random stamps (fail closed).
+        *stamps = next.clone();
+        let path = self.data_dir.join(WITHDRAWAL_EPOCH_FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "could not replace the memory revocation record: {err}"
+                ));
+            }
+        }
+        write_policy_stamps(&self.data_dir, &next);
+        Ok(())
     }
 
     /// P0-01.8: held shared across one provider write that carries memory, after its sender
@@ -2222,6 +2350,64 @@ impl MemoryService {
     }
 }
 
+const WITHDRAWAL_EPOCH_FILE: &str = "memory_policy_stamps.json";
+
+/// P0-01.8: the durable revocation record ([MemoryService::frozen_policy_stamps]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PolicyStamps {
+    global: u64,
+    /// Thread id -> stamp, for threads whose ceiling changed.
+    threads: HashMap<String, u64>,
+}
+
+/// A random stamp other than `old` (and other than 0, the stamp of a thread never changed).
+fn fresh_stamp(old: u64) -> u64 {
+    loop {
+        let stamp: u64 = rand::random();
+        if stamp != old && stamp != 0 {
+            return stamp;
+        }
+    }
+}
+
+/// P0-01.8: the persisted revocation record; a missing or unreadable one reads as fresh random
+/// stamps (no frozen block persisted before matches them), which is then recorded.
+fn read_policy_stamps(data_dir: &Path) -> PolicyStamps {
+    let read = std::fs::read_to_string(data_dir.join(WITHDRAWAL_EPOCH_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str::<PolicyStamps>(&s).ok());
+    match read {
+        Some(stamps) => stamps,
+        None => {
+            let stamps = PolicyStamps {
+                global: fresh_stamp(0),
+                threads: HashMap::new(),
+            };
+            write_policy_stamps(data_dir, &stamps);
+            stamps
+        }
+    }
+}
+
+/// P0-01.8: writes the revocation record (temp file, sync, rename). A failure leaves no record
+/// (the caller removed the old one first), which reads as fresh stamps: logged, never fail open.
+fn write_policy_stamps(data_dir: &Path, stamps: &PolicyStamps) {
+    use std::io::Write as _;
+    let path = data_dir.join(WITHDRAWAL_EPOCH_FILE);
+    let tmp = data_dir.join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp"));
+    let written = std::fs::create_dir_all(data_dir)
+        .and_then(|()| serde_json::to_vec(stamps).map_err(std::io::Error::other))
+        .and_then(|bytes| {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(err) = written {
+        tracing::warn!(%err, "failed to record the memory revocation stamps");
+    }
+}
+
 fn map_bot_notes_init_error(err: BotNotesError) -> MemoryError {
     match err {
         BotNotesError::Memory(m) => m,
@@ -2501,20 +2687,266 @@ mod tests {
         assert_ne!(g1b, g1, "turned off again while it reads off");
         svc.update_settings(true, false);
         assert_eq!(svc.policy_generation(), g1b, "turned on");
-        let g1 = g1b;
+        // A thread's ceiling moves that thread's generation only (goat2_p0_run_lifecycle review:
+        // every child launch records a ceiling for its new thread).
+        let other = ThreadId::new("other-thread");
+        let g1 = svc.policy_generation_for(&thread);
+        let other_g1 = svc.policy_generation_for(&other);
         svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
             .await
             .unwrap();
-        let g2 = svc.policy_generation();
-        assert_ne!(g2, g1, "ceiling set");
+        assert_eq!(
+            svc.policy_generation_for(&thread),
+            g1,
+            "first ceiling: no change"
+        );
         svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
             .await
             .unwrap();
-        assert_eq!(svc.policy_generation(), g2, "same ceiling");
-        svc.set_thread_ceiling(thread, MemoryAccessCeiling::Read)
+        assert_eq!(svc.policy_generation_for(&thread), g1, "same ceiling");
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
             .await
             .unwrap();
-        assert_ne!(svc.policy_generation(), g2, "ceiling changed");
+        let g2 = svc.policy_generation_for(&thread);
+        assert_ne!(g2, g1, "ceiling changed");
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+            .await
+            .unwrap();
+        assert_ne!(svc.policy_generation_for(&thread), g2, "changed back");
+        assert_eq!(svc.policy_generation_for(&other), other_g1, "other threads");
+        assert_eq!(svc.policy_generation(), g1b, "host-wide generation");
+        svc.update_settings(false, false);
+        assert_ne!(
+            svc.policy_generation_for(&other),
+            other_g1,
+            "memory off moves every thread"
+        );
+    }
+
+    /// P0-01.8: every turn-off moves the durable withdrawal epoch, which a reopened service reads
+    /// back (a frozen block built before a turn-off is never reused, also after a restart).
+    #[tokio::test]
+    async fn the_withdrawal_epoch_moves_on_every_turn_off_and_survives_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("open service");
+        let e0 = svc.withdrawal_epoch();
+        svc.update_settings(true, false);
+        assert_eq!(svc.withdrawal_epoch(), e0, "on stays on");
+        svc.set_thread_ceiling(ThreadId::new("t"), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        assert_eq!(svc.withdrawal_epoch(), e0, "a ceiling is checked by value");
+        svc.update_settings(false, false);
+        let e1 = svc.withdrawal_epoch();
+        assert_ne!(e1, e0);
+        drop(svc);
+        let reopened = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("reopen service");
+        assert_eq!(reopened.withdrawal_epoch(), e1);
+    }
+
+    /// A Codex conversation of `thread` whose frozen L1 (built under the current policy) is
+    /// persisted in its session sidecar, as the actor does at an engine start.
+    async fn persisted_frozen_sidecar(
+        svc: &MemoryService,
+        thread: &ThreadId,
+        frozen: Option<crate::memory::context::FrozenL1Context>,
+    ) -> (
+        goat2_contracts::EngineRef,
+        crate::memory::context::FrozenL1Context,
+    ) {
+        let frozen = match frozen {
+            Some(frozen) => frozen,
+            None => {
+                let mut opts = crate::memory::context::SessionMemoryOptions::for_thread(
+                    svc.is_enabled(),
+                    ThreadKind::User,
+                    svc.thread_ceiling(thread),
+                );
+                opts.thread_id = Some(thread.clone());
+                crate::memory::context::build_frozen_session_l1(svc, &opts)
+                    .await
+                    .expect("frozen L1")
+            }
+        };
+        let engine_ref = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "conv-1".into(),
+        };
+        let path = svc.memory_root().join(".sessions").join(format!(
+            "{}.json",
+            goat2_memory::paths::sanitize_slug(thread.as_str())
+        ));
+        let _ = std::fs::remove_file(&path);
+        crate::memory::context::persist_session_memory_state(
+            svc.memory_root().to_path_buf(),
+            thread.clone(),
+            crate::memory::context::PersistedSessionMemoryState {
+                engine_ref: engine_ref.clone(),
+                frozen_l1: Some(frozen.clone()),
+                provided_receipt_recorded: false,
+                recalled_chunks: Vec::new(),
+                recalled_turns_count: 0,
+                last_user_message: None,
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("sidecar written");
+        (engine_ref, frozen)
+    }
+
+    /// Whether a resumed session of `thread` would reuse its persisted frozen L1 now.
+    async fn frozen_reusable(
+        svc: &MemoryService,
+        thread: &ThreadId,
+        engine_ref: &goat2_contracts::EngineRef,
+    ) -> bool {
+        let effective = svc
+            .thread_ceiling(thread)
+            .resolve(svc.is_enabled(), &ThreadKind::User);
+        crate::memory::context::load_resumed_session_memory_state(
+            svc, thread, engine_ref, false, effective,
+        )
+        .await
+        .is_some_and(|state| state.frozen_l1.is_some())
+    }
+
+    fn open_with_user_md(dir: &Path) -> Arc<MemoryService> {
+        let svc =
+            MemoryService::open(dir.to_path_buf(), "dev-test", true, false).expect("open service");
+        std::fs::write(svc.memory_root().join("USER.md"), "- Prefers Rust.\n").unwrap();
+        svc
+    }
+
+    /// P0-01.8 (review R2 P1): turning memory off revokes every frozen block built before it,
+    /// durably and failing closed: after a restart the block is not reused when the revocation
+    /// record is missing, corrupt, or could not be written.
+    #[tokio::test]
+    async fn a_frozen_block_from_before_a_turn_off_is_never_reused_after_a_restart() {
+        for case in ["recorded", "missing", "corrupt", "write_failed"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let thread = ThreadId::new("restart-thread");
+            let svc = open_with_user_md(dir.path());
+            let (engine_ref, _) = persisted_frozen_sidecar(&svc, &thread, None).await;
+            assert!(
+                frozen_reusable(&svc, &thread, &engine_ref).await,
+                "{case}: baseline"
+            );
+            let record = dir.path().join(WITHDRAWAL_EPOCH_FILE);
+            if case == "write_failed" {
+                std::fs::create_dir_all(dir.path().join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp")))
+                    .unwrap();
+                std::fs::write(
+                    dir.path()
+                        .join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp"))
+                        .join("x"),
+                    "x",
+                )
+                .unwrap();
+            }
+            svc.update_settings(false, false);
+            svc.update_settings(true, false);
+            assert!(
+                !frozen_reusable(&svc, &thread, &engine_ref).await,
+                "{case}: in process"
+            );
+            drop(svc);
+            match case {
+                "missing" => {
+                    let _ = std::fs::remove_file(&record);
+                }
+                "corrupt" => std::fs::write(&record, "not a record").unwrap(),
+                _ => {}
+            }
+            let reopened = open_with_user_md(dir.path());
+            assert!(
+                !frozen_reusable(&reopened, &thread, &engine_ref).await,
+                "{case}: a block from before memory was turned off was reused after a restart"
+            );
+        }
+    }
+
+    /// P0-01.8 (review R2 P1): a revocation that cannot replace the durable record is refused
+    /// (the caller refuses the memory-off or ceiling change; this process stops reusing the
+    /// blocks anyway).
+    #[tokio::test]
+    async fn a_revocation_that_cannot_be_recorded_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let thread = ThreadId::new("unrecorded-thread");
+        let svc = open_with_user_md(dir.path());
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        let (engine_ref, _) = persisted_frozen_sidecar(&svc, &thread, None).await;
+        // The record cannot be removed: a non-empty directory sits where it goes.
+        let record = dir.path().join(WITHDRAWAL_EPOCH_FILE);
+        let _ = std::fs::remove_file(&record);
+        std::fs::create_dir_all(&record).unwrap();
+        std::fs::write(record.join("x"), "x").unwrap();
+        assert!(svc.revoke_frozen_memory().is_err());
+        assert!(matches!(
+            svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::None)
+                .await,
+            Err(PolicyChangeRefused::NotRecorded(_))
+        ));
+        assert_eq!(
+            svc.thread_ceiling(&thread),
+            LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::Read),
+            "the refused ceiling change changed nothing"
+        );
+        assert!(
+            !frozen_reusable(&svc, &thread, &engine_ref).await,
+            "in process"
+        );
+    }
+
+    /// P0-01.8 (review R2 P1): a ceiling that changes and comes back (Read -> None -> Read)
+    /// revokes the blocks built before, also one an old session writes late, and also after a
+    /// restart.
+    #[tokio::test]
+    async fn a_ceiling_that_changes_and_comes_back_revokes_older_frozen_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let thread = ThreadId::new("aba-thread");
+        let svc = open_with_user_md(dir.path());
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        let (engine_ref, old) = persisted_frozen_sidecar(&svc, &thread, None).await;
+        assert!(
+            frozen_reusable(&svc, &thread, &engine_ref).await,
+            "baseline"
+        );
+        for ceiling in [MemoryAccessCeiling::None, MemoryAccessCeiling::Read] {
+            svc.set_thread_ceiling(thread.clone(), ceiling)
+                .await
+                .unwrap();
+        }
+        assert!(
+            !frozen_reusable(&svc, &thread, &engine_ref).await,
+            "after A -> B -> A"
+        );
+        // The old session persists its block late (its write was queued before the change).
+        persisted_frozen_sidecar(&svc, &thread, Some(old)).await;
+        assert!(
+            !frozen_reusable(&svc, &thread, &engine_ref).await,
+            "late write"
+        );
+        drop(svc);
+        let reopened = open_with_user_md(dir.path());
+        reopened
+            .set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        assert!(
+            !frozen_reusable(&reopened, &thread, &engine_ref).await,
+            "after a restart"
+        );
     }
 
     /// P0-01.8: a memory-off change waits for a provider write that holds the send fence, holds
@@ -2555,7 +2987,10 @@ mod tests {
                 .expect("open service"),
         );
         let thread = ThreadId::new("ceiling-fence");
-        let g0 = svc.policy_generation();
+        svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
+            .await
+            .unwrap();
+        let g0 = svc.policy_generation_for(&thread);
         let admitted = svc.send_fence_read().await;
         let change = tokio::spawn({
             let svc = Arc::clone(&svc);
@@ -2567,22 +3002,22 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!change.is_finished(), "changed under an admitted write");
-        assert_eq!(svc.policy_generation(), g0);
+        assert_eq!(svc.policy_generation_for(&thread), g0);
         drop(admitted);
         change
             .await
             .expect("task")
             .expect("changed after the write");
-        let g1 = svc.policy_generation();
+        let g1 = svc.policy_generation_for(&thread);
         assert_ne!(g1, g0);
         // An admitted write that outlasts the bound: the change is refused and nothing moves.
         let stuck = svc.send_fence_read().await;
         assert_eq!(
             svc.set_thread_ceiling(thread.clone(), MemoryAccessCeiling::Read)
                 .await,
-            Err(SendFenceBusy)
+            Err(PolicyChangeRefused::SendFenceBusy)
         );
-        assert_eq!(svc.policy_generation(), g1);
+        assert_eq!(svc.policy_generation_for(&thread), g1);
         assert_eq!(
             svc.thread_ceiling(&thread),
             LaunchMemoryCeiling::Explicit(MemoryAccessCeiling::None)

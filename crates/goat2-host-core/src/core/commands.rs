@@ -4250,24 +4250,18 @@ async fn execute_13(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        Command::ImportFromDev { .. } => {
-            let host_clone = host.clone();
-            let result = tokio::task::spawn_blocking(move || host_clone.import_from_dev())
-                .await
-                .map_err(|e| command_error(Reason::Internal, format!("dev import join: {e}")))?;
-            match result {
-                Ok(report) => Ok(CommandValue {
-                    dev_import: Some(report),
-                    ..CommandValue::default()
-                }),
-                Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
-                    Err(Refused::passing(Reason::NotAvailable, msg))
-                }
-                Err(crate::dev_import::DevImportError::Internal(msg)) => {
-                    Err(Refused::passing(Reason::Internal, msg))
-                }
+        Command::ImportFromDev { .. } => match host.import_from_dev().await {
+            Ok(report) => Ok(CommandValue {
+                dev_import: Some(report),
+                ..CommandValue::default()
+            }),
+            Err(crate::dev_import::DevImportError::Unavailable(msg)) => {
+                Err(Refused::passing(Reason::NotAvailable, msg))
             }
-        }
+            Err(crate::dev_import::DevImportError::Internal(msg)) => {
+                Err(Refused::passing(Reason::Internal, msg))
+            }
+        },
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())
@@ -6513,7 +6507,19 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // unfenced could let it deliver memory after memory was reported off.
             let _memory_fence = if memory_enabled == Some(false) {
                 match host.inner.memory.send_fence_pause().await {
-                    Some(fence) => Some(fence),
+                    Some(fence) => {
+                        // Every frozen session block built so far is revoked durably before the
+                        // setting is stored (never reused for a resumed session, also after a
+                        // restart); when that cannot be recorded the change is refused.
+                        if let Err(why) = host.inner.memory.revoke_frozen_memory() {
+                            return Err(command_error(
+                                Reason::NotAllowed,
+                                format!("Memory was not turned off: {why}. Try again."),
+                            )
+                            .into());
+                        }
+                        Some(fence)
+                    }
                     None => {
                         return Err(command_error(
                             Reason::NotAllowed,

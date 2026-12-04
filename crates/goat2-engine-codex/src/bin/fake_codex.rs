@@ -12,6 +12,12 @@
 //! transcript that records the read matches it like any other frame.
 //! Likewise, an unrecorded first `thread/goal/get` after opening a thread gets method-not-found;
 //! recordings that test startup reconciliation explicitly label that expectation.
+//!
+//! Test switches: `GOAT2_FAKE_CODEX_STDIN_LOG` appends every line read from stdin to that file
+//! (what really reached the child); `GOAT2_FAKE_CODEX_HOLD_BEFORE_METHOD` with
+//! `GOAT2_FAKE_CODEX_HOLD_PATH` and `GOAT2_FAKE_CODEX_HOLD_RELEASE_PATH` stops reading stdin when
+//! the transcript first expects that method, writes the hold marker, and reads on once the release
+//! marker exists (bounded at 30 s), so a large frame stays stuck in the pipe meanwhile.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -32,7 +38,23 @@ fn main() {
     let realtime = std::env::var("GOAT2_FAKE_CODEX_REALTIME").is_ok_and(|v| v == "1");
     let rules = MatchRules::for_transcript(&transcript);
     let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
+    let mut raw_lines = stdin.lock().lines();
+    let stdin_log = std::env::var_os("GOAT2_FAKE_CODEX_STDIN_LOG");
+    let mut lines = std::iter::from_fn(move || {
+        let line = raw_lines.next()?;
+        if let (Some(path), Ok(text)) = (&stdin_log, &line) {
+            let logged = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{text}"));
+            if let Err(e) = logged {
+                fail(2, &format!("write stdin log: {e}"));
+            }
+        }
+        Some(line)
+    });
+    let mut hold = std::env::var("GOAT2_FAKE_CODEX_HOLD_BEFORE_METHOD").ok();
     let mut stdout = std::io::stdout().lock();
     let mut ids: HashMap<String, Value> = HashMap::new();
     let mut pending: Vec<Value> = Vec::new();
@@ -47,6 +69,13 @@ fn main() {
                 label,
             } => {
                 let expected_rules = rules.with_extra_wildcards(wildcards);
+                if hold.is_some()
+                    && frame.get("method").and_then(Value::as_str) == hold.as_deref()
+                    && pending.is_empty()
+                {
+                    hold = None;
+                    hold_reading();
+                }
                 let actual = loop {
                     if let Some(position) = pending
                         .iter()
@@ -236,6 +265,28 @@ fn answer_unsupported_goal_read(frame: &Value, stdout: &mut impl Write) {
         .is_err()
     {
         fail(5, "stdout closed");
+    }
+}
+
+/// `GOAT2_FAKE_CODEX_HOLD_BEFORE_METHOD`: publish the hold marker, then wait for the release one.
+fn hold_reading() {
+    let (Some(marker), Some(release)) = (
+        std::env::var_os("GOAT2_FAKE_CODEX_HOLD_PATH"),
+        std::env::var_os("GOAT2_FAKE_CODEX_HOLD_RELEASE_PATH"),
+    ) else {
+        fail(
+            2,
+            "a hold needs GOAT2_FAKE_CODEX_HOLD_PATH and _RELEASE_PATH",
+        );
+    };
+    std::fs::write(&marker, b"holding\n")
+        .unwrap_or_else(|e| fail(2, &format!("write hold marker: {e}")));
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !std::path::Path::new(&release).exists() {
+        if std::time::Instant::now() >= until {
+            fail(2, "hold release marker timed out");
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

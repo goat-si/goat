@@ -4374,21 +4374,40 @@ impl Host {
     }
 
     /// Person-only import from the local GOAT 2 (Dev) data directory.
-    pub fn import_from_dev(
+    ///
+    /// P0-01.8 (v1 #3973): the import can turn memory off on a live host, so it runs under the
+    /// memory send fence like the settings change: it waits (bounded) for provider writes that
+    /// carry memory to finish and holds new ones until the imported settings are applied; when
+    /// such a write does not finish in time the import is refused and nothing is imported.
+    pub async fn import_from_dev(
         &self,
     ) -> Result<goat2_contracts::DevImportReport, crate::dev_import::DevImportError> {
-        let _guard = self
-            .inner
-            .dev_import_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let result = crate::dev_import::run_import(
-            self,
-            &self.inner.opts.data_dir,
-            self.inner.opts.dev_data_dir.as_deref(),
-        );
-        self.notify_host_status();
-        result
+        let Some(memory_fence) = self.inner.memory.send_fence_pause().await else {
+            return Err(crate::dev_import::DevImportError::Internal(
+                "Nothing was imported: a provider write that carries memory is still in progress. Try again."
+                    .into(),
+            ));
+        };
+        let host = self.clone();
+        // The fence moves into the blocking task: a cancelled caller cannot release it while the
+        // import still runs (a running blocking task is not cancelled with its awaiting future).
+        tokio::task::spawn_blocking(move || {
+            let _memory_fence = memory_fence;
+            let _guard = host
+                .inner
+                .dev_import_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let result = crate::dev_import::run_import(
+                &host,
+                &host.inner.opts.data_dir,
+                host.inner.opts.dev_data_dir.as_deref(),
+            );
+            host.notify_host_status();
+            result
+        })
+        .await
+        .map_err(|e| crate::dev_import::DevImportError::Internal(format!("dev import join: {e}")))?
     }
 
     /// Person-only dismissal of the one-time first-run offer to import from GOAT 2 (Dev).

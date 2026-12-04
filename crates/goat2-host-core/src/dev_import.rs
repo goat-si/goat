@@ -833,6 +833,13 @@ fn stage_approved_scripts(
     Ok(Staged::Ready((parsed, count)))
 }
 
+/// Test pause point before an import publishes anything: (entered, release).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static DEV_IMPORT_TEST_PAUSE: std::sync::Mutex<
+    Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+> = std::sync::Mutex::new(None);
+
 /// Run the person-only import from the local GOAT 2 (Dev) data directory into `host`.
 ///
 /// Validates all present source files upfront before writing any target file. Never modifies any
@@ -858,6 +865,17 @@ pub fn run_import(
     let staged_projects = stage_projects(target_data_dir, &source_root)?;
     let staged_scripts = stage_approved_scripts(target_data_dir, &source_root)?;
 
+    #[cfg(test)]
+    {
+        let pause = DEV_IMPORT_TEST_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+    }
     // Phase 2: Publish each staged artifact without overwriting any existing target file.
     let settings_status = match staged_settings {
         Staged::SkippedExisting => DevImportSectionStatus::SkippedExisting,
@@ -871,6 +889,17 @@ pub fn run_import(
                 sanitized.memory_dream_require_l1_approval,
                 sanitized.memory_semantic_enabled,
             );
+            // P0-01.8: an import that turns memory off revokes the frozen session memory
+            // durably first, as the settings change does; when that cannot be recorded nothing
+            // is imported.
+            if !mem_cfg.0
+                && host.inner.memory.is_enabled()
+                && let Err(why) = host.inner.memory.revoke_frozen_memory()
+            {
+                return Err(DevImportError::Internal(format!(
+                    "Could not turn memory off for the imported settings: {why}."
+                )));
+            }
             let wrote = host
                 .inner
                 .settings
@@ -976,4 +1005,179 @@ pub fn run_import(
         approved_setup_scripts: approved_setup_scripts_status,
         approved_setup_scripts_imported,
     })
+}
+
+#[cfg(test)]
+mod memory_turn_off_path_tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The production part of a source file: up to its first inline top-level
+    /// `#[cfg(test)] mod name {` (a `mod name;` declaration does not end it).
+    fn production(source: &str) -> &str {
+        let mut at = 0;
+        let mut lines = source.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            if line.trim_end() == "#[cfg(test)]"
+                && lines
+                    .peek()
+                    .is_some_and(|next| next.starts_with("mod ") && next.trim_end().ends_with('{'))
+            {
+                return &source[..at];
+            }
+            at += line.len();
+        }
+        source
+    }
+
+    /// P0-01.8 (light check R2 P1): the import holds the memory send fence until it has finished,
+    /// also when the caller that awaits it is cancelled while it runs: no memory write is admitted
+    /// in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_import_keeps_the_memory_send_fence_until_it_finishes() {
+        use crate::core::{Host, HostOptions};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let dev_dir = root.path().join(".goat2-dev");
+        let target = root.path().join(".goat2");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(
+            dev_dir.join("settings.json"),
+            serde_json::to_vec(&goat2_contracts::HostSettingsFile {
+                version: goat2_contracts::HOST_SETTINGS_FILE_VERSION,
+                settings: goat2_contracts::HostSettings {
+                    memory_enabled: false,
+                    ..Default::default()
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let mut opts = HostOptions::new(target.clone(), 1, "t".into(), "/tmp".into());
+        opts.dev_data_dir = Some(dev_dir);
+        let (store, _) = crate::store::LaneAStore::open(&target).unwrap();
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&target).unwrap(),
+        )
+        .unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *super::DEV_IMPORT_TEST_PAUSE.lock().unwrap() = Some((entered_tx, release_rx));
+        let caller = {
+            let host = host.clone();
+            tokio::spawn(async move { host.import_from_dev().await })
+        };
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("the import runs");
+        // The caller goes away while the import runs.
+        caller.abort();
+        let _ = caller.await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(300),
+                host.inner.memory.send_fence_read()
+            )
+            .await
+            .is_err(),
+            "a memory write was admitted while the cancelled import still runs"
+        );
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), host.inner.memory.send_fence_read())
+            .await
+            .expect("admitted once the import finished");
+        assert!(!host.inner.memory.is_enabled(), "the import finished");
+        host.shutdown().await;
+    }
+
+    /// P0-01.8 (coordinator P2): every production path that sets the memory service's settings
+    /// is listed here. One that can turn memory off revokes the frozen session memory durably
+    /// first (`revoke_frozen_memory`) and refuses the change when that cannot be recorded; the
+    /// startup call applies the settings the service was opened with, so it turns nothing off. A
+    /// new caller fails this test until it is added here, with its revocation.
+    #[test]
+    fn every_memory_turn_off_path_revokes_first() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates dir");
+        let mut sources = Vec::new();
+        for krate in std::fs::read_dir(crates).expect("crates").flatten() {
+            rust_sources(&krate.path().join("src"), &mut sources);
+        }
+        let mut callers: BTreeMap<String, usize> = BTreeMap::new();
+        let mut revoking: Vec<String> = Vec::new();
+        for path in sources {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name == "tests.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let code: String = production(&source)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let calls = code.matches("memory.update_settings(").count()
+                + code.matches("memory.update_settings_v2(").count()
+                + code.matches("memory().update_settings(").count()
+                + code.matches("memory().update_settings_v2(").count();
+            if calls == 0 {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(crates)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if code.contains(".revoke_frozen_memory()") {
+                revoking.push(rel.clone());
+            }
+            callers.insert(rel, calls);
+        }
+        assert_eq!(
+            callers,
+            BTreeMap::from([
+                // Settings change (execute_9): revokes under the memory send fence, or refuses.
+                ("goat2-host-core/src/core/commands.rs".to_owned(), 1),
+                // Host startup: the settings the service was opened with (no turn-off).
+                ("goat2-host-core/src/core/mod.rs".to_owned(), 1),
+                // Dev import: revokes before it writes, or refuses the import.
+                ("goat2-host-core/src/dev_import.rs".to_owned(), 1),
+            ]),
+            "a production path sets the memory settings: list it, and revoke first if it can turn memory off"
+        );
+        for path in [
+            "goat2-host-core/src/core/commands.rs",
+            "goat2-host-core/src/dev_import.rs",
+        ] {
+            assert!(
+                revoking.iter().any(|p| p == path),
+                "{path} can turn memory off but does not revoke the frozen session memory first"
+            );
+        }
+    }
 }

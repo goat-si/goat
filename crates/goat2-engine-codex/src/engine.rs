@@ -16,8 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TerminalLaunch, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    ProviderTarget, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
+    SteerResult, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -162,6 +162,25 @@ impl EngineFactory for CodexEngineFactory {
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
+    }
+
+    /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
+    /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
+    /// (with any frozen <goat_memory>) stay in the session and go out as turn/start
+    /// additionalContext, which [CodexSession::start_turn_gated] gates on every turn.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// The start writes no memory (see [Self::send_gate_support]), so the gate is not used here:
+    /// the host passes the session's memory policy again with every gated turn.
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        let _ = gate;
+        self.start(spec).await
     }
 
     fn terminal_resume(
@@ -1367,6 +1386,8 @@ enum Command {
     StartTurn {
         inputs: Vec<EngineInput>,
         settings: TurnSettings,
+        /// P0-01.8: the turn/start (or adopting turn/steer) is written only under its permit.
+        gate: Option<Arc<dyn SendGate>>,
         reply: oneshot::Sender<TurnStartResult>,
     },
     Steer {
@@ -1428,8 +1449,34 @@ impl CodexSession {
             SteerResult::Unknown { reason } => SteerResult::Unknown { reason: r(reason) },
         }
     }
+
+    async fn send_start(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let (reply, answer) = oneshot::channel();
+        let sent = self.commands.send(Command::StartTurn {
+            inputs,
+            settings: settings.clone(),
+            gate,
+            reply,
+        });
+        if sent.is_err() {
+            return TurnStartResult::Declined {
+                reason: "the Codex process has ended".into(),
+            };
+        }
+        self.redact_start(answer.await.unwrap_or(TurnStartResult::Unknown {
+            reason: "the Codex driver stopped before answering".into(),
+        }))
+    }
 }
 
+/// Continuations: Codex offers none (its goal turns continue inside the run), so
+/// start_continuation and start_continuation_gated keep the trait's default and decline
+/// without writing anything. Steers (turn/steer) carry no additionalContext and need no gate.
 #[async_trait]
 impl EngineSession for CodexSession {
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
@@ -1443,20 +1490,25 @@ impl EngineSession for CodexSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        let (reply, answer) = oneshot::channel();
-        let sent = self.commands.send(Command::StartTurn {
-            inputs,
-            settings: settings.clone(),
-            reply,
-        });
-        if sent.is_err() {
-            return TurnStartResult::Declined {
-                reason: "the Codex process has ended".into(),
-            };
-        }
-        self.redact_start(answer.await.unwrap_or(TurnStartResult::Unknown {
-            reason: "the Codex driver stopped before answering".into(),
-        }))
+        self.send_start(inputs, settings, None).await
+    }
+
+    /// P0-01.8: [Self::start_turn_gated] gates every write that carries GOAT's instructions or
+    /// the turn's memory: turn/start (with additionalContext) and the adopting turn/steer.
+    fn send_gate_support(&self) -> bool {
+        true
+    }
+
+    /// The transport's writer takes the permit right before it writes turn/start (or the
+    /// adopting turn/steer) and drops it after the flush; a refusal writes nothing and answers
+    /// Declined with [SEND_REFUSED_MEMORY_WITHDRAWN], never retried here.
+    async fn start_turn_gated(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        self.send_start(inputs, settings, gate).await
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
@@ -1835,6 +1887,8 @@ struct Dispatch {
     settings: TurnSettings,
     reply: Option<oneshot::Sender<TurnStartResult>>,
     phase: DispatchPhase,
+    /// P0-01.8: the host's send gate for this start's turn/start or adopting turn/steer.
+    gate: Option<Arc<dyn SendGate>>,
 }
 
 struct WaitingSteer {
@@ -2165,8 +2219,9 @@ impl Actor {
             Command::StartTurn {
                 inputs,
                 settings,
+                gate,
                 reply,
-            } => self.start_turn(inputs, settings, reply).await,
+            } => self.start_turn(inputs, settings, gate, reply).await,
             Command::Steer {
                 turn_id,
                 inputs,
@@ -2211,6 +2266,7 @@ impl Actor {
         &mut self,
         inputs: Vec<EngineInput>,
         settings: TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
         reply: oneshot::Sender<TurnStartResult>,
     ) {
         if self.owned.is_some() || self.dispatch.is_some() {
@@ -2308,6 +2364,7 @@ impl Actor {
             input,
             settings,
             reply: Some(reply),
+            gate,
             phase: if let Some(command) = goal_control {
                 DispatchPhase::GoalRead { command }
             } else {
@@ -2351,6 +2408,8 @@ impl Actor {
             }
         });
         tokio::spawn(async move {
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // goal get/set/clear carry only the goal's status and the person's objective.
             let (method, params) = if !mutation {
                 ("thread/goal/get", json!({"threadId": thread}))
             } else {
@@ -2673,6 +2732,8 @@ impl Actor {
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
             let ticket = rejected.ticket();
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // compaction carries only the thread id.
             let result = conn
                 .request_value("thread/compact/start", &json!({"threadId": thread}))
                 .await;
@@ -2718,18 +2779,24 @@ impl Actor {
         ));
         params.additional_context = self.context.clone();
         let attempt = dispatch.attempt;
+        let gate = dispatch.gate.clone();
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
-            // The ticket is taken in the task that writes turn/start, right before the write
-            // (API-key final review P2: not when the task was scheduled).
+            // The ticket is taken in the task that writes turn/start, right before it is handed
+            // to the writer (API-key final review P2: not when the task was scheduled). The send
+            // gate's wait (P0-01.8) can sit between the ticket and the write; that only widens
+            // the window a credential change must miss, so a counted turn stays a true reading.
             // Across sessions the ticket order can differ slightly from the order Codex reads the
             // writes. That cannot misjudge a turn: a turn counts only if no credential change
             // overlapped it, so two counted turns ran on the same credentials and either one's
             // result is a true reading of them.
             let ticket = rejected.ticket();
-            let result = conn.request_value(methods::TURN_START, &params).await;
+            // P0-01.8: the transport's writer takes the gate's permit right before the write.
+            let result = conn
+                .request_value_gated(methods::TURN_START, &params, gate)
+                .await;
             let _ = internal.send(Internal::TurnStartAnswered {
                 attempt,
                 ticket,
@@ -2818,6 +2885,8 @@ impl Actor {
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
+            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+            // turn/steer has no additionalContext and carries only the steer's own input.
             let result = conn.request_value(methods::TURN_STEER, &params).await;
             let _ = internal.send(Internal::SteerAnswered { steer: id, result });
         });
@@ -2954,6 +3023,8 @@ impl Actor {
                 // never sees a goal turn stopped while its goal still reads active (v1 awaits it,
                 // CodexAdapterV2.ts:4080-4090, 5605-5620).
                 let params = json!({ "threadId": thread, "status": "paused" });
+                // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
+                // goal set carries only the goal's status (and the person's objective).
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
                 let goal = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
                     .await
@@ -4024,12 +4095,16 @@ impl Actor {
             client_id.as_deref(),
         );
         dispatch.phase = DispatchPhase::Adopting { turn };
+        // P0-01.8: the start's input (with any turn memory) goes out here: gated like turn/start.
+        let gate = dispatch.gate.clone();
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
             let ticket = rejected.ticket();
-            let result = conn.request_value(methods::TURN_STEER, &params).await;
+            let result = conn
+                .request_value_gated(methods::TURN_STEER, &params, gate)
+                .await;
             let _ = internal.send(Internal::AdoptAnswered {
                 attempt,
                 ticket,
@@ -4104,6 +4179,20 @@ impl Actor {
                         .await;
                 }
             },
+            // P0-01.8: the gate refused the steer's write; nothing reached Codex. The host decides
+            // what to send again; a stop that came meanwhile stops the turn Codex runs, as below.
+            Err(CallError::SendRefused) => {
+                let stopped = self.interrupt_pending;
+                self.finish_dispatch(TurnStartResult::Declined {
+                    reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+                });
+                for inbound in early {
+                    Box::pin(self.handle_inbound(inbound)).await;
+                }
+                if stopped {
+                    self.stop_running_foreign(self.native_running.clone());
+                }
+            }
             // Codex did not take the input (the turn ended, or it cannot be steered): owner
             // 2026-12-04, the start waits for that turn to end and then starts its own (v1 failed
             // here, CodexTurnStartGuard.ts:196-205). Nothing reached Codex.
@@ -4122,19 +4211,7 @@ impl Actor {
                     let target = active_turn_in_mismatch(&error.message)
                         .filter(|t| *t != turn)
                         .or_else(|| self.native_running.clone());
-                    if let Some(target) = target
-                        && self.owned.is_none()
-                        && !self.settled.contains(&target)
-                    {
-                        self.native_running = Some(target.clone());
-                        self.stopped_turns.insert(target.clone());
-                        let targets = vec![(self.codex_thread.clone(), target)];
-                        if self.goal_active {
-                            self.spawn_goal_pause(targets);
-                        } else {
-                            self.spawn_interrupts(targets);
-                        }
-                    }
+                    self.stop_running_foreign(target);
                     return;
                 }
                 // Codex names the turn it runs when the one GOAT steered into is not it (a turn
@@ -4169,6 +4246,25 @@ impl Actor {
                 for inbound in early {
                     Box::pin(self.handle_inbound(inbound)).await;
                 }
+            }
+        }
+    }
+
+    /// A start stopped while it was going into a turn GOAT did not start: stop that turn (once
+    /// it is known, not settled, and no turn of GOAT's runs), pausing the goal first when it is
+    /// active.
+    fn stop_running_foreign(&mut self, target: Option<String>) {
+        if let Some(target) = target
+            && self.owned.is_none()
+            && !self.settled.contains(&target)
+        {
+            self.native_running = Some(target.clone());
+            self.stopped_turns.insert(target.clone());
+            let targets = vec![(self.codex_thread.clone(), target)];
+            if self.goal_active {
+                self.spawn_goal_pause(targets);
+            } else {
+                self.spawn_interrupts(targets);
             }
         }
     }
@@ -5046,6 +5142,8 @@ impl Actor {
                         let internal = self.internal.clone();
                         let thread = self.codex_thread.clone();
                         tokio::spawn(async move {
+                            // P0-01.8: ungated on purpose; goal set carries only the goal's
+                            // status, never GOAT's context (turn/start additionalContext only).
                             let result = conn
                                 .request_value(
                                     "thread/goal/set",
@@ -5072,6 +5170,11 @@ impl Actor {
                     return;
                 }
             },
+            // P0-01.8: the gate refused the write; nothing reached Codex and nothing is retried
+            // here (the host sends again without the withdrawn memory, or on a fresh session).
+            Err(CallError::SendRefused) => self.finish_dispatch(TurnStartResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            }),
             Err(CallError::Rpc(error)) => self.finish_dispatch(TurnStartResult::Declined {
                 reason: error.message,
             }),

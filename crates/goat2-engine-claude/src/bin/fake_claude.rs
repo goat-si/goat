@@ -23,6 +23,10 @@
 //! (close stdin just before answering the named transport request, stdout stays open) and `sleep`.
 //! `expect_wire` may answer a control request with `reply` (success), `replyError` (error) or
 //! `defer` (no answer yet; a later `reply_deferred` entry answers it with success).
+//! `boot` reads stdin until it has answered `initialize` and `mcp_set_servers` (the start
+//! handshake), then stops reading; `hold` logs `{kind:"hold"}` and reads nothing until the file
+//! named by its `file` appears beside the log (bounded, 30 s), so a test can keep a large write
+//! blocked on a full pipe (P0-01.8 send gate tests).
 //!
 //! Environment: `GOAT2_FAKE_CLAUDE_SCRIPT` (transcript path, required), `GOAT2_FAKE_CLAUDE_LOG`
 //! (JSON lines: argv, selected env, cwd, every stdin frame, errors, `done`).
@@ -55,6 +59,8 @@ struct Fake {
     mcp_errors: Value,
     /// `close_stdin` with `exit`: exit instead of answering the named request.
     exit_instead: bool,
+    /// `boot`: return from [Self::next_frame] once `mcp_set_servers` is answered.
+    until_booted: bool,
 }
 
 const LOGGED_ENV: [&str; 15] = [
@@ -193,7 +199,7 @@ impl Fake {
                         self.write(&json!({"type": "control_response", "response": {
                             "subtype": "success", "request_id": id,
                             "response": {"added": names, "removed": [], "errors": errors}}}));
-                        if closing {
+                        if closing || std::mem::take(&mut self.until_booted) {
                             return None;
                         }
                         continue;
@@ -438,6 +444,33 @@ impl Fake {
                     let ms = entry["ms"].as_u64().unwrap_or(0);
                     std::thread::sleep(Duration::from_millis(ms));
                 }
+                "boot" => {
+                    self.until_booted = true;
+                    if let Some(frame) = self.next_frame() {
+                        self.fail(format!("{label}: unexpected frame during boot {frame}"));
+                    }
+                    if self.until_booted {
+                        self.fail(format!("{label}: stdin closed during boot"));
+                    }
+                }
+                "hold" => {
+                    let name = entry["file"].as_str().unwrap_or("release").to_string();
+                    let Some(dir) = std::env::var_os("GOAT2_FAKE_CLAUDE_LOG")
+                        .map(std::path::PathBuf::from)
+                        .and_then(|log| log.parent().map(std::path::Path::to_path_buf))
+                    else {
+                        self.fail(format!("{label}: hold needs GOAT2_FAKE_CLAUDE_LOG"));
+                    };
+                    self.log(json!({"kind": "hold", "file": name}));
+                    let until = std::time::Instant::now() + Duration::from_secs(30);
+                    while !dir.join(&name).exists() {
+                        if std::time::Instant::now() >= until {
+                            self.fail(format!("{label}: {name} was not released within 30 s"));
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    self.log(json!({"kind": "released", "file": name}));
+                }
                 "close_stdout" => {
                     // The process stays alive with stdin and stderr open.
                     let _ = std::io::stdout().lock().flush();
@@ -657,6 +690,7 @@ fn main() {
         deferred: None,
         mcp_errors: json!({}),
         exit_instead: false,
+        until_booted: false,
     };
     if let Some(errors) = fake
         .entries
