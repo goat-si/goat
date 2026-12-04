@@ -36,13 +36,14 @@ import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 
 export function ThreadFileNavigatorPane(props: {
   readonly cwd: string;
+  readonly threadId?: string | null;
   readonly environmentId: EnvironmentId;
   readonly headerInset: number;
   readonly projectName: string;
   readonly selectedPath: string | null;
   readonly onSelectFile: (path: string) => void;
 }) {
-  const workspaceKey = JSON.stringify([props.environmentId, props.cwd]);
+  const workspaceKey = JSON.stringify([props.environmentId, props.cwd, props.threadId ?? null]);
   // The pane stays mounted across thread switches; a query only filters the workspace it was typed in.
   const [search, setSearch] = useState({ workspaceKey, query: "" });
   const searchQuery = search.workspaceKey === workspaceKey ? search.query : "";
@@ -80,17 +81,19 @@ export function ThreadFileNavigatorPane(props: {
     environmentId: props.environmentId,
     cwd: canReadFiles ? props.cwd : null,
     searchQuery,
+    threadId: props.threadId,
   });
   const handlePreviewFile = useCallback(
     (relativePath: string) => {
       preloadWorkspaceFileContents({
         cwd: props.cwd,
+        threadId: props.threadId,
         environmentId: props.environmentId,
         relativePath,
         theme: highlightTheme,
       });
     },
-    [highlightTheme, props.cwd, props.environmentId],
+    [highlightTheme, props.cwd, props.environmentId, props.threadId],
   );
   const nativeHeaderRightBarButtonItems = useMemo(
     () =>

@@ -1600,6 +1600,10 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitInit": {
+          "$ref": "#/$defs/GitInitResult",
+          "description": "Result of `git_init`. Absent-only; null is invalid."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -3436,6 +3440,22 @@
       ],
       "type": "object"
     },
+    "DiffFileContents": {
+      "description": "Answer to `vcs_diff_file_contents`: full old and new UTF-8 file contents between two commits\na `vcs_diff` answer named (v1 `ReviewDiffFileContentsResult`,\n`packages/contracts/src/review.ts:90-94` @ 064e2b2814d).",
+      "properties": {
+        "newContents": {
+          "type": "string"
+        },
+        "oldContents": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oldContents",
+        "newContents"
+      ],
+      "type": "object"
+    },
     "DiffFileStat": {
       "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
       "properties": {
@@ -5042,6 +5062,18 @@
         "branch",
         "forced",
         "deletedSha"
+      ],
+      "type": "object"
+    },
+    "GitInitResult": {
+      "description": "Answer to `git_init`.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
       ],
       "type": "object"
     },
@@ -16580,6 +16612,13 @@
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
         },
+        "wokeAt": {
+          "description": "Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's\nsnooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`\npast the wake seq, when a person replies, or when the thread is snoozed, settled,\narchived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by\nthe host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or\n`goat.jsonl`. Omitted when None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workspace": {
           "anyOf": [
             {
@@ -20929,6 +20968,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "remoteAssets": {
+          "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"
@@ -20939,6 +20982,14 @@
         },
         "remotePanels": {
           "description": "This host routes remote-thread Files, terminal and Git/Version Control frames to the\nthread's owning machine over authenticated peer links.",
+          "type": "boolean"
+        },
+        "remoteSecretAnswers": {
+          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "type": "boolean"
+        },
+        "remoteSkills": {
+          "description": "This host reads the skills of a thread on another machine from that machine\n(`rescan_global_skills` with `threadId` and `machine`) for the composer's `$` menu.\nClients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteThreadCommands": {
@@ -20995,7 +21046,8 @@
             "$ref": "#/$defs/PhoneRow"
           },
           "maxItems": 8,
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "subId": {
           "type": "string"
@@ -21381,9 +21433,14 @@
         "scopes": {
           "description": "Host-authoritative GOAT 1 scopes granted to this paired device session.\nAbsent on older hosts (client falls back to legacy scopes); an explicit empty list\ngrants zero scopes (fail-closed).",
           "items": {
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_-]*:[a-z0-9:_-]*[a-z0-9_-]$",
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
         },
         "trustLevel": {
           "$ref": "#/$defs/PhoneTrustLevel",
@@ -21804,6 +21861,35 @@
         "reqId",
         "threadId",
         "patch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiffFileContents].",
+      "properties": {
+        "contents": {
+          "$ref": "#/$defs/DiffFileContents"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff_file_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "contents"
       ],
       "type": "object"
     },

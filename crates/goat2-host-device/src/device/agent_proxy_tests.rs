@@ -42,7 +42,7 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
                 Json(json!({
                     "jsonrpc": "2.0",
                     "id": body["id"],
-                    "result": { "client": passthrough }
+                    "result": { "ok": true, "client": passthrough, "data": { "artifacts": [{ "artifactId": "a1" }] } }
                 })),
             )
         } else {
@@ -172,6 +172,21 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
     assert_eq!(tok_a, tok_a_again);
     assert_ne!(tok_a, tok_b);
     assert_ne!(tok_a, UPSTREAM_SECRET);
+    const SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    proxy.grant_session(
+        "s-a",
+        LOCAL_DEVICE_HOST_ID,
+        Some("proj-a"),
+        SIM,
+        DevicePlatform::Ios,
+    );
+    proxy.grant_session(
+        "s-b",
+        LOCAL_DEVICE_HOST_ID,
+        Some("proj-b"),
+        SIM,
+        DevicePlatform::Ios,
+    );
 
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
@@ -191,7 +206,7 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
             "jsonrpc": "2.0",
             "id": 7,
             "method": "agent_device.command",
-            "params": { "token": tok_a, "command": "snapshot" }
+            "params": { "token": tok_a, "session": "s-a", "command": "snapshot" }
         }))
         .send()
         .await
@@ -199,6 +214,25 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
     assert_eq!(rpc_ok.status(), StatusCode::OK);
     let rpc_body: Value = rpc_ok.json().await.unwrap();
     assert_eq!(rpc_body["result"]["client"], "agent-device-cli");
+
+    // Methods whose device the daemon picks (leases, install from source) are refused for a valid token.
+    for method in [
+        "agent_device.lease.allocate",
+        "agent_device.install_from_source",
+    ] {
+        let refused = http
+            .post(format!("{proxy_base}/rpc"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": method,
+                "params": { "token": tok_a, "session": "s-a", "platform": "ios" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
+    }
 
     // Mismatched header vs body token is rejected.
     let rpc_mismatch = http
@@ -304,7 +338,7 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
     assert_eq!(leak_guard.status(), StatusCode::BAD_GATEWAY);
     assert!(!leak_guard.text().await.unwrap().contains(UPSTREAM_SECRET));
 
-    // /artifacts/a1 enforces auth and forwards bytes.
+    // /artifacts/a1 enforces auth and forwards bytes of an artifact proj-a's RPC returned.
     let art_unauth = http
         .get(format!("{proxy_base}/artifacts/a1"))
         .send()
@@ -386,7 +420,7 @@ async fn proxy_enforces_routes_token_consistency_rewrites_rpc_and_preflight_and_
             "jsonrpc": "2.0",
             "id": 11,
             "method": "agent_device.command",
-            "params": { "token": tok_b }
+            "params": { "token": tok_b, "session": "s-b", "command": "snapshot" }
         }))
         .send()
         .await

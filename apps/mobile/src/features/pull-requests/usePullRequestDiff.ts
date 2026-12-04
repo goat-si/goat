@@ -27,6 +27,7 @@ export type PullRequestParams = {
   readonly repository: string;
   readonly number: number;
   readonly host?: string;
+  readonly threadId?: string;
   readonly navigationUrl?: string;
   readonly navigationId?: number;
   readonly initialSummary?: PullRequestListEntry | PullRequestSummary;
@@ -42,6 +43,7 @@ export function pullRequestParams(params: PullRequestParams): PullRequestParams 
     repository: params.repository,
     number: params.number,
     ...(params.host === undefined ? {} : { host: params.host }),
+    ...(params.threadId === undefined ? {} : { threadId: params.threadId }),
     ...(params.navigationUrl === undefined ? {} : { navigationUrl: params.navigationUrl }),
     ...(params.navigationId === undefined ? {} : { navigationId: params.navigationId }),
     ...(params.initialSummary === undefined ? {} : { initialSummary: params.initialSummary }),
@@ -56,6 +58,7 @@ export function pullRequestTarget(params: PullRequestParams) {
       repository: params.repository,
       number: params.number,
       ...(params.host ? { host: params.host } : {}),
+      ...(params.threadId?.startsWith("goat2-remote:") ? { threadId: params.threadId } : {}),
     },
   };
 }

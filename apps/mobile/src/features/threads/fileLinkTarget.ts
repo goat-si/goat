@@ -49,6 +49,7 @@ export async function findFileLinkTarget(input: {
         environmentId,
         input: {
           cwd: root,
+          ...(input.threadId.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}),
           query: workspaceLinkLookupQuery(relativePath, root) ?? relativePath,
           kind: "file",
           limit: WORKSPACE_BASENAME_LOOKUP_LIMIT,
@@ -62,6 +63,7 @@ export async function findFileLinkTarget(input: {
   const lookup = async () => {
     const own = await searchRoot(workspaceRoot);
     let match = pickWorkspaceLinkMatch(relativePath, workspaceRoot, own.entries);
+    if (input.threadId.startsWith("goat2-remote:")) return match ?? relativePath;
     const otherProject = match === null;
     if (otherProject) {
       const threadProjectId = appAtomRegistry.get(
