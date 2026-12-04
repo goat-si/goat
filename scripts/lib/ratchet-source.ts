@@ -126,7 +126,8 @@ export function analyzeRustSource(file: string, text: string): RatchetFinding[] 
 
 // Sites that spawn a child or make a pipe or socketpair. On macOS std/tokio/mio set close-on-exec in a
 // second call, so each must run inside goat2_engine_api::spawn_guard (docs/lanes/goat2_spawn_cloexec.md).
-const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\s*\(|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\s*\(|\bsocketpair\s*\(|(?<!\bfn\s+)\bpipe\s*\(|\bposix_spawnp?\s*\(/gu;
+// Calls, and paths to the creating functions (a function reference runs wherever it is called).
+const SPAWN_OR_DESCRIPTOR = /\.\s*spawn\s*\(\s*\)|\bCommand(?:Ext)?::spawn\b|\b(?:UnixStream|UnixDatagram|Socket)::pair(?:_raw)?\b|\b(?:io|libc|unistd)::pipe\b|(?<!\bfn\s+)\bpipe\s*\(|(?<!\bfn\s+)\bsocketpair\b|(?<!\bfn\s+)\bposix_spawnp?\b/gu;
 // Spawn and wait in one call: never guarded, the lock would be held for the child's whole life.
 const SPAWN_AND_WAIT = /\.\s*output\s*\(\s*\)|\bCommand(?:Ext)?::(?:output|status)\s*\(/gu;
 // `.status()` is also an HTTP response's or a service's: it counts when its statement builds a Command
@@ -139,20 +140,24 @@ function statementBefore(code: string, index: number): string {
   return code.slice(start + 1, index);
 }
 const GUARD_CALL = /\b(?:spawn_locked|create_locked)\s*$/u;
-// The guard's argument must be one synchronous closure that runs the site itself: an async block or a
-// second closure head would run it after the lock is released.
+// The guard's argument must be one synchronous closure that runs the site itself, or the creating
+// function's path alone (`create_locked(UnixStream::pair)`): an async block, a second closure head or a
+// nested `fn` item would run it after the lock is released.
 const GUARD_BODY = /^\s*(?:move\s+)?\|[^|]*\|(?<rest>[^]*)$/u;
+const PATH_PREFIX = /^\s*(?:[A-Za-z_]\w*\s*::\s*)*$/u;
 
-/** Whether the match at `index` runs directly inside a `spawn_locked(` / `create_locked(` closure. */
-function insideSpawnGuard(code: string, index: number): boolean {
+/** Whether the match at `index..end` runs directly inside a `spawn_locked(` / `create_locked(` call. */
+function insideSpawnGuard(code: string, index: number, end: number): boolean {
   let depth = 0;
   for (let i = index - 1; i >= 0; i--) {
     if (code[i] === ")") depth++;
     else if (code[i] === "(") {
       if (depth > 0) { depth--; continue; }
       if (!GUARD_CALL.test(code.slice(Math.max(0, i - 64), i))) continue;
-      const rest = GUARD_BODY.exec(code.slice(i + 1, index))?.groups?.rest;
-      return rest !== undefined && !rest.includes("|") && !/\basync\b|\.\s*await\b/u.test(rest);
+      const before = code.slice(i + 1, index);
+      if (PATH_PREFIX.test(before) && /^\s*\)/u.test(code.slice(end))) return true;
+      const rest = GUARD_BODY.exec(before)?.groups?.rest;
+      return rest !== undefined && !rest.includes("|") && !/\basync\b|\.\s*await\b|\bfn\b/u.test(rest);
     }
   }
   return false;
@@ -167,7 +172,7 @@ export function unlockedSpawnSites(file: string, code: string): RatchetFinding[]
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   for (const m of code.matchAll(SPAWN_OR_DESCRIPTOR)) {
-    if (insideSpawnGuard(code, m.index ?? 0)) continue;
+    if (insideSpawnGuard(code, m.index ?? 0, (m.index ?? 0) + m[0].length)) continue;
     sites.push({ ratchet: "unlocked-spawns-and-pipes", file, line: (code.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
   }
   return sites.sort((a, b) => a.line - b.line);

@@ -42,6 +42,8 @@ test('spawns, pipes and socketpairs count outside one direct spawn_locked/create
     'let p = create_locked(move || UnixStream::pair());',
     'let p = unix_stream_pair()?;',
     'let p = create_locked(UnixStream::pair)?;',
+    'let p = create_locked(std::os::unix::net::UnixStream::pair)?;',
+    'let p = create_locked(std::io::pipe)?;',
     'fn pipe(a: u8) -> u8 { a }',
     '// cmd.spawn()\nlet s = "cmd.output()";',
     '#[cfg(test)]\nmod tests { fn t() { cmd.spawn(); cmd.output(); UnixStream::pair(); } }',
@@ -64,6 +66,10 @@ test('spawns, pipes and socketpairs count outside one direct spawn_locked/create
     ['let (a, b) = UnixStream::pair()?;\nlet (c, d) = tokio::net::UnixStream::pair()?;', [1, 2]],
     ['let (r, w) = pipe()?;\nlet rc = libc::pipe(fds.as_mut_ptr());\nlet rc = libc::socketpair(1, 1, 0, p);', [1, 2, 3]],
     ['let rc = libc::posix_spawnp(&mut pid, p, &a, &b, v, e);', [1]],
+    ['let f = spawn_locked(|| { fn later() { Command::new("x").spawn(); } later });', [1]],
+    ['let make = UnixStream::pair;\nlet p = make()?;', [1]],
+    ['let make = std::io::pipe;\nlet f: fn() = libc::socketpair;', [1, 2]],
+    ['let p = create_locked(|| make)(UnixStream::pair);', [1]],
   ];
   for (const [text, lines] of unguarded) assert.deepEqual(sites('crates/a/src/lib.rs', text), lines, text);
   assert.deepEqual(sites('crates/a/tests/spawn.rs', 'cmd.spawn();'), []);

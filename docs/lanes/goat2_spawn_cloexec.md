@@ -19,28 +19,32 @@ or spawn while its own descriptor is open); never call it from a `pre_exec` hook
   still inherit a guarded descriptor and a guarded spawn can still inherit an unguarded one.
 
 Ratchet `unlocked-spawns-and-pipes` (`scripts/lib/ratchet-source.ts`): production Rust `.spawn()`,
-`Command::spawn(`, `.output()`, Command `.status()` (statement builds a Command or receiver named
-cmd/command), `UnixStream|UnixDatagram|Socket::pair(`, `socketpair(`, `pipe(`, `posix_spawn(p)(`.
-`.spawn()`/pair/pipe/posix_spawn count as guarded only directly inside one `spawn_locked(`/`create_locked(`
-closure (no async, no .await, no second closure head before them); `.output()`/`.status()` always count.
-Per-file caps in `scripts/lib/spawn-guard-allowlist.ts` (104 sites in 66 files at slice 1); any other
-file has cap 0. Caps only go down. Not caught lexically: macros, renamed imports (`use Command as C`),
-a Command `.status()` under another receiver name, a raw site swapped for another in the same file.
+`Command::spawn`, `.output()`, Command `.status()` (statement builds a Command or receiver named
+cmd/command), `UnixStream|UnixDatagram|Socket::pair`, `io|libc|unistd::pipe`, `pipe(`, `socketpair`,
+`posix_spawn(p)`, as calls or as function references. A call counts as guarded only directly inside one
+`spawn_locked(`/`create_locked(` closure (no async, .await, second closure head or `fn` item before it); a
+function path only as the whole argument (`create_locked(UnixStream::pair)`); `.output()`/`.status()`
+always count. Per-file caps in `scripts/lib/spawn-guard-allowlist.ts` (105 sites in 67 files at slice 1);
+any other file has cap 0. Caps only go down. Not caught lexically: macros, renamed imports
+(`use Command as C`), a Command `.status()` under another receiver name, a raw site swapped for another
+in the same file.
 
 ## Proof (slice 1)
 `crates/goat2-engine-api/tests/spawn_guard_stress.rs` (own test binary, every spawn and descriptor in it
 locked). A far end is checked from the near end after its owner closed it: EOF = closed, EAGAIN = some
 process holds it. macOS can close a child's copies a few ms after `posix_spawn`/`waitpid` returns (seen
 up to 100 ms under load, also with the lock), so an end closed within 1 s counts as "late" and only one
-held longer counts as inherited; every child lives 3 s.
+held longer counts as inherited; every child that can inherit stays alive until all checks are done.
 - `a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec`: a raw socketpair without close-on-exec is
   held open inside `create_locked`; a spawn asked for meanwhile must not finish within 2 s, must finish
   after, and its child must not hold the far end.
-- `guarded_descriptors_never_reach_a_child_spawned_meanwhile`: socketpairs and pipes against 400 `sleep 3`
-  holders and shells with piped stdout.
-macOS (juniui-Macmini, load 7-11 on 10 cores), lock replaced by a passthrough: both tests fail in every
-run (forced window: spawn ran inside it; stress: 2-6 inherited ends per run, plus a spawn-to-spawn
-stdout pipe). With the lock: both pass, 0 inherited.
+- `guarded_descriptors_never_reach_a_child_spawned_meanwhile`: socketpairs and pipes against 400 `sleep`
+  holders and shells with piped stdout that close it and say so on stderr (spawn against spawn); signal
+  reads are bounded (10 s, missing = inconclusive).
+macOS (juniui-Macmini, load 5-11 on 10 cores), lock replaced by a passthrough: both tests fail in every
+run (forced window: spawn ran inside it; stress: 2-6 inherited ends and 220-340 late closes per run;
+an earlier version also caught a spawn-to-spawn stdout pipe). With the lock: both pass, 0 inherited,
+0-1 late closes.
 `goat2-host-cua` `overlay_channel_pair_waits_for_the_descriptor_lock`: red with the raw
 `UnixStream::pair`, green through `unix_stream_pair()`.
 

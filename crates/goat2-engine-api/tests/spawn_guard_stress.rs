@@ -4,15 +4,16 @@
 //! thread in between keeps that end for its life. This is its own test binary: every spawn and every
 //! descriptor in it goes through the lock, and no other test spawns beside it.
 //!
-//! An inherited end is found from the other side: after its last known owner here closed it, a
-//! nonblocking read of the near end sees end-of-file once every copy is closed and `EAGAIN` while one
-//! is open. macOS can close a child's copies a few milliseconds after `posix_spawn` or `waitpid` has
-//! returned (seen up to 100 ms under load), so an end that closes within [SETTLE] counts as closed late;
-//! only one still open after it is held by a child for its life. Every child here lives three times
-//! [SETTLE], so an inherited end cannot pass for a late close.
+//! An inherited end is found from the other side: after its last known owner closed it, a nonblocking
+//! read of the near end sees end-of-file once every copy is closed and `EAGAIN` while one is open.
+//! macOS can close a child's copies a few milliseconds after `posix_spawn` or `waitpid` has returned
+//! (seen up to 100 ms under load), so an end that closes within [SETTLE] counts as closed late; one still
+//! open after it is held by a child. Every child that can inherit stays alive until all checks are done,
+//! so an inherited end cannot pass as a late close.
 #![cfg(unix)]
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -22,9 +23,9 @@ use std::time::{Duration, Instant};
 use goat2_engine_api::spawn_guard::{create_locked, spawn_locked, unix_stream_pair};
 
 const SETTLE: Duration = Duration::from_secs(1);
-const HOLDER_LIFE: &str = "3";
+const SIGNAL_TIMEOUT: Duration = Duration::from_secs(10);
 const HOLDER_SPAWNS: usize = 400;
-const HOLDERS_ALIVE: usize = 96;
+const SPAWN_PACE: Duration = Duration::from_millis(25);
 
 /// Kills and reaps every child still owned, also when the test panics.
 struct Reaper(VecDeque<Child>);
@@ -111,16 +112,46 @@ impl Tally {
     }
 }
 
-fn spawn_quiet(program: &str, args: &[&str], stdout: Stdio) -> Child {
+fn spawn_child(program: &str, args: &[&str], stdout: Stdio, stderr: Stdio) -> Child {
     spawn_locked(|| {
         Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
     })
     .unwrap_or_else(|e| panic!("spawn {program}: {e}"))
+}
+
+/// Reads exactly `expected` from `stream` within [SIGNAL_TIMEOUT]; a missing signal is inconclusive.
+fn read_signal(stream: &mut (impl Read + AsFd), expected: &[u8]) {
+    let deadline = Instant::now() + SIGNAL_TIMEOUT;
+    let mut got = Vec::new();
+    while got.len() < expected.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut poll = libc::pollfd {
+            fd: stream.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` points at one initialized pollfd for an open descriptor.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        assert!(
+            ready > 0,
+            "inconclusive: no {expected:?} within {SIGNAL_TIMEOUT:?}"
+        );
+        let mut buf = [0u8; 16];
+        let want = (expected.len() - got.len()).min(buf.len());
+        let n = stream.read(&mut buf[..want]).expect("read signal");
+        assert!(n > 0, "the child closed before signalling {expected:?}");
+        got.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(got, expected);
 }
 
 /// A raw socketpair without close-on-exec, the state std leaves it in on macOS between its two calls.
@@ -169,7 +200,7 @@ fn a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec() {
             let (near, far) = raw_socketpair();
             opened_tx.send(()).expect("signal open window");
             attempting_rx
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(SIGNAL_TIMEOUT)
                 .expect("inconclusive: the spawner never reached its spawn");
             // A spawn that is not held back finishes in milliseconds.
             let spawned_inside_window = spawned_rx.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -179,13 +210,14 @@ fn a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec() {
         })
     });
     opened_rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(SIGNAL_TIMEOUT)
         .expect("creator opened its window");
     let spawner = std::thread::spawn(move || {
         attempting_tx.send(()).expect("signal attempt");
-        let holder = Reaper(VecDeque::from([spawn_quiet(
+        let holder = Reaper(VecDeque::from([spawn_child(
             "sleep",
-            &["5"],
+            &["60"],
+            Stdio::null(),
             Stdio::null(),
         )]));
         let _ = spawned_tx.send(());
@@ -194,10 +226,11 @@ fn a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec() {
     let (spawned_inside_window, near, far, spawned_rx) = creator.join().expect("creator thread");
     if !spawned_inside_window {
         spawned_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(SIGNAL_TIMEOUT)
             .expect("the spawn never ran after the window closed");
     }
     let holder = spawner.join().expect("spawner thread");
+    // The holder lives until it is dropped below, after the check.
     let far_end = close_and_check(near.as_fd(), || drop(far));
     drop(holder);
     assert!(
@@ -212,8 +245,9 @@ fn a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec() {
 }
 
 /// Three threads race: one makes socketpairs and pipes and checks their far ends; one spawns shells
-/// with a piped stdout that say "ready", close their stdout and sleep, and checks that pipe (spawn
-/// against spawn); the test thread keeps [HOLDERS_ALIVE] `sleep` children alive as holders.
+/// with piped stdout and stderr that close their stdout, say so on stderr and sleep, and checks that
+/// stdout pipe (spawn against spawn); the test thread starts [HOLDER_SPAWNS] `sleep` holders. Shells
+/// and holders all live until every check is done.
 #[test]
 fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
     let stop = Arc::new(AtomicBool::new(false));
@@ -243,40 +277,37 @@ fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
             let mut tally = Tally::default();
             let mut alive = Reaper(VecDeque::new());
             while !stop.load(Ordering::SeqCst) {
-                if alive.0.len() == HOLDERS_ALIVE
-                    && let Some(mut oldest) = alive.0.pop_front()
-                {
-                    oldest.wait().expect("reap shell");
-                }
-                let script = format!("echo ready; exec >&-; exec sleep {HOLDER_LIFE}");
-                let mut child = spawn_quiet("/bin/sh", &["-c", &script], Stdio::piped());
-                let mut stdout = child.stdout.take().expect("piped stdout");
+                let mut child = spawn_child(
+                    "/bin/sh",
+                    &["-c", "exec >&-; echo closed >&2; exec sleep 60"],
+                    Stdio::piped(),
+                    Stdio::piped(),
+                );
+                let stdout = child.stdout.take().expect("piped stdout");
+                let mut stderr = child.stderr.take().expect("piped stderr");
                 alive.0.push_back(child);
-                let mut ready = [0u8; 6];
-                std::io::Read::read_exact(&mut stdout, &mut ready).expect("shell said ready");
-                assert_eq!(&ready, b"ready\n");
-                // The shell closes its own copy next; any other copy belongs to a child that inherited it.
+                // The shell has closed its own stdout; any other copy was inherited by a child.
+                read_signal(&mut stderr, b"closed\n");
                 tally.add(close_and_check(stdout.as_fd(), || ()));
+                std::thread::sleep(SPAWN_PACE);
             }
-            tally
+            (tally, alive)
         })
     };
 
     let mut holders = Reaper(VecDeque::new());
     for _ in 0..HOLDER_SPAWNS {
-        if holders.0.len() == HOLDERS_ALIVE
-            && let Some(mut oldest) = holders.0.pop_front()
-        {
-            oldest.wait().expect("reap sleep");
-        }
         holders
             .0
-            .push_back(spawn_quiet("sleep", &[HOLDER_LIFE], Stdio::null()));
+            .push_back(spawn_child("sleep", &["60"], Stdio::null(), Stdio::null()));
+        std::thread::sleep(SPAWN_PACE);
     }
     stop.store(true, Ordering::SeqCst);
     let creator = creator.join().expect("creator thread");
-    let piped = piped.join().expect("piped spawner thread");
+    let (piped, shells) = piped.join().expect("piped spawner thread");
+    // Holders and shells outlive every check: they are killed only now.
     drop(holders);
+    drop(shells);
 
     eprintln!(
         "spawn_guard stress: {HOLDER_SPAWNS} holders; creator {creator:?}; piped spawns {piped:?}"
