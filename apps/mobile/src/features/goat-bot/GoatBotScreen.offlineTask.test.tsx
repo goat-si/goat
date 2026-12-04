@@ -128,6 +128,21 @@ it("opened offline before Home ever read the work list, the chat keeps the work 
   }
 });
 
+it("hands Home the work list the chat keeps, so both list the same work offline (S2f P2-a)", async () => {
+  setupTaskNavigation();
+  screenSession.supportsTaskThreads = true;
+  const keptWork = { scope: JSON.stringify(["env", null]), list: { rows: [], remoteWork: [] } };
+  Object.assign(screenSession, { homeConnected: false, availability: "home_offline", keptWork });
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(screenSession.homeWork).toBe(keptWork);
+  } finally {
+    await view.unmount();
+    Object.assign(screenSession, { availability: "ready", keptWork: null, homeWork: undefined });
+    setupTaskNavigation();
+  }
+});
+
 it("offline, a card without Open task still opens its reachable work thread", async () => {
   setupTaskNavigation();
   remote.connected = ["remote"];

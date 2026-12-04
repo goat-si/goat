@@ -1,4 +1,19 @@
+import type { ChannelListBotThreadsResult } from "@goat/contracts";
 import { useMemo, useState } from "react";
+
+/**
+ * Where a bot's work list is kept while its computer is offline: per computer and bot, the way the
+ * list is read, never per conversation thread. The chat and Home both keep it here, so a thread
+ * change just before a drop cannot leave one of them without it.
+ */
+export const goatBotWorkListScope = (environmentId: string | null, botId: string | null) =>
+  JSON.stringify([environmentId, botId]);
+
+/** The work list the chat keeps for its computer and bot, for Home when it has none of its own. */
+export interface GoatBotKeptWork {
+  readonly scope: string;
+  readonly list: ChannelListBotThreadsResult;
+}
 
 /**
  * The last answer read for this scope, kept while its computer is offline so the work it listed
@@ -15,4 +30,18 @@ export function useKeptWhileOffline<T>(data: T | null, scope: string, offline: b
   )
     setKept({ scope, signature, data });
   return data ?? (offline && kept?.scope === scope ? kept.data : null);
+}
+
+/**
+ * A work read kept per computer and bot while offline (see goatBotWorkListScope); with no read of
+ * its own, the chat's kept list for the same scope, so Home lists whatever the chat left to it.
+ */
+export function useKeptWork<T>(
+  data: T | null,
+  scope: string,
+  offline: boolean,
+  chat?: { readonly scope: string; readonly list: T } | null,
+): T | null {
+  const kept = useKeptWhileOffline(data, scope, offline);
+  return kept ?? (offline && chat?.scope === scope ? chat.list : null);
 }

@@ -25,35 +25,42 @@ export function GoatBotReplyCards(props: {
   readonly renderText: (text: string, repository: GoatBotReplyRepository | null) => ReactNode;
   /** Shown under the reply's last words, such as a memory link. */
   readonly footer?: ReactNode;
+  /** Words without the chat's bubble, for a reply read on a page of its own. */
+  readonly bare?: boolean;
 }) {
   const parts = useMemo(() => splitGoatBotReply(props.text), [props.text]);
   const keys = useMemo(() => goatBotReplyPartKeys(props.text, parts), [parts, props.text]);
   const repository = useMemo(() => goatBotChangeRequestContext(props.text), [props.text]);
+  const Words = props.bare ? View : GoatBotCard;
   if (parts.length === 1 && parts[0]?.kind === "prose") {
     return (
-      <GoatBotCard>
+      <Words>
         {props.renderText(props.text, repository)}
         {props.footer}
-      </GoatBotCard>
+      </Words>
     );
   }
   return (
-    <View className="gap-1">
+    <View className={props.bare ? "gap-3" : "gap-1"}>
       {parts.map((part, index) => {
         const last = index === parts.length - 1;
         return part.kind === "table" ? (
-          <GoatBotTableCard key={keys[index]} columns={part.columns} markdown={part.markdown}>
+          <GoatBotTableCard
+            key={keys[index]}
+            columns={part.columns}
+            markdown={goatBotReplyPartSource(part)}
+          >
             {props.renderText(goatBotReplyPartSource(part), repository)}
           </GoatBotTableCard>
         ) : (
-          <GoatBotCard key={keys[index]}>
+          <Words key={keys[index]}>
             {props.renderText(goatBotReplyPartSource(part), repository)}
             {last ? props.footer : null}
-          </GoatBotCard>
+          </Words>
         );
       })}
       {parts.at(-1)?.kind === "table" && props.footer ? (
-        <GoatBotCard>{props.footer}</GoatBotCard>
+        <Words>{props.footer}</Words>
       ) : null}
     </View>
   );

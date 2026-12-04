@@ -53,6 +53,9 @@ const screenSession = vi.hoisted(() => ({
   moveTarget: null as { environmentId: string; label: string } | null,
   // Each task's newest chip in the conversation, which says which questions it took answers to.
   taskChips: new Map() as ReadonlyMap<string, unknown>,
+  // The work list the session keeps for its computer and bot, and what Home was handed of it.
+  keptWork: null as unknown,
+  homeWork: undefined as unknown,
 }));
 // Where the screen navigates, and which remote computers a card's work thread can reach.
 const navigation = vi.hoisted(() => ({ dispatch: vi.fn() }));
@@ -204,10 +207,12 @@ vi.mock("./MobileBotWork", () => ({
     onDraft?: (text: string) => boolean;
     onEditBot?: () => void;
     onDismissed?: () => void;
+    chatWork?: unknown;
   }) => {
     screenSession.workTaskId = props.taskId;
     screenSession.homeOpen = props.open ?? false;
     screenSession.chatTasks = props.chatTasks ?? [];
+    screenSession.homeWork = props.chatWork;
     screenSession.draft = props.onDraft ?? null;
     screenSession.editBot = props.onEditBot ?? null;
     screenSession.homeGone = props.onDismissed ?? null;
@@ -585,6 +590,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       supportsTaskThreads: screenSession.supportsTaskThreads,
       homeConnected: screenSession.homeConnected,
       homeListsWork: screenSession.homeListsWork,
+      keptWork: screenSession.keptWork,
       homeLabel: screenSession.homeLabel,
       homeKnown: screenSession.homeKnown,
       refusedBy: screenSession.refusedBy,

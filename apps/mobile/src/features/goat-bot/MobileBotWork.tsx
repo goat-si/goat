@@ -45,7 +45,7 @@ import { message } from "./mobileBotHomeItems";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
-import { useKeptWhileOffline } from "./useKeptWhileOffline";
+import { type GoatBotKeptWork, goatBotWorkListScope, useKeptWork } from "./useKeptWhileOffline";
 import { useMobileBotWorkHistory } from "./useMobileBotWorkHistory";
 import { useMobileHistoryAnnouncements } from "./useMobileHistoryAnnouncements";
 import { useAfterSheetGone } from "./useAfterSheetGone";
@@ -63,11 +63,7 @@ const STICKY_TABS_CLEARANCE = 56;
 /** How many times a scroll to an unmeasured entry is tried again as the list lays out more. */
 const SCROLL_RETRIES = 3;
 const NO_WORDINGS: MobileNoteWordings = new Map();
-type HomeScroll = {
-  readonly key: string;
-  readonly viewPosition: number;
-  readonly viewOffset: number;
-};
+type HomeScroll = Readonly<{ key: string; viewPosition: number; viewOffset: number }>;
 import {
   MOBILE_CHECK_IN_DRAFT,
   type MobileCheckInDraft,
@@ -118,8 +114,7 @@ export function MobileBotWork(props: {
   readonly botAccent?: GoatBotAccent | null | undefined;
   /** The main bot, named on a member's inherited model. */
   readonly main?: Pick<BotProfile, "name"> | null;
-  /** Puts a message in the chat's composer; absent while the chat cannot send. */
-  /** Fills the chat's message box; false when the box already holds a message. */
+  /** Fills the chat's message box, false when it already holds one; absent while it cannot send. */
   readonly onDraft?: ((text: string) => boolean) | undefined;
   /** Opens Edit bot for this member; absent for the main bot or when it cannot be edited. */
   readonly onEditBot?: (() => void) | undefined;
@@ -127,6 +122,8 @@ export function MobileBotWork(props: {
   readonly onDismissed?: (() => void) | undefined;
   /** Task cards in the conversation; the Tasks tab lists the ones the server no longer does. */
   readonly chatTasks?: ReadonlyArray<GoatBotTaskCard>;
+  /** The chat's kept work list for this computer and bot; offline, Home lists it if it has none. */
+  readonly chatWork?: GoatBotKeptWork | null;
   /** The transcript's card for the task this screen shows, for a task the server no longer lists. */
   readonly taskCardInfo?: GoatBotTaskCard | null;
   /** Changes when the bot answers or a task moves on, which may have changed the notes. */
@@ -169,9 +166,10 @@ export function MobileBotWork(props: {
         })
       : null,
   );
-  const workScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
+  const threadScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
+  const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
   const offline = selected?.connected !== true;
-  const listData = useKeptWhileOffline(threads.data, workScope, offline);
+  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork);
   const rows = listData?.rows ?? [];
   const [ownOpen, setOwnOpen] = useState(false);
   const open = props.open ?? ownOpen;
@@ -181,7 +179,7 @@ export function MobileBotWork(props: {
   if (sheet.open !== open)
     setSheet({ open, generation: open ? sheet.generation + 1 : sheet.generation });
   // Pages belong to one opening of Home; an accepted read mark to the computer and bot alone.
-  const workOwner = JSON.stringify([workScope, member?.botId ?? null]);
+  const workOwner = JSON.stringify([threadScope, member?.botId ?? null]);
   const history = useMobileBotWorkHistory({
     environmentId,
     botId: member?.botId ?? null,
@@ -215,7 +213,7 @@ export function MobileBotWork(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   );
-  const childData = useKeptWhileOffline(children.data, workScope, offline);
+  const childData = useKeptWork(children.data, workScope, offline);
   const work = environmentId
     ? groupBotWork(homeRows, childData?.groups ?? [], environmentId, homeRemote)
     : { inProgress: [], done: [] };
@@ -342,7 +340,7 @@ export function MobileBotWork(props: {
   // The check-in being set up, and its save, live here for this bot on this machine: its
   // virtualized cell can unmount while the person scrolls or a save is still running.
   // A save that finishes after the sheet moved to another bot settles that bot's draft only.
-  const checkInScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
+  const checkInScope = threadScope;
   const [checkIns, setCheckIns] = useState<Readonly<Record<string, MobileCheckInDraft>>>({});
   const [expandedByScope, setExpandedByScope] = useState<
     Readonly<Record<string, ReadonlyArray<ChannelTaskId>>>
@@ -357,7 +355,7 @@ export function MobileBotWork(props: {
       ? channelEnvironment.listChildWork({ environmentId, input: { taskIds: [...expanded] } })
       : null,
   );
-  const expandedData = useKeptWhileOffline(expandedChildren.data, workScope, offline);
+  const expandedData = useKeptWork(expandedChildren.data, workScope, offline);
   const detailWork =
     environmentId && expanded.length > 0
       ? groupBotWork(homeRows, expandedData?.groups ?? [], environmentId, homeRemote)
