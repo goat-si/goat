@@ -14,8 +14,13 @@ export interface GoatThreadCall {
   readonly threadIds: readonly string[];
   /** thread.send: the message it delivered. */
   readonly messageId: string | null;
-  /** ssh.thread_launch, or a send to another machine. */
+  /**
+   * The other machine the call reached: a remote send's result names it, a remote launch's names it with the peer's
+   * node id. A local launch's result names this machine (remote_dispatch.rs thread_launch), so it counts as no host.
+   */
   readonly host: string | null;
+  /** The peer's node id when the call ran on another machine over Pen 2 (the result's peerNodeId). */
+  readonly nodeId: string | null;
   readonly title: string | null;
 }
 
@@ -77,13 +82,15 @@ export function goatThreadCallOf(entry: WorkLogEntry): GoatThreadCall | null {
   });
   if (threadIds.length === 0) return null;
   const first = records[0] ?? {};
+  const nodeId = text(first.peerNodeId);
   return {
     kind,
     entryId: entry.id,
     runId: entry.runId ?? null,
     threadIds,
     messageId: kind === "send" ? text(first.messageId) : null,
-    host: text(first.host) ?? text(args.host),
+    host: kind === "send" || nodeId !== null ? text(first.host) : null,
+    nodeId,
     title: text(args.title) ?? text(first.title),
   };
 }

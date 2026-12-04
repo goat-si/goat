@@ -8,6 +8,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
+import { threadKey } from "../../../host/threadIdentity.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { HostFrame, LogLine } from "../../../host/wire.ts";
 import { item, line } from "../../../host/fakeHost.ts";
@@ -116,8 +117,8 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       kind: "thread-cards",
       id: "cards-turn-1",
       targets: [
-        { threadId: doneChild.id, title: null, host: null, via: "launch" },
-        { threadId: runningChild.id, title: null, host: null, via: "launch" },
+        { threadId: doneChild.id, title: null, host: null, nodeId: null, via: "launch" },
+        { threadId: runningChild.id, title: null, host: null, nodeId: null, via: "launch" },
       ],
     };
 
@@ -541,7 +542,8 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     expect(buttons[1]!.textContent).toContain("Started in this turn");
 
     act(() => buttons[1]!.click());
-    expect(onOpenThread).toHaveBeenCalledWith(remoteLaunchedCard.id);
+    // A remote thread opens by its machine-scoped key, as the sidebar opens it.
+    expect(onOpenThread).toHaveBeenCalledWith(threadKey(remoteLaunchedCard.id, remoteLaunchedCard.machine));
   });
 
   it("supports remote card environmentIds in useQuietThreadShell and readThreadShell while rejecting mismatched environments", async () => {

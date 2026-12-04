@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
@@ -6,7 +5,7 @@ import { RocketIcon, SendIcon } from "~/components/solar";
 import { use, useId, useState } from "react";
 
 import { cn } from "../../lib/utils";
-import { useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
 import { Button } from "../ui/button";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
@@ -61,7 +60,7 @@ export function TurnThreadCardsRow({
     <div className="chat-content-lane flex flex-col gap-1.5" data-turn-thread-cards="">
       {shown.map((target) => (
         <TurnThreadCard
-          key={`${target.host ?? ""}:${target.threadId}`}
+          key={`${target.nodeId ?? target.host ?? ""}:${target.threadId}`}
           target={target}
           environmentId={ctx.activeThreadEnvironmentId}
           onOpen={ctx.onOpenThread}
@@ -84,29 +83,35 @@ function TurnThreadCard(props: {
   readonly onOpen: (threadId: ThreadId) => void;
 }) {
   const { target } = props;
-  // A thread on another machine has no proven connection here, so it is named but not opened.
+  // A thread on another machine shows the card its host relays and opens like a remote thread in the sidebar.
   // Quiet: a card changes with its title and status, not with every streamed token.
-  const shell = useQuietThreadShell(
-    target.host === null ? scopeThreadRef(props.environmentId, target.threadId as ThreadId) : null,
-  );
+  const place = useTurnThreadCardPlace(target, props.environmentId);
+  const shell = useQuietThreadShell(place.ref);
   const title = shell?.title.trim() || target.title || "Another thread";
-  const openable = shell !== null && shell.deletedAt === null;
+  const openable = shell !== null && shell.deletedAt === null && place.key !== null;
   const status = shell === null ? null : cardStatus(shell);
   const Icon = target.via === "launch" ? RocketIcon : SendIcon;
   // The label names the card; the answer line under it describes it to screen readers too.
   const detailId = useId();
+  const machineName = place.machine === null ? null : place.machine.name.trim() || place.machine.nodeId;
+  const elsewhere = target.host ?? target.nodeId;
+  const started = target.via === "launch" ? "Started in this turn" : "Messaged in this turn";
   const detail =
-    target.host !== null
-      ? `On ${target.host} · open it from that machine's GOAT`
-      : shell === null
-        ? "Not available in this app"
-        : shell.deletedAt !== null
-          ? "Deleted"
-          : shell.source.latestAnswerExcerpt !== undefined
-            ? shell.source.latestAnswerExcerpt
-            : target.via === "launch"
-              ? "Started in this turn"
-              : "Messaged in this turn";
+    shell === null
+      ? place.ambiguous
+        ? `On ${elsewhere} · more than one machine has that name`
+        : machineName !== null
+          ? `On ${machineName} · can't reach it from here right now`
+          : elsewhere !== null
+            ? `On ${elsewhere} · that machine isn't connected to this app`
+            : "Not available in this app"
+      : shell.deletedAt !== null
+        ? "Deleted"
+        : shell.source.latestAnswerExcerpt !== undefined
+          ? shell.source.latestAnswerExcerpt
+          : machineName !== null
+            ? `${machineName} · ${started}`
+            : started;
   const content = (
     <>
       <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60">
@@ -133,7 +138,7 @@ function TurnThreadCard(props: {
       type="button"
       aria-label={`Open ${title}${status === null ? "" : `, ${STATUS[status].label}`}`}
       aria-describedby={detailId}
-      onClick={() => props.onOpen(target.threadId as ThreadId)}
+      onClick={() => props.onOpen(place.key as ThreadId)}
       className={cn(
         className,
         "cursor-pointer hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring",
