@@ -693,6 +693,29 @@
       ],
       "type": "string"
     },
+    "GitPreparePullRequestThreadMode": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
+    "GitPullRequestReference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        }
+      ]
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
@@ -10550,6 +10573,58 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "mode": {
+          "$ref": "#/$defs/GitPreparePullRequestThreadMode"
+        },
+        "reference": {
+          "$ref": "#/$defs/GitPullRequestReference"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "git_prepare_pull_request_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "reference",
+        "mode"
       ],
       "type": "object"
     }

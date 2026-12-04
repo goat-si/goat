@@ -952,7 +952,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TerminalResize { .. } => PhoneFramePolicy::Scope("terminal:operate"),
 
         // source-control:write
-        ClientFrame::GitRunAction { .. } => PhoneFramePolicy::Scope("source-control:write"),
+        ClientFrame::GitRunAction { .. } | ClientFrame::GitPreparePullRequestThread { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
         // memory:read / memory:write
         ClientFrame::SubscribeMemory { .. }
@@ -1170,6 +1170,15 @@ mod tests {
 
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
+        let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
+        assert!(phone_frame_allowed_for_scopes(
+            &checkout,
+            &["source-control:write"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &checkout,
+            &["orchestration:read"]
+        ));
         for kind in [
             "pull_request_timeline",
             "pull_request_diff",

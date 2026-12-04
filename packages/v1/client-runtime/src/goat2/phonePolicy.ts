@@ -44,6 +44,9 @@ export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironm
   ["pullRequests.diffFileContents", AuthOrchestrationReadScope],
   ["pullRequests.linkedThreads", AuthOrchestrationReadScope],
 ]);
+export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  [WS_METHODS.gitPreparePullRequestThread, AuthSourceControlWriteScope],
+]);
 
 /**
  * Reconciles host-announced `phone_hello.scopes` against the phone socket's frame policy so

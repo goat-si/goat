@@ -22,6 +22,17 @@ class ScriptedTransport implements Transport {
 const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
 
 describe("remote machines' cards and thread views", () => {
+  it("sends the typed PR checkout command with its idempotency key", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    transport.open();
+    const result = client.gitPreparePullRequestThread({ cwd: "/repo", reference: "7", mode: "worktree" }, "checkout-key");
+    const frame = transport.sent.at(-1);
+    expect(frame).toMatchObject({ type: "git_prepare_pull_request_thread", cwd: "/repo", reference: "7", mode: "worktree", clientRequestId: "checkout-key" });
+    if (!frame || !("reqId" in frame)) throw new Error("missing request id");
+    transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+    expect((await result).ok).toBe(true);
+  });
   it("sends typed PR read commands as reads", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });

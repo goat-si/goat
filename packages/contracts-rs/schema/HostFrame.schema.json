@@ -1600,6 +1600,9 @@
           "$ref": "#/$defs/GitDeleteBranchResult",
           "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
         },
+        "gitPreparePullRequestThread": {
+          "$ref": "#/$defs/GitPreparePullRequestThreadResult"
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -5121,6 +5124,33 @@
         }
       ]
     },
+    "GitPreparePullRequestThreadResult": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "isOnPullRequestHead": {
+          "type": "boolean"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/GitResolvedPullRequest"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pullRequest",
+        "branch",
+        "worktreePath",
+        "isOnPullRequestHead"
+      ],
+      "type": "object"
+    },
     "GitPushStep": {
       "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
       "properties": {
@@ -5161,6 +5191,41 @@
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
+    },
+    "GitResolvedPullRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "url",
+        "baseBranch",
+        "headBranch",
+        "state"
+      ],
+      "type": "object"
     },
     "GitStackedAction": {
       "description": "v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.",

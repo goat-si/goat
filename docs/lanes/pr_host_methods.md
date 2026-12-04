@@ -37,5 +37,13 @@ Review: independent terra xhigh per slice (forge writes and contracts are C4).
 The forge-enabled host advertises `host_status.pullRequestMethods`: `pull_request_list`,
 `pull_request_get`, `thread_pull_request`, `link_thread_pull_request`, `unlink_thread_pull_request`,
 `subscribe_pull_request`, `pull_request_timeline`, `pull_request_diff`,
-`pull_request_diff_file_contents`, and `pull_request_linked_threads`. It omits the list when the
+`pull_request_diff_file_contents`, `pull_request_linked_threads`, and `git_prepare_pull_request_thread`. It omits the list when the
 forge service is not configured. Clients enable each new read only when its command is listed.
+
+`git_prepare_pull_request_thread` prepares a checkout and returns its branch and worktree path;
+it does not start or move a thread. A client opening a new worktree thread can follow it with
+`start_thread` using `workspaceStrategy: { type: "existing_worktree", worktreePath: result.worktreePath }`.
+For local mode on an existing thread, its workspace metadata still needs the change-workspace
+operation tracked in P1 “Branch switching, worktree handoff and checkpoint revert”; this checkout
+does not claim to update that metadata. This follows v1's prepare-then-open flow in
+`apps/web/src/state/sourceControlActions.ts:307-352`.

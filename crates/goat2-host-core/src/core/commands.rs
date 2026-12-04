@@ -2148,6 +2148,7 @@ async fn handle_merge_back_inner(
             | Command::GitRunAction { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
+            | Command::GitPreparePullRequestThread { .. }
             | Command::GitDeleteBranch { .. }
             | Command::LinkThreadPullRequest { .. }
             | Command::UnlinkThreadPullRequest { .. }
@@ -2196,6 +2197,7 @@ async fn handle_merge_back_inner(
                 Command::GitRunAction { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
+                    | Command::GitPreparePullRequestThread { .. }
                     | Command::GitDeleteBranch { .. }
                     | Command::StartThread {
                         machine: Some(_),
@@ -3448,6 +3450,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitRunAction { .. }
         | Command::GitCreateBranch { .. }
         | Command::GitCheckoutBranch { .. }
+        | Command::GitPreparePullRequestThread { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
@@ -6566,6 +6569,33 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     } else {
                         Err(wire.into())
                     }
+                }
+            }
+        }
+        Command::GitPreparePullRequestThread {
+            cwd,
+            reference,
+            mode,
+            thread_id,
+            ..
+        } => {
+            let cwd = std::path::PathBuf::from(cwd.as_str());
+            crate::forge::ws::validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref())
+                .await
+                .map_err(Refused::from)?;
+            match host
+                .inner
+                .forge
+                .git_prepare_pull_request_thread(cwd, reference, mode)
+                .await
+            {
+                Ok(result) => Ok(CommandValue {
+                    git_prepare_pull_request_thread: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    Err(wire.into())
                 }
             }
         }

@@ -134,6 +134,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_diff_revision" => roundtrip::<PullRequestDiffRevision>(value),
         "pull_request_read_args" => roundtrip::<PullRequestReadArgs>(value),
         "pull_request_diff_args" => roundtrip::<PullRequestDiffArgs>(value),
+        "git_prepare_pull_request_thread_args" => {
+            roundtrip::<GitPreparePullRequestThreadArgs>(value)
+        }
         "pull_request_omitted_file_stat" => roundtrip::<PullRequestOmittedFileStat>(value),
         "pull_request_diff_result" => roundtrip::<PullRequestDiffResult>(value),
         "pull_request_diff_file_contents_args" => {
@@ -383,6 +386,7 @@ fn schema(root: &str) -> Value {
         "pull_request_diff_revision" => s!(PullRequestDiffRevision),
         "pull_request_read_args" => s!(PullRequestReadArgs),
         "pull_request_diff_args" => s!(PullRequestDiffArgs),
+        "git_prepare_pull_request_thread_args" => s!(GitPreparePullRequestThreadArgs),
         "pull_request_omitted_file_stat" => s!(PullRequestOmittedFileStat),
         "pull_request_diff_result" => s!(PullRequestDiffResult),
         "pull_request_diff_file_contents_args" => s!(PullRequestDiffFileContentsArgs),

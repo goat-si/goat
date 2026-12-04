@@ -88,6 +88,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::GitRunAction { thread_id, .. }
         | ClientFrame::GitCreateBranch { thread_id, .. }
         | ClientFrame::GitCheckoutBranch { thread_id, .. }
+        | ClientFrame::GitPreparePullRequestThread { thread_id, .. }
         | ClientFrame::GitDeleteBranch { thread_id, .. }
         | ClientFrame::ForgeProviders { thread_id, .. }
         | ClientFrame::PullRequestList { thread_id, .. }
@@ -138,6 +139,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::GitRunAction { machine, .. }
         | ClientFrame::GitCreateBranch { machine, .. }
         | ClientFrame::GitCheckoutBranch { machine, .. }
+        | ClientFrame::GitPreparePullRequestThread { machine, .. }
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }

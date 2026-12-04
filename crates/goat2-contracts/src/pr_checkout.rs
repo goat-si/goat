@@ -26,8 +26,13 @@ pub struct GitPreparePullRequestThreadArgs {
     pub cwd: String,
     pub reference: GitPullRequestReference,
     pub mode: GitPreparePullRequestThreadMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
+    #[schemars(with = "ThreadId")]
     pub thread_id: Option<ThreadId>,
 }
 
