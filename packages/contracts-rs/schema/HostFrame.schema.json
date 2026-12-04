@@ -16467,6 +16467,7 @@
       ]
     },
     "TerminalPatchLine": {
+      "description": "Replaces the entire row; cells after the runs are blank in the default style.\nEmpty runs denote a blank row.",
       "properties": {
         "row": {
           "format": "uint16",
@@ -16488,6 +16489,7 @@
       "type": "object"
     },
     "TerminalRun": {
+      "description": "Run text represents terminal cells: wide glyphs occupy two cells and combining\nmarks join the preceding cell, as counted by the host's VT model.",
       "properties": {
         "style": {
           "format": "uint16",

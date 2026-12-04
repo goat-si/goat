@@ -6585,14 +6585,9 @@ pub enum HostFrame {
         sub_id: String,
         terminal_id: String,
         cursor: crate::terminal::TerminalCursor,
-        cols: u16,
-        rows: u16,
-        cursor_row: u16,
-        cursor_col: u16,
-        cursor_visible: bool,
-        full: bool,
-        styles: Vec<crate::phone_codec::TerminalStyle>,
-        lines: Vec<crate::phone_codec::TerminalPatchLine>,
+        #[serde(flatten)]
+        #[ts(flatten)]
+        patch: crate::phone_codec::TerminalPatch,
     },
     ProjectClones {
         sub_id: String,

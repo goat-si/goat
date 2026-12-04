@@ -11,6 +11,8 @@ pub const PHONE_CODEC_DICTIONARIES_MAX: usize = 8;
 /// `limits::HOST_FRAME_MAX_BYTES` both bound a host text frame to 8 MiB.
 pub const PHONE_CODEC_DECOMPRESSED_MAX: usize = crate::limits::HOST_FRAME_MAX_BYTES;
 pub const PHONE_CODEC_ZSTD_JSON: u8 = 1;
+/// Conservative character limit per column until the VT width model is available.
+pub const TERMINAL_PATCH_CHARS_PER_COL_MAX: usize = 2;
 
 crate::open_enum! {
     pub enum PhoneCodec => PhoneCodecKnown { ZstdJson => "zstd_json", }
@@ -109,12 +111,16 @@ pub struct TerminalStyle {
     pub strike: bool,
 }
 
+/// Run text represents terminal cells: wide glyphs occupy two cells and combining
+/// marks join the preceding cell, as counted by the host's VT model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRun {
     pub text: String,
     pub style: u16,
 }
+/// Replaces the entire row; cells after the runs are blank in the default style.
+/// Empty runs denote a blank row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalPatchLine {
@@ -122,7 +128,8 @@ pub struct TerminalPatchLine {
     pub runs: Vec<TerminalRun>,
 }
 
-/// Screen contents after the referenced terminal output cursor.
+/// Screen contents after the referenced terminal output cursor. Unlisted rows
+/// are unchanged unless `full` is set, in which case every row is present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalPatch {
@@ -155,14 +162,19 @@ impl TerminalPatch {
                 return false;
             }
             previous = Some(line.row);
-            let mut cells = 0usize;
+            let mut chars = 0usize;
             for run in &line.runs {
                 if usize::from(run.style) >= self.styles.len() {
                     return false;
                 }
-                cells += run.text.chars().count();
-                if cells > usize::from(self.cols) {
-                    return false;
+                for c in run.text.chars() {
+                    if c.is_control() {
+                        return false;
+                    }
+                    chars += 1;
+                    if chars > usize::from(self.cols) * TERMINAL_PATCH_CHARS_PER_COL_MAX {
+                        return false;
+                    }
                 }
             }
         }

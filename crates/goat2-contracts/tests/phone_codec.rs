@@ -175,6 +175,13 @@ fn patch_check_rejects_invalid_geometry() {
         TerminalPatch {
             cols: 1,
             cursor_col: 0,
+            lines: vec![TerminalPatchLine {
+                row: 1,
+                runs: vec![TerminalRun {
+                    text: "abc".into(),
+                    style: 0,
+                }],
+            }],
             ..base.clone()
         },
         TerminalPatch {
@@ -183,5 +190,25 @@ fn patch_check_rejects_invalid_geometry() {
         },
     ] {
         assert!(!patch.check(), "{patch:?}");
+    }
+}
+
+#[test]
+fn actual_patch_frame_checks_cells_and_preserves_flat_wire() {
+    let wire = r#"{"type":"terminal_patch","subId":"s","terminalId":"t","cursor":{"epoch":1,"position":2},"cols":2,"rows":1,"cursorRow":0,"cursorCol":1,"cursorVisible":true,"full":true,"styles":[{}],"lines":[{"row":0,"runs":[{"text":"漢漢","style":0}]}]}"#;
+    let frame: HostFrame = serde_json::from_str(wire).unwrap();
+    assert_eq!(serde_json::to_string(&frame).unwrap(), wire);
+    let HostFrame::TerminalPatch { mut patch, .. } = frame else {
+        panic!("wrong frame")
+    };
+    assert!(patch.check());
+    patch.lines[0].runs.clear();
+    assert!(patch.check());
+    for text in ["a\u{0}b", "a\u{7f}b", "a\u{80}b", "abcde"] {
+        patch.lines[0].runs = vec![TerminalRun {
+            text: text.into(),
+            style: 0,
+        }];
+        assert!(!patch.check(), "{text:?}");
     }
 }

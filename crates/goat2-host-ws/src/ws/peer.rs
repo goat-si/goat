@@ -24,6 +24,25 @@ use tokio::sync::{mpsc, watch};
 
 use super::{AFTER_CARDS_SENT, Tx, WsHost, WsOptions, cards, error, send};
 
+fn unavailable_phone_codec(req_id: String) -> HostFrame {
+    HostFrame::command_err(
+        req_id,
+        crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "Phone codec is unavailable.",
+        ),
+    )
+}
+
+fn phone_codec_refusal(text: &str) -> Option<String> {
+    let Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) = serde_json::from_str(text) else {
+        return None;
+    };
+    Some(
+        serde_json::to_string(&unavailable_phone_codec(req_id)).expect("command result serializes"),
+    )
+}
+
 // Protocol constants, wire types, peer identity and roles, and the peer stream type live in
 // goat2-host-peer (PART_HOT Wave 0b); this path keeps resolving them.
 pub use goat2_host_peer::peer::*;
@@ -962,6 +981,7 @@ async fn panel_stream_connection(
                             );
                             subs.remove(&sub_id);
                         }
+                        Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => send(&tx, unavailable_phone_codec(req_id)),
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -1159,6 +1179,7 @@ async fn thread_peer_connection(
                                 }
                             });
                         }
+                        Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => send(&tx, unavailable_phone_codec(req_id)),
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -1260,6 +1281,7 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 tracing::info!(node = %peer.node_id, sub = %sub_id, "peer unsubscribed");
                             }
                         }
+                        Ok(ClientFrame::SelectPhoneCodec { req_id, .. }) => send(&tx, unavailable_phone_codec(req_id)),
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -1396,6 +1418,10 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
+                        if let Some(reply) = phone_codec_refusal(&text) {
+                            if out_tx.try_send(reply).is_err() { break; }
+                            continue;
+                        }
                         if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
                             continue;
                         }
@@ -1618,6 +1644,10 @@ async fn remote_update_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
+                        if let Some(reply) = phone_codec_refusal(&text) {
+                            if !matches!(tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.send(Message::Text(reply.into()))).await, Ok(Ok(()))) { break; }
+                            continue;
+                        }
                         if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
                             continue;
                         }
@@ -1779,6 +1809,10 @@ async fn mux_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => {
+                        if let Some(reply) = phone_codec_refusal(&text) {
+                            if out_tx.try_send(reply).is_err() { break; }
+                            continue;
+                        }
                         if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
                             continue;
                         }

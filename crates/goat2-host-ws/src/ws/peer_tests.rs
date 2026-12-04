@@ -59,6 +59,15 @@ async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
     }
 }
 
+async fn assert_codec_refused(ws: &mut PeerSocket) {
+    ws.send(ClientMessage::Text(json!({"type":"select_phone_codec","reqId":"codec","clientRequestId":"key","codec":"zstd_json","dictionaries":[]}).to_string().into())).await.unwrap();
+    let reply = next_frame(ws).await.unwrap();
+    assert_eq!(reply["type"], "command_result", "{reply}");
+    assert_eq!(reply["reqId"], "codec", "{reply}");
+    assert_eq!(reply["error"]["code"], "unavailable", "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_available", "{reply}");
+}
+
 struct ThreadPeerHost {
     inner: Arc<Fake>,
     binding: std::sync::Mutex<Option<String>>,
@@ -108,6 +117,29 @@ impl WsHost for ThreadPeerHost {
             .flatten()
     }
 }
+
+async fn check_codec_refusal_on_peer_stream(path: &str) {
+    let (_dir, inner, _) = setup().await;
+    let host = Arc::new(ThreadPeerHost { inner, binding: std::sync::Mutex::new(Some("device-p".into())) });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
+    let mut ws = dial(&streams, "p", path).await.unwrap();
+    assert_codec_refused(&mut ws).await;
+}
+
+macro_rules! codec_peer_test {
+    ($name:ident, $path:expr) => {
+        #[tokio::test]
+        async fn $name() { check_codec_refusal_on_peer_stream($path).await; }
+    };
+}
+codec_peer_test!(codec_refused_on_cards, PEER_CARDS_PATH);
+codec_peer_test!(codec_refused_on_thread, PEER_THREAD_PATH);
+codec_peer_test!(codec_refused_on_panel, crate::ws::peer::PEER_PANEL_STREAM_PATH);
+codec_peer_test!(codec_refused_on_rpc, crate::ws::peer::PEER_RPC_PATH);
+codec_peer_test!(codec_refused_on_mux, crate::ws::peer::PEER_MUX_PATH);
 
 #[tokio::test]
 async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages() {
@@ -983,6 +1015,7 @@ async fn peer_remote_update_enforces_member_auth_and_runs_stage_apply_rollback()
     let mut u_ws = dial(&u_streams, "p", crate::ws::peer::PEER_REMOTE_UPDATE_PATH)
         .await
         .unwrap();
+    assert_codec_refused(&mut u_ws).await;
     u_ws.send(ClientMessage::Text(
         json!({
             "reqId": "u1",
