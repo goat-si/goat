@@ -32,6 +32,7 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerInstanceInitials } from "@goat/client-runtime/state/provider-instance-display";
 import { OptionSelect } from "../ui/OptionSelect";
 import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
   brandProviderInstanceEntries,
@@ -111,7 +112,11 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const busy = operation !== null;
   const lock = useRef(false);
   const [queuedMode, setQueuedMode] = useState<"note" | "auto" | "all" | undefined>(undefined);
-  const [editing, setEditing] = useState<{ requestId: string; text: string } | null>(null);
+  const [editing, setEditing] = useState<{
+    requestId: string;
+    text: string;
+    revision?: number;
+  } | null>(null);
   const [text, setText] = useState("");
   const [reference, setReference] = useState<RoomReference | null>(null);
   const [hasNewReplies, setHasNewReplies] = useState(false);
@@ -246,6 +251,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
   const active = (data?.deliveries ?? []).filter(
     (d) => d.state === "running" || d.state === "queued",
   );
+  const onlyActive = active.length === 1 ? active[0] : undefined;
   const outbox = data?.outbox ?? [];
   const turnActive = data?.turnActive ?? active.length > 0;
   const willQueue = turnActive || outbox.length > 0;
@@ -349,21 +355,28 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       const entry = iconsByHandle.get(handle);
                       const name = addresses.name(handle);
                       return (
-                        <span
-                          key={handle}
-                          title={name}
-                          className="grid size-6 shrink-0 place-items-center rounded-full border border-background bg-muted text-3xs font-semibold text-foreground"
-                        >
-                          {entry ? (
-                            <ProviderInstanceIcon
-                              {...entry}
-                              displayName={name}
-                              iconClassName="size-3.5"
-                            />
-                          ) : (
-                            providerInstanceInitials(name)
-                          )}
-                        </span>
+                        <Tooltip key={handle}>
+                          <TooltipTrigger
+                            render={
+                              <span
+                                role="img"
+                                aria-label={name}
+                                className="grid size-6 shrink-0 place-items-center rounded-full border border-background bg-muted text-3xs font-semibold text-foreground"
+                              />
+                            }
+                          >
+                            {entry ? (
+                              <ProviderInstanceIcon
+                                {...entry}
+                                displayName={name}
+                                iconClassName="size-3.5"
+                              />
+                            ) : (
+                              providerInstanceInitials(name)
+                            )}
+                          </TooltipTrigger>
+                          <TooltipPopup>{name}</TooltipPopup>
+                        </Tooltip>
                       );
                     })}
                   </span>
@@ -696,7 +709,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
               format={addresses.format}
               submit={submit}
               onEdit={(item) => {
-                setEditing({ requestId: item.requestId, text: item.text });
+                setEditing(item);
                 request.current = null;
                 setQueuedMode(item.mode);
                 setReference(item.reference ?? null);
@@ -730,6 +743,9 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                           kind: "editQueued" as const,
                           requestId: editing.requestId,
                           previousText: editing.text,
+                          ...(editing.revision !== undefined
+                            ? { previousRevision: editing.revision }
+                            : {}),
                         }
                       : {
                           kind: "post" as const,
@@ -840,7 +856,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                     <PopoverTrigger
                       aria-label={gt("Stop")}
                       title={gt("Stop")}
-                      render={<Button type="button" size="icon" className="size-8 rounded-full" />}
+                      render={<Button type="button" size="icon" className="size-8" />}
                     >
                       <SquareIcon className="size-3.5 fill-current" aria-hidden="true" />
                     </PopoverTrigger>
@@ -866,19 +882,19 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                       ))}
                     </PopoverPopup>
                   </Popover>
-                ) : !encoded && active.length === 1 && operation !== "post" ? (
+                ) : !encoded && onlyActive && operation !== "post" ? (
                   <Button
                     type="button"
                     size="icon"
-                    className="size-8 rounded-full"
+                    className="size-8"
                     aria-label={gt("Stop")}
                     title={gt("Stop")}
                     aria-busy={stopping}
                     disabled={
                       disabled ||
-                      (active[0]!.runningAttempt == null && active[0]!.cancellableAttempt == null)
+                      (onlyActive.runningAttempt == null && onlyActive.cancellableAttempt == null)
                     }
-                    onClick={() => void stopDelivery(active[0]!)}
+                    onClick={() => void stopDelivery(onlyActive)}
                   >
                     {stopping ? (
                       <LoaderCircleIcon className="size-3 animate-spin" />
@@ -892,7 +908,7 @@ function RoomConversation({ environmentId, projectId, roomId }: Target) {
                     title={sendLabel}
                     aria-busy={operation === "post" || operation === "editQueued"}
                     type="submit"
-                    className="h-8 rounded-full"
+                    className="h-8"
                     size={willQueue || editing ? "sm" : "icon"}
                     disabled={
                       disabled ||

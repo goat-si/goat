@@ -16,7 +16,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 209 });
+  yield* runMigrations();
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -205,7 +205,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 209 });
+      yield* runMigrations();
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),

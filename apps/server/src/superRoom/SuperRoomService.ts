@@ -129,6 +129,7 @@ export const layer = Layer.effect(
         j,
         providers.map((p) => p.handle),
       );
+      if (prompt === null) return;
       const sent = yield* threads.sendToThread({
         projectId: j.project,
         threadId: j.thread,

@@ -213,3 +213,104 @@ it.effect(
       );
     }).pipe(Effect.provide(db)),
 );
+
+it.effect("lets B hand off to C after the user cancels A before dispatch", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const store = yield* makeRoomStore;
+    for (const handle of handles)
+      yield* store.change(project, { kind: "membership", handle, active: true }, providers);
+    yield* store.change(
+      project,
+      { kind: "post", text: "@a @b work", requestId: "root" },
+      providers,
+    );
+    const [a, b] = yield* store.pending;
+    yield* store.change(
+      project,
+      { kind: "cancelHandoff", seq: a!.seq, handle: "a", attempt: a!.attempt },
+      providers,
+    );
+    yield* store.sent(b!, "run-b");
+    yield* store.finish(
+      { ...b!, run: "run-b" },
+      { text: "B delivered", targets: ["c"] },
+      null,
+      providers,
+    );
+    const jobs = yield* store.pending;
+    assert.deepEqual(
+      jobs.map((j) => j.handle),
+      ["c"],
+    );
+    assert.include(yield* store.prepare(jobs[0]!, handles), "B delivered");
+    assert.equal(
+      (yield* store.read(project))!.deliveries.find((d) => d.handle === "a")!.state,
+      "stopped",
+    );
+  }).pipe(Effect.provide(db)),
+);
+
+it.effect("rejects an old editor restoring a removed reference while the text is unchanged", () =>
+  Effect.gen(function* () {
+    const { store, a } = yield* fixture;
+    yield* store.finish(a, { text: "A result", targets: [] }, null, providers);
+    const reply = (yield* store.read(project))!.messages.find((m) => m.author === "a")!;
+    const reference = { handle: "c", seqs: [reply.seq] };
+    const content = { requestId: "edit", text: "@c check", mode: "auto" as const };
+    yield* store.change(project, { kind: "post", ordered: true, ...content, reference }, providers);
+    const edit = {
+      kind: "editQueued" as const,
+      ...content,
+      previousText: content.text,
+      previousRevision: 0,
+    };
+    yield* store.change(project, edit, providers);
+    const stale = { ...edit, text: "@c revised", reference };
+    assert.isTrue(yield* Effect.isFailure(store.change(project, stale, providers)));
+    // Unversioned clients likewise cannot overwrite the first edit.
+    const { previousRevision: _, ...legacy } = stale;
+    assert.isTrue(yield* Effect.isFailure(store.change(project, legacy, providers)));
+    yield* store.change(project, edit, providers); // idempotent retry of the successful save
+    const row = (yield* store.read(project))!.outbox![0]!;
+    assert.equal(row.revision, 1);
+    assert.isUndefined(row.reference);
+    assert.equal(row.text, content.text);
+    yield* store.change(project, { ...stale, previousRevision: row.revision }, providers);
+    assert.deepEqual((yield* store.read(project))!.outbox![0]!.reference, reference);
+  }).pipe(Effect.provide(db)),
+);
+
+it.effect("lets unversioned clients keep editing the body of a queued note", () =>
+  Effect.gen(function* () {
+    const { store } = yield* fixture;
+    const draft = { requestId: "legacy", mode: "note" as const };
+    yield* store.change(project, { kind: "post", ordered: true, ...draft, text: "one" }, providers);
+    const edit = (previousText: string, text: string) =>
+      store.change(project, { kind: "editQueued", ...draft, previousText, text }, providers);
+    yield* edit("one", "two");
+    yield* edit("two", "three");
+    yield* edit("two", "three");
+    assert.isTrue(yield* Effect.isFailure(edit("one", "stale")));
+    const row = (yield* store.read(project))!.outbox![0]!;
+    assert.equal(row.text, "three");
+    assert.equal(row.revision, 2);
+  }).pipe(Effect.provide(db)),
+);
+
+it.effect("a stale attempt cannot prepare or replace the retry's prompt", () =>
+  Effect.gen(function* () {
+    const { store, b } = yield* fixture;
+    yield* store.fail(b, "retry me");
+    yield* store.change(project, { kind: "retry", handle: b.handle, seq: b.seq }, providers);
+    const retry = (yield* store.pending).find((j) => j.handle === "b")!;
+    assert.equal(retry.attempt, b.attempt + 1);
+    assert.isNull(yield* store.prepare(b, ["b"]));
+    assert.isNull(yield* store.prepare({ ...b, prompt: "cached old prompt" }, ["b"]));
+    assert.isNull((yield* store.pending).find((j) => j.handle === "b")!.prompt);
+    const current = yield* store.prepare(retry, handles);
+    assert.include(current, "@a, @b, @c");
+    assert.isNull(yield* store.prepare(b, ["b"]));
+    assert.equal((yield* store.pending).find((j) => j.handle === "b")!.prompt, current);
+  }).pipe(Effect.provide(db)),
+);

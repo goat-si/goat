@@ -101,11 +101,11 @@ it.each([5, 6])("shows up to five avatars for a group of %i", async (count) => {
   );
   const group = screen.getByRole("button", { name: `Group members (${count})` });
   for (const member of members.slice(0, 5)) {
-    await expect.element(group.getByTitle(member.label)).toBeVisible();
+    await expect.element(group.getByLabelText(member.label)).toBeVisible();
   }
   expect(group.getByText("...", { exact: true }).elements()).toHaveLength(count > 5 ? 1 : 0);
   if (count > 5) {
-    expect(group.getByTitle("Agent 5").elements()).toHaveLength(0);
+    expect(group.getByLabelText("Agent 5").elements()).toHaveLength(0);
     await group.click();
     await expect.element(page.getByRole("listitem").filter({ hasText: "Agent 5" })).toBeVisible();
   }
@@ -543,7 +543,7 @@ it("broadcasts to four members, follows up on one of two replies, and retries on
   });
   await using screen = await render(<RoomPanel {...{ environmentId, projectId, roomId }} />);
   const group = screen.getByRole("button", { name: "Group members (4)" });
-  for (const handle of handles) await expect.element(group.getByTitle(handle)).toBeVisible();
+  for (const handle of handles) await expect.element(group.getByLabelText(handle)).toBeVisible();
   const draft = screen.getByRole("textbox");
   const send = screen.getByRole("button", { name: "Post", exact: true });
   await screen.getByRole("combobox", { name: "Reply mode" }).selectOptions("all");
@@ -667,7 +667,7 @@ it.each(["running", "queued"])(
 it("restores a queued draft to the composer with its audience and queue position", async () => {
   const member = { handle: "tester", label: "Tester" };
   const outbox = [
-    { requestId: "one", text: "First queued", mode: "all" },
+    { requestId: "one", text: "First queued", mode: "all", revision: 7 },
     { requestId: "two", text: "Second queued", mode: "note" },
   ];
   read.mockReset().mockResolvedValue({
@@ -718,6 +718,7 @@ it("restores a queued draft to the composer with its audience and queue position
     kind: "editQueued",
     requestId: "one",
     previousText: "First queued",
+    previousRevision: 7,
     mode: "all",
     text: "First edited",
   });

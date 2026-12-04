@@ -182,15 +182,17 @@ export const makeRoomStore = Effect.gen(function* () {
       outbox: yield* Effect.forEach(
         yield* sql<{
           requestId: string;
+          revision: number;
           text: string;
           mode: "auto" | "all" | "note" | null;
           reference: string | null;
-        }>`SELECT substr(request,8) AS requestId, body AS text,reply_mode AS mode,reference
+        }>`SELECT substr(request,8) AS requestId, revision,body AS text,reply_mode AS mode,reference
         FROM super_room_outbox WHERE project=${p} ORDER BY position,id`,
         (row) =>
           Effect.gen(function* () {
             return {
               requestId: row.requestId,
+              revision: row.revision,
               text: row.text,
               ...(row.mode ? { mode: row.mode } : {}),
               ...(row.reference ? { reference: yield* decodeReference(row.reference) } : {}),
@@ -397,7 +399,7 @@ export const makeRoomStore = Effect.gen(function* () {
       // checked is set before the worker checks dispatch eligibility. Once claimed,
       // the run may already be entering the provider and must be stopped in its thread.
       const updated =
-        yield* sql`UPDATE super_room_deliveries SET state='stopped',prompt=NULL,attempt=attempt+1
+        yield* sql`UPDATE super_room_deliveries SET state='stopped',waived=1,prompt=NULL,attempt=attempt+1
         WHERE seq=${input.seq} AND handle=${input.handle} AND attempt=${input.attempt} AND state='queued' AND checked=0
         AND seq IN (SELECT seq FROM super_room_messages WHERE project=${p}) RETURNING seq`;
       if (!updated.length) return yield* refused("This handoff is no longer waiting for dispatch.");
@@ -428,28 +430,24 @@ export const makeRoomStore = Effect.gen(function* () {
       reference: string | null;
       body: string;
       reply_mode: string | null;
-    }>`SELECT body,reply_mode,reference FROM super_room_messages WHERE project=${p} AND request=${request}
-      UNION ALL SELECT body,reply_mode,reference FROM super_room_outbox WHERE project=${p} AND request=${request}`;
-    if (input.kind === "editQueued") {
-      const [queued] = yield* sql<{
-        body: string;
-      }>`SELECT body FROM super_room_outbox WHERE project=${p} AND request=${request}`;
-      if (!queued) return yield* refused("This message is no longer queued.");
-      if (
-        queued.body !== input.previousText &&
-        (queued.body !== input.text ||
-          existing?.reference !== reference ||
-          existing?.reply_mode !== (input.mode ?? null))
-      )
+      revision: number | null;
+    }>`SELECT body,reply_mode,reference,NULL AS revision FROM super_room_messages WHERE project=${p} AND request=${request}
+      UNION ALL SELECT body,reply_mode,reference,revision FROM super_room_outbox WHERE project=${p} AND request=${request}`;
+    if (input.kind === "editQueued" && existing?.revision == null)
+      return yield* refused("This message is no longer queued.");
+    if (existing) {
+      const sameRouting =
+        existing.reference === reference && existing.reply_mode === (input.mode ?? null);
+      if (sameRouting && existing.body === input.text) return;
+      if (input.kind !== "editQueued") return yield* refused("This message ID was already used.");
+      // Without a revision, an older editor can safely change only the body once
+      // another edit may have changed the audience or quoted replies.
+      const stale =
+        input.previousRevision === undefined
+          ? !sameRouting && existing.revision !== 0
+          : existing.revision !== input.previousRevision;
+      if (stale || existing.body !== input.previousText)
         return yield* refused("The queued message has changed.");
-    } else if (existing) {
-      if (
-        existing.body !== input.text ||
-        existing.reply_mode !== (input.mode ?? null) ||
-        existing.reference !== reference
-      )
-        return yield* refused("This message ID was already used.");
-      return;
     }
     if (input.reference) {
       if (input.mode !== "auto")
@@ -498,9 +496,12 @@ export const makeRoomStore = Effect.gen(function* () {
     }
     for (const target of targets) yield* join(p, target);
     if (input.kind === "editQueued") {
-      yield* sql`UPDATE super_room_outbox SET body=${input.text},reply_mode=${input.mode ?? null},
+      const updated =
+        yield* sql`UPDATE super_room_outbox SET revision=revision+1,body=${input.text},reply_mode=${input.mode ?? null},
         reference=${reference},targets=${yield* encodeTargets([...targets].map((t) => t.handle))}
-        WHERE project=${p} AND request=${request}`;
+        WHERE project=${p} AND request=${request} AND revision=${existing?.revision ?? null} AND body=${input.previousText}
+        RETURNING id`;
+      if (!updated.length) return yield* refused("The queued message has changed.");
       return;
     }
     if (
@@ -533,7 +534,8 @@ export const makeRoomStore = Effect.gen(function* () {
     LEFT JOIN super_room_members s ON s.project=m.project AND s.handle=m.author
     WHERE d.state IN ('queued','running')
     AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
-      SELECT 1 FROM super_room_deliveries peer WHERE peer.root=d.root AND peer.wave<d.wave AND peer.state IN ('queued','running','failed')))
+      SELECT 1 FROM super_room_deliveries peer WHERE peer.root=d.root AND peer.wave<d.wave
+        AND (peer.state IN ('queued','running','failed') OR (peer.state='stopped' AND peer.waived=0))))
     AND (d.state='running' OR d.stopping=1 OR NOT EXISTS (
       SELECT 1 FROM super_room_deliveries prev JOIN super_room_messages pm ON pm.seq=prev.seq
       WHERE prev.handle=d.handle AND prev.state IN ('queued','running') AND pm.project=m.project AND (prev.root,prev.seq)<(d.root,d.seq)))
@@ -552,7 +554,7 @@ export const makeRoomStore = Effect.gen(function* () {
       LEFT JOIN super_room_members member ON member.project=room.project AND member.handle=d.handle
       -- Match the super_room_work partial index before narrowing to queued handoffs.
       WHERE job.state IN ('queued','running') AND job.state='queued' AND job.stopping=0 AND job.wave>0
-        AND (d.state='stopped' OR (d.state='failed' AND NOT COALESCE((${retryableFailure}),0)))
+        AND ((d.state='stopped' AND d.waived=0) OR (d.state='failed' AND NOT COALESCE((${retryableFailure}),0)))
       GROUP BY job.seq,job.handle
     ) missing WHERE target.seq=missing.seq AND target.handle=missing.handle`;
   // Publish one turn per room once all deliveries (including handoffs) have settled.
@@ -586,7 +588,7 @@ export const makeRoomStore = Effect.gen(function* () {
     job: RoomWork,
     roster: readonly string[],
   ) {
-    if (job.prompt) return job.prompt;
+    if (job.prompt) return (yield* allowed(job)) ? job.prompt : null;
     const [addressed] = yield* sql<{
       reference: string | null;
     }>`SELECT reference FROM super_room_messages WHERE project=${job.roomKey} AND seq=${job.seq}`;
@@ -611,8 +613,12 @@ export const makeRoomStore = Effect.gen(function* () {
       .map((m) => m.handle)
       .filter((handle) => roster.includes(handle));
     const prompt = roomPrompt(job.handle, invited, messages, reference?.seqs);
-    yield* sql`UPDATE super_room_deliveries SET prompt=${prompt} WHERE seq=${job.seq} AND handle=${job.handle} AND state='queued'`;
-    return prompt;
+    const [prepared] = yield* sql<{
+      prompt: string;
+    }>`UPDATE super_room_deliveries SET prompt=COALESCE(prompt,${prompt})
+      WHERE seq=${job.seq} AND handle=${job.handle} AND attempt=${job.attempt} AND state='queued' AND stopping=0
+      RETURNING prompt`;
+    return prepared?.prompt ?? null;
   });
   const allowed = (j: RoomWork) =>
     sql`
