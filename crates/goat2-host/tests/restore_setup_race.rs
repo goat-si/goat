@@ -252,7 +252,18 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
         .expect("the delete waited for the paused restore");
         assert!(deleted.is_ok(), "{deleted:?}");
         std::fs::write(&go, "").unwrap();
-        let _ = restore.await.unwrap();
+        // The restore itself goes through and schedules the setup script, so the check below is
+        // about the epoch guard, not a restore that stopped early.
+        let restored = restore
+            .await
+            .unwrap()
+            .expect("the restore failed")
+            .thread_workspace_restore
+            .expect("no restore result");
+        assert_eq!(
+            restored.setup_script,
+            goat2_contracts::storage_cleanup::WorkspaceSetupScript::Started
+        );
 
         // A started setup script appends within milliseconds; give it a bounded chance to.
         let since = Instant::now();
