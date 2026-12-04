@@ -5,9 +5,9 @@ Class C4 (Pen contract), full independent review. Go changes land through Desk A
 
 | Row | Item | Verdict | Evidence |
 |---|---|---|---|
-| P1.md:275 | Pen phone-slot overflow is refused with 4401 | IN PROGRESS: slice 1 (contract v1.6 + node + phone library) built red-first; retention flip is slice 2, gated | below |
-| P1.md:278 | Network-profile CI gates for mobile latency | OPEN | planned after :275 slice 1 |
-| P1.md:266 | Binary RPC codec and terminal VT deltas | OPEN: contract-first slice waits for a contracts slot (coordinator 2026-12-04) | |
+| P1.md:275 | Pen phone-slot overflow is refused with 4401 | LANDED slice 1 (contract v1.6, node, phone library; red first, full review APPROVE) in train 22 as `4d44f3cefb4`; TS penPairing N/A for code, pinned by a test (READY with 278); slice 2 (`tunnelPoolMaxIdle` 0 -> 1) GATED: flip after the first Nightly containing `4d44f3cefb4` | below |
+| P1.md:278 | Network-profile CI gates for mobile latency | READY 278a + 278b in `goat2_mobile_transport@cea56b3a3` (light check APPROVE x2, 50x under load); 278c DEFERRED to a Mac lane (coordinator 2026-12-04) | below |
+| P1.md:266 | Binary RPC codec and terminal VT deltas | READY 266a contract-first, capability off, `goat2_mobile_transport_codec@a22902b60` (full review APPROVE + light check APPROVE), queued after the contract slices ahead of it; 266b-266d (host, Go bridge, mobile view) are follow-up work, capability stays off until all land | below |
 
 ## P1.md:275 · phone-slot overflow
 
@@ -43,8 +43,107 @@ Red runs before the fix (`go test ./internal/daemon/`):
 
 **Slice 2 (gated): `tunnelPoolMaxIdle` 0 -> 1.** Coordinator decision 2026-12-04: flip after the first published Nightly
 containing the landed SHA of slice 1 (a phone cannot tell a pre-v1.6 node, which still answers 4401). Gate:
-**flip after first Nightly containing `<slice 1 landed SHA>`**; ping the coordinator when that Nightly is out.
+**flip after first Nightly containing `4d44f3cefb4`** (slice 1 landed in train 22); ping the coordinator when that Nightly is out.
 
-**penPairing (TS).** `apps/mobile/src/connection/**` is frozen for this lane until `goat2_mobile_1hop_s2d` lands
-(coordinator 2026-12-04). The 4429 path already reaches `penPairing` as a non-refusal (`refusedByNode` checks only
-`ERR_PEN_REFUSED`, `penPairing.ts:14`); a TS test that pins it follows after that lane lands.
+**penPairing (TS): N/A for code, pinned by a test.** The row asks penPairing to treat 4429 as retry. It already does:
+`refusedByNode` (`apps/mobile/src/connection/penPairing.ts:14-15`) marks a machine refused (`:280-281`) only for
+`ERR_PEN_REFUSED`, and the bridge passes a 4429 on as `ERR_PEN_OPEN` (slice 1, `TestABusyOpenIsNotARefusal`), so the
+identity read stays pending and is retried. `penPairing.test.ts` "keeps a machine pending when its node is busy
+(4429), and completes it once a slot is free" pins it (added after `goat2_mobile_1hop_s2d` landed and released
+`connection/`).
+
+## P1.md:278 · network-profile latency gates (roadmap, docs-first)
+
+The row has three parts with different reach. Slices, in order:
+
+1. **278a, shaper and simulation (Go, this lane).** `pen/internal/netsim`: an in-process shaped link that every
+   relay and direct connection of one phone goes through (shared bandwidth per direction, RTT, order-preserving jitter,
+   loss as retransmission stalls with head-of-line blocking, blackhole, cut), with the five profiles LAN, good 5G,
+   lossy 4G, blackhole handoff and CGNAT relay-only. A seeded simulation in `pen/mobile` against a real node and
+   program: random path drops, foreground switches (tunnel retire, streams closed mid-request, dials abandoned) and
+   revoked access, then zero orphan sockets (relay sockets, proxied connections and node sessions back to zero) and
+   zero duplicate runs (the program sees each request id at most once, and every answered request exactly once).
+   Needs no root, so it runs in the Pen (Go) CI job, which the full lane and so every release requires.
+2. **278b, latency budgets per profile (Go, this lane).** Cold dial to a confirmed session, re-dial after a blackhole
+   handoff, and control round trips while a bulk transfer fills the same link, each with a budget derived from the
+   profile (RTT multiples plus fixed slack), in the same Pen job.
+3. **278c, release-build gates on devices: DEFERRED** (coordinator 2026-12-04) to its own lane on a Mac, which the
+   coordinator dispatches once a Mac is free. Cold launch and warm resume of a release build under dnctl (macOS, iOS
+   simulator) or netem (Android emulator) need root and a release app build. That lane reuses the 278a profile table
+   (`netsim.Profiles()`: RTT, jitter, bandwidth, buffer, loss) so the device gates and the Go gates name the same
+   networks.
+
+### 278a and 278b, built (branch head after slice 1)
+
+- `pen/internal/netsim` (new, test support): `Link` with shared per-direction bandwidth, FIFO admission to a
+  bounded bottleneck buffer (TCP flow control; a busy sender never starves a quiet one), RTT, order-keeping jitter,
+  loss as retransmission stalls with head-of-line blocking, `Blackhole`, `Cut`, `ProxyDirect` (silent behind CGNAT),
+  `Live`/`Accepted`. Profiles: lan, good-5g, lossy-4g, blackhole-handoff, cgnat-relay-only. Its own tests check
+  lower bounds only where timing is involved (the shaper can never deliver early), byte order under 30 % loss and
+  heavy jitter, blackhole, cut, silent direct path, bounded control wait behind bulk, and no goroutine left after
+  `Close`.
+- `pen/mobile/netsim_sim_test.go`: the seeded simulation (40 steps, `PEN_NETSIM_SEED` replays another) against a
+  real node and a recording program. Invariants: no request runs twice, every answered request ran once, no failed or
+  abandoned dial ran, a revoked phone's dial is refused 4401, and afterwards 0 phone sockets on the link, 0 streams
+  at the program, 0 phone slots at the node. Mutation check: dropping the phone's stream close makes it fail with
+  "4 phone sockets on the link, 4 streams at the program, 4 phone slots at the node".
+- `pen/mobile/netsim_latency_test.go`: per profile, cold dial to the first answered request, warm request on an open
+  session, control round trips (p95) while a two-second bulk download fills the link, and the re-dial after a 3 s
+  blackhole handoff, each against a budget derived from the profile plus fixed slack (cold 1 s, warm 300 ms, control
+  500 ms; the relay-only budget uses the PRD's 100 ms head start as a constant). One run on this Linux lane machine:
+
+  | Profile | Cold (budget) | Warm max | Control p95 under bulk | Re-dial after handoff |
+  |---|---|---|---|---|
+  | lan | 31 ms (1.04 s) | 9 ms | n/a (no bandwidth bound) | |
+  | good-5g | 208 ms (1.3 s) | 55 ms | 63 ms (668 ms) | |
+  | lossy-4g | 677 ms (2.44 s) | 389 ms | 255 ms (1.53 s) | |
+  | blackhole-handoff | 62 ms (1.08 s) | 19 ms | 48 ms (632 ms) | 75 ms (1.08 s) |
+  | cgnat-relay-only | 482 ms (1.7 s) | 121 ms | 142 ms (764 ms) | |
+
+- Light check of 3e29df67e (gpt-6.1-terra xhigh): APPROVE, no P0/P1, four P2s, fixed in the next commit:
+  bytes in flight when the link goes silent are now lost (red first: `TestABlackholeAlsoDropsBytesAlreadyInFlight`
+  got 9 bytes through a blackholed link); no `t.Fatal` from worker goroutines in the netsim tests; the simulation's
+  settle needs zero for 250 ms in a row and its doc says what it cannot see (relay internals, the phone's
+  goroutines); the slack budgets cannot see one extra round trip, so `TestAColdDialAndItsFirstAnswerCostFourRoundTrips`
+  counts round trips on a steady 300 ms link (4 within half a round trip: TCP open, WebSocket upgrade, Noise
+  message 1/2, request and answer; traced with the race's events). Mutation check: a 300 ms delay in the phone's
+  `open` fails it at 5.08 and 5.43 round trips. The head start's value is pinned by pathrace
+  `TestDirectHeadStartIs100ms`.
+- Load proof at 0a2ab4723 (4 busy loops on 4 cores, 1-minute load 9-14): every netsim test, the seeded simulation,
+  both four-round-trip cases and all five latency profiles passed 50 of 50.
+- Light check round 2 of 0a2ab4723: APPROVE, no P0/P1; one P2 fixed forward next: the in-flight blackhole test
+  waits with fixed sleeps instead of syncing on the far side's accept.
+- CI: these are plain `go test` tests in the Pen (Go) job (`.github/workflows/ci.yml` "Run Go tests"), which runs in
+  the full lane, and a release needs a green full lane on its exact SHA (`ci.yml` header). No workflow change needed.
+
+## P1.md:266 · binary codec and terminal VT deltas (roadmap, docs-first)
+
+Today the phone refuses any binary WebSocket message (`apps/mobile/modules/goat-pen/go/socket.go:384-389`) and the
+host sends terminal output as JSON text (`HostFrame::TerminalOutput`, `crates/goat2-contracts/src/subscribe.rs:7313`,
+sent at `crates/goat2-host-ports/src/terminal/ws.rs:679`). The phone stream already negotiates through
+`phone_hello.hello.capabilities`, an open set where a missing flag means unsupported
+(`crates/goat2-contracts/src/subscribe.rs:6905-6916`, `MeshHello` at `crates/goat2-contracts/src/machine.rs:828`).
+The feature spans contracts, host, Go bridge and mobile UI, so it ships behind that capability, off until the last
+piece lands (PART1 "Split features ship behind a switch").
+
+1. **266a, contract-first (contracts queue; coordinator 2026-12-04: a later train).** In `goat2-contracts`: the
+   capability name `phone_codec/1` (defined, not advertised); a phone-to-host `select_codec` command naming the codec
+   and the zstd dictionary id the phone holds; the host's `codec_selected` answer, after which, and only after which,
+   host frames may be binary; the binary envelope (kind byte: zstd-compressed JSON `HostFrame` with the negotiated
+   dictionary, or a terminal patch); `TerminalPatch` (dirty rows with cell runs and the cursor it applies after,
+   resumed from `TerminalCursor`, a gap answered by a full `reset` as today). Round-trip, schema and size-bound
+   tests; no behaviour change.
+2. **266b, host.** Per-subscription VT screen state for phone terminal subscriptions, patches from it, zstd with the
+   dictionary; advertised only when 266c and 266d are in.
+3. **266c, phone bridge (Go).** Decode the envelope; lift the binary refusal only on a stream whose `codec_selected`
+   arrived (a binary frame before it still closes 1003 as today); compressed JSON frames reach JS as text, so JS
+   changes only for patches.
+4. **266d, mobile terminal view.** Apply patches in the terminal screen; resume from the cursor after a reconnect.
+
+**266a status.** Built on branch `goat2_mobile_transport_codec` (lidge worker): 2bc3d8e62, full independent review
+APPROVE (no P0/P1); P2 fixes 800dada15 (correlated `not_available` on all six peer streams, one shared flattened
+`TerminalPatch`, control characters refused, a named 2 x cols character bound, row and cell semantics documented),
+light check APPROVE; one more P2 (one parse per peer text frame) in progress. Before the capability turns on (266b):
+VT-consistent cell width and grapheme validation in `TerminalPatch::check` (today two wide glyphs pass in two
+columns). Contract-wide follow-up, not this row: schema `maxLength` counts code points while serde counts UTF-16
+units for every `ClientFrame` id.

@@ -34,10 +34,11 @@ use super::{antigravity_files, antigravity_prompt, antigravity_protocol, antigra
 use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
-        AcpFlavor, AuthFailure, AuthPolicy, ClientCaps, ClientRead, ConfigWrite, ExtRequest,
-        FlavorEvent, IdleTurnSettlement, LaunchCommand, ModeContext, ModeWrite, ModelWrite,
-        NativeElicitationForm, ObservedAccount, PromptAttachment, ResumeMethod, StderrLine,
-        StdoutLine, SubagentUpdate, TranscriptSettlementPolicy, runtime_set_mode,
+        AcpFlavor, AuthFailure, AuthPolicy, BackgroundMutation, BackgroundStatus, ClientCaps,
+        ClientRead, ConfigWrite, ExtRequest, FlavorEvent, IdleTurnSettlement, LaunchCommand,
+        ModeContext, ModeWrite, ModelWrite, NativeElicitationForm, ObservedAccount,
+        PromptAttachment, ResumeMethod, StderrLine, StdoutLine, SubagentUpdate,
+        TranscriptSettlementPolicy, runtime_set_mode,
     },
     items::ToolState,
     policy::{Disposition, RuntimePolicy},
@@ -782,8 +783,21 @@ impl AcpFlavor for Antigravity {
     fn cleared_background_command_task_id(&self, tool: &ToolState) -> Option<String> {
         antigravity_protocol::cleared_background_command_task_id(tool)
     }
-    fn finished_background_command_task_ids(&self, text: &str) -> Vec<String> {
-        antigravity_protocol::finished_background_command_task_ids(text)
+    fn ended_background_command_tasks(&self, text: &str) -> Vec<(String, BackgroundStatus)> {
+        antigravity_protocol::ended_background_command_tasks(text)
+    }
+    /// v1 #3823 (GOAT 1 #3822): a `run_command` handed to a native background task keeps the
+    /// run open after `end_turn` until the task reports (the driver holds it for background
+    /// work on every flavor; subagents keep their own end, so finalize is not deferred for them).
+    fn background_task_id(&self, tool: &ToolState) -> Option<String> {
+        antigravity_protocol::background_task_id(tool)
+    }
+    fn background_task_completions(&self, tool: &ToolState) -> Vec<BackgroundMutation> {
+        antigravity_protocol::background_task_completions(tool)
+    }
+    /// v1 #3823: a task report after the run ended asks for a continuation.
+    fn is_wake_notification(&self, params: &Value) -> bool {
+        antigravity_protocol::is_background_task_wake_notification(params)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
         antigravity_auth::stderr_line(line)

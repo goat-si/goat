@@ -119,6 +119,11 @@ export interface Goat2ThreadCursorStore {
   readonly set: (environmentId: string, threadId: string, entry: Goat2ThreadCursorEntry) => void;
   readonly delete: (environmentId: string, threadId: string) => void;
   readonly clear: () => void;
+  /**
+   * Drops every entry `keep` rejects and returns how many went (PERF-P1-06: memory warnings).
+   * Optional so custom stores keep compiling; a store without it is left alone.
+   */
+  readonly retainOnly?: (keep: (environmentId: string, threadId: string) => boolean) => number;
 }
 
 export interface Goat2ThreadCursorPersistence {
@@ -190,11 +195,38 @@ export function createGoat2ThreadCursorStore(
     },
     delete: (environmentId, threadId) => { entries.delete(keyOf(environmentId, threadId)); },
     clear: () => { entries.clear(); },
+    retainOnly: (keep) => {
+      let dropped = 0;
+      for (const key of [...entries.keys()]) {
+        const split = key.indexOf("\0");
+        if (keep(key.slice(0, split), key.slice(split + 1))) continue;
+        entries.delete(key);
+        dropped += 1;
+      }
+      return dropped;
+    },
   };
 }
 
 const defaultThreadCursorStore = createGoat2ThreadCursorStore();
 let defaultThreadCursorPersistence: Goat2ThreadCursorPersistence | null = null;
+// Threads with a live (non-ephemeral) subscription, by `${environmentId}\0${threadId}`, counted so two
+// screens on one thread keep it until both close.
+const liveThreadSubscriptions = new Map<string, number>();
+const liveThreadKey = (environmentId: string, threadId: string) => `${environmentId}\0${threadId}`;
+
+/**
+ * Memory warning eviction (PERF-P1-06): drops the in-memory history of every thread without a live
+ * subscription from the default cursor store. Those entries only speed up a reopen; a reopened
+ * thread resumes from its persisted baseline or the host. Returns the number of threads dropped.
+ */
+export function trimDefaultGoat2ThreadCursorStore(): number {
+  return (
+    defaultThreadCursorStore.retainOnly?.((environmentId, threadId) =>
+      liveThreadSubscriptions.has(liveThreadKey(environmentId, threadId)),
+    ) ?? 0
+  );
+}
 
 export function setDefaultGoat2ThreadCursorPersistence(
   persistence: Goat2ThreadCursorPersistence | null,
@@ -756,7 +788,10 @@ export function subscribeGoat2Thread(
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            if (!ephemeral) registerActiveController(wire, input.threadId, controller);
+            if (ephemeral) return;
+            registerActiveController(wire, input.threadId, controller);
+            const key = liveThreadKey(envId, input.threadId);
+            liveThreadSubscriptions.set(key, (liveThreadSubscriptions.get(key) ?? 0) + 1);
           }),
           () => Effect.sync(() => {
             closed = true;
@@ -764,7 +799,12 @@ export function subscribeGoat2Thread(
             activeLoadId = null;
             pendingReplayLines = [];
             cancelTextFlush();
-            if (!ephemeral) unregisterActiveController(wire, input.threadId, controller);
+            if (ephemeral) return;
+            unregisterActiveController(wire, input.threadId, controller);
+            const key = liveThreadKey(envId, input.threadId);
+            const count = (liveThreadSubscriptions.get(key) ?? 1) - 1;
+            if (count > 0) liveThreadSubscriptions.set(key, count);
+            else liveThreadSubscriptions.delete(key);
           }),
         );
 

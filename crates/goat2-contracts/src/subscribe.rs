@@ -428,6 +428,53 @@ crate::open_enum! {
     pub enum MachineInterest { Focus => "focus", Visible => "visible", Summary => "summary", }
 }
 
+crate::open_enum! {
+    /// Result of locating a thread across linked machines.
+    pub enum ThreadLocationOutcome { Local => "local", Remote => "remote", NotFound => "not_found", Ambiguous => "ambiguous", }
+}
+
+/// Location of a thread, including peers that could not answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadLocation {
+    pub thread_id: ThreadId,
+    pub outcome: ThreadLocationOutcome,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineRef")]
+    pub machine: Option<crate::MachineRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "location_machines"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::MachineRef>", length(max = 16))]
+    pub owners: Option<Vec<crate::MachineRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "location_machines"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::MachineRef>", length(max = 16))]
+    pub unreachable: Option<Vec<crate::MachineRef>>,
+}
+
+fn location_machines<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<crate::MachineRef>>, D::Error> {
+    let machines = Vec::<crate::MachineRef>::deserialize(d)?;
+    if machines.len() > 16 {
+        return Err(serde::de::Error::custom("too many machines"));
+    }
+    Ok(Some(machines))
+}
+
 /// Worktree contents to carry into a fork. Omission includes uncommitted changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -473,6 +520,18 @@ pub enum ClientFrame {
         client_request_id: String,
         #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
+    },
+    /// Locate a thread on this host or its bound peers.
+    #[serde(deserialize_with = "closed_locate_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    LocateThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
     },
     /// Open a remote machine. R-D handles remote connections; until then it is unavailable.
     #[serde(deserialize_with = "closed_open_machine")]
@@ -2460,6 +2519,44 @@ pub enum ClientFrame {
         cwd: crate::ProjectText,
         #[schemars(length(min = 1, max = 256))]
         branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitCwdOnlyIntent")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Publish a local Git repository to a source control provider.
+    #[serde(deserialize_with = "closed_publish_repository")]
+    #[schemars(extend("additionalProperties" = false))]
+    PublishRepository {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 32))]
+        provider: String,
+        #[schemars(length(min = 1, max = 256))]
+        repository: String,
+        #[schemars(length(min = 1, max = 100))]
+        expected_account: String,
+        visibility: crate::PublishVisibility,
+        #[schemars(length(min = 1, max = 256))]
+        remote_name: String,
+        protocol: crate::PublishProtocol,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
@@ -5194,6 +5291,9 @@ impl ClientFrame {
             Self::GetMachineNewThreadOptions {
                 client_request_id, ..
             }
+            | Self::LocateThread {
+                client_request_id, ..
+            }
             | Self::OpenMachine {
                 client_request_id, ..
             }
@@ -5473,6 +5573,9 @@ impl ClientFrame {
             | Self::GitInit {
                 client_request_id, ..
             }
+            | Self::PublishRepository {
+                client_request_id, ..
+            }
             | Self::GitDeleteBranch {
                 client_request_id, ..
             }
@@ -5679,6 +5782,14 @@ pub struct MachineNewThreadOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadLocation")]
+    pub thread_location: Option<Box<ThreadLocation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_clone_started: Option<Box<crate::ProjectCloneStarted>>,
@@ -5911,6 +6022,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitInitResult")]
     pub git_init: Option<crate::GitInitResult>,
+    /// Result of `publish_repository`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PublishRepositoryResult")]
+    pub publish_repository: Option<Box<crate::PublishRepositoryResult>>,
     /// Result of `git_delete_branch`. Absent-only; null is invalid.
     #[serde(
         default,
@@ -6571,6 +6691,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_skills: bool,
+        /// This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in
+        /// `vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted
+        /// when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        checkpoint_revert_markers: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -7609,6 +7735,11 @@ pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<crate::MachineRef>, D::Error> {
     closed_machine_ref(d).map(Some)
 }
+closed_frame!(closed_locate_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
@@ -8720,6 +8851,67 @@ fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
         r.client_request_id,
         r.cwd,
         branch,
+        r.thread_id,
+        r.cwd_only_intent,
+        r.machine,
+    ))
+}
+
+type PublishRepositoryFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    String,
+    String,
+    crate::PublishVisibility,
+    String,
+    crate::PublishProtocol,
+    Option<ThreadId>,
+    Option<crate::GitCwdOnlyIntent>,
+    Option<crate::MachineRef>,
+);
+fn closed_publish_repository<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<PublishRepositoryFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        provider: String,
+        repository: String,
+        expected_account: String,
+        visibility: crate::PublishVisibility,
+        remote_name: String,
+        protocol: crate::PublishProtocol,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let provider = trimmed_bounded(r.provider, 1, 32, false).ok_or_else(invalid)?;
+    let repository = trimmed_bounded(r.repository, 1, 256, false).ok_or_else(invalid)?;
+    let expected_account =
+        trimmed_bounded(r.expected_account, 1, 100, false).ok_or_else(invalid)?;
+    let remote_name = trimmed_bounded(r.remote_name, 1, 256, false).ok_or_else(invalid)?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        provider,
+        repository,
+        expected_account,
+        r.visibility,
+        remote_name,
+        r.protocol,
         r.thread_id,
         r.cwd_only_intent,
         r.machine,

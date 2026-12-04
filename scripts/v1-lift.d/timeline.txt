@@ -10,7 +10,7 @@ apps/web/src/components/chat/TimelineToolActivityIcon.tsx
 apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
 adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 86ff42d8dc114d666795a008fbbebe93c80ef3ca43ca926718367ec2f5d52647  # GOAT 2: memory activity in timeline work
-apps/web/src/components/ui/button.tsx
+adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
 apps/web/src/components/ui/scroll-area.tsx

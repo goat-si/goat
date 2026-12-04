@@ -1528,6 +1528,12 @@ fn runtime_outcome_to_result(
     }
 }
 
+/// The part of a failed command's output kept in a fleet error (GOAT 1 #3262, P0-01.5): the
+/// error reaches apply results (the UI) and the host log, so it is redacted and bounded here.
+fn failure_detail(output: &str) -> String {
+    crate::ssh::host_prepare::command_output_detail(output, None)
+}
+
 fn failed_server_result(entry: &FleetServerUpdateEntry, error: String) -> FleetApplyItemResult {
     FleetApplyItemResult {
         id: entry.id.clone(),
@@ -1966,7 +1972,24 @@ fn parse_answering_host_status(raw: &str) -> Result<Option<String>, ()> {
         .and_then(extract_version_token))
 }
 
+/// A version read from a command's output, redacted and bounded: probe snapshots keep it.
 fn extract_version_token(raw: &str) -> Option<String> {
+    extract_version_text(raw)
+        .map(|v| crate::ssh::host_prepare::command_output_text(&v, None, MAX_VERSION_TEXT_BYTES))
+}
+
+/// Most bytes of a version a probe keeps.
+const MAX_VERSION_TEXT_BYTES: usize = 128;
+
+/// A runtime name a remote probe reported: the names GOAT runs are short and plain.
+fn is_runtime_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn extract_version_text(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
         && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
@@ -2053,7 +2076,7 @@ pub fn parse_combined_remote_runtimes_output(
             && let Some((name, raw_ver)) = rest.split_once('\t')
         {
             let name = name.trim();
-            if !name.is_empty()
+            if is_runtime_name(name)
                 && let Some(ver) = extract_version_token(raw_ver)
             {
                 versions.push((name.to_owned(), ver));
@@ -2438,7 +2461,7 @@ impl LiveFleetBackend {
         if !ok {
             return Err(format!(
                 "remote CLI probe for `{bin}` on `{host}` failed: {}",
-                stderr.trim()
+                failure_detail(&stderr)
             ));
         }
         Ok(extract_version_token(&stdout))
@@ -2460,7 +2483,7 @@ impl LiveFleetBackend {
             .run_ssh_command(host, &cmd, self.command_timeout)
             .await?;
         if !ok {
-            let detail = stderr.trim();
+            let detail = failure_detail(&stderr);
             return Err(if detail.is_empty() {
                 format!("remote runtime probe failed on `{host}`")
             } else {
@@ -2596,7 +2619,7 @@ impl FleetBackend for LiveFleetBackend {
             Err(())
         };
         let Ok(current_version) = current_version else {
-            let detail = stderr.trim();
+            let detail = failure_detail(&stderr);
             return Err(format!(
                 "GOAT server unavailable or status invalid on `{}` (SSH login data directory){}",
                 target.host,
@@ -2751,7 +2774,10 @@ impl FleetBackend for LiveFleetBackend {
                 )
                 .await?;
             if !ok {
-                return Err(format!("local server update failed: {}", stderr.trim()));
+                return Err(format!(
+                    "local server update failed: {}",
+                    failure_detail(&stderr)
+                ));
             }
         } else {
             let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
@@ -2843,7 +2869,7 @@ impl FleetBackend for LiveFleetBackend {
                 return Err(format!(
                     "local update for `{}` failed: {}",
                     entry.runtime,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
         } else {
@@ -2855,7 +2881,7 @@ impl FleetBackend for LiveFleetBackend {
                     "remote update for `{}` on `{}` failed: {}",
                     entry.runtime,
                     target.host,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
         }
@@ -2907,11 +2933,11 @@ impl FleetBackend for LiveFleetBackend {
             if fallback_ok {
                 return Ok(parse_opencodex_sync_models_count(&fallback_out));
             }
-            let detail = if fallback_err.trim().is_empty() {
-                stderr.trim()
+            let detail = failure_detail(if fallback_err.trim().is_empty() {
+                &stderr
             } else {
-                fallback_err.trim()
-            };
+                &fallback_err
+            });
             Err(format!("local ocx sync failed: {detail}"))
         } else {
             let cmd = "ocx sync --json 2>/dev/null || ocx sync";
@@ -2922,7 +2948,7 @@ impl FleetBackend for LiveFleetBackend {
                 return Err(format!(
                     "remote ocx sync failed on `{}`: {}",
                     target.host,
-                    stderr.trim()
+                    failure_detail(&stderr)
                 ));
             }
             Ok(parse_opencodex_sync_models_count(&stdout))
@@ -3231,6 +3257,60 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::test_support::*;
+
+    /// GOAT 1 #3262 (P0-01.5): a failed command's output is redacted and bounded before it
+    /// becomes an error, which apply results carry to the UI and `tracing::warn!` writes to the
+    /// host log.
+    #[test]
+    fn failure_detail_is_redacted_and_bounded() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        let output = format!(
+            "npm ERR! code E401\nfatal: Authorization: Bearer {token}\n{}\nnpm ERR! end\n",
+            "x".repeat(100_000)
+        );
+        let detail = failure_detail(&output);
+        assert!(!detail.contains(token), "command output kept a token");
+        assert!(
+            detail.len() <= crate::ssh::host_prepare::MAX_COMMAND_OUTPUT_DETAIL_BYTES,
+            "command output kept unbounded: {} bytes",
+            detail.len()
+        );
+        assert!(detail.starts_with("npm ERR! code E401"), "keeps the start");
+        assert!(detail.ends_with("npm ERR! end"), "keeps the end");
+        assert_eq!(failure_detail("  \n "), "");
+        assert_eq!(failure_detail(" plain error \n"), "plain error");
+    }
+
+    /// Review R1 P1: names and versions a successful probe keeps are validated, redacted and
+    /// bounded.
+    #[test]
+    fn probed_runtime_names_and_versions_are_checked() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+        let long = "z".repeat(10_000);
+        let stdout = format!(
+            "RUNTIME\tcodex\tAuthorization: Bearer {token} {long}\n\
+             RUNTIME\tBearer {token}\t1.2.3\n\
+             RUNTIME\t{long}\t1.2.3\n\
+             RUNTIME\tclaude\t2.1.3 (Claude Code)\n"
+        );
+        let (versions, _) = parse_combined_remote_runtimes_output(&stdout);
+        let names: Vec<&str> = versions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["codex", "claude"]);
+        for (_, version) in &versions {
+            assert!(!version.contains(token), "version kept a token");
+            assert!(
+                version.len() <= MAX_VERSION_TEXT_BYTES,
+                "{} bytes",
+                version.len()
+            );
+        }
+        assert_eq!(versions[1].1, "2.1.3");
+        assert!(
+            !extract_version_token(&format!("{{\"version\":\"Bearer {token}\"}}"))
+                .expect("version")
+                .contains(token)
+        );
+    }
 
     #[tokio::test]
     async fn unavailable_remote_server_suppresses_runtimes() {

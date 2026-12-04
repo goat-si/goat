@@ -185,6 +185,7 @@ pub async fn run_link_with_wake<S: CardSource>(
     let mut failures = 0u32;
     let mut established = false;
     let mut first = true;
+    let mut immediate = false;
     loop {
         let wait = if first {
             FIRST_DIAL_JITTER.mul_f64(rand::rng().random::<f64>())
@@ -199,12 +200,15 @@ pub async fn run_link_with_wake<S: CardSource>(
             )
         };
         first = false;
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
-            _ = wake.notified() => {
-                failures = 0;
+        if !immediate {
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = wake.notified() => { failures = 0; }
             }
         }
+        // Only the first reconnect after a requested replay skips backoff. If that dial fails,
+        // the normal retry delay applies rather than spinning on an unavailable peer.
+        immediate = false;
         let slot = gate.admit(rank).await;
         let (started_seq, released) = (slot.granted(), slot.released());
         let after = feed.apply(|p| {
@@ -268,7 +272,7 @@ pub async fn run_link_with_wake<S: CardSource>(
         feed.set_reachable(true);
         failures = 0;
         established = true;
-        pump(&mut feed, &mut conn).await;
+        immediate = pump(&mut feed, &mut conn).await;
         feed.apply(|p| {
             p.disconnected();
             (Vec::new(), ())
@@ -295,16 +299,19 @@ impl Drop for Settle {
 
 /// Applies the connection's frames in windows until it ends, or until the projection wants a full replay (the
 /// link then reconnects without a cursor).
-async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) {
+async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) -> bool {
+    let wake = feed.replay_wake();
     loop {
-        let Some(first) = conn.next().await else {
-            return;
+        let first = tokio::select! {
+            frame = conn.next() => match frame { Some(frame) => frame, None => return false },
+            _ = wake.notified() => {
+                if feed.apply(|p| (Vec::new(), p.needs_replay())) { return true; }
+                continue;
+            }
         };
         let mut batch = vec![first];
         let until = tokio::time::Instant::now() + BATCH_WINDOW;
         let mut ended = false;
-        // the deadline is checked before every read: an always-ready stream cannot stretch the window (review of
-        // de97d66fbab, P2 3)
         while batch.len() < BATCH_MAX_FRAMES && tokio::time::Instant::now() < until {
             match tokio::time::timeout_at(until, conn.next()).await {
                 Ok(Some(frame)) => batch.push(frame),
@@ -322,8 +329,11 @@ async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) {
             }
             (out, p.needs_replay())
         });
-        if ended || replay {
-            return;
+        if replay {
+            return true;
+        }
+        if ended {
+            return false;
         }
     }
 }
