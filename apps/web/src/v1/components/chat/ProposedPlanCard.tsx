@@ -2,6 +2,7 @@ import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat/shared/prop
 import { memo, useState, useId } from "react";
 import { findRevealRef } from "./markdownFindContext";
 import {
+  executeAtomQuery,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
@@ -37,6 +38,7 @@ import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
@@ -58,6 +60,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
   const [lastSavePath, setLastSavePath] = useState("");
   const [isSavingToWorkspace, setIsSavingToWorkspace] = useState(false);
+  const [workspaceBindingToken, setWorkspaceBindingToken] = useState<string | null>(null);
   const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, {
     reportFailure: false,
   });
@@ -95,7 +98,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     copyToClipboard(saveContents);
   };
 
-  const openSaveDialog = () => {
+  const openSaveDialog = async () => {
     if (!canWriteFiles || !threadRef) return;
     if (!workspaceRoot) {
       toastManager.add(
@@ -107,12 +110,24 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       );
       return;
     }
+    setWorkspaceBindingToken(null);
+    const query = projectEnvironment.readFile({ environmentId, input: {
+      cwd: workspaceRoot, threadId: threadRef.threadId,
+      relativePath: lastSavePath.trim() || "plan.md", allowMissing: true,
+    } });
+    appAtomRegistry.refresh(query);
+    const read = await executeAtomQuery(appAtomRegistry, query, { reportDefect: false, reportFailure: false });
+    if (read._tag !== "Success" || !read.value.workspaceBindingToken) {
+      toastManager.add(stackedThreadToast({ type: "error", title: "Could not open workspace", description: "The workspace binding is unavailable. Reopen the plan after reconnecting." }));
+      return;
+    }
+    setWorkspaceBindingToken(read.value.workspaceBindingToken);
     setIsSaveDialogOpen(true);
   };
 
   const handleSaveToWorkspace = (savePath: string) => {
     const relativePath = savePath.trim();
-    if (!threadRef || !workspaceRoot || !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) {
+    if (!threadRef || !workspaceRoot || !workspaceBindingToken || !readEnvironmentScope(environmentId, AuthFilesystemWriteScope)) {
       return;
     }
     if (!relativePath) {
@@ -131,7 +146,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         input: {
           threadId: threadRef.threadId,
           cwd: workspaceRoot,
-          ...(threadRef ? { threadId: threadRef.threadId } : {}),
+          workspaceBindingToken,
           relativePath,
           contents: saveContents,
         },

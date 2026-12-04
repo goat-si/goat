@@ -71,7 +71,7 @@ describe("Timeline UX closures", () => {
     const save = (relativePath: string) =>
       projectEnvironment.writeFile.run(appAtomRegistry, {
         environmentId: EnvironmentId.make("goat2-local"),
-        input: { threadId: ThreadId.make("thread-1"), cwd: "/repo", relativePath, contents: "# Plan\n" },
+        input: { threadId: ThreadId.make("thread-1"), cwd: "/repo", relativePath, contents: "# Plan\n", workspaceBindingToken: "binding" },
       });
     const uninstall = installTimelineHost(fakeClient);
     try {
@@ -85,6 +85,7 @@ describe("Timeline UX closures", () => {
         cwd: "/repo",
         relativePath: "docs/plan#1.md",
         contents: "# Plan\n",
+        workspaceBindingToken: "binding",
       });
       command.mockClear();
       for (const outside of ["../outside.md", "docs/../../x.md", "/etc/x.md", "~/x.md", "C:\\x.md", "..\\x.md", "a/.. /x.md", "a/. ./x.md", ".../x.md"]) {

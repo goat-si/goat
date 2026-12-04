@@ -2641,6 +2641,11 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
         relative_path: String,
         contents: String,
+        /// Binding returned by the scoped read that opened this editor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        workspace_binding_token: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 128))]
@@ -8094,6 +8099,7 @@ type WorkspaceWriteFileFields = (
     String,
     String,
     Option<String>,
+    Option<String>,
     Option<crate::workspace_files::WorkspaceTextFormat>,
 );
 /// `workspace_write_file` is closed; path, contents and version are bounded.
@@ -8114,6 +8120,8 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         relative_path: String,
         contents: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        workspace_binding_token: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         expected_version: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
@@ -8123,9 +8131,14 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
     let version_ok = r.expected_version.as_ref().is_none_or(|v| {
         !v.is_empty() && v.len() <= crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES
     });
+    let token_ok = r
+        .workspace_binding_token
+        .as_ref()
+        .is_none_or(|v| !v.is_empty() && v.len() <= 256);
     if !valid_workspace_file_path(&r.relative_path)
         || r.contents.len() > crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES
         || !version_ok
+        || !token_ok
     {
         return Err(invalid());
     }
@@ -8137,6 +8150,7 @@ fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
         r.machine,
         r.relative_path,
         r.contents,
+        r.workspace_binding_token,
         r.expected_version,
         r.text_format,
     ))

@@ -47,6 +47,7 @@ const KNOWN_FILE_FAILURES: ReadonlySet<string> = new Set<ProjectFileFailure>([
   "changed_on_disk",
   "deleted_on_disk",
   "unsupported_text_format",
+  "workspace_binding_invalid",
   "operation_failed",
 ]);
 
@@ -326,6 +327,11 @@ export function writeGoat2WorkspaceFile(
   wire: Goat2Wire,
   input: ProjectWriteFileInput,
 ): Effect.Effect<ProjectWriteFileResult, ProjectWriteFileError> {
+  if (!input.workspaceBindingToken) {
+    return Effect.fail(new ProjectWriteFileError({
+      cwd: input.cwd, relativePath: input.relativePath, failure: "workspace_binding_invalid",
+    }));
+  }
   const textFormat = toWireTextFormat(input.textFormat);
   return wire
     .command({
@@ -335,6 +341,7 @@ export function writeGoat2WorkspaceFile(
       cwd: input.cwd,
       relativePath: input.relativePath,
       contents: input.contents,
+      ...(input.workspaceBindingToken !== undefined ? { workspaceBindingToken: input.workspaceBindingToken } : {}),
       ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       ...(textFormat !== undefined ? { textFormat } : {}),
     })

@@ -26,6 +26,7 @@ import type {
   WorkspaceTextFormat,
 } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
@@ -55,6 +56,7 @@ const KNOWN_FILE_FAILURES: ReadonlySet<string> = new Set<ProjectFileFailure>([
   "changed_on_disk",
   "deleted_on_disk",
   "unsupported_text_format",
+  "workspace_binding_invalid",
   "operation_failed",
 ]);
 
@@ -170,6 +172,8 @@ export function readGoat2WorkspaceFile(
       type: "workspace_read_file",
       cwd: input.cwd,
       relativePath: input.relativePath,
+      ...(input.threadId ? wireThread(input.threadId, wire) : {}),
+      ...(input.machine ? { machine: input.machine } : {}),
       ...(input.allowMissing !== undefined ? { allowMissing: input.allowMissing } : {}),
     })
     .pipe(
@@ -187,6 +191,7 @@ export function readGoat2WorkspaceFile(
         const textFormat = mapTextFormat(file.textFormat);
         return Effect.succeed<ProjectReadFileResult>({
           relativePath: file.relativePath,
+          ...(file.workspaceBindingToken !== undefined ? { workspaceBindingToken: file.workspaceBindingToken } : {}),
           contents: file.contents,
           byteLength: file.byteLength,
           truncated: file.truncated,

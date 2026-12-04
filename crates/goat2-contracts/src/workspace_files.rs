@@ -132,6 +132,15 @@ pub struct WorkspaceFileRange {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFile {
     pub relative_path: String,
+    /// Opaque binding of a scoped read to its thread workspace; return it on save.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub workspace_binding_token: Option<String>,
     /// UTF-8 text of the bytes read (the requested range, or the file from its start): at most
     /// [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] bytes, so the answer fits a frame however
     /// JSON escapes it.

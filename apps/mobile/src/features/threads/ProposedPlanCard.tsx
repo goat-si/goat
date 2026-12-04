@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  executeAtomQuery,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
@@ -14,6 +15,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CopyTextButton } from "./CopyTextButton";
+import { appAtomRegistry } from "../../state/atom-registry";
 
 export function ProposedPlanCard(props: {
   readonly environmentId: EnvironmentId;
@@ -29,7 +31,7 @@ export function ProposedPlanCard(props: {
   const [lastPath, setLastPath] = useState("plan.md");
   const contents = `${props.markdown.trimEnd()}\n`;
 
-  const save = async (path: string) => {
+  const save = async (path: string, workspaceBindingToken: string) => {
     const relativePath = path.trim();
     if (!canWrite || !props.workspaceRoot || inFlight.current) return;
     if (!relativePath) {
@@ -41,7 +43,7 @@ export function ProposedPlanCard(props: {
     setLastPath(relativePath);
     const result = await writeFile({
       environmentId: props.environmentId,
-      input: { threadId: props.threadId, cwd: props.workspaceRoot, relativePath, contents },
+      input: { threadId: props.threadId, cwd: props.workspaceRoot, relativePath, contents, workspaceBindingToken },
     }).finally(() => {
       inFlight.current = false;
       setSaving(false);
@@ -51,6 +53,34 @@ export function ProposedPlanCard(props: {
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert("Could not save plan", error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const openSave = async () => {
+    if (!canWrite || !props.workspaceRoot || inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      const query = projectEnvironment.readFile({ environmentId: props.environmentId, input: {
+        cwd: props.workspaceRoot, threadId: props.threadId, relativePath: lastPath, allowMissing: true,
+      } });
+      appAtomRegistry.refresh(query);
+      const read = await executeAtomQuery(appAtomRegistry, query, { reportDefect: false, reportFailure: false });
+      if (read._tag !== "Success" || !read.value.workspaceBindingToken) {
+        Dialog.alert("Could not open workspace", "The workspace binding is unavailable. Reopen the plan after reconnecting.");
+        return;
+      }
+      const token = read.value.workspaceBindingToken;
+      Dialog.prompt({
+        title: "Save plan to workspace",
+        message: "Enter a path relative to the thread's workspace. A file already at that path is replaced.",
+        initialValue: lastPath,
+        confirmText: "Save",
+        onConfirm: (path) => void save(path, token),
+      });
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
     }
   };
 
@@ -71,17 +101,7 @@ export function ProposedPlanCard(props: {
           label={saving ? "Saving..." : "Save to workspace"}
           tone="secondary"
           disabled={!canWrite || !props.workspaceRoot || saving}
-          onPress={() =>
-            Dialog.prompt({
-              title: "Save plan to workspace",
-              // The write replaces an existing file, and the RPC has no create-only mode.
-              message:
-                "Enter a path relative to the thread's workspace. A file already at that path is replaced.",
-              initialValue: lastPath,
-              confirmText: "Save",
-              onConfirm: (path) => void save(path),
-            })
-          }
+          onPress={() => void openSave()}
         />
       </View>
     </View>
