@@ -2,6 +2,56 @@ use super::*;
 use crate::forge::host::{ForgeHost, ForgeHostConfig};
 use goat2_contracts::ThreadId;
 
+#[tokio::test]
+async fn aggregate_revision_is_not_cached_when_provider_ignores_it() {
+    use std::sync::{Arc, Mutex};
+    struct Backend(Mutex<String>);
+    #[async_trait::async_trait]
+    impl ForgeBackend for Backend {
+        async fn read_pull_request(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Err(Box::new(ForgeError::Unavailable))
+        }
+        async fn read_pr(
+            &self,
+            _: &PullRequestRef,
+            _: &PrReadParams,
+        ) -> Result<ForgeRead, ForgeBackendError> {
+            Ok(ForgeRead::Diff(goat2_contracts::PullRequestDiffResult {
+                patch: self.0.lock().unwrap().clone(),
+                truncated: false,
+                next_cursor: None,
+                omitted_file_stats: None,
+                revision: None,
+                withheld_files_readable: None,
+            }))
+        }
+    }
+    let backend = Arc::new(Backend(Mutex::new("before".into())));
+    let service = ForgeService::new(backend.clone());
+    let params = PrReadParams::Diff {
+        cursor: None,
+        commit: None,
+        path: None,
+        revision: Some(("base".into(), "fabricated".into())),
+    };
+    let ForgeRead::Diff(first) = service
+        .read_pr_fake(request(), params.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected diff")
+    };
+    assert_eq!(first.patch, "before");
+    *backend.0.lock().unwrap() = "after".into();
+    let ForgeRead::Diff(second) = service.read_pr_fake(request(), params).await.unwrap() else {
+        panic!("expected diff")
+    };
+    assert_eq!(second.patch, "after");
+}
+
 #[test]
 fn reverse_links_match_identity_and_follow_unlink() {
     let data = tempfile::tempdir().unwrap();
@@ -103,16 +153,20 @@ async fn different_diff_parameters_do_not_share_flights_or_cache() {
     };
     let mut a = Box::pin(service.read_pr_fake(request.clone(), first.clone()));
     let mut b = Box::pin(service.read_pr_fake(request.clone(), second.clone()));
+    let mut same = Box::pin(service.read_pr_fake(request.clone(), first.clone()));
     assert!(poll!(a.as_mut()).is_pending());
     assert!(poll!(b.as_mut()).is_pending());
+    assert!(poll!(same.as_mut()).is_pending());
     assert_eq!(backend.calls.lock().unwrap().len(), 2);
     backend.gate.add_permits(2);
-    let (a, b) = tokio::join!(a, b);
+    let (a, b, same) = tokio::join!(a, b, same);
     assert!(matches!(a.unwrap(), ForgeRead::Diff(_)));
     assert!(matches!(b.unwrap(), ForgeRead::Diff(_)));
+    assert!(matches!(same.unwrap(), ForgeRead::Diff(_)));
     assert_eq!(backend.calls.lock().unwrap().len(), 2);
+    backend.gate.add_permits(1);
     let _ = service.read_pr_fake(request.clone(), first).await.unwrap();
-    assert_eq!(backend.calls.lock().unwrap().len(), 2);
+    assert_eq!(backend.calls.lock().unwrap().len(), 3);
     let variations = vec![
         PrReadParams::Diff {
             cursor: Some("one".into()),
@@ -167,7 +221,7 @@ async fn different_diff_parameters_do_not_share_flights_or_cache() {
     for item in variations {
         service.read_pr_fake(request.clone(), item).await.unwrap();
     }
-    assert_eq!(backend.calls.lock().unwrap().len(), 10);
+    assert_eq!(backend.calls.lock().unwrap().len(), 11);
 }
 
 #[tokio::test]

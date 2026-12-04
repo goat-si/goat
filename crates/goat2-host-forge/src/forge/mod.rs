@@ -570,14 +570,7 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
-        let fresh = matches!(
-            &params,
-            PrReadParams::Diff {
-                commit: None,
-                revision: None,
-                ..
-            } | PrReadParams::Contents { commit: None, .. }
-        );
+        let fresh = matches!(&params, PrReadParams::Contents { commit: None, .. });
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
         self.read_operation(lease.id, operation, fresh).await
     }
@@ -598,14 +591,7 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
-        let fresh = matches!(
-            &params,
-            PrReadParams::Diff {
-                commit: None,
-                revision: None,
-                ..
-            } | PrReadParams::Contents { commit: None, .. }
-        );
+        let fresh = matches!(&params, PrReadParams::Contents { commit: None, .. });
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
@@ -1069,20 +1055,7 @@ impl ForgeService {
                         MERGED_DETAIL_TTL
                     }
                     ForgeRead::Providers(_) => Duration::ZERO,
-                    ForgeRead::Diff(_)
-                        if matches!(
-                            &key.request,
-                            RequestKey::PrRead(
-                                _,
-                                PrReadParams::Diff {
-                                    commit: Some(_),
-                                    ..
-                                }
-                            )
-                        ) =>
-                    {
-                        MERGED_DETAIL_TTL
-                    }
+                    ForgeRead::Diff(_) => Duration::ZERO,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {
