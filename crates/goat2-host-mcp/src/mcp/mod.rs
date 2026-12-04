@@ -28,18 +28,17 @@ pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
 pub(crate) mod code_run;
-pub(crate) mod control_extended;
+pub mod control_extended;
 mod describe;
-pub(crate) mod device_dispatch;
-pub(crate) mod docs;
-pub(crate) mod environment;
-pub(crate) mod extra_dispatch;
-pub(crate) mod host_status;
+pub mod device_dispatch;
+// The argument types of these host-backed files live in goat2-host-ports; their handlers (and
+// `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
+use goat2_host_ports::mcp::{docs, environment};
+pub mod extra_dispatch;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
-pub mod remote_dispatch;
-pub mod schedule;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
+use goat2_host_ports::mcp::{remote_dispatch, schedule};
 
 use describe::describe;
 // `invalid` and `signature` live in goat2-host-ports (the router and the host halves both answer with them).
@@ -52,7 +51,6 @@ use outbound::{
 use outbound::{mcp_result_max_bytes, tool_result_with_policy, uses_write_receipt_cap};
 
 pub use goat2_host_mcp_catalog::SCREEN_TARGET_API;
-pub(crate) use goat2_host_mcp_catalog::listed;
 use goat2_host_mcp_catalog::{entry, registry, version};
 
 const CALL_ARG_KEYS: &[&str] = &[
@@ -134,17 +132,19 @@ fn resolve_call_args(args: &Value) -> Result<(String, Value), String> {
     Ok((target, payload))
 }
 
-mod failure_classes;
+// `failure_classes` lives in goat2-host-ports (the Part 5 host handlers settle keys by it too).
+use goat2_host_ports::mcp::failure_classes;
 pub(crate) use goat2_host_ports::mcp::key_domains;
 mod operations;
-// The shared MCP model moved to goat2-host-ports (Wave 2 W2-ports); the shim keeps the host test.
-pub mod keys;
+// The shared MCP model lives in goat2-host-ports (Wave 2 W2-ports); goat2-host keeps the `keys` shim
+// with its host test.
+use goat2_host_ports::mcp::keys;
 use keys::{Keys, now_ms};
 
 type Reservation = (Value, watch::Receiver<Option<SurfaceResult>>);
 type Reservations = Arc<Mutex<HashMap<(String, String, String), Reservation>>>;
 #[derive(Clone)]
-struct Service {
+pub struct Service {
     host: Arc<dyn McpHost>,
     /// Keyed calls of this host start that are still running or just answered (waiters).
     reservations: Reservations,
@@ -948,7 +948,7 @@ macro_rules! decode {
 /// `computer_use.*`, `terminal.{open,write,clear,restart,close}`, `workspace.write`, `worktree.*`
 /// mutations, `thread.{send,merge_back,...}`, `pull_request.link`, `html.render`,
 /// `bot.notes_change`, etc.) is hard-refused with `plan_mode_read_only`.
-pub(crate) fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
+pub fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
     if path == "html.preview" {
         return false;
     }
@@ -1479,8 +1479,8 @@ impl Service {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(host: Arc<dyn McpHost>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(host: Arc<dyn McpHost>) -> Self {
         Self {
             own_keys: match host.keys() {
                 Some(_) => Keys::Memory,
@@ -1489,6 +1489,7 @@ impl Service {
             operations: operations::OperationRegistry::new(host.data_dir()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
             producer_entry: None,
         }
     }
@@ -1570,7 +1571,7 @@ impl Service {
         .await;
         (result, None)
     }
-    async fn call(
+    pub async fn call(
         &self,
         breaker: &circuit_breaker::McpCircuitBreaker,
         grant: McpGrant,

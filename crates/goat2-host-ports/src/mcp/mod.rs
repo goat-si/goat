@@ -11,12 +11,16 @@ pub mod code_mode;
 pub mod code_run;
 pub mod control_extended;
 pub mod device_dispatch;
+pub mod docs;
+pub mod environment;
 pub mod extra_dispatch;
+pub mod failure_classes;
 pub mod key_domains;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
 pub mod outbound;
+pub mod part5_ops;
 pub mod remote_dispatch;
 pub mod schedule;
 pub mod workspace_path;

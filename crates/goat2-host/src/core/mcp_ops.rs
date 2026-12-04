@@ -71,8 +71,6 @@ impl Drop for CloseSecretOnDrop<'_> {
 
 // `outside_client_for_caller`, `is_plan_mode_key` and `is_plan_mode_option_id` live in goat2-host-ports (PART_HOT
 // Wave 2 W2-ports): the MCP router checks external clients and Plan mode with them.
-#[cfg(test)]
-pub(crate) use goat2_host_ports::core::mcp_ops::is_plan_mode_key;
 pub(crate) use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::access::BotMemoryScope {

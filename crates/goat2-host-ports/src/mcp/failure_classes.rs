@@ -7,7 +7,7 @@ use crate::api::ErrorCode::{self, *};
 
 /// v1 `FailureClass`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FailureClass {
+pub struct FailureClass {
     pub code: ErrorCode,
     /// The failure proves nothing ran, so even a write without a key may be repeated.
     pub nothing_ran: bool,
@@ -16,7 +16,7 @@ pub(crate) struct FailureClass {
 }
 
 /// v1 `c`: a failure that proves nothing about effects.
-pub(crate) const fn c(code: ErrorCode) -> FailureClass {
+pub const fn c(code: ErrorCode) -> FailureClass {
     FailureClass {
         code,
         nothing_ran: false,
@@ -43,7 +43,7 @@ const fn fixable(code: ErrorCode) -> FailureClass {
 }
 
 /// The class of a failure literal (its reason), if known.
-pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
+pub fn class_of(reason: &str) -> Option<FailureClass> {
     Some(match reason {
         "save_panel_restricted" | "security_prompt" | "foreground_denied" => {
             before(PermissionDenied)
