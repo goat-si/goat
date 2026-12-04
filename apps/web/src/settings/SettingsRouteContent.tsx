@@ -31,6 +31,7 @@ import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./AboutSettingsPage.tsx"
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";
 import { ProvidersContent } from "../providers/ProvidersMode.tsx";
+import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 
@@ -62,7 +63,19 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
 }) {
   const locale = useWebLocale();
   const webT = useWebT();
-    const activeSettingsSection = settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH);
+    const activeSettingsPath = ui.settingsPath ?? SETTINGS_PROVIDERS_PATH;
+    const selectedScopeMachineId = ui.settingsSearch?.scopeMachine ?? null;
+    const preservedScopeSearch = (): Record<string, string> =>
+      selectedScopeMachineId ? { scopeMachine: selectedScopeMachineId } : {};
+    const onSelectScopeMachine = (nodeId: string | null) => {
+      setUi((s) => {
+        const nextSearch: Record<string, string> = { ...(s.settingsSearch ?? {}) };
+        if (nodeId) nextSearch.scopeMachine = nodeId;
+        else delete nextSearch.scopeMachine;
+        return { settingsSearch: nextSearch };
+      });
+    };
+    const activeSettingsSection = settingsSection(activeSettingsPath);
     const activeSettingsLabel = activeSettingsSection
       ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT)
       : webT("settings.section.providers");
@@ -71,10 +84,10 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
     );
     const settingsNav = (
       <SettingsNav
-        path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH}
+        path={activeSettingsPath}
         memoryReviewPending={memoryReviewPending}
         onOpen={(path) => {
-          setUi({ settingsPath: path, settingsSearch: {} });
+          setUi({ settingsPath: path, settingsSearch: preservedScopeSearch() });
           if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
         }}
       />
@@ -168,6 +181,6 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
           : <SettingsPage main={<PlannedSettingsPage label={activeSettingsSection ? settingsSectionDisplayLabel(activeSettingsSection, locale, webT) : webT("nav.settings")} />} />
     );
     return <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
-      <RootErrorBoundary key={recoveryRoute} route={recoveryRoute}><Suspense fallback={<RouteSuspenseFallback />}>{page}<LazyRouteLoaded route={recoveryRoute} /></Suspense></RootErrorBoundary>
+      <RootErrorBoundary key={recoveryRoute} route={recoveryRoute}><Suspense fallback={<RouteSuspenseFallback />}><SettingsScopeProvider pathname={activeSettingsPath} selectedMachineId={selectedScopeMachineId} onSelectMachine={onSelectScopeMachine}>{page}</SettingsScopeProvider><LazyRouteLoaded route={recoveryRoute} /></Suspense></RootErrorBoundary>
     } />;
 }
