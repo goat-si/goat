@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { failClosedPermissions, isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason } from "../src/pr-writes.ts";
+import { failClosedPermissions, isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason, WritePreconditionError } from "../src/pr-writes.ts";
 import { createServer } from "../src/server.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
@@ -122,6 +122,20 @@ test("a transport failure after write dispatch has an unknown outcome", async ()
   server.handleLine(JSON.stringify({ id: 2, method: "pr.comment", params: { ...key, credential, body: "hello" } }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "result_unknown");
+  await server.close();
+});
+
+test("a proved pre-dispatch refusal is not reported as an unknown outcome", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); },
+    writePullRequest: async () => { throw new WritePreconditionError(); } }),
+    write: (line, done) => { responses.push(JSON.parse(line) as Record<string, unknown>); done(); },
+    diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fixture" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.update_comment", params: { ...key, credential, commentId: "99", kind: "issue-comment", body: "hello" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "write_precondition");
   await server.close();
 });
 

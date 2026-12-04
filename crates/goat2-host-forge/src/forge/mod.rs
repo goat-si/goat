@@ -228,6 +228,8 @@ pub enum ForgeError {
     Unauthenticated,
     #[error("forge access forbidden")]
     Forbidden,
+    #[error("pull request write precondition failed")]
+    WritePrecondition,
     #[error("invalid forge request")]
     BadRequest,
     #[error("no repository origin found")]

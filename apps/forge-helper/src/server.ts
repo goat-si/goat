@@ -6,7 +6,7 @@ import {
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
-import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest } from "./pr-writes.ts";
+import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -40,7 +40,7 @@ interface WriteItem {
 }
 
 function safeCode(cause: unknown): ErrorCode {
-  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "result_unknown"].includes(cause.code)) return cause.code;
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "unauthenticated", "forbidden", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable", "result_unknown", "write_precondition"].includes(cause.code)) return cause.code;
   return "transport";
 }
 
@@ -272,6 +272,7 @@ export function createServer(options: ServerOptions) {
       }).catch((cause: unknown) => {
         // Provider operations may consist of several requests; any failure after invocation can
         // follow an already-applied first step. Keep the outcome conservative and never retry.
+        if (cause instanceof WritePreconditionError) throw new ForgeError("write_precondition");
         if (isMutationMethod(method)) throw new ForgeError("result_unknown");
         throw cause;
       });

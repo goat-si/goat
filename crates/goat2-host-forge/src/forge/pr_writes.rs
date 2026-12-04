@@ -405,7 +405,13 @@ impl ForgeHost {
             .await
             .map_err(|error| {
                 if mutation {
-                    ForgeHostError::Failed(WRITE_OUTCOME_UNKNOWN.into())
+                    if matches!(error, ForgeError::WritePrecondition) {
+                        ForgeHostError::Precondition(
+                            "Pull request item does not belong to this request.".into(),
+                        )
+                    } else {
+                        ForgeHostError::Failed(WRITE_OUTCOME_UNKNOWN.into())
+                    }
                 } else {
                     error.into()
                 }

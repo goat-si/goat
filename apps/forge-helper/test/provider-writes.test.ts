@@ -11,3 +11,15 @@ test("provider comment uses the requested identity exactly once", async () => {
   assert.deepEqual(result, {});
   assert.equal(calls, 1);
 });
+
+test("repository-wide comment IDs must belong to the requested PR before a write", async () => {
+  let calls = 0;
+  const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
+  const provider = { kind: "forgejo", getChangeRequestActivity: () => Effect.succeed({ comments: [], reviewThreads: [] }),
+    updateComment: () => { calls++; return Effect.void; } };
+  await assert.rejects(runProviderWrite(provider as never, "pr.update_comment", key, { commentId: "99", kind: "issue-comment", body: "hello" }, (effect) => Effect.runPromise(effect as Effect.Effect<unknown>) as never, () => {}));
+  assert.equal(calls, 0);
+  const allowed = { ...provider, getChangeRequestActivity: () => Effect.succeed({ comments: [{ id: "99" }], reviewThreads: [] }) };
+  await runProviderWrite(allowed as never, "pr.update_comment", key, { commentId: "99", kind: "issue-comment", body: "hello" }, (effect) => Effect.runPromise(effect as Effect.Effect<unknown>) as never, () => {});
+  assert.equal(calls, 1);
+});

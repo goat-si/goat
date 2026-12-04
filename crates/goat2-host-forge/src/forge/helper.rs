@@ -1518,6 +1518,7 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("rate_limited") => Err(ForgeError::RateLimited { retry_at }),
             Some("unauthenticated") => Err(ForgeError::Unauthenticated),
             Some("forbidden") => Err(ForgeError::Forbidden),
+            Some("write_precondition") => Err(ForgeError::WritePrecondition),
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
             Some("transport" | "bad_request" | "result_unknown") => Err(ForgeError::Transport),

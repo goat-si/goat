@@ -273,6 +273,7 @@ impl From<ForgeError> for ForgeHostError {
                 Self::Unavailable(value.to_string())
             }
             ForgeError::BadRequest => Self::InvalidRequest(value.to_string()),
+            ForgeError::WritePrecondition => Self::Precondition(value.to_string()),
             ForgeError::NoRepository => Self::Unavailable(value.to_string()),
             ForgeError::Busy => Self::Busy(value.to_string()),
             ForgeError::RateLimited { retry_at } => Self::RateLimited { retry_at },

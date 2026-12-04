@@ -91,6 +91,8 @@ when an in-flight write is cancelled, loses transport, or cannot return a trustw
 The supervisor must also report an unknown outcome when a helper dies or times out after dispatch.
 The later host wiring maps `ForgeHost::is_pull_request_write_outcome_unknown` to the
 non-retryable `unknown_outcome` command reason.
+`write_precondition` means the helper proved a refusal before invoking the mutation; the host
+maps it to an existing failed precondition rather than an unknown outcome.
 The host must check current provider capabilities and viewer permissions before every write;
 the private helper protocol itself is not an authorization boundary. Input fields and limits are
 adapted from GOAT v1 `packages/contracts/src/pullRequest.ts:838-969`.

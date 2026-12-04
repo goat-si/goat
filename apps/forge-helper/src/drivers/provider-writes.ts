@@ -2,7 +2,7 @@
 import type * as Effect from "effect/Effect";
 import type { PullRequestProviderApi, PullRequestProviderError } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import { ForgeError, type PullRequestKey } from "../protocol.ts";
-import { failClosedPermissions, pullRequestHoldReason, type WriteMethod } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, type WriteMethod } from "../pr-writes.ts";
 import { toSummary } from "./mapping.ts";
 
 export async function runProviderWrite(
@@ -11,6 +11,19 @@ export async function runProviderWrite(
   verify: (value: { readonly url: string }) => void,
 ): Promise<unknown> {
   const args = { ...key, ...input };
+  // The v1 Forgejo/Origin endpoints below accept repository-wide item IDs. Scope those IDs to
+  // the requested PR before allowing a write; an ID absent from a truncated read fails closed.
+  const globalComment = (api.kind === "forgejo" || api.kind === "cursor-origin") &&
+    (method === "pr.update_comment" || (method === "pr.set_reaction" && input.subjectId !== undefined));
+  const globalThread = api.kind === "cursor-origin" && method === "pr.set_thread_resolution";
+  if (globalComment || globalThread) {
+    const activity = await invoke(api.getChangeRequestActivity(key));
+    const id = String(globalThread ? input.threadId : method === "pr.update_comment" ? input.commentId : input.subjectId);
+    const threads = [...activity.reviewThreads, ...(activity.overviewThreads ?? [])];
+    const belongs = globalThread ? threads.some((thread) => thread.id === id)
+      : activity.comments.some((comment) => comment.id === id) || threads.some((thread) => thread.comments.some((comment) => comment.id === id));
+    if (!belongs) throw new WritePreconditionError();
+  }
   switch (method) {
     case "pr.routing_identity": if (!api.getRoutingIdentity) throw new ForgeError("unavailable"); return invoke(api.getRoutingIdentity(key));
     case "pr.capabilities": {

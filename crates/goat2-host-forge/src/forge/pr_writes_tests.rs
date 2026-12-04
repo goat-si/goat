@@ -979,3 +979,10 @@ fn write_inputs_are_closed_and_enforce_v1_bounds() {
     assert!(validate_input("pr.comment", &json!({"body":"hello"})).is_ok());
     assert!(validate_input("pr.set_labels", &json!({"labels":[], "applied":true})).is_err());
 }
+
+#[test]
+fn predispatch_refusal_is_distinct_from_an_unknown_outcome() {
+    let error = ForgeHostError::from(ForgeError::WritePrecondition);
+    assert!(matches!(error, ForgeHostError::Precondition(_)));
+    assert!(!super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+}

@@ -36,6 +36,8 @@ const fields = {
   "pr.set_labels": ["labels", "applied"],
 } as const;
 export type WriteMethod = keyof typeof fields;
+/** Refusal proved before a provider mutation is invoked. */
+export class WritePreconditionError extends Error {}
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
   return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
