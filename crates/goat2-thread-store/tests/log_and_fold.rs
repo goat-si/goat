@@ -886,8 +886,9 @@ fn bot_work_kind_folds_and_survives_index_rebuild_replay_and_compaction() {
             let _ = std::fs::remove_file(dir.path().join(format!("cards.sqlite{suffix}")));
         }
         if drop_card_json {
+            // A replay rewrites card.json only for a thread that changes, so one may be gone.
             for id in ["bot_coding", "bot_general", "legacy"] {
-                std::fs::remove_file(dir.path().join(format!("threads/{id}/card.json"))).unwrap();
+                let _ = std::fs::remove_file(dir.path().join(format!("threads/{id}/card.json")));
             }
         }
         Store::open(dir.path(), opts.clone()).unwrap().0
