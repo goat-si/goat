@@ -79,6 +79,37 @@ impl Launch {
         self
     }
 
+    /// What a failed spawn says after the program's name: a bare name that the PATH search
+    /// finds nowhere names the PATH that was searched (the provider's own PATH, this GOAT
+    /// server's PATH, or none). Any other error, including ENOENT from a program that was found
+    /// but could not run (a missing interpreter or loader, a folder gone after the check), is
+    /// said as is.
+    pub fn spawn_error_detail(&self, error: &io::Error) -> String {
+        let bare = self.program.components().count() == 1 && !self.program.is_absolute();
+        let not_found_on_path = bare
+            && error.kind() == io::ErrorKind::NotFound
+            && error.raw_os_error().is_some()
+            && resolve_program(
+                &self.program,
+                self.child_path().as_deref(),
+                self.cwd.as_deref(),
+            )
+            .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound);
+        if !not_found_on_path {
+            return error.to_string();
+        }
+        let searched = if self.env_set.iter().any(|(name, _)| name == "PATH") {
+            "the provider's PATH setting"
+        } else if self.child_path().is_none() {
+            "the default PATH /usr/bin:/bin"
+        } else {
+            "this GOAT server's PATH"
+        };
+        format!(
+            "not found on {searched}; set the provider's binary path to the program's full path ({error})"
+        )
+    }
+
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     fn child_path(&self) -> Option<OsString> {
@@ -265,6 +296,7 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),
@@ -913,3 +945,7 @@ mod spawn_safety_tests {
         assert_eq!(got, expected);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "process_spawn_error_tests.rs"]
+mod spawn_error_detail_tests;

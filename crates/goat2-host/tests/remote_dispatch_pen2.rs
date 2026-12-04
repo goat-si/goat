@@ -4063,3 +4063,56 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
     peer_a.server.abort();
     peer_b.server.abort();
 }
+
+// goat2_engine_spawn_path: cc-09's review tasks to mac-studio and macmini sent
+// cwd "~/Developer/goat2_review"; stored literally, the engine spawn failed with
+// "spawn codex: No such file or directory". The receiving host expands ~ with ITS home.
+#[tokio::test]
+async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let origin = Peer {
+        node_id: "peer-a".into(),
+        name: "Origin".into(),
+    };
+    let launch = |req_id: &str, cwd: &str| PeerRpcRequest {
+        req_id: req_id.into(),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: ThreadId::new("thr_tilde_origin"),
+            caller_runtime_mode: RuntimeMode::Auto,
+            correlation_id: format!("corr-{req_id}"),
+            work_kind: RemoteWorkKind::Task,
+            title: "Tilde cwd".into(),
+            project_id: None,
+            cwd: Some(cwd.into()),
+            scratch: None,
+            model_selection: None,
+            fallback_model_selection: None,
+            runtime_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::Wake,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+        },
+    };
+    let resp = peer_b
+        .host
+        .handle_peer_rpc(&origin, launch("tilde-1", "~/Developer/goat2_review"))
+        .await;
+    assert!(resp.ok, "{resp:?}");
+    let id = ThreadId::new(
+        resp.value.as_ref().unwrap()["threadId"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .expect("a home folder");
+    let expected = std::path::Path::new(&home).join("Developer/goat2_review");
+    let card = peer_b.host.store().card(&id).unwrap();
+    assert_eq!(card.engine.cwd, expected.to_str().unwrap());
+}

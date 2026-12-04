@@ -696,7 +696,11 @@ async fn start_launched(
     rejected: Arc<crate::auth::Rejections>,
 ) -> Result<EngineHandle, EngineError> {
     let mut child = ChildProcess::spawn(&launch).map_err(|error| {
-        EngineError::StartFailed(format!("spawn {}: {error}", launch.program.display()))
+        EngineError::StartFailed(format!(
+            "spawn {}: {}",
+            launch.program.display(),
+            launch.spawn_error_detail(&error)
+        ))
     })?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();

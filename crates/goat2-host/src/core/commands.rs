@@ -1016,10 +1016,12 @@ pub(crate) fn create_thread(
 pub(crate) fn create_thread_with_workspace(
     host: &Host,
     id: Option<ThreadId>,
-    t: NewThread,
+    mut t: NewThread,
     workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
 ) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
+    // Every new thread (a remote peer's launch too) is created here, on the host that runs it.
+    crate::worktree::home_path::expand_engine_folder(&mut t.engine);
     let follow_up_mode = match &t.kind {
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
@@ -1027,8 +1029,10 @@ pub(crate) fn create_thread_with_workspace(
     let mut staged_launch = false;
     let workspace = match workspace {
         Some((root, strategy)) => {
+            let expand = crate::worktree::home_path::expand_home_path;
+            let root = root.to_str().map_or_else(|| root.to_path_buf(), expand);
             let initial =
-                crate::worktree::wiring::stage_initial_workspace(host, &id, root, strategy)?;
+                crate::worktree::wiring::stage_initial_workspace(host, &id, &root, strategy)?;
             staged_launch = initial.preparation.is_some();
             Some(initial)
         }
