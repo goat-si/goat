@@ -651,10 +651,47 @@ pub(crate) async fn set_default(
         model: model.clone(),
         options: None,
     };
+<<<<<<< 405a7c598feb85ae953bf6da96f0b772dc29d37b
     let update_frame = default_selection_update_frame(
         crate::control::command_key(caller, PATH, &format!("{}:default", args.client_request_id)),
         selection.clone(),
     );
+=======
+    let update_frame = ClientFrame::UpdateSettings {
+        req_id: "mcp".to_owned(),
+        client_request_id: crate::control::command_key(
+            caller,
+            PATH,
+            &format!("{}:default", args.client_request_id),
+        ),
+        goat_bot_alerts: None,
+        storage_cleanup: None,
+        worktree_cleanup: None,
+        snooze_presets: None,
+        snooze_limited_threads: None,
+        auto_resume_limited_threads: None,
+        keep_awake_while_agents_work: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
+        computer_use_enabled: None,
+        show_agent_cursor: None,
+        cursor_name_label: None,
+        cursor_window_border: None,
+        new_worktrees_start_from_origin: None,
+        text_generation_model_selection: Some(selection.clone()),
+        thread_title_instructions: None,
+        disabled_global_skills: None,
+        agent_tool_listing: None,
+        enable_agent_theme_writes: None,
+        disabled_built_in_skills: None,
+        memory_enabled: None,
+        memory_sync_enabled: None,
+        memory_episodic_retention: None,
+        memory_dream_enabled: None,
+        memory_dream_require_l1_approval: None,
+        memory_semantic_enabled: None,
+    };
+>>>>>>> aee0f18ef9e
     if let Err(error) = WsHost::command(host, update_frame).await {
         return crate::control::command_error_to_surface(host, error);
     }

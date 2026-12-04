@@ -327,6 +327,7 @@ impl FleetUpdater {
                         host: "fleet".to_owned(),
                         error,
                     }],
+                    auto_update: Vec::new(),
                 };
             }
         };
@@ -529,6 +530,7 @@ impl FleetUpdater {
             runtimes,
             timed_out_hosts,
             errors,
+            auto_update: Vec::new(),
         };
 
         let mut snapshot = CachedFleetSnapshot {
@@ -586,6 +588,19 @@ impl FleetUpdater {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
     ) -> FleetUpdateApplyResult {
+        self.apply_expecting(server_ids, runtime_ids, &HashMap::new())
+            .await
+    }
+
+    /// [FleetUpdater::apply], refusing a runtime whose offered version is no longer the one in
+    /// `expected` (id -> version): automatic updates validate a version (a Child against its
+    /// Home) and must not apply a newer offer a concurrent check put in the shared snapshot.
+    pub async fn apply_expecting(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        expected: &HashMap<String, String>,
+    ) -> FleetUpdateApplyResult {
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
 
@@ -616,6 +631,24 @@ impl FleetUpdater {
 
         for (idx, req_id) in runtime_ids.iter().enumerate() {
             if let Some((entry, target)) = resolve_runtime_entry(&snapshot, req_id) {
+                if let Some(want) = expected.get(req_id)
+                    && entry.available_version.as_deref() != Some(want.as_str())
+                {
+                    pre_failed_runtimes.push(FleetApplyItemResult {
+                        id: entry.id.clone(),
+                        host: entry.host.clone(),
+                        target: entry.runtime.clone(),
+                        status: FleetApplyItemStatus::Skipped,
+                        from_version: entry.current_version.clone(),
+                        to_version: None,
+                        open_codex_role: entry.open_codex_role,
+                        error: Some(format!(
+                            "the offered version changed from {want} to {}; it is checked again",
+                            entry.available_version.as_deref().unwrap_or("unknown")
+                        )),
+                    });
+                    continue;
+                }
                 match entry.kind {
                     FleetRuntimeKind::ProviderCli => {
                         if let Some(short_circuit) = check_runtime_entry_actionable(entry) {
@@ -1054,6 +1087,7 @@ impl FleetUpdater {
                 runtimes: Vec::new(),
                 timed_out_hosts: Vec::new(),
                 errors: Vec::new(),
+                auto_update: Vec::new(),
             },
             server_targets: HashMap::new(),
             runtime_targets: HashMap::new(),
@@ -2765,7 +2799,7 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         entry: &FleetRuntimeUpdateEntry,
     ) -> Result<ApplyStepOutcome, String> {
-        let Some(update_cmd) = runtime_update_shell_command(&entry.runtime) else {
+        let Some(default_cmd) = runtime_update_shell_command(&entry.runtime) else {
             return Err(format!("unsupported runtime for update: {}", entry.runtime));
         };
         if entry.available_version.is_none() {
@@ -2782,10 +2816,28 @@ impl FleetBackend for LiveFleetBackend {
             });
         }
 
+        // OpenCodex goes to exactly the version the check offered (ocx's orchestrated apply,
+        // `ocx update --yes --json --version`): a release published after the check must not
+        // move a Child past its Home.
+        let pinned_ocx = entry
+            .available_version
+            .as_deref()
+            .filter(|v| entry.runtime == OPENCODEX_RUNTIME && is_valid_version_string(v));
+        let update_cmd = match pinned_ocx {
+            Some(version) => format!("ocx update --yes --json --version {version}"),
+            None => default_cmd.to_owned(),
+        };
+        let update_cmd = update_cmd.as_str();
         let apply_timeout = Duration::from_secs(120);
         if target.is_local {
+            // Windows has no `sh`; the update commands are plain program invocations cmd runs.
+            let (shell, flag) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
             let (ok, _stdout, stderr) = self
-                .run_local_command("sh", &["-c", update_cmd], apply_timeout)
+                .run_local_command(shell, &[flag, update_cmd], apply_timeout)
                 .await?;
             if !ok {
                 return Err(format!(
@@ -2821,6 +2873,12 @@ impl FleetBackend for LiveFleetBackend {
             None
         }
         .or_else(|| entry.available_version.clone());
+
+        if let (Some(pinned), Some(actual)) = (pinned_ocx, to_version.as_deref())
+            && actual.trim().trim_start_matches('v') != pinned.trim().trim_start_matches('v')
+        {
+            return Err(format!("OpenCodex came up on {actual} instead of {pinned}"));
+        }
 
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,

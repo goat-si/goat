@@ -1926,8 +1926,13 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
+<<<<<<< 405a7c598feb85ae953bf6da96f0b772dc29d37b
     assert_eq!(agent_count, 14);
     assert_eq!(person_count, 13);
+=======
+    assert_eq!(agent_count, 12);
+    assert_eq!(person_count, 15);
+>>>>>>> aee0f18ef9e
 }
 
 #[test]
@@ -2016,6 +2021,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_on_merge,
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
+            automatic_runtime_updates,
+            automatic_server_updates,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2057,6 +2064,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_on_merge, Some(false));
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
+            assert_eq!(automatic_runtime_updates, None);
+            assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
