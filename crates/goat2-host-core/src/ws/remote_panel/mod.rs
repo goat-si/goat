@@ -125,7 +125,7 @@ pub(crate) async fn execute_peer_panel_frame(
                 cwd: None,
                 include_built_in: *include_built_in,
             };
-            let value = WsHost::command(host, frame).await?;
+            let value = Box::pin(WsHost::command(host, frame)).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(

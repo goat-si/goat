@@ -64,11 +64,13 @@ pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer serves remote settings and provider instance reads, subscriptions and mutations.
+pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 27] = [
+pub const MESH_CAPABILITIES: [&str; 28] = [
     "cards",
     "host_status",
     "usage",
@@ -95,6 +97,7 @@ pub const MESH_CAPABILITIES: [&str; 27] = [
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
 ];
 
@@ -365,6 +368,8 @@ pub enum PeerCapability {
     /// Person-origin delete and archive of this machine's threads relayed from another machine's UI
     /// (D-2026-12-03-B: owner-trusted machines only, the full [PeerRole::Peer]).
     ManageThreads,
+    /// Read and modify host settings and provider instances (including binary paths); full peers only.
+    ManageSettings,
 }
 
 /// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].

@@ -65,6 +65,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
+import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
 import type { SshForgetResult } from "./SshForgetResult.ts";
 import type { SshHostList } from "./SshHostList.ts";
@@ -372,6 +373,10 @@ secret?: ManagedSecretEntry,
  * Result of `revoke_secret`: id of the revoked host-managed secret.
  */
 revokedSecretId?: string,
+/**
+ * Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer.
+ */
+slackChannel?: SlackChannelResult,
 /**
  * Result of `ssh_host_prepare`.
  */

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{
-    BotId, InputSource, ReplyAddress, RuntimeMode, SLACK_BOT_BINDING_LIMIT, SlackAuthMode,
-    SlackBotBinding, SlackChannelScope, SlackConnectionStatus, SlackOutboxStatus,
+    BotId, InputSource, RuntimeMode, SLACK_BOT_BINDING_LIMIT, SlackAuthMode, SlackBotBinding,
+    SlackChannelScope, SlackConnectionStatus, SlackOutboxStatus,
 };
 use goat2_control::state::{Command, Lease, Response};
 use tempfile::TempDir;
@@ -25,69 +25,9 @@ use super::{
     redact_slack_error,
 };
 
-const T0: u64 = 1_700_000_000_000;
-
-fn sample_reply_address() -> ReplyAddress {
-    ReplyAddress {
-        channel_id: "C01234567".into(),
-        thread_ts: Some("1700000000.000100".into()),
-        team_id: Some("T01234567".into()),
-        reply_broadcast: false,
-    }
-}
-
-fn new_test_manager() -> (TempDir, SlackChannelManager) {
-    let dir = TempDir::new().expect("tempdir");
-    let backend = Arc::new(InMemoryControlLeaseBackend::new());
-    let mgr = SlackChannelManager::open_at(
-        dir.path().join("channels/slack"),
-        dir.path().join("secrets"),
-        backend,
-    )
-    .expect("open manager");
-    (dir, mgr)
-}
-
-fn fake_token(prefix: &str, body: &str) -> String {
-    format!("{prefix}-{body}")
-}
-
-fn configure_ready_connection(
-    mgr: &SlackChannelManager,
-    connection_id: &str,
-    auth_mode: Option<SlackAuthMode>,
-) {
-    mgr.configure_connection(
-        SlackConfigureRequest {
-            connection_id: connection_id.into(),
-            enabled: true,
-            credentials: Some(SlackCredentialsUpdate {
-                app_token: Some(fake_token(
-                    "xapp",
-                    "1-A0123456789-9999999999999-abcdef1234567890",
-                )),
-                bot_token: Some(fake_token(
-                    "xoxb",
-                    "123456789012-1234567890123-SecretBotTokenVal",
-                )),
-                signing_secret: Some("signsec-super-secret-value-987654321".into()),
-                clear_credentials: false,
-            }),
-            team_id: Some("T01234567".into()),
-            bot_user_id: Some("U0BOT".into()),
-            auth_mode,
-            unlinked_runtime_mode_ceiling: None,
-            channel_scope: Some(SlackChannelScope::Listed),
-            allowed_channel_ids: Some(vec!["C01234567".into()]),
-            bot_bindings: Some(vec![SlackBotBinding {
-                channel_id: "C01234567".into(),
-                bot_id: BotId::from("bot-ops"),
-            }]),
-        },
-        T0,
-    )
-    .expect("configure connection");
-}
+use super::tests_support::{
+    T0, configure_ready_connection, fake_token, new_test_manager, sample_reply_address,
+};
 
 #[test]
 fn lease_coordinator_monotonic_fencing_and_failover() {
@@ -405,10 +345,11 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
         .unwrap();
     let _in_flight = ledger.claim_due("conn-1", 2, T0 + 50_000, 10).unwrap();
 
-    // New holder with lease_seq 3 requeues stale in-flight row from lease_seq 2.
+    // New holder with lease_seq 3 cannot know whether holder 2 posted the in-flight row: it
+    // becomes ambiguous (S4a: an unknown outcome is never resent).
     assert_eq!(
         ledger
-            .requeue_stale_in_flight("conn-1", 3, T0 + 51_000)
+            .mark_stale_in_flight_ambiguous("conn-1", 3, T0 + 51_000)
             .unwrap(),
         1
     );
@@ -421,20 +362,17 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
         })
     ));
 
-    // Reopen from disk and finish delivering under lease_seq 3.
+    // Reopen from disk: the ambiguous row stays ambiguous and is never claimed again.
     drop(ledger);
     let reopened = SlackOutboxLedger::open(&db_path).unwrap();
-    let reclaimed = reopened.claim_due("conn-1", 3, T0 + 51_200, 10).unwrap();
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(reclaimed[0].outbox_id, second.entry.outbox_id);
-    let delivered = reopened
-        .mark_delivered(&reclaimed[0].outbox_id, 3, "1700000052.000100", T0 + 51_300)
-        .unwrap();
-    assert_eq!(delivered.status, SlackOutboxStatus::Delivered);
-    assert_eq!(
-        delivered.slack_message_ts.as_deref(),
-        Some("1700000052.000100")
+    assert!(
+        reopened
+            .claim_due("conn-1", 3, T0 + 51_200, 10)
+            .unwrap()
+            .is_empty()
     );
+    let settled = reopened.get(&second.entry.outbox_id).unwrap().unwrap();
+    assert_eq!(settled.status, SlackOutboxStatus::Ambiguous);
 }
 
 #[test]
@@ -759,6 +697,8 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_ALICE".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: Some("1700000000.000100".into()),
         message_ts: "1700000001.000200".into(),
         reply_broadcast: false,
@@ -844,7 +784,7 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
             T0 + 1_200,
         )
         .unwrap();
-    assert!(enq.created);
+    assert!(enq[0].created);
 
     let first_flush = mgr
         .flush_outbox("slack-main", "mac-1", seq2, T0 + 1_250, 10, |_| {
@@ -1056,8 +996,8 @@ fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {
             T0 + 1_100,
         )
         .unwrap();
-    assert!(enq.created);
-    assert_eq!(enq.entry.lease_seq, seq_after_restart);
+    assert!(enq[0].created);
+    assert_eq!(enq[0].entry.lease_seq, seq_after_restart);
 }
 
 // --- P1-2b: Rollback on post-acquire fence advance failure ---
@@ -1176,6 +1116,8 @@ fn ingest_event_deduplicates_on_team_channel_message_ts_without_client_msg_id() 
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_ALICE".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000100.000500".into(),
         reply_broadcast: false,
@@ -1221,6 +1163,8 @@ fn denied_event_does_not_poison_dedup_after_user_is_linked() {
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_NEW".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000200.000100".into(),
         reply_broadcast: false,
@@ -1645,6 +1589,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_BOB".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000300.000100".into(),
         reply_broadcast: false,
@@ -1689,6 +1635,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         channel_id: "D0999888777".into(),
         is_direct_message: true,
         user_id: "U_BOB".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000301.000100".into(),
         reply_broadcast: false,
@@ -1731,6 +1679,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         channel_id: "D0999888777".into(),
         is_direct_message: true,
         user_id: "U_EVE".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000302.000100".into(),
         reply_broadcast: false,
@@ -1756,6 +1706,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         channel_id: "D0999888777".into(),
         is_direct_message: true,
         user_id: "U_EVE".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000303.000100".into(),
         reply_broadcast: false,
@@ -1807,12 +1759,11 @@ fn flush_outbox_with_clock_stops_when_lease_expires_mid_batch() {
     )
     .unwrap();
 
-    // Clock sequence:
-    // call 0 (claim): T0 + 200 (valid)
-    // call 1 (pre-deliver item 1): T0 + 300 (valid)
-    // call 2 (post-deliver item 1): T0 + 400 (valid)
-    // call 3 (pre-deliver item 2): expires_at (expired!)
-    let timestamps = [T0 + 200, T0 + 300, T0 + 400, expires_at];
+    // Clock sequence (one row is claimed right before each send):
+    // call 0 (claim + fence item 1): T0 + 200 (valid)
+    // call 1 (post-deliver item 1): T0 + 300 (valid)
+    // call 2 (claim + fence item 2): expires_at (expired!)
+    let timestamps = [T0 + 200, T0 + 300, expires_at];
     let idx = AtomicUsize::new(0);
     let delivered_count = AtomicUsize::new(0);
 
@@ -1873,6 +1824,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         channel_id: "D00000001".into(),
         is_direct_message: true,
         user_id: "U_DEFAULT".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000500.000100".into(),
         reply_broadcast: false,
@@ -1895,6 +1848,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_DEFAULT".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000501.000100".into(),
         reply_broadcast: false,
@@ -1936,6 +1891,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         channel_id: "D00000002".into(),
         is_direct_message: true,
         user_id: "U_CAPPED".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000502.000100".into(),
         reply_broadcast: false,
@@ -1957,6 +1914,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         channel_id: "C01234567".into(),
         is_direct_message: false,
         user_id: "U_CAPPED".into(),
+        bot_id: None,
+        app_id: None,
         thread_ts: None,
         message_ts: "1700000503.000100".into(),
         reply_broadcast: false,

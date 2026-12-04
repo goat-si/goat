@@ -163,11 +163,13 @@ public class GoatPenModule: Module {
       let service = options["service"] as? String else { throw failed("missing Pen node option") }
     let timeout = try intOption(options, "timeoutMs")
     let identity = try makeIdentity(decodeKey(secret))
-    // Direct candidates come from LAN discovery (the first call starts it) and from what the node itself told this
-    // phone on an earlier session (penbridge's cache, contract "Direct addresses"); Go drops any that cannot be dialed
-    // and the relays stay in the race.
+    // Direct candidates come from LAN discovery (the first call starts it), from the machine's pairing QR v2 (options
+    // "direct", CONTRACT v1.7) and from what the node itself told this phone on an earlier session (penbridge's cache,
+    // contract "Direct addresses"); Go drops any that cannot be dialed and the relays stay in the race. A machine paired
+    // from a relay-less QR has no relays and only these.
     lanDiscovery.start()
-    let hints = lanDiscovery.candidates(for: nodeId)
+    let direct = (options["direct"] as? [String]) ?? []
+    let hints = ([lanDiscovery.candidates(for: nodeId)] + direct).joined(separator: "\n")
     var error: NSError?
     guard let target = PenbridgeNodeWithDirectHints(nodeId, noise, hints, relays.joined(separator: "\n"), &error) else { throw error ?? failed() }
     return (identity, target, service, timeout)

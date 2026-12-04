@@ -274,6 +274,17 @@ pub trait WsHost: Send + Sync + 'static {
             "remote panels are not available on this host",
         ))
     }
+    /// Forward one machine-scoped remote settings or provider frame to `machine`.
+    async fn remote_settings_rpc(
+        &self,
+        _machine: &goat2_contracts::MachineRef,
+        _frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "remote settings are not available on this host",
+        ))
+    }
     /// A URL of this host for a file of a thread on `machine` (`workspace_asset_url` /
     /// `create_asset_url` with `machine`): that machine mints it, this host serves its bytes (H3).
     async fn remote_asset_url(
@@ -374,6 +385,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// Live hosts back the managed secrets vault under their internal data directory.
     fn serves_secrets(&self) -> bool {
         self.files_internal_dir().is_some()
+    }
+    /// True when this host serves the `slack_channel` command (Slack settings plus the Socket Mode
+    /// bridge through the engine helper): sent as `host_status.slackChannel`.
+    fn serves_slack_channel(&self) -> bool {
+        false
     }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
@@ -614,7 +630,11 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+    async fn provider_addable_list(
+        &self,
+        _caller: &Caller,
+        _args: ProviderAddableListArgs,
+    ) -> SurfaceResult {
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_supported",
