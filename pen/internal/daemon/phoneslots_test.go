@@ -80,7 +80,9 @@ func (s *slotNode) total(t *testing.T, n int) {
 	}
 }
 
-func TestPhoneSlotCapsRefuseTheNinthOnARelayTheThirteenthOnTheNodeAndTheFifthPerKeyBeforeMessage2(t *testing.T) {
+// A full phone slot cap is slot pressure, not a verdict on the key: the handshake is refused 4429 (busy, retryable)
+// before message 2, never 4401, which a phone reads as "no longer listed" and which ends a path race.
+func TestPhoneSlotCapsAnswerTheNinthOnARelayTheThirteenthOnTheNodeAndTheFifthPerKeyWith4429BeforeMessage2(t *testing.T) {
 	s := newSlotNode(t, nil)
 	k1, k2, k3, k4 := phone(t), phone(t), phone(t), phone(t)
 	s.h.setList(t, 1, k1, k2, k3, k4)
@@ -98,27 +100,77 @@ func TestPhoneSlotCapsRefuseTheNinthOnARelayTheThirteenthOnTheNodeAndTheFifthPer
 		}
 		held = append(held, p)
 	}
-	refused := func(why string, rs *relaytest.Server, id *ident.Identity) {
+	busy := func(why string, rs *relaytest.Server, id *ident.Identity) {
 		t.Helper()
-		if p, err := s.pending(t, rs, id); relay.CodeOf(err) != wire.CodeNotAdmitted {
+		if p, err := s.pending(t, rs, id); relay.CodeOf(err) != wire.CodeCaps {
 			if p != nil {
 				held = append(held, p)
 			}
-			t.Fatalf("%s: got %v, want 4401 with no message 2", why, err)
+			t.Fatalf("%s: got %v, want 4429 with no message 2", why, err)
 		}
 	}
 	for range 4 {
 		answered("k1 on relay a", s.a, k1)
 	}
-	refused("a fifth slot for k1 (on the other relay)", s.b, k1)
+	busy("a fifth slot for k1 (on the other relay)", s.b, k1)
+	if _, err := dialAs(s.ctx, s.b, k1, s.n, addrsPayload()); relay.CodeOf(err) != wire.CodeCaps {
+		t.Fatalf("an addrs ask past k1's cap: %v, want 4429", err)
+	}
 	for range 4 {
 		answered("k2 on relay a", s.a, k2)
 	}
-	refused("a ninth slot on relay a", s.a, k3)
+	busy("a ninth slot on relay a", s.a, k3)
 	for range 4 {
 		answered("k3 on relay b", s.b, k3)
 	}
-	refused("a thirteenth slot on the node", s.b, k4)
+	busy("a thirteenth slot on the node", s.b, k4)
+	if _, err := s.pending(t, s.a, phone(t)); relay.CodeOf(err) != wire.CodeNotAdmitted {
+		t.Fatalf("an unlisted key on a full node: %v, want 4401 (the list decides before the slots)", err)
+	}
+}
+
+// A pairing handshake that finds no free phone slot is refused 4429 and spends none of the invite's budget of 4.
+func TestAPairingHandshakeWithNoFreePhoneSlotGets4429AndKeepsTheInviteBudget(t *testing.T) {
+	f := newPairFixture(t)
+	k1, k2 := phone(t), phone(t)
+	f.h.setList(t, 1, k1, k2)
+	var held []*session.Pending
+	for _, k := range []*ident.Identity{k1, k1, k1, k1, k2, k2, k2, k2} {
+		conn, err := relay.Dial(f.ctx, f.rs.URL, f.a.d.NodeID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := session.InitiateHandshake(f.ctx, conn, session.KindSession, f.a.d.NodeID(), f.a.id.NoisePub, k, nil, goatService())
+		if err != nil {
+			t.Fatalf("client handshake %d: %v, want message 2", len(held)+1, err)
+		}
+		held = append(held, p)
+	}
+	id := "SSSSSSSSSSSSSSSS"
+	psk := f.invite(t, id)
+	if p, err := f.pair(t, phone(t), psk, servicePair(id)); relay.CodeOf(err) != wire.CodeCaps {
+		if p != nil {
+			p.Abort(wire.CodeNormal)
+		}
+		t.Fatalf("a pairing on a relay with 8 slots held: %v, want 4429 with no message 2", err)
+	}
+	for _, p := range held {
+		p.Abort(wire.CodeNormal)
+	}
+	// All four answers of the budget are still there: the fourth handshake, not an earlier one, exhausts it.
+	for i := range 4 {
+		var p *session.Pending
+		waitForCondition(t, 10*time.Second, "a pairing slot after the held handshakes closed", func() bool {
+			var err error
+			p, err = f.pair(t, phone(t), psk, servicePair(id))
+			if err != nil && relay.CodeOf(err) != wire.CodeCaps {
+				t.Fatalf("pairing handshake %d: %v", i+1, err)
+			}
+			return err == nil
+		})
+		defer p.Abort(wire.CodeNormal)
+	}
+	f.event(t, "invite-exhausted", id)
 }
 
 func TestAPhoneSlotIsReturnedHoweverItsSessionEnds(t *testing.T) {

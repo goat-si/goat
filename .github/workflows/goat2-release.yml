@@ -483,6 +483,22 @@ jobs:
           flags="$flags --remap-path-prefix=${GITHUB_WORKSPACE}=/goat2-build"
           echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
 
+      # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
+      # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
+      - name: Set up Go for the Pen 2 node
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Build Pen 2 node (goat2-pen darwin arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$VERSION" --out target/release/goat2-pen
+          echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
+
       - name: Build signed macOS application
         shell: bash
         run: |
@@ -669,6 +685,13 @@ jobs:
           node-version: "26.12.1"
           cache: pnpm
 
+      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
+      - name: Setup Go (Pen 2)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pen/go.mod
+          cache-dependency-path: pen/go.sum
+
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -740,6 +763,16 @@ jobs:
               -p goat2-acp-mcp-bridge \
               -p goat2-screen-cell
           fi
+
+      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
+      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
+      - name: Build Pen 2 node (goat2-pen)
+        run: |
+          set -euo pipefail
+          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
+          pen_out="target/${RUST_TARGET}/release/goat2-pen"
+          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
+          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
 
       - name: Build web, desktop, and stage helpers
         run: |

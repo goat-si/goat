@@ -118,6 +118,7 @@ async fn read_in_thread(
                 attachments,
             }],
             &TurnSettings {
+                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
                 run_id: None,
                 model_selection: model(),
                 runtime_mode: RuntimeMode::FullAccess,
