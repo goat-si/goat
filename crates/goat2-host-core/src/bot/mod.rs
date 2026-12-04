@@ -306,6 +306,7 @@ mod authored_mapping_tests {
     #[test]
     fn invalid_mapping_preserves_prompt_and_disables_authored_dispatch() {
         let mut input = EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
             input_id: "test".into(),
             text: "ordinary message".into(),
             authored_text: Some("ordinary message".into()),

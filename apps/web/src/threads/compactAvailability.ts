@@ -1,4 +1,3 @@
-import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ThreadView } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 
@@ -11,13 +10,11 @@ export function isCompactCommand(text: string): boolean {
   return /^\/compact(?:[ \t\r\n]|$)/i.test(text);
 }
 
-/** v1 ChatView.logic.ts:1056-1068: a bare compact alone is not a conversation. */
+export function isPlainCompactCommand(text: string, attachments: readonly unknown[], contextRecords: readonly unknown[]): boolean {
+  return isCompactCommand(text) && attachments.length === 0 && contextRecords.length === 0;
+}
+
+/** Only the host's durable delivery projection proves that a conversation reached the engine. */
 export function hasCompactableConversation(view: ThreadView | null | undefined, card: ThreadCard | null): boolean {
-  if (!view || !card) return false;
-  return view.lines.some((line) => (line.type === "input.accepted"
-    && (!isCompactCommand(line.text) || (line.attachments?.length ?? 0) > 0))
-    || (line.type === "item.completed" && isKnownTurnItem(line.item)
-    && line.item.type === "user_message"
-    && (!isCompactCommand(line.item.text) || line.item.attachments.length > 0)))
-    || (view.hasOlder && card.latestUserMessageAt !== undefined);
+  return Boolean(view && card?.hasDeliveredConversation === true);
 }

@@ -884,10 +884,135 @@ fn portable_fork_input(
         authored_range: None,
         source_range: None,
         native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::new(new_id("fork_context")),
         text,
         attachments: Vec::new(),
     }))
+}
+
+fn classify_engine_inputs(
+    driver: &goat2_contracts::EngineDriver,
+    queued: &[QueuedInput],
+    inputs: &mut [crate::engine::EngineInput],
+) {
+    for (source, input) in queued.iter().zip(inputs) {
+        input.kind = queued_input_kind(driver, source);
+    }
+}
+
+fn queued_input_kind(
+    driver: &goat2_contracts::EngineDriver,
+    input: &QueuedInput,
+) -> goat2_engine_api::EngineInputKind {
+    goat2_engine_api::classify_input(
+        driver,
+        &input.text,
+        !input.attachments.is_empty() || !input.context_records.is_empty(),
+    )
+}
+
+fn is_native_compaction(
+    driver: &goat2_contracts::EngineDriver,
+    batch: &[QueuedInput],
+    continuation: bool,
+) -> bool {
+    !continuation
+        && matches!(batch, [input] if matches!(queued_input_kind(driver, input), goat2_engine_api::EngineInputKind::Compact { .. }))
+}
+
+#[cfg(test)]
+mod compact_input_classification_tests {
+    use super::*;
+    use goat2_engine_api::EngineInputKind;
+
+    fn queued() -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("compact"),
+            text: "/compact".into(),
+            mode: InputMode::Followup,
+            source: InputSource::User,
+            attachments: vec![],
+            context_records: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        }
+    }
+    fn engine(q: &QueuedInput) -> crate::engine::EngineInput {
+        crate::engine::EngineInput {
+            kind: EngineInputKind::Prompt,
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            input_id: q.input_id.clone(),
+            text: q.text.clone(),
+            attachments: q.attachments.clone(),
+        }
+    }
+    #[test]
+    fn classifies_raw_queued_input_before_rendering_for_both_drivers() {
+        for driver in [
+            goat2_contracts::EngineDriver::Codex,
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            let plain = queued();
+            let mut context = queued();
+            context
+                .context_records
+                .push(goat2_contracts::ComposerContextRecord::App {
+                    mention_id: "m".into(),
+                    app_bundle_id: "test.app".into(),
+                    name: None,
+                });
+            let mut attachment = queued();
+            attachment
+                .attachments
+                .push(goat2_contracts::ChatAttachment {
+                    kind: goat2_contracts::ChatAttachmentType::Image,
+                    id: "a".into(),
+                    name: "a.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 3,
+                    blob: None,
+                });
+            let batch = [plain, context, attachment];
+            let mut inputs: Vec<_> = batch.iter().map(engine).collect();
+            classify_engine_inputs(&driver, &batch, &mut inputs);
+            assert!(matches!(inputs[0].kind, EngineInputKind::Compact { .. }));
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+            assert_eq!(inputs[2].kind, EngineInputKind::Prompt);
+            inputs[1].text.push_str("\n\nrendered context");
+            assert_eq!(inputs[1].kind, EngineInputKind::Prompt);
+            assert!(is_native_compaction(&driver, &batch[..1], false));
+            assert!(!is_native_compaction(&driver, &batch[..1], true));
+            assert!(!is_native_compaction(&driver, &batch[1..2], false));
+            assert!(!is_native_compaction(&driver, &batch[2..3], false));
+        }
+    }
+
+    #[test]
+    fn leading_space_is_native_for_pi_and_omo_but_literal_for_codex() {
+        let mut input = queued();
+        input.text = "  /compact keep details".into();
+        for driver in [
+            goat2_contracts::EngineDriver::Pi,
+            goat2_contracts::EngineDriver::Omo,
+        ] {
+            assert!(is_native_compaction(
+                &driver,
+                std::slice::from_ref(&input),
+                false
+            ));
+        }
+        assert!(!is_native_compaction(
+            &goat2_contracts::EngineDriver::Codex,
+            &[input],
+            false
+        ));
+    }
 }
 
 enum Phase {
@@ -1698,7 +1823,7 @@ impl Actor {
                 .collect(),
             None => {
                 let batch = super::queue_policy::take_batch(pending);
-                let codex = self
+                let driver = self
                     .host
                     .inner
                     .store
@@ -1709,11 +1834,15 @@ impl Actor {
                             .providers
                             .instance(card.engine.provider_instance_id.as_str())
                     })
-                    .is_some_and(|instance| instance.driver == "codex");
-                if codex {
-                    super::queue_policy::split_codex_controls(batch)
-                } else {
-                    batch
+                    .and_then(|instance| match instance.driver.as_str() {
+                        "codex" => Some(goat2_contracts::EngineDriver::Codex),
+                        "pi" => Some(goat2_contracts::EngineDriver::Pi),
+                        "omo" => Some(goat2_contracts::EngineDriver::Omo),
+                        _ => None,
+                    });
+                match driver {
+                    Some(driver) => super::queue_policy::split_compact_controls(batch, &driver),
+                    None => batch,
                 }
             }
         }
@@ -3180,6 +3309,9 @@ impl Actor {
             live_answers(host, parent)
         })
         .await;
+        if let Some(session) = &self.session {
+            classify_engine_inputs(&session.driver, std::slice::from_ref(q), &mut inputs);
+        }
         self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
             .await;
         if q.source.is_human() {
@@ -5481,13 +5613,9 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
         };
-        // A native Codex compaction has no prompt payload. Keep a pending bot/worker brief for
+        // Native compaction has no prompt payload. Keep a pending bot/worker brief for
         // the next regular turn instead of turning the command into ordinary model text.
-        let native_compact = continuation.is_none()
-            && driver == goat2_contracts::EngineDriver::Codex
-            && matches!(batch.as_slice(), [input] if input.attachments.is_empty()
-                && input.context_records.is_empty()
-                && goat2_engine_api::codex_compact_arguments(&input.text).is_some());
+        let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = if !self.portable_delivered
@@ -5525,6 +5653,7 @@ impl Actor {
             |parent| live_answers(host, parent),
         )
         .await;
+        classify_engine_inputs(&driver, &batch, &mut inputs);
         let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
         self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;
@@ -5540,6 +5669,7 @@ impl Actor {
         // for the next regular turn.
         let pending_handoff = if continuation.is_none()
             && portable.is_ok()
+            && !native_compact
             && !super::handoff::is_deferred_slash_command(&batch)
         {
             self.host
@@ -5671,6 +5801,7 @@ impl Actor {
         let mut pending_caps_update: Option<crate::skills::builtin::SessionCapabilityMask> = None;
         if continuation.is_none()
             && portable.is_ok()
+            && !native_compact
             && !super::handoff::is_deferred_slash_command(&batch)
             && !inputs.is_empty()
             && let Some(sess) = self.session.as_ref()
@@ -5806,7 +5937,8 @@ impl Actor {
             if let Some(current_msg) = raw_user_query.as_deref() {
                 let bot_profile = resolve_owning_bot(&self.host, &card);
                 let memory_settings = self.host.inner.settings.get();
-                let is_slash = super::handoff::is_deferred_slash_command(&batch)
+                let is_slash = native_compact
+                    || super::handoff::is_deferred_slash_command(&batch)
                     || crate::memory::recall::is_bare_slash_input(current_msg);
                 let brief_included_bot_notes = brief.is_some()
                     && inputs.first().is_some_and(|i| {

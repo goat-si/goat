@@ -127,6 +127,7 @@ fn input(text: &str) -> Vec<EngineInput> {
         authored_range: None,
         source_range: None,
         native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: "i".into(),
         text: text.into(),
         attachments: vec![],
@@ -1099,6 +1100,7 @@ async fn attachments_follow_antigravitys_rules() {
         authored_range: None,
         source_range: None,
         native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: "i".into(),
         text: "look".into(),
         attachments: vec![

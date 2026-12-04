@@ -11,7 +11,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { hasCompactableConversation, isCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
+import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
 import { setupSkipCommand } from "./setupRetry.ts";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
@@ -1291,8 +1291,8 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = editing !== null ? [] : uploads.attachments;
-    if (!editing && isCompactCommand(expanded) && !hasCompactableConversation(view, card)) {
-      setError(webT("context.startFirst", undefined, locale));
+    if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
+      setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
     }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
@@ -1417,7 +1417,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
-  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT("context.startFirst", undefined, locale)
+  const compactDisabledReason = !hasCompactableConversation(view, card) ? webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale)
     : snap.connection !== "open" ? webT("context.offline", undefined, locale)
     : modelPending ? webT("context.waitModel", undefined, locale)
     : editing !== null ? webT("context.finishEditing", undefined, locale)

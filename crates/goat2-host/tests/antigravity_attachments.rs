@@ -118,6 +118,7 @@ async fn read_in_thread(
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: "i".into(),
                 text: "go".into(),
                 attachments,

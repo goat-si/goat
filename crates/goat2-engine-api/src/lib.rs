@@ -442,7 +442,40 @@ pub struct TerminalLaunch {
 
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineInputKind {
+    Prompt,
+    Compact { instructions: String },
+}
+
+/// Classify the unaugmented input before attachments, context, and host instructions are rendered.
+pub fn classify_input(
+    driver: &goat2_contracts::EngineDriver,
+    text: &str,
+    structured: bool,
+) -> EngineInputKind {
+    if structured {
+        return EngineInputKind::Prompt;
+    }
+    let args = match driver {
+        goat2_contracts::EngineDriver::Codex => codex_compact_arguments(text),
+        goat2_contracts::EngineDriver::Pi | goat2_contracts::EngineDriver::Omo => {
+            let rest = text.trim().strip_prefix("/compact");
+            rest.filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+                .map(str::trim)
+        }
+        _ => None,
+    };
+    match args {
+        Some(instructions) => EngineInputKind::Compact {
+            instructions: instructions.to_owned(),
+        },
+        None => EngineInputKind::Prompt,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
+    pub kind: EngineInputKind,
     pub input_id: InputId,
     pub text: String,
     /// Original trusted user/agent-authored text, captured before host-generated context,

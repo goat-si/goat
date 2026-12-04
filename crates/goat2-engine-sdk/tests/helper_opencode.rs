@@ -57,6 +57,7 @@ async fn opencode_turn_projects_valid_items() {
         authored_range: None,
         source_range: None,
         native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
         input_id: InputId::from("input"),
         text: "hello".into(),
         attachments: vec![],
@@ -114,6 +115,7 @@ async fn opencode_turn_projects_valid_items() {
                     authored_range: None,
                     source_range: None,
                     native_skills: None,
+                    kind: goat2_engine_api::EngineInputKind::Prompt,
                     input_id: InputId::from("reasoning"),
                     text: "reasoning-turn".into(),
                     attachments: vec![]
@@ -211,6 +213,7 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
                 authored_range: None,
                 source_range: None,
                 native_skills: None,
+                kind: goat2_engine_api::EngineInputKind::Prompt,
                 input_id: InputId::from("input"),
                 text: "compact-turn".into(),
                 attachments: vec![],
