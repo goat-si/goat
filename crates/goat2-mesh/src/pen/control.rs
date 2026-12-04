@@ -190,6 +190,26 @@ const OP_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: usize = 8;
 const MAX_GEN: u64 = (1 << 53) - 1;
 
+/// The most direct candidates an invite answer carries (pen/internal/directaddrs MaxAddrs).
+const MAX_DIRECT_CANDIDATES: usize = 16;
+
+/// The invite answer's `direct` member: its canonical `ip:port` strings in order, at most 16; nothing when it is
+/// missing (a node older than 1.7) or not an array.
+fn direct_candidates(v: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(list) = v.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|e| e.as_str())
+        .filter(|s| {
+            s.parse::<std::net::SocketAddr>()
+                .is_ok_and(|a| a.to_string() == *s && a.port() != 0)
+        })
+        .take(MAX_DIRECT_CANDIDATES)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn is_client_id(s: &str) -> bool {
     s.len() == 26
         && s.bytes()
@@ -277,13 +297,15 @@ impl Registration {
     }
 
     /// service.invite: this registration's one live invite (a new one replaces it). `expires_at_ms` is milliseconds
-    /// since the epoch, at most 10 minutes ahead of the node's clock.
+    /// since the epoch, at most 10 minutes ahead of the node's clock. The answer's `direct` (v1.7) is what the node's
+    /// addrs stream would answer now; it comes back as given minus anything that is not canonical `ip:port`, and is
+    /// empty from a node older than 1.7.
     pub async fn invite(
         &self,
         id: &str,
         psk: &[u8; 32],
         expires_at_ms: u64,
-    ) -> Result<(), OpError> {
+    ) -> Result<Vec<String>, OpError> {
         if !is_invite_id(id) {
             return Err(OpError::Invalid("invite id"));
         }
@@ -296,7 +318,7 @@ impl Registration {
             |v| {
                 (v.get("t").and_then(|t| t.as_str()) == Some("invite")
                     && v.get("id").and_then(|i| i.as_str()) == Some(id))
-                .then_some(())
+                .then(|| direct_candidates(v.get("direct")))
             },
         )
         .await

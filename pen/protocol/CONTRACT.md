@@ -766,7 +766,7 @@ Exactly these members (each client exactly `id` and `noisePub`); at most 8 clien
 
 `{"op":"service.invite","id":<I>,"psk":<P>,"expiresAt":<ms>}`
 
-Exactly these members; `id` is 16 canonical b64 characters (12 bytes); `psk` canonical b64 of 32 bytes; `expiresAt` after now and at most 10 minutes ahead. An invite with the same `id` as the current one is refused. The new invite replaces the current one; it allows 4 pairing handshakes. Answer: `{"t":"invite","id":<I>}`.
+Exactly these members; `id` is 16 canonical b64 characters (12 bytes); `psk` canonical b64 of 32 bytes; `expiresAt` after now and at most 10 minutes ahead. An invite with the same `id` as the current one is refused. The new invite replaces the current one; it allows 4 pairing handshakes. Answer: `{"t":"invite","id":<I>,"direct":[...]}`. `direct` (v1.7) is the list the node's `addrs` stream would answer now (section "Direct listener", direct addresses): 0 to 16 canonical `ip:port` texts, sorted, `[]` when no direct listener runs, never `null`. A program reads an answer without `direct` (a node older than 1.7) as an empty list and drops any entry that is not canonical `ip:port`.
 
 **service.invite.cancel**: `{"op":"service.invite.cancel","id":<I>}`. The node drops the invite if it is the current one and answers `{"t":"invite-cancelled","id":<I>,"was":<state>}` with `was` `live`, `burned` or `absent` (no such current invite, or it had expired).
 
@@ -806,13 +806,22 @@ A **pairing** session (section "Service invites"):
 
 A service invite lets a device that is not a member, typically a phone, pair with the program holding the `goat2` registration.
 
-1. The program picks a 32-byte secret `S`, computes `I` (service invite id) and `P` (service psk) from `S`, the node's nodeId and `noisePub` and the service name (section "Sessions", derived values), and sends `service.invite` with `I`, `P` and an expiry. It hands `S`, together with the node's nodeId, `noisePub` and relays, to the device out of band (the phone client takes them from a code it scans; the relays must be on the allowlist, section "Relay allowlist").
-2. The device derives the same `I` and `P` and runs a kind `0x03` handshake with `P` as psk and payload `{"v":1,"stream":"service-pair","invite":<I>,"name":<service>}`, racing all relays (section "Several relays").
+1. The program picks a 32-byte secret `S`, computes `I` (service invite id) and `P` (service psk) from `S`, the node's nodeId and `noisePub` and the service name (section "Sessions", derived values), and sends `service.invite` with `I`, `P` and an expiry. It hands `S`, together with the node's nodeId, `noisePub`, relays and (v1.7) direct addresses, to the device out of band (the phone client takes them from a code it scans, section "Pairing QR"; the relays must be on the allowlist, section "Relay allowlist").
+2. The device derives the same `I` and `P` and runs a kind `0x03` handshake with `P` as psk and payload `{"v":1,"stream":"service-pair","invite":<I>,"name":<service>}`, racing the code's direct addresses, any it found by LAN discovery and all relays (sections "Several relays" and "Direct listener", dialing).
 3. The node admits it before message 2 only if the name is valid, a `goat2` registration holds the name, its current invite has id `I`, is not spent, has not expired and has handshakes left, and a phone slot is free (section "Phone slots"; no free slot is 4429 and takes nothing of the budget). Admission takes one handshake of the invite's budget of 4; the fourth sends `invite-exhausted`.
 4. After the key confirmation, the node accepts the session only if that invite is still the registration's current one, unspent and unexpired, and spends it at once (`invite-burned`). Only one pairing per invite can succeed.
 5. The node delivers the stream to the program with the pairing identity line, whose `sas` is `b64(SHA-256("goat-pair/1 sas" || h))`. The device computes the same SAS from its handshake hash. Both show the six-digit pairing code from it; a person compares them before trusting the pairing.
 
 The pairing session is a control session. Typically the program then adds the device's `noisePub` to its client list with `service.clients`.
+
+### Pairing QR
+
+The code a phone scans is the text `<scheme>://pair?pen=<payload>`, the payload in unpadded base64url; the schemes are the phone builds' (`goat2`, `goat2-dev`, `goat2-preview`). Both versions start with the same 86 bytes: the version, the nodeId as its 16 bytes (the 26 base32 characters decoded), the node's `noisePub` (32 bytes), `S` (32 bytes) and the invite's expiry (u32 Unix seconds, big-endian). Byte 85 is the relay count, followed by each relay as one length byte (1 to 64) and its URL in ASCII (https or wss, port 443 or none, no path, query or userinfo; two spellings of one origin are a duplicate). A reader refuses the whole code on any rule below.
+
+- **Version 1**: 1 or 2 relays and nothing after them; 88 to 216 bytes.
+- **Version 2** (v1.7): 0 to 2 relays, then a count byte (0 to 4) and each direct address as its family (`4` or `6`), the address (4 or 16 bytes) and the direct listener's port (u16, big-endian, 1 to 65535); nothing after them; 88 to 293 bytes, so a code always names a relay or an address. An address is in RFC 1918, `100.64.0.0/10` or `fc00::/7` (Tailscale's ranges included, never loopback, link-local, IPv4-mapped or public), and appears once. A relay in a version 2 code must still be on the allowlist; a code with no relay pairs over its addresses alone.
+
+A program writes version 1 when it has no address to give, so a phone that reads only version 1 still pairs; a phone that reads only version 1 refuses a version 2 code as an unknown version. The program takes the addresses from the `service.invite` answer: at most 4, Tailscale IPv4 first, then Tailscale IPv6, then the other IPv4 and then the other IPv6 addresses, each group in the answer's order. They are hints like LAN discovery's: a session on one still needs the `service-pair` handshake with the code's `noisePub` and psk, and a close on a direct path is never the node's answer.
 
 ### Service clients
 
@@ -937,6 +946,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.4 | The direct listener and the `addrs` record; relay metering with the `channel=control` declaration and close code 4430. |
 | v1.5 | The `addrs` stream: a phone the `goat2` registration lists asks the node for its direct addresses (section "Direct listener"). A node older than 1.5 refuses it with 4401 and the phone stays on its relays. |
 | v1.6 | A handshake that finds no free phone slot is refused with 4429 (section "Phone slots"). A node older than 1.6 refuses it with 4401, which a phone cannot tell from a key the node no longer lists. |
+| v1.7 | The `service.invite` answer carries the node's direct candidates (`direct`), and pairing QR version 2 carries up to 4 of them and allows a code with no relay (section "Pairing QR"). A node older than 1.7 answers without `direct`, and its program writes version 1. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.
 

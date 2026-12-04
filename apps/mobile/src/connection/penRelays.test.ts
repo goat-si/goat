@@ -38,6 +38,10 @@ describe("mobile Pen relay allowlist", () => {
     expect(native.allowedRelays).toHaveBeenCalledOnce();
     expect(allowedPenRelays(compiled, ["wss://evil.example", "wss://relay.example"])).toEqual(["wss://relay.example"]);
     expect(() => allowedPenRelays(compiled, ["wss://evil.example"])).toThrow("no allowed Pen relays");
+    // a machine paired from a version 2 QR may have no relay this app dials, only direct addresses
+    expect(allowedPenRelays(compiled, ["wss://evil.example"], ["100.101.1.2:47021"])).toEqual([]);
+    expect(allowedPenRelays(compiled, [], ["100.101.1.2:47021"])).toEqual([]);
+    expect(() => allowedPenRelays(compiled, [], [])).toThrow("no allowed Pen relays");
   });
 });
 

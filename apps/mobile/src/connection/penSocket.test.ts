@@ -40,6 +40,19 @@ function setup() {
 }
 
 describe("PenSocket", () => {
+  it("dials a relay-less machine on its direct addresses and a v1 machine exactly as before", async () => {
+    native.openSocket.mockReset().mockImplementation(async () => "socket");
+    const relayless = new PenSocket({ nodeId: "node", noisePub: "pub", relays: ["wss://unlisted.example"], direct: ["100.101.1.2:47021"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(native.openSocket).toHaveBeenCalledOnce());
+    expect(native.openSocket.mock.calls[0]![0]).toMatchObject({ relays: [], direct: ["100.101.1.2:47021"] });
+    relayless.close(1000, "");
+    native.openSocket.mockClear();
+    const v1 = new PenSocket({ nodeId: "node", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(native.openSocket).toHaveBeenCalledOnce());
+    expect(native.openSocket.mock.calls[0]![0]).not.toHaveProperty("direct");
+    v1.close(1000, "");
+  });
+
   it("opens using the phone key and delivers messages and a clean close", async () => {
     const t = setup();
     expect(() => t.socket.send("early")).toThrow("INVALID_STATE_ERR");

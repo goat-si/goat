@@ -20,7 +20,8 @@ use goat2_contracts::{
     PhoneRow, PhoneTrustLevel, valid_scope,
 };
 use goat2_mesh::pen::{
-    InviteSecret, PenChannel, Registration, invite_id, invite_psk, pair_link, pair_qr,
+    InviteSecret, OpError, PenChannel, Registration, invite_id, invite_psk, pair_link, pair_qr,
+    pair_qr_direct, qr_direct_addrs,
 };
 use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,9 @@ pub enum InviteError {
     Full,
     #[error("none of this machine's relays is one a phone may dial")]
     NoRelay,
+    /// GOAT2_PHONE_QR_DIRECT on: no relay a phone may dial and no private or Tailscale address either.
+    #[error("this machine has no relay a phone may dial and no private or Tailscale address")]
+    NoPath,
     #[error("the Pen node did not take the invite")]
     Node,
 }
@@ -265,6 +269,10 @@ pub struct Phones {
     /// A list the node did not take asks the Pen service for a new registration (a broken one stays broken; a new
     /// one starts with no clients and gets the list in attach): review of 9942f1b53cc, finding 1b.
     rejoin: tokio::sync::Notify,
+    /// GOAT2_PHONE_QR_DIRECT: pairing QRs carry this machine's private and Tailscale addresses (Pen v1.7 "Pairing QR"
+    /// version 2), so a phone pairs without a relay. Off by default: a phone build older than the one that dials QR
+    /// addresses refuses a version 2 QR, so it stays off until such a build ships.
+    qr_direct: std::sync::atomic::AtomicBool,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -277,6 +285,21 @@ pub struct PhoneConnectionGuard {
 impl Drop for PhoneConnectionGuard {
     fn drop(&mut self) {
         self.phones.disconnect(&self.phone_id);
+    }
+}
+
+/// A service.invite op under way: dropped before an answer settled it (an error without an answer, or the caller's
+/// future dropped while the op was out), it fails closed through [Phones::invite_outcome_unknown].
+struct InviteInFlight {
+    phones: Arc<Phones>,
+    settled: bool,
+}
+
+impl Drop for InviteInFlight {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.phones.invite_outcome_unknown();
+        }
     }
 }
 
@@ -294,6 +317,12 @@ fn rows(list: &[StoredPhone], connected: &BTreeMap<String, usize>) -> Vec<PhoneR
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows
+}
+
+/// GOAT2_PHONE_QR_DIRECT is on when it reads 1, true or on (any case); anything else, or unset, is off.
+fn qr_direct_from_env() -> bool {
+    std::env::var("GOAT2_PHONE_QR_DIRECT")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
 }
 
 fn now_ms() -> u64 {
@@ -391,7 +420,19 @@ impl Phones {
             events: broadcast::channel(64).0,
             resending: std::sync::atomic::AtomicBool::new(false),
             rejoin: tokio::sync::Notify::new(),
+            qr_direct: std::sync::atomic::AtomicBool::new(qr_direct_from_env()),
         }
+    }
+
+    /// Whether pairing QRs carry this machine's direct addresses (GOAT2_PHONE_QR_DIRECT).
+    pub fn qr_direct(&self) -> bool {
+        self.qr_direct.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Turns direct addresses in pairing QRs on or off (the host's own setting and tests; the env sets the default).
+    pub fn set_qr_direct(&self, on: bool) {
+        self.qr_direct
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Resolves when a list send failed: the Pen service ends its run and registers again.
@@ -725,7 +766,8 @@ impl Phones {
             }
         }
         relays.truncate(2);
-        if relays.is_empty() {
+        let direct_on = self.qr_direct();
+        if relays.is_empty() && !direct_on {
             return Err(InviteError::NoRelay);
         }
         let secret = InviteSecret::random();
@@ -738,18 +780,60 @@ impl Phones {
             crate::pen_service::SERVICE,
         );
         let expires_at_ms = now_ms() + INVITE_LIFETIME_MS;
-        let qr = pair_qr(
-            &node.node_id,
-            &node.noise_pub,
-            &secret,
-            (expires_at_ms / 1000) as u32,
-            &relays,
-        )
-        .map_err(|_| InviteError::NoRelay)?;
-        registration
-            .invite(&id, &psk, expires_at_ms)
-            .await
-            .map_err(|_| InviteError::Node)?;
+        let qr = if direct_on {
+            // Only the invite answer names the node's addresses (Pen v1.7), so the invite is armed first. A node older
+            // than 1.7 names none and the QR stays version 1, which every phone reads.
+            let candidates = self
+                .arm_invite(&registration, &id, &psk, expires_at_ms)
+                .await?;
+            match pair_qr_direct(
+                &node.node_id,
+                &node.noise_pub,
+                &secret,
+                (expires_at_ms / 1000) as u32,
+                &relays,
+                &qr_direct_addrs(&candidates),
+            ) {
+                Ok(qr) => qr,
+                Err(_) => {
+                    // No path a phone could take. The armed invite replaced the live one at the node, so that one's
+                    // waiting pairings end here, and the new one (whose secret dies with this call) is dropped there.
+                    let live = self
+                        .pairing
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .invite
+                        .as_ref()
+                        .map(|i| i.id.clone());
+                    if let Some(live) = live {
+                        self.expire_invite(&live);
+                    }
+                    if let Err(err) = registration.cancel_invite(&id).await {
+                        tracing::warn!(
+                            ?err,
+                            "the Pen node did not take the cancel of an invite no QR shows; it expires there"
+                        );
+                    }
+                    return Err(if relays.is_empty() {
+                        InviteError::NoPath
+                    } else {
+                        InviteError::NoRelay
+                    });
+                }
+            }
+        } else {
+            let qr = pair_qr(
+                &node.node_id,
+                &node.noise_pub,
+                &secret,
+                (expires_at_ms / 1000) as u32,
+                &relays,
+            )
+            .map_err(|_| InviteError::NoRelay)?;
+            self.arm_invite(&registration, &id, &psk, expires_at_ms)
+                .await?;
+            qr
+        };
         // the replaced invite cannot pair any more: its waiting pairings end
         let replaced: Vec<String> = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
@@ -820,6 +904,50 @@ impl Phones {
     }
 
     fn expire_invite(&self, invite: &str) {
+        self.expire_invite_inner(invite)
+    }
+
+    /// service.invite on the node, failing closed when its outcome is unknown. The node replaces its live invite when
+    /// it takes the op, so an op that ended without an answer (no answer in time, a broken or ended registration, an
+    /// answer that is not this op's, or this future dropped while the op was out) may have replaced it: the live invite
+    /// ends here too, with every pairing still waiting on it, and the Pen service registers again (a broken
+    /// registration takes no more ops). A refusal is an answer: nothing changed at the node, so nothing changes here.
+    /// Review of decc187b1, P2.
+    async fn arm_invite(
+        self: &Arc<Self>,
+        registration: &Registration,
+        id: &str,
+        psk: &[u8; 32],
+        expires_at_ms: u64,
+    ) -> Result<Vec<String>, InviteError> {
+        let mut in_flight = InviteInFlight {
+            phones: self.clone(),
+            settled: false,
+        };
+        let result = registration.invite(id, psk, expires_at_ms).await;
+        in_flight.settled = matches!(result, Ok(_) | Err(OpError::Refused | OpError::Invalid(_)));
+        result.map_err(|_| InviteError::Node)
+    }
+
+    /// The live invite ends here as if replaced, and the Pen service registers again (see [Phones::arm_invite]).
+    fn invite_outcome_unknown(&self) {
+        let live = self
+            .pairing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invite
+            .as_ref()
+            .map(|i| i.id.clone());
+        if let Some(live) = live {
+            self.expire_invite_inner(&live);
+        }
+        tracing::warn!(
+            "a phone invite op on the Pen node ended without an answer; its live invite ended here and the registration starts again"
+        );
+        self.rejoin.notify_one();
+    }
+
+    fn expire_invite_inner(&self, invite: &str) {
         let ended: Vec<String> = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
             if state.invite.as_ref().is_some_and(|i| i.id == invite) {

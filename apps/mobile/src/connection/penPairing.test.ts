@@ -69,6 +69,28 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.pair(qr)).toEqual({ tag: "not-paired", reason: "could not reach the server for pairing" });
   });
 
+  it("says how to reach a relay-less machine when its QR's addresses do not answer (GOAT 1 pairing diagnostics)", async () => {
+    const unreachable = () => Object.assign(new Error("no path"), { code: "ERR_PEN_OPEN" });
+    const relayless = (direct: string[]) =>
+      encodePairQr({ nodeId, serverNoisePub: new Uint8Array(32).fill(1), secret, expiresAt: 2000000000, relays: [], direct });
+    const tailnet = setup([]);
+    tailnet.native.pair.mockRejectedValueOnce(unreachable());
+    expect(await tailnet.client.pair(relayless(["100.101.1.2:47021", "[fd7a:115c:a1e0::9]:47021"]))).toEqual({
+      tag: "not-paired",
+      reason: "Can't reach the machine over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the machine. If it is on, check the machine is awake.",
+    });
+    const lan = setup([]);
+    lan.native.pair.mockRejectedValueOnce(unreachable());
+    expect(await lan.client.pair(relayless(["192.168.1.20:47021", "100.101.1.2:47021"]))).toEqual({
+      tag: "not-paired",
+      reason: "Can't reach this machine. Check the phone is on the same network as the machine, or turn on Tailscale on both and pair again.",
+    });
+    // a refusal stays a refusal, never "unreachable"
+    const refusedDirect = setup([]);
+    refusedDirect.native.pair.mockRejectedValueOnce(refused());
+    expect(await refusedDirect.client.pair(relayless(["100.101.1.2:47021"]))).toMatchObject({ reason: expect.stringContaining("different GOAT channel") });
+  });
+
   it("polls 204 then saves the 200 machine and its exact key", async () => {
     const s = setup([{ status: 204, body: "" }, { status: 200, body: JSON.stringify(answer) }]);
     expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
@@ -80,6 +102,25 @@ describe("Pen mobile pairing", () => {
     expect(s.native.pair.mock.calls[0]![0]).toMatchObject({ service: "goat2", inviteSecret: toBase64Url(secret), relays: [relay] });
     expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId });
     expect(await s.client.machines.load(nodeId)).toMatchObject(answer);
+  });
+
+  // Pairing QR v2 (CONTRACT v1.7): a machine with no relay this app dials pairs over its addresses, which every later
+  // dial passes on; a v1 QR's machine keeps no direct list.
+  it("pairs a machine from a version 2 QR over its direct addresses alone and keeps them for every later dial", async () => {
+    const direct = ["100.101.1.2:47021", "192.168.1.20:47021"];
+    const v2 = encodePairQr({ nodeId, serverNoisePub: new Uint8Array(32).fill(1), secret, expiresAt: 2000000000, relays: [], direct });
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    expect(await s.client.pair(v2)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(s.native.pair.mock.calls[0]![0]).toMatchObject({ relays: [], direct });
+    expect(await s.client.machines.load(nodeId)).toMatchObject({ nodeId, relays: [], direct });
+    expect(s.targets[0]).toMatchObject({ nodeId, relays: [], direct });
+
+    const v1 = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    expect(await v1.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(v1.native.pair.mock.calls[0]![0]).not.toHaveProperty("direct");
+    expect(await v1.client.machines.load(nodeId)).not.toHaveProperty("direct");
+    expect(v1.targets[0]).toMatchObject({ relays: [relay] });
+    expect(v1.targets[0].direct).toBeUndefined();
   });
 
   it("does not save a refused request and shows only known refusal reasons", async () => {

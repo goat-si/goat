@@ -112,9 +112,9 @@ describe("pairing QR (design 9.1, 9.3)", () => {
 
   it.each([
     ["version 0", layout({ version: 0 }), "qr/version"],
-    ["version 2", layout({ version: 2 }), "qr/version"],
+    ["version 3", layout({ version: 3 }), "qr/version"],
     ["87 bytes", layout({}).subarray(0, 87), "qr/length"],
-    ["217 bytes", new Uint8Array(217), "qr/length"],
+    ["217 bytes of version 1", layout({ trailing: new Uint8Array(217 - 94) }), "qr/length"],
     ["a trailing byte", layout({ trailing: Uint8Array.of(0) }), "qr/trailing"],
     ["relay count 0", layout({ relayCount: 0 }), "qr/relay-count"],
     [
@@ -204,6 +204,154 @@ describe("pairing QR (design 9.1, 9.3)", () => {
       "wss://158-180-76-7.sslip.io",
     ]);
     expect(filterRelays(compiledRelays, ["wss://evil"], current)).toEqual(current);
+  });
+});
+
+// Shared with crates/goat2-mesh/src/pen/invite_tests.rs: the host writes these bytes, this phone reads them.
+const SHARED = {
+  nodeId: "cc5gqlek2e2rhfy6rnliqgvlrm",
+  serverNoisePub: fromHex("07".repeat(32)),
+  secret: fromHex("5a".repeat(32)),
+  expiresAt: 0x01020304,
+  relays: ["wss://relay.example"],
+};
+const SHARED_DIRECT = ["100.101.1.2:47021", "[fd7a:115c:a1e0::9]:47021", "192.168.1.20:47021"];
+const V1_VECTOR = "0110ba682c8ad13513971e8b56881aab8b07070707070707070707070707070707070707070707070707070707070707075a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0102030401137773733a2f2f72656c61792e6578616d706c65";
+const V2_VECTOR = "0210ba682c8ad13513971e8b56881aab8b07070707070707070707070707070707070707070707070707070707070707075a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0102030401137773733a2f2f72656c61792e6578616d706c65030464650102b7ad06fd7a115ca1e000000000000000000009b7ad04c0a80114b7ad";
+const V2_NO_RELAY_VECTOR = "0210ba682c8ad13513971e8b56881aab8b07070707070707070707070707070707070707070707070707070707070707075a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0102030400010464650102b7ad";
+const sharedOptions = { compiledRelays: ["wss://relay.example"], nowSeconds: 0 };
+// A v2 payload with the shared head and a hand-built tail, for layout rules the encoder would never produce.
+const v2With = (tail: ReadonlyArray<number>) =>
+  Uint8Array.from([...fromHex(V2_NO_RELAY_VECTOR).subarray(0, 85), ...tail]);
+const v4 = (a: number, b: number, c: number, d: number, port = 47021) => [
+  4,
+  a,
+  b,
+  c,
+  d,
+  port >> 8,
+  port & 255,
+];
+
+describe("pairing QR version 2: direct addresses (CONTRACT v1.7 Pairing QR)", () => {
+  it("decodes the shared v2 vector and the encoder writes it byte for byte", () => {
+    const decoded = decodePairQr(link(fromHex(V2_VECTOR)), sharedOptions);
+    expect(decoded.relays).toEqual(["wss://relay.example"]);
+    expect(decoded.direct).toEqual(SHARED_DIRECT);
+    expect(decoded.nodeId).toBe(SHARED.nodeId);
+    expect(toHex(encodePairQr({ ...SHARED, direct: SHARED_DIRECT }))).toBe(V2_VECTOR);
+  });
+
+  it("a v2 QR with no relay names the machine by its direct addresses alone", () => {
+    const decoded = decodePairQr(fromHex(V2_NO_RELAY_VECTOR), {
+      ...sharedOptions,
+      compiledRelays: [],
+    });
+    expect(decoded.relays).toEqual([]);
+    expect(decoded.direct).toEqual(["100.101.1.2:47021"]);
+    expect(toHex(encodePairQr({ ...SHARED, relays: [], direct: ["100.101.1.2:47021"] }))).toBe(
+      V2_NO_RELAY_VECTOR,
+    );
+  });
+
+  it("without a direct address the encoder writes version 1 byte for byte, the QR an older phone reads", () => {
+    expect(toHex(encodePairQr(SHARED))).toBe(V1_VECTOR);
+    expect(toHex(encodePairQr({ ...SHARED, direct: [] }))).toBe(V1_VECTOR);
+    expect(decodePairQr(fromHex(V1_VECTOR), sharedOptions)).toMatchObject({
+      relays: ["wss://relay.example"],
+      direct: [],
+    });
+  });
+
+  it("keeps the order the host chose and writes IPv6 in its canonical text", () => {
+    const decoded = decodePairQr(
+      v2With([0, 2, 6, 0xfd, 0, ...new Array<number>(13).fill(0), 1, 0, 80, ...v4(10, 0, 0, 1, 1)]),
+      { ...sharedOptions, compiledRelays: [] },
+    );
+    expect(decoded.direct).toEqual(["[fd00::1]:80", "10.0.0.1:1"]);
+  });
+
+  it.each([
+    ["version 3", Uint8Array.from([3, ...fromHex(V2_NO_RELAY_VECTOR).subarray(1)]), "qr/version"],
+    // 87 bytes: under the smallest QR, so a QR always names a relay or an address
+    ["no relay and no address", v2With([0, 0]), "qr/length"],
+    [
+      "five addresses",
+      v2With([0, 5, ...[1, 2, 3, 4, 5].flatMap((i) => v4(10, 0, 0, i))]),
+      "qr/direct-count",
+    ],
+    [
+      "three relays",
+      v2With([3, 7, ...url("wss://a"), 7, ...url("wss://b"), 7, ...url("wss://c"), 1, ...v4(10, 0, 0, 1)]),
+      "qr/relay-count",
+    ],
+    ["an unknown family", v2With([0, 1, 5, 10, 0, 0, 1, 0, 1]), "qr/direct-family"],
+    ["a public IPv4", v2With([0, 1, ...v4(8, 8, 8, 8)]), "qr/direct-address"],
+    ["loopback", v2With([0, 1, ...v4(127, 0, 0, 1)]), "qr/direct-address"],
+    ["100.128.0.1 (outside 100.64/10)", v2With([0, 1, ...v4(100, 128, 0, 1)]), "qr/direct-address"],
+    [
+      "link-local IPv6",
+      v2With([0, 1, 6, 0xfe, 0x80, ...new Array<number>(13).fill(0), 1, 0, 80]),
+      "qr/direct-address",
+    ],
+    [
+      "IPv4-mapped IPv6",
+      v2With([0, 1, 6, ...new Array<number>(10).fill(0), 0xff, 0xff, 10, 0, 0, 1, 0, 80]),
+      "qr/direct-address",
+    ],
+    ["port 0", v2With([0, 1, ...v4(10, 0, 0, 1, 0)]), "qr/direct-port"],
+    [
+      "the same address twice",
+      v2With([0, 2, ...v4(10, 0, 0, 1), ...v4(10, 0, 0, 1)]),
+      "qr/direct-duplicate",
+    ],
+    ["an address cut short", v2With([0, 1, 4, 10, 0, 0]), "qr/length"],
+    ["no address count", v2With([1, 7, ...url("wss://a")]), "qr/length"],
+    ["a trailing byte", v2With([0, 1, ...v4(10, 0, 0, 1), 0]), "qr/trailing"],
+    ["294 bytes", new Uint8Array(294).fill(2), "qr/length"],
+    [
+      "a relay off the compiled list",
+      v2With([1, 7, ...url("wss://b"), 1, ...v4(10, 0, 0, 1)]),
+      "qr/relay-not-allowed",
+    ],
+  ])("refuses a v2 QR with %s", (_name, payload, code) => {
+    expect(refusal(payload, { compiledRelays: ["wss://a"], nowSeconds: 0 })).toBe(code);
+  });
+
+  it("the encoder refuses what the decoder would refuse", () => {
+    const encode = (direct: ReadonlyArray<string>, relays = SHARED.relays) => {
+      try {
+        encodePairQr({ ...SHARED, relays, direct });
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
+      return "written";
+    };
+    expect(encode(["8.8.8.8:47021"])).toBe("qr/direct-address");
+    expect(encode(["10.0.0.1:0"])).toBe("qr/direct-port");
+    expect(encode(["10.0.0.1"])).toBe("qr/direct-address");
+    expect(encode(["10.0.0.1:1", "10.0.0.1:1"])).toBe("qr/direct-duplicate");
+    expect(
+      encode(["10.0.0.1:1", "10.0.0.2:1", "10.0.0.3:1", "10.0.0.4:1", "10.0.0.5:1"]),
+    ).toBe("qr/direct-count");
+    expect(encode([], [])).toBe("qr/relay-count");
+    expect(encode(["10.0.0.1:1"], [])).toBe("written");
+    const encodeHead = (overrides: Partial<PairQrFields>) => {
+      try {
+        encodePairQr({ ...SHARED, direct: SHARED_DIRECT, ...overrides });
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
+      return "written";
+    };
+    expect(encodeHead({ serverNoisePub: new Uint8Array(32) })).toBe("qr/server-key");
+    expect(encodeHead({ serverNoisePub: new Uint8Array(31).fill(7) })).toBe("qr/server-key");
+    expect(encodeHead({ secret: new Uint8Array(31) })).toBe("qr/secret");
+    expect(encodeHead({ relays: ["wss://-x"] })).toBe("qr/relay-url");
+    expect(encodeHead({ relays: ["wss://a:8443"] })).toBe("qr/relay-url");
+    expect(encodeHead({ relays: ["wss://" + "a".repeat(59)] })).toBe("qr/relay-length");
+    expect(encodeHead({ relays: ["wss://a", "https://A:443"] })).toBe("qr/relay-duplicate");
+    expect(encodeHead({ direct: [] , relays: ["wss://-x"] })).toBe("qr/relay-url");
   });
 });
 

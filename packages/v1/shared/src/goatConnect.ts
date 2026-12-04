@@ -11,8 +11,10 @@ export function isGoatConnectEnabled(): boolean {
 }
 
 // Release artifacts must not link into the GOAT source repository (D-10), so the guide is
-// Tailscale's own; `goat pair --tailscale` covers the GOAT side.
-const GOAT_CONNECT_TAILSCALE_GUIDE_URL = "https://tailscale.com/kb/1153/enabling-https";
+// Tailscale's own. GOAT 2 reaches a machine over Tailscale through Pen's direct path and never
+// uses Tailscale HTTPS, so the guide is installing Tailscale on both devices; the pairing QR
+// carries the machine's Tailscale address (CONTRACT v1.7 "Pairing QR").
+const GOAT_CONNECT_TAILSCALE_GUIDE_URL = "https://tailscale.com/kb/1017/install";
 
 export const GOAT_CONNECT_COMING_SOON = {
   title: "GOAT Connect",

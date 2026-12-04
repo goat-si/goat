@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -216,9 +217,9 @@ func TestServiceInviteOpsHoldOneInviteAndSayWhatACancelFound(t *testing.T) {
 		refusedAnswer(inv), refusedAnswer(inv),
 		refusedAnswer(inv, "id", i1), refusedAnswer(inv, "id", i1), refusedAnswer(inv, "id", i1), refusedAnswer(inv, "id", i1),
 		refusedAnswer(inv, "id", i1),
-		map[string]any{"t": "invite", "id": i1},
+		map[string]any{"t": "invite", "id": i1, "direct": []any{}},
 		refusedAnswer(inv, "id", i1),
-		map[string]any{"t": "invite", "id": i2},
+		map[string]any{"t": "invite", "id": i2, "direct": []any{}},
 		map[string]any{"t": "invite-cancelled", "id": i1, "was": "absent"},
 		map[string]any{"t": "invite-cancelled", "id": i2, "was": "live"},
 		map[string]any{"t": "invite-cancelled", "id": i2, "was": "absent"},
@@ -304,4 +305,35 @@ func TestMoreThan64KiBOfOpsOnOneRegistrationAreAllAnswered(t *testing.T) {
 		want = append(want, clientsAnswer(float64(g)))
 	}
 	answersAre(t, opsOnce(t, a, "goat2", ops...), want...)
+}
+
+// v1.7: the invite answer carries what the node's addrs stream would answer now (contract "Direct addresses"), so the
+// program can put this machine's private and Tailscale addresses into its pairing QR; a node without a direct
+// listener answers an empty list, never null.
+func TestTheInviteAnswerCarriesTheNodesDirectCandidates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	ifaces := []IfaceAddr{
+		{Name: "tailscale0", MTU: 1280, Addr: netip.MustParseAddr("100.101.1.2")},
+		{Name: "en0", MTU: 1500, Addr: netip.MustParseAddr("192.168.1.20")},
+		{Name: "en1", MTU: 1500, Addr: netip.MustParseAddr("8.8.4.4")},
+	}
+	a := hookedFounder(t, ctx, rs, func(o *Options) {
+		o.DirectListen = "[::]:0"
+		o.DirectPrivatePeersOnly = true
+		o.InterfaceAddrs = func() []IfaceAddr { return ifaces }
+	})
+	port := netip.MustParseAddrPort(a.d.DirectAddr()).Port()
+	in := time.Now().Add(5 * time.Minute).UnixMilli()
+	answersAre(t, opsOnce(t, a, "goat2", inviteOp("AAAAAAAAAAAAAAAA", fresh(t), in)),
+		map[string]any{"t": "invite", "id": "AAAAAAAAAAAAAAAA", "direct": []any{
+			fmt.Sprintf("100.101.1.2:%d", port), fmt.Sprintf("192.168.1.20:%d", port),
+		}},
+	)
+	b := hookedFounder(t, ctx, rs, func(o *Options) { o.InterfaceAddrs = func() []IfaceAddr { return ifaces } })
+	answersAre(t, opsOnce(t, b, "goat2", inviteOp("AAAAAAAAAAAAAAAA", fresh(t), in)),
+		map[string]any{"t": "invite", "id": "AAAAAAAAAAAAAAAA", "direct": []any{}},
+	)
 }

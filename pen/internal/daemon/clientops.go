@@ -387,6 +387,12 @@ func (d *Daemon) opInvite(reg *serviceReg, b []byte, extra map[string]any) (*hol
 	}
 	expires := time.UnixMilli(at)
 	inv := &serviceInvite{id: o.ID, psk: psk, expires: expires, budget: inviteBudget}
+	// v1.7: the answer names where a phone may dial this node, as the addrs stream would answer now, so the program can
+	// put the addresses into its pairing QR. Read before the leaf lock: it lists interfaces.
+	direct := d.directCandidates()
+	if direct == nil {
+		direct = []string{}
+	}
 	d.svc.mu.Lock()
 	defer d.svc.mu.Unlock()
 	if now := d.now(); !expires.After(now) || expires.Sub(now) > maxInviteAhead {
@@ -398,7 +404,7 @@ func (d *Daemon) opInvite(reg *serviceReg, b []byte, extra map[string]any) (*hol
 	if reg.invite != nil && reg.invite.id == o.ID {
 		return reg.out.push(opRefusal(inviteOpName, extra, "the registration holds an invite with this id"))
 	}
-	e, ok := reg.out.push(jsonLine(map[string]any{"t": "invite", "id": o.ID}))
+	e, ok := reg.out.push(jsonLine(map[string]any{"t": "invite", "id": o.ID, "direct": direct}))
 	if ok {
 		reg.invite = inv
 	}

@@ -41,6 +41,7 @@ export interface MobilePenSocketTarget {
   readonly nodeId: string;
   readonly noisePub: string;
   readonly relays: ReadonlyArray<string>;
+  readonly direct?: ReadonlyArray<string>;
   readonly phoneKeyRef: string;
 }
 
@@ -80,6 +81,7 @@ export function createMobilePenSocket(
     nodeId: target.nodeId,
     noisePub: target.noisePub,
     relays: [...target.relays],
+    ...(target.direct !== undefined && target.direct.length > 0 ? { direct: [...target.direct] } : {}),
     ...(governor !== undefined ? { governor } : {}),
     ...(options.racing === true ? { racing: true } : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),

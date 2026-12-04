@@ -152,12 +152,14 @@ class GoatPenModule : Module() {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
     useDirectAddrCacheFile()
-    // Direct candidates come from LAN discovery (the first call starts it) and from what the node itself told this
-    // phone on an earlier session (penbridge's cache, contract "Direct addresses"); Go drops any that cannot be dialed
-    // and the relays stay in the race.
+    // Direct candidates come from LAN discovery (the first call starts it), from the machine's pairing QR v2 (options
+    // "direct", CONTRACT v1.7) and from what the node itself told this phone on an earlier session (penbridge's cache,
+    // contract "Direct addresses"); Go drops any that cannot be dialed and the relays stay in the race. A machine paired
+    // from a relay-less QR has no relays and only these.
     val discovery = lanDiscovery
     discovery?.start()
-    val hints = discovery?.candidates(nodeId) ?: ""
+    val direct = (options["direct"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+    val hints = (listOf(discovery?.candidates(nodeId) ?: "") + direct).joinToString("\n")
     val node = Penbridge.nodeWithDirectHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }

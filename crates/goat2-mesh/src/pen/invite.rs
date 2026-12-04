@@ -10,12 +10,19 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac as _};
 use rand::RngCore as _;
 use sha2::{Digest as _, Sha256};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use super::home::PenChannel;
 use super::key::decode_key32;
 
 /// v1's pair QR version (pairing.ts PAIR_QR_VERSION).
 pub const PAIR_QR_VERSION: u8 = 1;
+/// The pair QR version that carries the machine's direct addresses (CONTRACT v1.7 "Pairing QR", pairing.ts
+/// PAIR_QR_VERSION_DIRECT). A phone older than it refuses it as an unknown version, so a QR without an address stays
+/// version 1.
+pub const PAIR_QR_VERSION_DIRECT: u8 = 2;
+/// The most direct addresses a version 2 QR carries (pairing.ts PAIR_QR_MAX_DIRECT).
+pub const PAIR_QR_MAX_DIRECT: usize = 4;
 
 /// An invite's secret S. Its Debug never shows the bytes, it is not Clone, and it is zeroed when dropped: S pairs a
 /// phone with this machine.
@@ -103,6 +110,16 @@ pub enum PairQrError {
     RelayDuplicate,
     #[error("the node's Noise key is all zeros")]
     NodeKey,
+    #[error("a pair QR names at most four direct addresses")]
+    DirectCount,
+    #[error(
+        "a direct address must be a private (RFC 1918, fc00::/7) or Tailscale (100.64.0.0/10) IP without a zone"
+    )]
+    Direct,
+    #[error("a direct address needs a port 1 to 65535")]
+    DirectPort,
+    #[error("a direct address is named twice")]
+    DirectDuplicate,
 }
 
 /// v1's pair QR payload (pairing.ts encodePairQr): version, node id (16 bytes), the node's Noise key (32), S (32),
@@ -115,15 +132,46 @@ pub fn pair_qr(
     expires_at_secs: u32,
     relays: &[&str],
 ) -> Result<Vec<u8>, PairQrError> {
+    if !(1..=2).contains(&relays.len()) {
+        return Err(PairQrError::RelayCount);
+    }
+    let mut out = qr_head(
+        PAIR_QR_VERSION,
+        node_id,
+        node_noise_pub,
+        secret,
+        expires_at_secs,
+    )?;
+    push_relays(&mut out, relays)?;
+    Ok(out)
+}
+
+/// The 86 bytes both versions start with: version, node id (16 bytes), the node's Noise key (32), S (32) and the
+/// expiry (u32 seconds, big-endian).
+fn qr_head(
+    version: u8,
+    node_id: &str,
+    node_noise_pub: &[u8; 32],
+    secret: &InviteSecret,
+    expires_at_secs: u32,
+) -> Result<Vec<u8>, PairQrError> {
     let id = base32_decode(node_id).ok_or(PairQrError::NodeId)?;
     // v1's decoder refuses these (pairing.ts decodePairQr: server-key, relay-duplicate): never show a QR every phone
     // refuses (cc-03 review of 59980607fed, P3)
     if node_noise_pub == &[0u8; 32] {
         return Err(PairQrError::NodeKey);
     }
-    if !(1..=2).contains(&relays.len()) {
-        return Err(PairQrError::RelayCount);
-    }
+    let mut out = Vec::with_capacity(86 + 2 * 65 + 1 + PAIR_QR_MAX_DIRECT * 19);
+    out.push(version);
+    out.extend_from_slice(&id);
+    out.extend_from_slice(node_noise_pub);
+    out.extend_from_slice(secret.bytes());
+    out.extend_from_slice(&expires_at_secs.to_be_bytes());
+    Ok(out)
+}
+
+/// The relay count and each relay as length + ASCII, in v1's normal form (at most two, checked by the caller).
+fn push_relays(out: &mut Vec<u8>, relays: &[&str]) -> Result<(), PairQrError> {
     let relays: Vec<String> = relays
         .iter()
         .map(|r| normalize_relay(r).ok_or(PairQrError::Relay))
@@ -131,18 +179,118 @@ pub fn pair_qr(
     if relays.len() == 2 && relays[0] == relays[1] {
         return Err(PairQrError::RelayDuplicate);
     }
-    let mut out = Vec::with_capacity(86 + relays.iter().map(|r| 1 + r.len()).sum::<usize>());
-    out.push(PAIR_QR_VERSION);
-    out.extend_from_slice(&id);
-    out.extend_from_slice(node_noise_pub);
-    out.extend_from_slice(secret.bytes());
-    out.extend_from_slice(&expires_at_secs.to_be_bytes());
     out.push(relays.len() as u8);
     for r in &relays {
         out.push(r.len() as u8);
         out.extend_from_slice(r.as_bytes());
     }
+    Ok(())
+}
+
+/// The pair QR with the machine's direct addresses (CONTRACT v1.7 "Pairing QR"). Without an address it is exactly
+/// [pair_qr]'s version 1, which every phone reads. With one it is version 2: v1's head, 0 to 2 relays, the address count
+/// and each address as its family (4 or 6), its bytes and its port (big-endian). The addresses are hints: a session on
+/// one still needs the Noise handshake with the node's key and the invite's psk.
+pub fn pair_qr_direct(
+    node_id: &str,
+    node_noise_pub: &[u8; 32],
+    secret: &InviteSecret,
+    expires_at_secs: u32,
+    relays: &[&str],
+    direct: &[SocketAddr],
+) -> Result<Vec<u8>, PairQrError> {
+    if direct.is_empty() {
+        return pair_qr(node_id, node_noise_pub, secret, expires_at_secs, relays);
+    }
+    if direct.len() > PAIR_QR_MAX_DIRECT {
+        return Err(PairQrError::DirectCount);
+    }
+    if relays.len() > 2 {
+        return Err(PairQrError::RelayCount);
+    }
+    let mut seen: Vec<SocketAddr> = Vec::with_capacity(direct.len());
+    for a in direct {
+        if !qr_dialable(a) {
+            return Err(PairQrError::Direct);
+        }
+        if a.port() == 0 {
+            return Err(PairQrError::DirectPort);
+        }
+        if seen.contains(a) {
+            return Err(PairQrError::DirectDuplicate);
+        }
+        seen.push(*a);
+    }
+    let mut out = qr_head(
+        PAIR_QR_VERSION_DIRECT,
+        node_id,
+        node_noise_pub,
+        secret,
+        expires_at_secs,
+    )?;
+    push_relays(&mut out, relays)?;
+    out.push(direct.len() as u8);
+    for a in direct {
+        match a.ip() {
+            IpAddr::V4(ip) => {
+                out.push(4);
+                out.extend_from_slice(&ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                out.push(6);
+                out.extend_from_slice(&ip.octets());
+            }
+        }
+        out.extend_from_slice(&a.port().to_be_bytes());
+    }
     Ok(out)
+}
+
+/// 100.64.0.0/10: Tailscale's IPv4 range (RFC 6598 shared address space).
+fn tailscale_v4(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (b & 0xc0) == 64
+}
+
+/// fd7a:115c:a1e0::/48: Tailscale's IPv6 range.
+fn tailscale_v6(ip: &Ipv6Addr) -> bool {
+    let s = ip.segments();
+    s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+}
+
+/// An address a phone dials as a direct candidate (pen/mobile isDialableDirectIP; pairing.ts directAddressAllowed):
+/// RFC 1918, 100.64.0.0/10 or fc00::/7, never with an IPv6 zone or flow label.
+fn qr_dialable(a: &SocketAddr) -> bool {
+    match a {
+        SocketAddr::V4(a) => a.ip().is_private() || tailscale_v4(a.ip()),
+        SocketAddr::V6(a) => {
+            a.scope_id() == 0 && a.flowinfo() == 0 && (a.ip().segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// The direct addresses a pair QR carries, from the node's candidates (the service.invite answer, canonical ip:port):
+/// only those a phone may dial, each once, Tailscale IPv4 first, then Tailscale IPv6, then the LAN, at most
+/// [PAIR_QR_MAX_DIRECT]. Public addresses never go into a QR.
+pub fn qr_direct_addrs(candidates: &[String]) -> Vec<SocketAddr> {
+    let rank = |a: &SocketAddr| match a.ip() {
+        IpAddr::V4(ip) if tailscale_v4(&ip) => 0,
+        IpAddr::V6(ip) if tailscale_v6(&ip) => 1,
+        IpAddr::V4(_) => 2,
+        IpAddr::V6(_) => 3,
+    };
+    let mut out: Vec<SocketAddr> = Vec::new();
+    for c in candidates {
+        let Ok(a) = c.parse::<SocketAddr>() else {
+            continue;
+        };
+        if a.to_string() == *c && a.port() != 0 && qr_dialable(&a) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out.sort_by_key(rank);
+    out.truncate(PAIR_QR_MAX_DIRECT);
+    out
 }
 
 /// The QR text: "<scheme>://pair?pen=" and the payload as unpadded base64url (pairing.ts payloadOf). The scheme is
@@ -161,10 +309,15 @@ fn normalize_relay(r: &str) -> Option<String> {
         ("wss://", lower.strip_prefix("wss://")?)
     };
     let host = rest.strip_suffix(":443").unwrap_or(rest);
-    let ok = !host.is_empty()
-        && host
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-'));
+    // pairing.ts HOST: dot-separated labels of 1 to 63 of a-z 0-9 -, never starting or ending with -
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    let ok = !host.is_empty() && host.split('.').all(label_ok);
     let out = format!("{scheme}{host}");
     (ok && (1..=64).contains(&out.len())).then_some(out)
 }

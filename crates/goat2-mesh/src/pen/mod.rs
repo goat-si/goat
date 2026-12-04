@@ -24,8 +24,9 @@ pub use discovery::{
 };
 pub use home::{NodeError, PenChannel, PenNode};
 pub use invite::{
-    InviteSecret, PAIR_QR_VERSION, PairQrError, invite_id, invite_psk, pair_code,
-    pair_code_from_sas, pair_link, pair_qr,
+    InviteSecret, PAIR_QR_MAX_DIRECT, PAIR_QR_VERSION, PAIR_QR_VERSION_DIRECT, PairQrError,
+    invite_id, invite_psk, pair_code, pair_code_from_sas, pair_link, pair_qr, pair_qr_direct,
+    qr_direct_addrs,
 };
 pub use key::{ServiceKey, decode_key32, encode_key32, valid_service_name};
 pub use listener::{Delivery, DeliveryListener, LiveStream, listen_deliveries};

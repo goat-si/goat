@@ -24,10 +24,14 @@ export function loadPenRelays(): Promise<readonly string[]> {
   return compiledPromise ??= import("@goat/mobile-pen-native").then((native) => native.allowedRelays());
 }
 
-export function allowedPenRelays(compiled: readonly string[], offered: readonly string[]): string[] {
+/**
+ * The offered relays this build dials. Empty is allowed only beside direct addresses: a machine paired from a pairing
+ * QR v2 without a relay this app dials (CONTRACT v1.7) is reached on its addresses alone.
+ */
+export function allowedPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = []): string[] {
   if (!compiled.length) throw new Error("this build has no Pen relay list");
   const relays = [...filterRelays(compiled, offered, [])];
-  if (!relays.length) throw new Error("no allowed Pen relays");
+  if (!relays.length && !direct.length) throw new Error("no allowed Pen relays");
   return relays;
 }
 

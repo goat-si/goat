@@ -631,6 +631,10 @@ fn invite_refusal(e: crate::phones::InviteError) -> Refused {
             Reason::NotAvailable,
             "none of this machine's relays is one a phone may dial",
         ),
+        InviteError::NoPath => Refused::passing(
+            Reason::NotAvailable,
+            "this machine has no relay a phone may dial and no private or Tailscale address",
+        ),
         InviteError::Node => {
             Refused::passing(Reason::NotAvailable, "the Pen node did not take the invite")
         }

@@ -422,3 +422,39 @@ async fn a_refusal_of_another_op_breaks_the_registration() {
     );
     assert_eq!(reg.set_clients(1, &[]).await, Err(OpError::Closed));
 }
+
+/// v1.7: the invite answer hands back the node's direct candidates. An older node's answer has none, and an entry that
+/// is not canonical ip:port is dropped, so the host only ever puts addresses it can check again into a QR.
+#[tokio::test]
+async fn the_invite_answer_hands_back_the_nodes_direct_candidates() {
+    let (s, _seen) = op_node(vec![
+        vec![r#"{"t":"invite","id":"0Fh_z1uKAGoODu_-"}"#.into()],
+        vec![
+            r#"{"t":"invite","id":"1Fh_z1uKAGoODu_-","direct":["100.101.1.2:47021","[fd7a:115c:a1e0::9]:47021","10.01.2.3:1","host:1",7,"10.1.2.3:47021"]}"#
+                .into(),
+        ],
+        vec![r#"{"t":"invite","id":"2Fh_z1uKAGoODu_-","direct":"10.1.2.3:47021"}"#.into()],
+    ]);
+    let reg = register_on(s, "goat2", 1, &ServiceKey::random())
+        .await
+        .unwrap();
+    assert_eq!(
+        reg.invite("0Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000)
+            .await,
+        Ok(vec![])
+    );
+    assert_eq!(
+        reg.invite("1Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000)
+            .await,
+        Ok(vec![
+            "100.101.1.2:47021".to_owned(),
+            "[fd7a:115c:a1e0::9]:47021".to_owned(),
+            "10.1.2.3:47021".to_owned(),
+        ])
+    );
+    assert_eq!(
+        reg.invite("2Fh_z1uKAGoODu_-", &[0x22; 32], 1_800_000_000_000)
+            .await,
+        Ok(vec![])
+    );
+}
