@@ -482,6 +482,18 @@ async fn tracked_files_under_common_build_dir_names_refresh_live_while_ignored_b
 async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_branch() {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
+    // Seed 70 tracked files (>64 fingerprint batch size) plus a collapsed untracked directory.
+    for i in 0..70 {
+        std::fs::write(dir.path().join(format!("many_{i:02}.txt")), "v1\n").unwrap();
+    }
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "add 70 tracked files"]);
+    // Make all 70 files dirty before subscribing so index >64 starts beyond the first 64-file batch.
+    for i in 0..70 {
+        std::fs::write(dir.path().join(format!("many_{i:02}.txt")), "v2\n").unwrap();
+    }
+    std::fs::create_dir_all(dir.path().join("untracked_dir/nested")).unwrap();
+    std::fs::write(dir.path().join("untracked_dir/nested/note.txt"), "alpha\n").unwrap();
 
     let (_interval_tx, interval_rx) = watch::channel(0u32);
     let broadcaster = VcsStatusBroadcaster::with_config(
@@ -501,6 +513,15 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
         .expect("subscribe_status");
     let initial = status_sub.take_initial().expect("initial status");
     assert!(broadcaster.status_fallback_resync_active(dir.path()));
+    assert!(
+        initial
+            .status
+            .working_tree
+            .files
+            .iter()
+            .any(|f| f.path == "untracked_dir/"),
+        "git status --untracked-files=normal should collapse untracked_dir/"
+    );
 
     let mut branch_sub = broadcaster
         .subscribe_branch(dir.path())
@@ -510,7 +531,7 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
     assert_eq!(initial_branch.ref_name.as_deref(), Some("main"));
     assert!(broadcaster.branch_fallback_resync_active(dir.path()));
 
-    // No spurious status frames while idle under periodic fallback resync.
+    // No spurious status frames while idle across multiple rotating fallback ticks.
     assert!(
         tokio::time::timeout(Duration::from_millis(350), status_sub.recv())
             .await
@@ -521,18 +542,39 @@ async fn watcher_failure_falls_back_to_periodic_local_resync_for_status_and_bran
     // Edit tracked file -> detected by fallback resync.
     std::fs::write(dir.path().join("src/nested/file.txt"), "bbb\n").unwrap();
     let dirty = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
-        u.revision > initial.revision && u.status.has_working_tree_changes
+        u.revision > initial.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path == "src/nested/file.txt")
     })
     .await;
     assert_eq!(dirty.kind, VcsStatusUpdateKind::Local);
 
-    // Same-line-count edit -> detected via dirty-file fingerprint even without OS watcher.
-    std::fs::write(dir.path().join("src/nested/file.txt"), "ccc\n").unwrap();
-    let same_lines = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+    // Same-line-count edit on the 70th dirty tracked file (past index 64) -> rotating sweep detects it.
+    std::fs::write(dir.path().join("many_69.txt"), "v3\n").unwrap();
+    let past_64 = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
         u.revision > dirty.revision
     })
     .await;
-    assert_eq!(same_lines.kind, VcsStatusUpdateKind::Local);
+    assert_eq!(past_64.kind, VcsStatusUpdateKind::Local);
+
+    // Same-line-count edit inside a collapsed untracked directory -> expanded fingerprint detects it.
+    std::fs::write(dir.path().join("untracked_dir/nested/note.txt"), "bravo\n").unwrap();
+    let collapsed_edit = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+        u.revision > past_64.revision
+    })
+    .await;
+    assert_eq!(collapsed_edit.kind, VcsStatusUpdateKind::Local);
+
+    // Adding a second nested file inside the already-collapsed untracked directory also bumps revision.
+    std::fs::write(dir.path().join("untracked_dir/nested/second.txt"), "two\n").unwrap();
+    let collapsed_add = recv_until(&mut status_sub, Duration::from_secs(5), |u| {
+        u.revision > collapsed_edit.revision
+    })
+    .await;
+    assert_eq!(collapsed_add.kind, VcsStatusUpdateKind::Local);
 
     // Branch checkout -> detected by branch fallback resync.
     run_git(dir.path(), &["checkout", "-b", "feat/fallback-branch"]);
@@ -622,16 +664,27 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     .await;
     drop(sub);
 
-    // Part 2: Simultaneous live directories exceeding cap activate periodic local fallback resync.
+    // Part 2: Simultaneous live directories exceeding cap activate periodic local fallback resync,
+    // including >64 dirty files and collapsed untracked dirs inside unwatched directories.
     let large_dir = tempfile::tempdir().unwrap();
     init_repo(large_dir.path());
+    for i in 0..70 {
+        std::fs::write(large_dir.path().join(format!("aaa_{i:02}.txt")), "v1\n").unwrap();
+    }
     for i in 0..16 {
         let sub_dir = large_dir.path().join(format!("pkg_{i:02}"));
         std::fs::create_dir_all(&sub_dir).unwrap();
         std::fs::write(sub_dir.join("mod.rs"), "const V: u32 = 1;\n").unwrap();
     }
     run_git(large_dir.path(), &["add", "."]);
-    run_git(large_dir.path(), &["commit", "-m", "add 16 packages"]);
+    run_git(
+        large_dir.path(),
+        &["commit", "-m", "add 70 files and 16 packages"],
+    );
+    // Dirty all 70 `aaa_*` files so every `pkg_XX/mod.rs` sorts strictly past index 64.
+    for i in 0..70 {
+        std::fs::write(large_dir.path().join(format!("aaa_{i:02}.txt")), "v2\n").unwrap();
+    }
 
     let mut large_sub = broadcaster
         .subscribe_status(large_dir.path(), false)
@@ -667,13 +720,35 @@ async fn linux_dir_cap_overflow_activates_fallback_resync_and_dir_churn_prunes_w
     .await;
     assert_eq!(overflow_edit.kind, VcsStatusUpdateKind::Local);
 
-    // Same-line-count edit in the unwatched directory still bumps revision via fallback resync.
+    // Same-line-count edit on the unwatched file (sorted past index 64) still bumps revision.
     std::fs::write(unwatched_dir.join("mod.rs"), "const V: u32 = 3;\n").unwrap();
     let overflow_same_lines = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
         u.revision > overflow_edit.revision
     })
     .await;
     assert_eq!(overflow_same_lines.kind, VcsStatusUpdateKind::Local);
+
+    // Collapsed untracked subdirectory inside the unwatched directory: initial create + in-place edit.
+    let unwatched_nested = unwatched_dir.join("untracked_sub/deep");
+    std::fs::create_dir_all(&unwatched_nested).unwrap();
+    std::fs::write(unwatched_nested.join("draft.txt"), "one\n").unwrap();
+    let overflow_untracked = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+        u.revision > overflow_same_lines.revision
+            && u.status
+                .working_tree
+                .files
+                .iter()
+                .any(|f| f.path.ends_with("untracked_sub/"))
+    })
+    .await;
+    assert_eq!(overflow_untracked.kind, VcsStatusUpdateKind::Local);
+
+    std::fs::write(unwatched_nested.join("draft.txt"), "two\n").unwrap();
+    let overflow_untracked_edit = recv_until(&mut large_sub, Duration::from_secs(5), |u| {
+        u.revision > overflow_untracked.revision
+    })
+    .await;
+    assert_eq!(overflow_untracked_edit.kind, VcsStatusUpdateKind::Local);
 
     drop(large_sub);
     assert_eq!(broadcaster.active_status_count(), 0);

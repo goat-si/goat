@@ -1,10 +1,15 @@
-//! Git-aware noisy-directory filtering and dirty working-tree fingerprinting for
+//! Git-aware noisy-directory filtering and bounded rotating dirty-file fingerprinting for
 //! [`super::vcs_broadcaster`].
 //!
 //! Common build/cache directory names (`target`, `node_modules`, `dist`, `build`, `.next`, etc.)
 //! are only excluded after Git confirms the directory is ignored, so tracked files inside those
 //! directories remain live-watched on macOS, Linux, and Windows while ignored build outputs emit
 //! zero churn.
+//!
+//! In degraded fallback-resync mode (Linux >512 dirs or OS watcher failure), dirty working-tree
+//! files — including >64 dirty files and files inside collapsed untracked directories — are
+//! covered with bounded per-tick rotating content-hash batches plus per-file state so edits
+//! (even same-line-count edits) never go stale indefinitely while idle polls emit zero churn.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -24,8 +29,12 @@ use super::vcs_broadcaster::StatusEntry;
 use super::vcs_watcher::{watch_linux_tracked_ancestors, watch_linux_worktree_dirs};
 
 const QUICK_GIT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_FINGERPRINT_FILES: usize = 64;
+const MAX_FINGERPRINT_BATCH: usize = 64;
+const MAX_STAT_BASELINES: usize = 4096;
 const MAX_FINGERPRINT_BYTES_PER_FILE: u64 = 64 * 1024;
+const MAX_COLLAPSED_DIRS_TO_EXPAND: usize = 32;
+const MAX_UNTRACKED_FILES_PER_DIR: usize = 128;
+const MAX_TOTAL_EXPANDED_UNTRACKED: usize = 512;
 const MAX_INITIAL_NOISY_SCAN_DIRS: usize = 512;
 
 /// Common build/cache directory names that may hold tens of thousands of untracked generated files.
@@ -61,11 +70,79 @@ pub(super) type NoisyDirMap = HashMap<PathBuf, NoisyDirPolicy>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DirtyFileFingerprint {
-    pub(super) path: String,
     pub(super) present: bool,
     pub(super) len: u64,
     pub(super) mtime_nanos: u128,
-    pub(super) head_hash: u64,
+    pub(super) head_hash: Option<u64>,
+}
+
+/// Per-file fingerprint cache with a rotating cursor so every dirty file (even beyond 64 files
+/// or inside collapsed untracked directories) is swept with bounded per-tick I/O.
+#[derive(Debug, Default)]
+pub(super) struct DirtyFingerprintCache {
+    initialized: bool,
+    known_paths: HashSet<String>,
+    entries: HashMap<String, DirtyFileFingerprint>,
+    cursor: usize,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct DirtyFingerprintBatch {
+    all_paths: Vec<String>,
+    hashed_batch: Vec<(String, DirtyFileFingerprint)>,
+    stat_baselines: Vec<(String, DirtyFileFingerprint)>,
+    next_cursor: usize,
+}
+
+impl DirtyFingerprintCache {
+    pub(super) fn snapshot_for_batch(&self) -> (usize, HashSet<String>) {
+        (self.cursor, self.entries.keys().cloned().collect())
+    }
+
+    /// Merge a bounded rotating fingerprint batch into per-file state.
+    /// Returns `true` if any dirty file was added, removed, or modified since the prior state.
+    pub(super) fn apply_batch(&mut self, batch: DirtyFingerprintBatch) -> bool {
+        if !self.initialized {
+            self.known_paths = batch.all_paths.into_iter().collect();
+            self.entries.clear();
+            for (path, fp) in batch.stat_baselines {
+                self.entries.insert(path, fp);
+            }
+            for (path, fp) in batch.hashed_batch {
+                self.entries.insert(path, fp);
+            }
+            self.cursor = batch.next_cursor;
+            self.initialized = true;
+            return false;
+        }
+
+        let new_set: HashSet<String> = batch.all_paths.into_iter().collect();
+        let mut changed = self.known_paths.len() != new_set.len()
+            || new_set.iter().any(|p| !self.known_paths.contains(p));
+        self.entries.retain(|k, _| new_set.contains(k));
+        self.known_paths = new_set;
+
+        for (path, fp) in batch.stat_baselines {
+            self.entries.entry(path).or_insert(fp);
+        }
+
+        for (path, next_fp) in batch.hashed_batch {
+            if let Some(prev) = self.entries.get(&path) {
+                let meta_changed = prev.present != next_fp.present
+                    || prev.len != next_fp.len
+                    || prev.mtime_nanos != next_fp.mtime_nanos;
+                let content_changed =
+                    prev.head_hash.is_some() && prev.head_hash != next_fp.head_hash;
+                if meta_changed || content_changed {
+                    changed = true;
+                }
+            }
+            self.entries.insert(path, next_fp);
+        }
+
+        self.cursor = batch.next_cursor;
+        changed
+    }
 }
 
 pub(super) fn is_candidate_noisy_dir_name(name: &str) -> bool {
@@ -127,7 +204,7 @@ pub(super) async fn resolve_noisy_dir_policy(
     let Ok(check_out) = check else {
         return NoisyDirPolicy::WatchAll;
     };
-    if check_out.exit_code != 0 {
+    if !check_out.success() {
         // Exit 1 means not ignored; any other error fails open so tracked/new files stay visible.
         return NoisyDirPolicy::WatchAll;
     }
@@ -267,44 +344,131 @@ pub(super) fn policy_allows_worktree_path(
     }
 }
 
-/// Compute a fast, bounded fingerprint over dirty working-tree files so periodic fallback resyncs
-/// detect even same-line-count edits without emitting spurious frames when nothing changed.
-pub(super) async fn compute_dirty_fingerprint(
+async fn expand_dirty_paths(
+    git: &Git,
+    worktree_root: &Path,
+    status: &GitStatusResult,
+) -> Vec<String> {
+    let mut paths = Vec::with_capacity(status.working_tree.files.len());
+    let mut expanded_dirs = 0usize;
+    let mut total_expanded = 0usize;
+
+    for file in &status.working_tree.files {
+        if file.path.ends_with('/')
+            && expanded_dirs < MAX_COLLAPSED_DIRS_TO_EXPAND
+            && total_expanded < MAX_TOTAL_EXPANDED_UNTRACKED
+        {
+            expanded_dirs += 1;
+            let trimmed = file.path.trim_end_matches('/');
+            if !trimmed.is_empty()
+                && let Ok(out) = git
+                    .run(
+                        "vcs_broadcaster.expand_untracked",
+                        worktree_root,
+                        &[
+                            "ls-files",
+                            "--others",
+                            "--exclude-standard",
+                            "-z",
+                            "--",
+                            trimmed,
+                        ],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            timeout: Some(QUICK_GIT_TIMEOUT),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                && out.success()
+            {
+                let remaining = MAX_TOTAL_EXPANDED_UNTRACKED - total_expanded;
+                let limit = MAX_UNTRACKED_FILES_PER_DIR.min(remaining);
+                let mut added = 0usize;
+                for rel in out.stdout.split('\0').filter(|s| !s.is_empty()).take(limit) {
+                    paths.push(rel.to_owned());
+                    added += 1;
+                    total_expanded += 1;
+                }
+                if added > 0 {
+                    continue;
+                }
+            }
+        }
+        paths.push(file.path.clone());
+    }
+
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Compute a bounded rotating batch of dirty-file fingerprints (plus fast stat baselines for
+/// newly discovered paths beyond the 64-file content-hash batch).
+pub(super) async fn compute_dirty_fingerprint_batch(
+    git: &Git,
     worktree_root: Option<PathBuf>,
     status: &GitStatusResult,
-) -> Vec<DirtyFileFingerprint> {
+    cursor: usize,
+    existing_keys: HashSet<String>,
+) -> DirtyFingerprintBatch {
     if status.working_tree.files.is_empty() {
-        return Vec::new();
+        return DirtyFingerprintBatch::default();
     }
     let Some(root) = worktree_root else {
-        return Vec::new();
+        return DirtyFingerprintBatch::default();
     };
-    let paths: Vec<String> = status
-        .working_tree
-        .files
-        .iter()
-        .take(MAX_FINGERPRINT_FILES)
-        .map(|f| f.path.clone())
-        .collect();
+
+    let all_paths = expand_dirty_paths(git, &root, status).await;
+    if all_paths.is_empty() {
+        return DirtyFingerprintBatch::default();
+    }
+
     tokio::task::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .map(|rel| fingerprint_one_file(&root, rel))
-            .collect()
+        let len = all_paths.len();
+        let start = cursor % len;
+        let batch_len = len.min(MAX_FINGERPRINT_BATCH);
+        let mut batched_indices = HashSet::with_capacity(batch_len);
+        let mut hashed_batch = Vec::with_capacity(batch_len);
+
+        for offset in 0..batch_len {
+            let idx = (start + offset) % len;
+            batched_indices.insert(idx);
+            let rel = &all_paths[idx];
+            hashed_batch.push((rel.clone(), fingerprint_one_file(&root, rel, true)));
+        }
+
+        let mut stat_baselines = Vec::new();
+        for (idx, rel) in all_paths.iter().enumerate() {
+            if stat_baselines.len() >= MAX_STAT_BASELINES {
+                break;
+            }
+            if batched_indices.contains(&idx) || existing_keys.contains(rel) {
+                continue;
+            }
+            stat_baselines.push((rel.clone(), fingerprint_one_file(&root, rel, false)));
+        }
+
+        let next_cursor = (start + batch_len) % len;
+        DirtyFingerprintBatch {
+            all_paths,
+            hashed_batch,
+            stat_baselines,
+            next_cursor,
+        }
     })
     .await
     .unwrap_or_default()
 }
 
-fn fingerprint_one_file(root: &Path, rel: String) -> DirtyFileFingerprint {
-    let full = root.join(git_rel_to_pathbuf(&rel));
+fn fingerprint_one_file(root: &Path, rel: &str, with_hash: bool) -> DirtyFileFingerprint {
+    let full = root.join(git_rel_to_pathbuf(rel));
     let Ok(meta) = std::fs::symlink_metadata(&full) else {
         return DirtyFileFingerprint {
-            path: rel,
             present: false,
             len: 0,
             mtime_nanos: 0,
-            head_hash: 0,
+            head_hash: if with_hash { Some(0) } else { None },
         };
     };
     let mtime_nanos = meta
@@ -312,24 +476,28 @@ fn fingerprint_one_file(root: &Path, rel: String) -> DirtyFileFingerprint {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    let mut head_hash = 0xcbf2_9ce4_8422_2325u64;
-    if meta.is_file()
-        && let Ok(file) = std::fs::File::open(&full)
-    {
-        let mut buf = [0u8; 4096];
-        let mut reader = file.take(MAX_FINGERPRINT_BYTES_PER_FILE);
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            for &b in &buf[..n] {
-                head_hash ^= u64::from(b);
-                head_hash = head_hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let head_hash = if with_hash {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        if meta.is_file()
+            && let Ok(file) = std::fs::File::open(&full)
+        {
+            let mut buf = [0u8; 4096];
+            let mut reader = file.take(MAX_FINGERPRINT_BYTES_PER_FILE);
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for &b in &buf[..n] {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
             }
         }
-    }
+        Some(hash)
+    } else {
+        None
+    };
     DirtyFileFingerprint {
-        path: rel,
         present: true,
         len: meta.len(),
         mtime_nanos,

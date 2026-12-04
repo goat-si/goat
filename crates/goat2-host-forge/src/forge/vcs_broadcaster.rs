@@ -42,7 +42,9 @@ use super::vcs_broadcaster_loops::{
     LinuxDirEvent, publish_status_update, read_status_with_lock_retry, run_branch_debouncer,
     run_status_debouncer, run_upstream_poller, wait_ready,
 };
-use super::vcs_noisy_policy::{DirtyFileFingerprint, NoisyDirMap, compute_dirty_fingerprint};
+use super::vcs_noisy_policy::{
+    DirtyFingerprintCache, NoisyDirMap, compute_dirty_fingerprint_batch,
+};
 pub use super::vcs_watcher::read_current_branch;
 use super::vcs_watcher::{
     DEFAULT_MAX_LINUX_DIR_WATCHES, RepoPaths, WatcherBundle, drop_watcher_async,
@@ -91,7 +93,7 @@ impl Default for BroadcasterConfig {
 pub(super) struct StatusSnapshotState {
     pub(super) revision: u64,
     pub(super) last_status: Option<GitStatusResult>,
-    pub(super) last_dirty_fingerprint: Vec<DirtyFileFingerprint>,
+    pub(super) dirty_cache: DirtyFingerprintCache,
     pub(super) included_branch_changes: bool,
 }
 
@@ -386,11 +388,19 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+            let (cursor, existing_keys) = entry
+                .snapshot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .dirty_cache
+                .snapshot_for_batch();
+            let dirty_batch =
+                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
+                    .await;
             publish_status_update(
                 &entry,
                 status.clone(),
-                dirty_fp,
+                dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 outcome == UpstreamRefreshOutcome::Updated,
@@ -436,11 +446,19 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+            let (cursor, existing_keys) = entry
+                .snapshot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .dirty_cache
+                .snapshot_for_batch();
+            let dirty_batch =
+                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
+                    .await;
             publish_status_update(
                 &entry,
                 status,
-                dirty_fp,
+                dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 true,
@@ -766,7 +784,15 @@ impl VcsStatusBroadcaster {
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .map(|r| r.worktree_root.clone());
-            let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+            let (cursor, existing_keys) = entry
+                .snapshot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .dirty_cache
+                .snapshot_for_batch();
+            let dirty_batch =
+                compute_dirty_fingerprint_batch(&self.git, root, &status, cursor, existing_keys)
+                    .await;
 
             let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
             if snap.revision > start_rev {
@@ -788,7 +814,7 @@ impl VcsStatusBroadcaster {
             }
             let revision = snap.revision;
             snap.last_status = Some(status.clone());
-            snap.last_dirty_fingerprint = dirty_fp;
+            let _ = snap.dirty_cache.apply_batch(dirty_batch);
             snap.included_branch_changes = want_branch;
             return Ok(VcsStatusUpdate {
                 revision,

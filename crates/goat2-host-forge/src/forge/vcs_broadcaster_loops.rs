@@ -22,7 +22,7 @@ use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefre
 use super::git_actions::{GitActionError, GitStatusOptions, read_git_status_with_options};
 use super::vcs_broadcaster::{BranchEntry, StatusEntry, VcsStatusUpdate};
 use super::vcs_noisy_policy::{
-    DirtyFileFingerprint, compute_dirty_fingerprint, refresh_cached_noisy_policies,
+    DirtyFingerprintBatch, compute_dirty_fingerprint_batch, refresh_cached_noisy_policies,
     resolve_initial_noisy_policies, resolve_pending_noisy_checks,
 };
 #[cfg(target_os = "linux")]
@@ -69,22 +69,22 @@ pub(super) async fn wait_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
 pub(super) fn publish_status_update(
     entry: &StatusEntry,
     status: GitStatusResult,
-    dirty_fingerprint: Vec<DirtyFileFingerprint>,
+    dirty_batch: DirtyFingerprintBatch,
     included_branch_changes: bool,
     kind: VcsStatusUpdateKind,
     force_emit: bool,
 ) {
     let update = {
         let mut snap = entry.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+        let dirty_changed = snap.dirty_cache.apply_batch(dirty_batch);
         let changed = snap.last_status.as_ref() != Some(&status)
-            || snap.last_dirty_fingerprint != dirty_fingerprint
+            || dirty_changed
             || (included_branch_changes && !snap.included_branch_changes);
         if !force_emit && !changed {
             return;
         }
         snap.revision = snap.revision.saturating_add(1).max(1);
         snap.last_status = Some(status.clone());
-        snap.last_dirty_fingerprint = dirty_fingerprint;
         snap.included_branch_changes = included_branch_changes;
         VcsStatusUpdate {
             revision: snap.revision,
@@ -395,13 +395,20 @@ pub(super) async fn run_status_debouncer(
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|r| r.worktree_root.clone());
-        let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+        let (cursor, existing_keys) = entry
+            .snapshot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .dirty_cache
+            .snapshot_for_batch();
+        let dirty_batch =
+            compute_dirty_fingerprint_batch(&git, root, &status, cursor, existing_keys).await;
 
         if is_local {
             publish_status_update(
                 &entry,
                 status,
-                dirty_fp,
+                dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Local,
                 true,
@@ -410,7 +417,7 @@ pub(super) async fn run_status_debouncer(
             publish_status_update(
                 &entry,
                 status,
-                dirty_fp,
+                dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Local,
                 false,
@@ -419,7 +426,7 @@ pub(super) async fn run_status_debouncer(
             publish_status_update(
                 &entry,
                 status,
-                dirty_fp,
+                dirty_batch,
                 want_branch,
                 VcsStatusUpdateKind::Remote,
                 false,
@@ -664,11 +671,19 @@ pub(super) async fn run_upstream_poller(
                     .unwrap_or_else(|p| p.into_inner())
                     .as_ref()
                     .map(|r| r.worktree_root.clone());
-                let dirty_fp = compute_dirty_fingerprint(root, &status).await;
+                let (cursor, existing_keys) = entry
+                    .snapshot
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .dirty_cache
+                    .snapshot_for_batch();
+                let dirty_batch =
+                    compute_dirty_fingerprint_batch(&git, root, &status, cursor, existing_keys)
+                        .await;
                 publish_status_update(
                     &entry,
                     status,
-                    dirty_fp,
+                    dirty_batch,
                     want_branch,
                     VcsStatusUpdateKind::Remote,
                     true,
