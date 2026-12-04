@@ -3673,7 +3673,8 @@ async fn remote_plan_probe_timeout_is_bounded_on_unopened_peer() {
         .expect("remote Plan admission is bounded")
         .unwrap();
     assert!(!result.ok, "{result:?}");
-    assert!(result.error.unwrap().message.contains("timed out"));
+    let message = result.error.unwrap().message;
+    assert!(message.contains("timed out"), "{message}");
     hold.release();
     peer.host.shutdown().await;
 }

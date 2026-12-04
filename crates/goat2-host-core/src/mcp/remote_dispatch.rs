@@ -1759,11 +1759,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
-        if caller_is_plan || caller_runtime_mode != RuntimeMode::FullAccess {
+        // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
+        // nothing remote; the caller's runtime mode travels as the peer's ceiling.
+        if caller_is_plan {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
-                "Remote launch needs a full-access/default caller.",
+                "A thread in Plan mode cannot launch work on another machine.",
                 false,
             );
         }
@@ -2141,14 +2143,6 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 false,
             );
         };
-        if caller_card.engine.runtime_mode != RuntimeMode::FullAccess {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                "Remote task delegation needs a full-access/default caller.",
-                false,
-            );
-        }
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
         {
@@ -2207,7 +2201,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
-                "Remote task delegation needs a full-access/default caller.",
+                "A thread in Plan mode cannot delegate work to another machine.",
                 false,
             );
         }

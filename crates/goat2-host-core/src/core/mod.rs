@@ -75,7 +75,7 @@ pub(crate) async fn check_child_plan_support(
     mode: &goat2_contracts::ProviderInteractionMode,
 ) -> Result<(), Box<crate::api::SurfaceResult>> {
     if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
-        let _ = host
+        let waited = host
             .inner
             .providers
             .instance_plan_mode(
@@ -84,8 +84,28 @@ pub(crate) async fn check_child_plan_support(
                 host.inner.opts.plan_mode_enabled,
             )
             .await;
+        // A bounded wait that already refuses says why (a timed-out or failed status check).
+        if !waited.supported {
+            return Err(plan_unsupported(selection, waited.reason));
+        }
     }
     check_child_plan_support_now(host, selection, mode)
+}
+
+fn plan_unsupported(
+    selection: &goat2_contracts::ModelSelection,
+    reason: Option<String>,
+) -> Box<crate::api::SurfaceResult> {
+    Box::new(crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::PermissionDenied,
+        "not_allowed",
+        format!(
+            "Provider {} cannot run Plan mode: {}",
+            selection.instance_id,
+            reason.unwrap_or_else(|| "Plan mode is unsupported".into())
+        ),
+        false,
+    ))
 }
 
 pub(crate) fn check_child_plan_support_now(
@@ -99,18 +119,7 @@ pub(crate) fn check_child_plan_support_now(
             .providers
             .instance_plan_mode_now(&selection.instance_id, host.inner.opts.plan_mode_enabled);
         if !support.supported {
-            return Err(Box::new(crate::api::SurfaceResult::err(
-                crate::api::ErrorCode::PermissionDenied,
-                "not_allowed",
-                format!(
-                    "Provider {} cannot run Plan mode: {}",
-                    selection.instance_id,
-                    support
-                        .reason
-                        .unwrap_or_else(|| "Plan mode is unsupported".into())
-                ),
-                false,
-            )));
+            return Err(plan_unsupported(selection, support.reason));
         }
     }
     Ok(())

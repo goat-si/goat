@@ -1837,6 +1837,14 @@ async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_en
         auto_finish: false,
         ..FakeScript::default()
     });
+    // Plan runs only on a provider that reports it can enforce Plan.
+    engine.set_supports_plan_mode(true);
+    engine.set_probe(Ok(serde_json::from_value(json!({
+        "installed": true, "version": "1.0.0", "status": "ready",
+        "auth": {"status": "authenticated", "type": "chatgpt"},
+        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+    }))
+    .unwrap()));
     let running = start_test_host(dir.path(), engine.clone()).await;
 
     let mut prov_rx = running.host.watch_providers();
@@ -1858,12 +1866,12 @@ async fn s3_01_host_plan_mode_blocks_writes_via_goat_run_and_goat_call_end_to_en
         .await
         .expect("enableAgentThemeWrites");
 
-    // Start thread in Plan mode via `model_selection.options` (`interactionMode: "plan"`),
-    // EVEN WITH `RuntimeMode::FullAccess`!
+    // Start the thread in Plan mode (an explicit interactionMode; a new start no longer reads the
+    // legacy `interactionMode: "plan"` option as Plan), EVEN WITH `RuntimeMode::FullAccess`!
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
-            interaction_mode: None,
+            interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             attachments: None,
             context_records: None,
             machine: None,

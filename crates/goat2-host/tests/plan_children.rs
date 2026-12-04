@@ -283,51 +283,6 @@ async fn plan_parent_without_legacy_options_delegates_plan_task() {
             .interaction_mode,
         Some(goat2_contracts::ProviderInteractionMode::Default)
     );
-    let (auto_tid, auto_caller) = start_thread_with_options(
-        &host,
-        &codex,
-        "auto-remote",
-        &dir.path().display().to_string(),
-        RuntimeMode::Auto,
-        None,
-        None,
-    )
-    .await;
-    let auto_grant = goat2_host::api::McpGrant {
-        thread_id: auto_tid,
-        process_generation: auto_caller.process_generation,
-        ..grant.clone()
-    };
-    let remote = service
-        .call(
-            &breaker,
-            auto_grant.clone(),
-            "task.create",
-            json!({
-                "task":"remote", "host":"peer", "clientRequestId":"remote-auto-refused"
-            }),
-        )
-        .await;
-    assert!(
-        matches!(remote, SurfaceResult::Error { ref error }
-        if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
-        "{remote:?}"
-    );
-    let remote_launch = service
-        .call(
-            &breaker,
-            auto_grant,
-            "thread.launch",
-            json!({
-                "title":"remote", "host":"peer", "clientRequestId":"remote-auto-launch-refused"
-            }),
-        )
-        .await;
-    assert!(
-        matches!(remote_launch, SurfaceResult::Error { ref error }
-        if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"),
-        "{remote_launch:?}"
-    );
     codex.set_supports_plan_mode(false);
     for (path, args) in [
         (
