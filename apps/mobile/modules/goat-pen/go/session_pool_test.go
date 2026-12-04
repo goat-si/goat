@@ -807,12 +807,19 @@ func TestTunnelPoolReturnsEverySessionWhenTheLastRequestEnds(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("the pool still tracks %d nodes after the last request ended", left)
 	}
+	// The burst shares a session only while its requests overlap: with no idle sessions kept (tunnelPoolMaxIdle 0),
+	// a request that finished before the next one reached the pool closed its session, and the next one dials again
+	// (4 of 10 -race runs on lidge, 2026-12-05). So the burst costs 1 to 4 dials, and the later request exactly one.
+	burst := h.dials.Load()
+	if burst < 1 || burst > 4 {
+		t.Fatalf("burst dials = %d, want 1..4", burst)
+	}
 	if _, _, err := fetchText(t, id, node, "/later"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the later session to close", func() bool { open, _ := h.openStats(); return open == 0 })
-	if got := h.dials.Load(); got != 2 {
-		t.Fatalf("dials = %d, want 2 (one shared by the burst, one later)", got)
+	if got := h.dials.Load(); got != burst+1 {
+		t.Fatalf("dials = %d, want %d (the burst's %d, then one for the later request)", got, burst+1, burst)
 	}
 }
 
