@@ -1099,6 +1099,10 @@ async fn start_inner(
     host.start(&settled)
         .await
         .map_err(|e| format!("startup: {e}"))?;
+    let (gateway_router, gateway_store) =
+        crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
+    host.scheduled_tasks()
+        .start_webhook_consumer(&host, gateway_store);
     // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
@@ -1204,6 +1208,7 @@ async fn start_inner(
     let health_get_guard = http_guard.clone();
     let health_options_guard = http_guard.clone();
     let app = Router::new()
+        .merge(gateway_router)
         .route(
             "/health",
             get(move |headers: axum::http::HeaderMap| {
@@ -1288,7 +1293,12 @@ async fn start_inner(
         crate::http_guard::middleware,
     ));
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, app).await {
+        if let Err(err) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        {
             tracing::error!(%err, "server stopped");
         }
     });

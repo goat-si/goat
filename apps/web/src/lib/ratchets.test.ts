@@ -16,6 +16,9 @@ import {
 
 function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
   return {
+    "rust-file-lines-over-1000": [],
+    "rust-unimplemented-macros": [],
+    "unwired-stub-placeholders": [],
     "file-lines-over-1000": [],
     "non-null-assertions": [],
     "casts-to-any": [],

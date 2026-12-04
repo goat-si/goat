@@ -1,6 +1,6 @@
 //! SQLite persistence for scheduled tasks and webhook deliveries.
 //!
-//! Uses `<dataDir>/scheduled-tasks.sqlite` with `WAL` journal mode, `synchronous = NORMAL`,
+//! Uses `<dataDir>/scheduled-tasks.sqlite` with `WAL` journal mode, `synchronous = FULL`,
 //! `busy_timeout = 5000`, and `foreign_keys = ON`. Also supports an in-memory SQLite database
 //! for unit tests.
 
@@ -110,6 +110,17 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_task_received
     ON webhook_deliveries(task_id, received_at_ms DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS webhook_admissions (
+    delivery_id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    target_thread_id TEXT,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS webhook_orphan_failures (
+    delivery_id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, error TEXT NOT NULL
+);
 ";
 
 const SELECT_TASK_COLUMNS: &str = "
@@ -206,7 +217,7 @@ impl ScheduleStore {
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
             .map_err(db_err)?;
         conn.execute_batch(
-            "PRAGMA synchronous = NORMAL;
+            "PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;",
         )
         .map_err(db_err)?;
@@ -885,6 +896,78 @@ impl ScheduleStore {
             )
             .map_err(db_err)?;
         self.record_write();
+        Ok(())
+    }
+
+    /// Persist the delivery and its dispatch intent together before contacting an actor.
+    pub(crate) fn intake_webhook(
+        &mut self,
+        delivery: &WebhookDeliveryRecord,
+    ) -> Result<(String, Option<String>), ScheduleError> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("INSERT OR IGNORE INTO webhook_deliveries (id, task_id, received_at_ms, method, content_type, body_bytes, outcome, signature_verified, pending_window, firing_accepted, missing_fields_json, error) VALUES (?1, ?2, ?3, 'POST', NULL, ?4, 'pending', 1, 1, 0, '[]', NULL)", params![delivery.id, delivery.task_id, delivery.received_at_ms, delivery.body_bytes as i64]).map_err(db_err)?;
+        tx.execute("INSERT OR IGNORE INTO webhook_admissions (delivery_id, task_id, state) VALUES (?1, ?2, 'pending')", params![delivery.id, delivery.task_id]).map_err(db_err)?;
+        let state = tx
+            .query_row(
+                "SELECT state, target_thread_id FROM webhook_admissions WHERE delivery_id = ?1",
+                params![delivery.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(state)
+    }
+
+    pub(crate) fn webhook_target(&mut self, id: &str, target: &str) -> Result<(), ScheduleError> {
+        self.conn.execute("UPDATE webhook_admissions SET target_thread_id = ?2 WHERE delivery_id = ?1 AND state = 'pending'", params![id, target]).map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_webhook(
+        &mut self,
+        id: &str,
+        accepted: bool,
+        error: Option<&str>,
+    ) -> Result<(), ScheduleError> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let state = if accepted { "accepted" } else { "failed" };
+        tx.execute(
+            "UPDATE webhook_admissions SET state = ?2, error = ?3 WHERE delivery_id = ?1",
+            params![id, state, error],
+        )
+        .map_err(db_err)?;
+        tx.execute("UPDATE webhook_deliveries SET outcome = ?2, pending_window = 0, firing_accepted = ?3, error = ?4 WHERE id = ?1", params![id, if accepted { "accepted" } else { "dispatch_failed" }, bool_to_i64(accepted), error]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn fail_orphan_webhook(
+        &mut self,
+        id: &str,
+        task_id: &str,
+    ) -> Result<(), ScheduleError> {
+        self.conn.execute("INSERT OR IGNORE INTO webhook_orphan_failures (delivery_id, task_id, error) VALUES (?1, ?2, 'scheduled task not found')", params![id, task_id]).map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_webhook(
+        &mut self,
+        id: &str,
+        missing: &[String],
+        filtered: bool,
+        content_type: Option<&str>,
+    ) -> Result<(), ScheduleError> {
+        let missing = serde_json::to_string(missing).map_err(ser_err)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("UPDATE webhook_deliveries SET missing_fields_json = ?2, content_type = ?3, outcome = CASE WHEN ?4 THEN 'filtered' ELSE outcome END, pending_window = CASE WHEN ?4 THEN 0 ELSE pending_window END WHERE id = ?1", params![id, missing, content_type, filtered]).map_err(db_err)?;
+        if filtered {
+            tx.execute(
+                "UPDATE webhook_admissions SET state = 'filtered' WHERE delivery_id = ?1",
+                params![id],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
         Ok(())
     }
 

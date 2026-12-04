@@ -913,6 +913,11 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 	}
 	s.revSubMu.Unlock()
 
+	// Entitlements are separate from client JWTs and must also be revoked and disconnected.
+	entKicked := s.RevokeEntitlement(norm.JTI, norm.ExpiresAt)
+	entKicked += s.RevokeAccountEntitlements(norm.Subject, norm.ExpiresAt)
+	entKicked += s.RevokeNodeEntitlements(norm.NodeID, norm.ExpiresAt)
+
 	// Kick matching active sockets even if the store is full so live sessions cannot outlive revocation.
 	kicked := s.kickSockets(CodeRevoked, func(k *sock) bool {
 		if norm.JTI != "" && k.jwtJTI == norm.JTI {
@@ -933,9 +938,9 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 		if errors.Is(storeErr, ErrRevocationStoreFull) && s.OnRevocationStoreFull != nil {
 			s.OnRevocationStoreFull(norm)
 		}
-		return norm, kicked, storeErr
+		return norm, kicked + entKicked, storeErr
 	}
-	return recorded, kicked, nil
+	return recorded, kicked + entKicked, nil
 }
 
 // kickSockets snapshots matching sockets under s.mu, releases s.mu, and closes each matching

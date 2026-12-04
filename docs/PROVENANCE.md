@@ -3615,6 +3615,11 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 ## L1 child navigation (2026-12-03)
 
 `apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx` adapts the full-row navigation and right-aligned status of GOAT 1 `apps/web/src/components/chat/ThreadRelationshipsControl.tsx:207-255,850-875` (`origin/dev`) for local and launched children.
+## P10 Gateway Admission and Webhook Payloads (2026-12-03)
+
+| GOAT 2 | GOAT 1 (`origin/dev` @ `916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/gateway/**`, `scheduled_tasks/{webhook_template.rs,runner.rs,store.rs}`, `server.rs` | `apps/server/src/scheduledTasks/{webhookTemplate.ts,webhookFilter.ts,ScheduledTaskService.ts}`, `channels/ChannelRoutines.test.ts:826-989`, `guest/GuestShareService.testkit.ts` | Adapted to Rust production routes and durable SQLite admission: HMAC-verified replay reservation and outbox commit are atomic; deterministic delivery/target IDs reconcile restart after scheduler admission; payload placeholders, filters, credential redaction, untrusted-data framing and mention neutralization follow the pinned v1 behavior. GOAT 2 adds a 64 MiB pending-body cap and keeps turn completion outside the admission guarantee. |
 
 ## Wave B-2: Checkpoint Rollback, Turn Fork (`onForkFromRun`) & Codex Mid-Turn Live Diff (2026-12-02)
 

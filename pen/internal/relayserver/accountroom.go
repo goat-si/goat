@@ -360,9 +360,6 @@ func (s *Server) checkAccountRoomEntitlement(r *http.Request, accountID string) 
 	if ent.AccountID != accountID {
 		return nil, http.StatusForbidden, "entitlement account mismatch"
 	}
-	if ent.Room != "" && ent.Room != accountID {
-		return nil, http.StatusForbidden, "entitlement room mismatch"
-	}
 	return ent, 0, ""
 }
 
@@ -410,6 +407,9 @@ func (s *Server) joinAccountRoom(key acctRoomKey, peer *acctPeer) (*acctRoom, []
 
 	if len(rm.peers) >= maxAccountRoomPeers {
 		return nil, nil, false, wire.CodeCaps
+	}
+	if peer.ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(peer.ent, s.entitlementNow()) {
+		return nil, nil, false, wire.CodeRelayAuth
 	}
 	rm.peers[peer] = struct{}{}
 	snaps := make([][]byte, 0, len(rm.latest))

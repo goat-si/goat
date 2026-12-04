@@ -204,3 +204,8 @@ and environment can hold secrets, and tool output is stored and relayed. Rule fo
   not a secret.
 - If a secret is printed anyway, say so in your report (where, never the value) so the owner can rotate it.
 - Lane briefs carry this rule to subagents.
+
+## Domain features and completion
+
+New domain features start in pure-logic crates, with host and app integration at the boundary.
+Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green.

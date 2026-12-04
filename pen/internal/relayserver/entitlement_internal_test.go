@@ -1074,8 +1074,9 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 	// Server-side room & scope enforcement on /v1/node/<nodeID> and /v1/account-room/<accountID>.
 	lv, clk := meterLive(t, 1<<20)
 	lv.s.Entitlements = &EntitlementVerifier{
-		Keys:   map[string]ed25519.PublicKey{"k1": pub},
-		Issuer: "https://auth.example",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
+		ExpectedRoom: "mesh_01",
 	}
 	lv.s.RequireEntitlement = true
 	id := newID(t)
@@ -1097,6 +1098,20 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 		return resp.StatusCode
 	}
 
+	// Empty expected room is legacy mode: signed room is accepted without mesh isolation.
+	lv.s.Entitlements.ExpectedRoom = ""
+	legacyToken, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), Room: "another_mesh", Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+	if st := dialStatus("/v1/node/"+id.NodeID(), legacyToken); st != http.StatusSwitchingProtocols {
+		t.Fatalf("legacy signed room: status=%d", st)
+	}
+	lv.s.Entitlements.ExpectedRoom = "mesh_01"
+	missing, _ := SignEntitlement(priv, "k1", Entitlement{AccountID: accountID, NodeID: id.NodeID(), RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example"})
+	for _, path := range []string{"/v1/node/" + id.NodeID(), "/v1/account-room/" + accountID} {
+		if st := dialStatus(path, missing); st != http.StatusForbidden {
+			t.Fatalf("missing mesh %s: status=%d", path, st)
+		}
+	}
+
 	// Node uplink: mismatched room -> 403; mismatched scope -> 403; matching room+scope -> 101.
 	badRoomNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
 		AccountID: accountID, NodeID: id.NodeID(), Room: "wrong_room",
@@ -1106,14 +1121,14 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 		t.Fatalf("node uplink room mismatch: status=%d, want 403", st)
 	}
 	badScopeNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
-		AccountID: accountID, NodeID: id.NodeID(), Room: id.NodeID(),
+		AccountID: accountID, NodeID: id.NodeID(), Room: "mesh_01",
 		Scopes: []string{"account_room"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	if st := dialStatus("/v1/node/"+id.NodeID(), badScopeNodeTok); st != http.StatusForbidden {
 		t.Fatalf("node uplink scope mismatch: status=%d, want 403", st)
 	}
 	goodNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
-		AccountID: accountID, NodeID: id.NodeID(), Room: id.NodeID(), VM: "vm-01",
+		AccountID: accountID, NodeID: id.NodeID(), Room: "mesh_01", VM: "vm-01",
 		Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	if st := dialStatus("/v1/node/"+id.NodeID(), goodNodeTok); st != http.StatusSwitchingProtocols {
@@ -1129,14 +1144,14 @@ func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
 		t.Fatalf("account-room room mismatch: status=%d, want 403", st)
 	}
 	badScopeAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
-		AccountID: accountID, Room: accountID,
+		AccountID: accountID, Room: "mesh_01",
 		Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	if st := dialStatus("/v1/account-room/"+accountID, badScopeAcctTok); st != http.StatusForbidden {
 		t.Fatalf("account-room scope mismatch: status=%d, want 403", st)
 	}
 	goodAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
-		AccountID: accountID, Room: accountID,
+		AccountID: accountID, Room: "mesh_01",
 		Scopes: []string{"account_room"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
 	})
 	if st := dialStatus("/v1/account-room/"+accountID, goodAcctTok); st != http.StatusSwitchingProtocols {
@@ -1295,7 +1310,10 @@ func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testin
 	roomKeep := dialAcctRoom(keepRoomTok)
 
 	// Revoke revokedJTI -> MUST kick nRevoked AND roomRevoked (2 connections) immediately!
-	kicked := lv.s.RevokeEntitlement(revokedJTI, clk.Now().Add(time.Hour))
+	kicked, err := lv.s.RevokeJWTWithErr(RevocationEvent{JTI: revokedJTI, ExpiresAt: clk.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if kicked != 2 {
 		t.Fatalf("RevokeEntitlement kicked %d connections, want 2", kicked)
 	}
@@ -1349,5 +1367,29 @@ func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testin
 		if resp == nil || resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("revoked token on %s: err=%v resp=%v, want 403", tc.path, err, resp)
 		}
+	}
+}
+
+func TestRevocationBetweenVerificationAndAccountRoomRegistration(t *testing.T) {
+	lv, clk := meterLive(t, 1<<20)
+	pub, priv := genEd25519(t)
+	lv.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k": pub}}
+	token, err := SignEntitlement(priv, "k", Entitlement{AccountID: "account", JTI: "race-jti", NodeID: "node", RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ent, err := lv.s.Entitlements.VerifyAt(token, clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lv.s.RevokeJWTWithErr(RevocationEvent{JTI: ent.JTI}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, ok, _ := lv.s.joinAccountRoom(acctRoomKey{accountID: ent.AccountID}, &acctPeer{ent: ent})
+	if ok {
+		t.Fatal("revoked entitlement registered after revocation")
+	}
+	if _, err := lv.s.Entitlements.VerifyAt(token, clk.Now()); !errors.Is(err, ErrEntitlementRevoked) {
+		t.Fatalf("reverify: %v", err)
 	}
 }

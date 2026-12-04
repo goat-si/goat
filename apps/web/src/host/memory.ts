@@ -504,8 +504,16 @@ export function readMemoryStatusDetail(status: MemoryStatusSnapshot): MemoryStat
     semantic: parseSemanticStatus(pickField(rec, "semantic")),
     episodicRetention:
       retRaw !== null && EPISODIC_RETENTIONS.has(retRaw) ? (retRaw as MemoryEpisodicRetention) : "90d",
+<<<<<<< HEAD
     dreamEnabled: readBool(pickField(rec, "dreamEnabled", "dream_enabled"), false),
     dreamRequireL1Approval: readBool(pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval"), false),
+||||||| parent of b214d781ede (P10: harden gateway and entitlement seams)
+    dreamEnabled: readBool(pickField(rec, "dreamEnabled", "dream_enabled"), true),
+    dreamRequireL1Approval: readBool(pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval"), true),
+=======
+    dreamEnabled: readBool(pickField(rec, "dreamEnabled", "dream_enabled"), !hasV2Fields),
+    dreamRequireL1Approval: readBool(pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval"), !hasV2Fields),
+>>>>>>> b214d781ede (P10: harden gateway and entitlement seams)
     dreamLeaderDevice: readNonEmptyString(pickField(rec, "dreamLeaderDevice", "dream_leader_device")),
     dreamPendingSessions: readInt(rec, "dreamPendingSessions", "dream_pending_sessions"),
     dreamLastRunAt: readNonEmptyString(pickField(rec, "dreamLastRunAt", "dream_last_run_at")),

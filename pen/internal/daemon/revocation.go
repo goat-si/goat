@@ -726,6 +726,9 @@ func (d *Daemon) watchRevocationStream(ctx context.Context, streamURL, bearerTok
 
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 && (req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host) {
+				return errors.New("daemon: cross-origin revocation redirect refused")
+			}
 			if err := validateRevocationStreamURL(req.URL.String()); err != nil {
 				return err
 			}
