@@ -9,9 +9,12 @@
 //! the MCP router and the runner all use it. The runner and its gate stay here.
 
 pub(crate) mod gate;
+pub(crate) mod quiet;
 pub mod runner;
 mod webhook_template;
 
+#[cfg(test)]
+mod cadence_tests;
 #[cfg(test)]
 mod tests;
 

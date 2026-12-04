@@ -16,6 +16,7 @@ const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
+use super::timing::{StoredTiming, compute_next_run_for};
 use super::{
     LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
     ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
@@ -79,7 +80,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     creator_runtime_mode TEXT,
     creator_cwd TEXT,
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    timing_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -147,8 +149,40 @@ const SELECT_TASK_COLUMNS: &str = "
     creator_runtime_mode,
     creator_cwd,
     created_at_ms,
-    updated_at_ms
+    updated_at_ms,
+    timing_json
 ";
+
+/// Add columns introduced after a database was created (SQLite has no
+/// `ADD COLUMN IF NOT EXISTS`). Old rows read the new column as NULL: the default timing.
+fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('scheduled_tasks')")?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !names.iter().any(|n| n == "timing_json") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN timing_json TEXT;")?;
+    }
+    Ok(())
+}
+
+fn timing_to_json(timing: &StoredTiming) -> Result<Option<String>, ScheduleError> {
+    if *timing == StoredTiming::default() {
+        return Ok(None);
+    }
+    serde_json::to_string(timing).map(Some).map_err(ser_err)
+}
+
+/// How a dispatched firing ended, for [ScheduleStore::record_run_settled].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSettlement {
+    pub succeeded: bool,
+    /// Succeeded with a silent marker: nothing to report.
+    pub nothing_to_do: bool,
+    pub finished_at_ms: i64,
+    pub error: Option<String>,
+    pub notification_suppressed: Option<bool>,
+}
 
 /// SQLite-backed store for scheduled tasks and webhook deliveries.
 pub struct ScheduleStore {
@@ -222,6 +256,7 @@ impl ScheduleStore {
         )
         .map_err(db_err)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
+        migrate_columns(&conn).map_err(db_err)?;
         ensure_private_file(&path);
         for suffix in ["-wal", "-shm"] {
             let mut side = path.as_os_str().to_owned();
@@ -247,6 +282,7 @@ impl ScheduleStore {
         )
         .map_err(db_err)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
+        migrate_columns(&conn).map_err(db_err)?;
         Ok(Self {
             conn,
             writes_since_maintenance: 0,
@@ -283,6 +319,7 @@ impl ScheduleStore {
             .transpose()
             .map_err(ser_err)?;
         let runtime_mode = task.creator_runtime_mode.as_ref().map(RuntimeMode::as_str);
+        let timing_json = timing_to_json(&task.timing)?;
 
         self.conn
             .execute(
@@ -292,14 +329,14 @@ impl ScheduleStore {
                     last_run_json, recent_runs_json, last_run_error, run_count, last_run_at_ms,
                     webhook_token, webhook_secret_digest, webhook_signature_secret_ref,
                     creator_model_selection_json, creator_runtime_mode, creator_cwd,
-                    created_at_ms, updated_at_ms
+                    created_at_ms, updated_at_ms, timing_json
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
                     ?20, ?21, ?22,
-                    ?23, ?24
+                    ?23, ?24, ?25
                 )",
                 params![
                     task.id,
@@ -326,6 +363,7 @@ impl ScheduleStore {
                     task.creator_cwd,
                     task.created_at_ms,
                     task.updated_at_ms,
+                    timing_json,
                 ],
             )
             .map_err(db_err)?;
@@ -393,6 +431,7 @@ impl ScheduleStore {
             .transpose()
             .map_err(ser_err)?;
         let runtime_mode = task.creator_runtime_mode.as_ref().map(RuntimeMode::as_str);
+        let timing_json = timing_to_json(&task.timing)?;
 
         let changed = self
             .conn
@@ -419,7 +458,8 @@ impl ScheduleStore {
                     creator_model_selection_json = ?20,
                     creator_runtime_mode = ?21,
                     creator_cwd = ?22,
-                    updated_at_ms = ?23
+                    updated_at_ms = ?23,
+                    timing_json = ?24
                  WHERE id = ?1",
                 params![
                     task.id,
@@ -445,6 +485,7 @@ impl ScheduleStore {
                     runtime_mode,
                     task.creator_cwd,
                     task.updated_at_ms,
+                    timing_json,
                 ],
             )
             .map_err(db_err)?;
@@ -557,7 +598,7 @@ impl ScheduleStore {
         for mut task in due {
             let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
             let effective = effective_schedule(&task.schedule);
-            let next_ms = compute_next_run_ms(&effective, now_ms);
+            let next_ms = compute_next_run_for(&task.id, &effective, &task.timing, now_ms);
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
                 params![task.id, next_ms, now_ms],
@@ -720,6 +761,37 @@ impl ScheduleStore {
         error: Option<String>,
         notification_suppressed: Option<bool>,
     ) -> Result<(), ScheduleError> {
+        self.record_run_settled(
+            task_id,
+            firing_id,
+            run_id,
+            RunSettlement {
+                succeeded,
+                nothing_to_do: false,
+                finished_at_ms,
+                error,
+                notification_suppressed,
+            },
+        )
+    }
+
+    /// Update a previously dispatched firing once its run settles, including a silent
+    /// `nothing_to_do` completion.
+    pub fn record_run_settled(
+        &mut self,
+        task_id: &str,
+        firing_id: &str,
+        run_id: Option<&str>,
+        settlement: RunSettlement,
+    ) -> Result<(), ScheduleError> {
+        let RunSettlement {
+            succeeded,
+            nothing_to_do,
+            finished_at_ms,
+            error,
+            notification_suppressed,
+        } = settlement;
+        let nothing_to_do = (succeeded && nothing_to_do).then_some(true);
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!("SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?1");
         let existing = tx
@@ -748,6 +820,7 @@ impl ScheduleStore {
             if notification_suppressed.is_some() {
                 entry.notification_suppressed = notification_suppressed;
             }
+            entry.nothing_to_do = nothing_to_do;
         }
 
         if let Some(last) = task.last_run.as_mut()
@@ -762,6 +835,7 @@ impl ScheduleStore {
             if notification_suppressed.is_some() {
                 last.notification_suppressed = notification_suppressed;
             }
+            last.nothing_to_do = nothing_to_do;
             task.last_run_status = if succeeded {
                 LastRunStatus::Succeeded
             } else {
@@ -1023,6 +1097,7 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
     let creator_cwd: Option<String> = row.get(21).map_err(db_err)?;
     let created_at_ms: i64 = row.get(22).map_err(db_err)?;
     let updated_at_ms: i64 = row.get(23).map_err(db_err)?;
+    let timing_json: Option<String> = row.get(24).map_err(db_err)?;
 
     let schedule: StoredSchedule = serde_json::from_str(&schedule_json).map_err(de_err)?;
     let notification_policy = StoredNotificationPolicy::parse(&notification_policy_raw)?;
@@ -1039,6 +1114,12 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
         .map(serde_json::from_str)
         .transpose()
         .map_err(de_err)?;
+    let timing: StoredTiming = timing_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(de_err)?
+        .unwrap_or_default();
     let creator_runtime_mode: Option<RuntimeMode> = creator_runtime_mode_raw
         .map(|raw| serde_json::from_value(serde_json::Value::String(raw)))
         .transpose()
@@ -1067,6 +1148,7 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
         creator_model_selection,
         creator_runtime_mode,
         creator_cwd,
+        timing,
         created_at_ms,
         updated_at_ms,
     })

@@ -331,7 +331,22 @@ pub(crate) fn run_finished(
 ) {
     if card_kind == ThreadKind::Bot {
         brief::note_activity(host, thread, chrono::Utc::now());
-        guards::run_finished(host, thread, run, outcome, last_answer);
+        // A routine run that ends with a silent marker ([SILENT], nothing_to_do) and carries no
+        // person's message sends nothing to the chat; a person's message keeps its answer.
+        let silent = crate::scheduled_tasks::quiet::silent_scheduled_bot_answer(
+            host,
+            thread,
+            run,
+            outcome,
+            last_answer,
+        );
+        guards::run_finished(
+            host,
+            thread,
+            run,
+            outcome,
+            if silent { "" } else { last_answer },
+        );
     }
 }
 

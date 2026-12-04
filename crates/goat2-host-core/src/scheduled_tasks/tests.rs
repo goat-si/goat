@@ -598,6 +598,7 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
     };
@@ -630,6 +631,7 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
             completed_at: None,
             error: None,
             notification_suppressed: None,
+            nothing_to_do: None,
         };
         store
             .record_dispatch_started("sched_due_1", ts, None, rec)
@@ -777,6 +779,7 @@ fn reopen_settles_stale_running_tasks_to_failed() {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            timing: Default::default(),
             created_at_ms: t0,
             updated_at_ms: t0,
         };
@@ -792,6 +795,7 @@ fn reopen_settles_stale_running_tasks_to_failed() {
             completed_at: None,
             error: None,
             notification_suppressed: None,
+            nothing_to_do: None,
         };
         store
             .record_dispatch_started(&task.id, t0, None, rec)
@@ -863,6 +867,7 @@ fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            timing: Default::default(),
             created_at_ms: t0,
             updated_at_ms: t0,
         };
@@ -1001,6 +1006,7 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
     };
@@ -1041,6 +1047,7 @@ fn last_run_record_canonical_schema_and_legacy_deserialization() {
         completed_at: Some("2026-12-01T10:00:05.000Z".to_owned()),
         error: None,
         notification_suppressed: Some(true),
+        nothing_to_do: None,
     };
     let val = serde_json::to_value(&rec).unwrap();
     assert_eq!(val["requestedAt"], "2026-12-01T10:00:00.000Z");
@@ -1072,7 +1079,7 @@ fn last_run_record_canonical_schema_and_legacy_deserialization() {
 
 #[test]
 fn notification_policy_and_silent_sentinel_matrix() {
-    use super::runner::{is_silent_reply, should_notify_for_run};
+    use super::quiet::{is_silent_reply, should_notify_for_run};
 
     assert!(is_silent_reply("[SILENT]"));
     assert!(is_silent_reply("  [SILENT]\n"));
@@ -1080,13 +1087,13 @@ fn notification_policy_and_silent_sentinel_matrix() {
     assert!(!is_silent_reply("[SILENTLY] changed"));
     assert!(!is_silent_reply("All systems nominal"));
 
-    // AllRuns: notifies on every run (including [SILENT] successes).
+    // AllRuns: notifies on every run except a successful [SILENT] one (W3-Routines S3a).
     assert!(should_notify_for_run(
         StoredNotificationPolicy::AllRuns,
         true,
         Some("Build green")
     ));
-    assert!(should_notify_for_run(
+    assert!(!should_notify_for_run(
         StoredNotificationPolicy::AllRuns,
         true,
         Some("[SILENT]")
@@ -1255,10 +1262,10 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
         run_case(StoredNotificationPolicy::AllRuns, "Status changed", false).await,
         (1, Some(false))
     );
-    // 2. AllRuns + [SILENT] -> still notified (only ImportantUpdates suppresses [SILENT])!
+    // 2. AllRuns + [SILENT] -> suppressed: a silent run tells no one under any policy.
     assert_eq!(
         run_case(StoredNotificationPolicy::AllRuns, "[SILENT]", false).await,
-        (1, Some(false))
+        (0, Some(true))
     );
     // 3. FailedRunsOnly + success -> suppressed!
     assert_eq!(

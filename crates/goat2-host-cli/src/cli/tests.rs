@@ -2604,6 +2604,7 @@ fn sample_task_record(
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        timing: Default::default(),
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_000_000,
     }
