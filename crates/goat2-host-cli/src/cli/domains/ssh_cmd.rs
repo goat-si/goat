@@ -1,6 +1,6 @@
 //! `goat2 ssh` subcommand handlers (`list`, `status`, `hosts`, `add`, `forget`). `add` is the person at their
-//! terminal: it shows a host key nobody approved yet and asks before trusting it (or, with `--json` or no terminal,
-//! prints the key and wants `--trust <token>` on a rerun).
+//! terminal: it shows a host key nobody approved yet and asks before trusting it. With `--json` or no terminal it
+//! says a person must review the key and returns neither the fingerprint nor the review token.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -288,23 +288,26 @@ pub(crate) fn add_outcome(result: SshConnectResult, request: &AddRequest) -> Cli
     match result.outcome {
         SshConnectOutcome::Connected => CliOutcome::Applied(result_value(&result)),
         SshConnectOutcome::NeedsTrust => {
-            let mut message = review_text(&result);
-            if let Some(token) = &result.trust_token {
-                let mut rerun = format!("goat2 ssh add {}", request.target);
-                if let Some(user) = &request.user {
-                    rerun.push_str(&format!(" --user {user}"));
-                }
-                if let Some(port) = request.port {
-                    rerun.push_str(&format!(" --port {port}"));
-                }
-                message.push_str(&format!(
-                    "\nTo trust it, run within 10 minutes:\n  {rerun} --trust {token}"
-                ));
+            // Nobody at a terminal to ask: the key and its review token stay with the person. A script or an agent
+            // gets neither (GOAT 1: fingerprints are for the person only, SshDeviceAdd.ts:125-129).
+            let mut rerun = format!("goat2 ssh add {}", request.target);
+            if let Some(user) = &request.user {
+                rerun.push_str(&format!(" --user {user}"));
             }
+            if let Some(port) = request.port {
+                rerun.push_str(&format!(" --port {port}"));
+            }
+            let message = format!(
+                "{} presented a host key nobody approved yet. A person must review it: run {rerun} in a terminal, or open Fleet > Add a machine.",
+                request.target
+            );
+            let mut shown = result;
+            shown.host_key = None;
+            shown.trust_token = None;
             CliOutcome::NeedsApproval {
                 handoff_id: None,
                 message,
-                details: Some(result_value(&result)),
+                details: Some(result_value(&shown)),
             }
         }
         SshConnectOutcome::Failed => {
@@ -543,33 +546,29 @@ mod tests {
     }
 
     #[test]
-    fn needs_trust_with_nobody_to_ask_prints_the_key_and_the_rerun_command() {
+    fn needs_trust_with_nobody_to_ask_keeps_the_key_and_token_from_the_caller() {
         let outcome = add_outcome(needs_trust(), &request());
         let cmd = CliCommand::Ssh(add("10.0.0.5", Some("jun"), Some(2222), None));
         let human = format_outcome(&outcome, Some(&cmd), false);
         assert_eq!(human.exit_code, EXIT_NEEDS_APPROVAL);
-        for want in [
-            "10.0.0.5",
-            FP,
-            "ssh-ed25519",
-            &format!("goat2 ssh add 10.0.0.5 --user jun --port 2222 --trust {TOKEN}"),
-        ] {
-            assert!(
-                human.stdout.contains(want),
-                "{want} missing: {}",
-                human.stdout
-            );
-        }
+        assert!(
+            human
+                .stdout
+                .contains("goat2 ssh add 10.0.0.5 --user jun --port 2222 in a terminal"),
+            "{}",
+            human.stdout
+        );
+        assert!(human.stdout.contains("Fleet > Add a machine"));
         let out = format_outcome(&outcome, Some(&cmd), true);
         assert_eq!(out.exit_code, EXIT_NEEDS_APPROVAL);
+        for text in [&human.stdout, &out.stdout] {
+            assert!(!text.contains(TOKEN), "token leaked: {text}");
+            assert!(!text.contains("SHA256:"), "fingerprint leaked: {text}");
+        }
         let value: Value = serde_json::from_str(&out.stdout).unwrap();
         assert_eq!(value["status"], json!("needs_approval"));
-        assert_eq!(value["details"]["trustToken"], json!(TOKEN));
-        assert_eq!(value["details"]["hostKey"]["fingerprint"], json!(FP));
-        assert_eq!(
-            value["details"]["hostKey"]["algorithm"],
-            json!("ssh-ed25519")
-        );
+        assert!(value["details"].get("trustToken").is_none());
+        assert!(value["details"].get("hostKey").is_none());
     }
 
     #[test]

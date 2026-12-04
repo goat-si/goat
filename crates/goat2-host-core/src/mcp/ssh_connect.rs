@@ -159,6 +159,10 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
         )
         .await;
     if result.outcome == SshConnectOutcome::NeedsTrust {
+        // The review is the person's: an agent's call keeps no pending review, so agent calls never crowd out one.
+        if let Some(token) = result.trust_token.as_deref() {
+            connector.withdraw_review(token);
+        }
         return needs_person_review(&args.host, args.user.as_deref(), args.port);
     }
     SurfaceResult::ok(agent_view(result))

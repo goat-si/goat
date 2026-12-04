@@ -359,3 +359,91 @@ fn real_openssh_override_before_the_include_is_refused() {
         Err(PinError::Conflict(_))
     ));
 }
+
+/// The pin lock is an OS file lock: a second holder (another GOAT process opens its own file) waits (review R2 P1).
+#[test]
+fn the_pin_lock_shuts_out_a_second_holder_until_released() {
+    let home = tempfile::tempdir().unwrap();
+    let first = PinLock::acquire(home.path()).unwrap();
+    assert!(PinLock::try_acquire(home.path()).unwrap().is_none(), "held");
+    drop(first);
+    assert!(lock_comes_free(home.path()), "free again");
+}
+
+/// Another process holding the lock (here: a child that takes it with flock) blocks GOAT's writer until it lets go.
+#[cfg(unix)]
+#[test]
+fn another_process_holding_the_pin_lock_blocks_this_one() {
+    if std::process::Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    drop(PinLock::acquire(home.path()).unwrap());
+    let lock = hosts_dir(home.path()).join(".lock");
+    let ready = home.path().join("ready");
+    let release = home.path().join("release");
+    let script = format!(
+        "import fcntl,os,time\nf=open({lock:?},'r+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen({ready:?},'w').close()\nwhile not os.path.exists({release:?}): time.sleep(0.01)\n",
+        lock = lock.display().to_string(),
+        ready = ready.display().to_string(),
+        release = release.display().to_string(),
+    );
+    let mut child = std::process::Command::new("python3")
+        .args(["-c", &script])
+        .spawn()
+        .unwrap();
+    // Bounded wait for the child to prove it holds the lock before checking contention.
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "child never took the lock"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        PinLock::try_acquire(home.path()).unwrap().is_none(),
+        "the other process holds it"
+    );
+    std::fs::write(&release, "").unwrap();
+    child.wait().unwrap();
+    assert!(lock_comes_free(home.path()));
+}
+
+#[test]
+fn the_conf_and_its_check_use_this_platforms_null_file() {
+    let home = tempfile::tempdir().unwrap();
+    let alias = "goat2-devbox-1a2b3c4d";
+    let conf = conf_text(home.path(), alias, &resolved(), &key());
+    assert!(conf.contains(&format!(
+        "  GlobalKnownHostsFile {}\n",
+        super::super::host_key::NULL_FILE
+    )));
+    let pin = hosts_dir(home.path()).join(format!("{alias}.known_hosts"));
+    let effective = ResolvedSsh {
+        host_key_alias: Some(alias.into()),
+        user_known_hosts_files: vec![pin.to_string_lossy().into_owned()],
+        global_known_hosts_files: vec![super::super::host_key::NULL_FILE.into()],
+        strict_host_key_checking: "true".into(),
+        update_host_keys: "false".into(),
+        ..resolved()
+    };
+    assert_eq!(check_effective(home.path(), alias, &effective), Ok(()));
+}
+
+/// Whether the pin lock comes free within 10 s: a child another test spawns meanwhile can hold an inherited
+/// descriptor for the moment between its fork and exec.
+fn lock_comes_free(home: &Path) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(10) {
+        if PinLock::try_acquire(home).unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}

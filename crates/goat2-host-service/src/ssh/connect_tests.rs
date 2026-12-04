@@ -668,3 +668,41 @@ async fn without_the_hosts_own_identity_no_other_member_is_claimed() {
     assert!(r.machine.is_none());
     assert!(r.message.unwrap().contains("Pen identity"));
 }
+
+/// A literal Host stanza placed before GOAT's Include shadows a GOAT alias: GOAT still treats the alias as its own,
+/// checks it against the saved settings and refuses (review R2 P1).
+#[tokio::test]
+async fn an_earlier_user_stanza_cannot_take_over_a_goat_alias() {
+    let (home, ssh, connector, join) = setup();
+    let t = connector
+        .connect(&join, "jun@10.0.0.5", None, None, None)
+        .await
+        .trust_token
+        .unwrap();
+    let alias = connector
+        .connect(&join, "jun@10.0.0.5", None, None, Some(&t))
+        .await
+        .alias
+        .unwrap();
+    let config = home.path().join(".ssh/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("Host {alias}\n  HostName 198.51.100.9\n{text}"),
+    )
+    .unwrap();
+    *ssh.goat_hostname.lock().unwrap() = Some("198.51.100.9".into());
+    *ssh.key_state.lock().unwrap() = "trusted";
+    let before = join.joins.lock().unwrap().len();
+    let r = connector.connect(&join, &alias, None, None, None).await;
+    assert_eq!(
+        r.failure,
+        Some(SshConnectFailure::SshConfigConflict),
+        "{r:?}"
+    );
+    assert_eq!(
+        join.joins.lock().unwrap().len(),
+        before,
+        "nothing installed"
+    );
+}

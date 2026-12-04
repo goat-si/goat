@@ -78,7 +78,7 @@ Commands:
   ssh list
   ssh status [host]
   ssh hosts
-  ssh add <alias|user@host[:port]> [--user <user>] [--port <port>] [--trust <token>]
+  ssh add <alias|user@host[:port]> [--user <user>] [--port <port>]
   ssh forget <alias>
   channel list
   channel status
@@ -2590,7 +2590,8 @@ fn parse_ssh(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     }
 }
 
-const SSH_ADD_USAGE: &str = "usage: goat2 ssh add <alias|user@host[:port]> [--user <user>] [--port <port>] [--trust <token>]";
+const SSH_ADD_USAGE: &str =
+    "usage: goat2 ssh add <alias|user@host[:port]> [--user <user>] [--port <port>]";
 
 /// A target, user or alias as `ssh_connect` takes it: 1..=max characters, no control character.
 fn ssh_text(value: String, label: &str, max: usize, json: bool) -> Result<String, ParseError> {

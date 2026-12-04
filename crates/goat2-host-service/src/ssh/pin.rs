@@ -72,6 +72,70 @@ pub fn is_goat_alias(alias: &str) -> bool {
         && !alias.contains(['/', '\\'])
 }
 
+/// Whether GOAT has files for `alias` (a pin or a conf, even a broken one): the alias is then GOAT's, whatever an
+/// earlier `Host` stanza in `~/.ssh/config` says, and every use goes through [verify_managed].
+pub fn has_managed_files(home: &Path, alias: &str) -> bool {
+    is_goat_alias(alias)
+        && [pin_path(home, alias), conf_path(home, alias)]
+            .iter()
+            .any(|p| std::fs::symlink_metadata(p).is_ok())
+}
+
+/// Holds GOAT's lock on `~/.ssh/goat2-hosts` (an OS file lock on `.lock`), so separate GOAT processes (a Nightly and
+/// a Dev host) never publish, check or forget pins at the same time. Released when dropped.
+pub struct PinLock {
+    _file: std::fs::File,
+}
+
+impl PinLock {
+    /// Waits for the lock (blocking: call from a blocking thread).
+    pub fn acquire(home: &Path) -> Result<Self, PinError> {
+        let file = Self::open(home)?;
+        file.lock()
+            .map_err(|e| PinError::Io(format!("could not lock ~/.ssh/goat2-hosts: {e}")))?;
+        Ok(Self { _file: file })
+    }
+
+    /// The lock if nobody holds it now.
+    pub fn try_acquire(home: &Path) -> Result<Option<Self>, PinError> {
+        let file = Self::open(home)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(PinError::Io(format!(
+                "could not lock ~/.ssh/goat2-hosts: {e}"
+            ))),
+        }
+    }
+
+    fn open(home: &Path) -> Result<std::fs::File, PinError> {
+        let ssh = home.join(".ssh");
+        let dir = hosts_dir(home);
+        refuse_symlink(&ssh)?;
+        refuse_symlink(&dir)?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| PinError::Io(format!("could not create ~/.ssh/goat2-hosts: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let path = dir.join(".lock");
+        refuse_symlink(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        options
+            .open(&path)
+            .map_err(|e| PinError::Io(format!("could not open {}: {e}", path.display())))
+    }
+}
+
 /// `~/.ssh/goat2-hosts`.
 pub fn hosts_dir(home: &Path) -> PathBuf {
     home.join(".ssh").join(GOAT_HOSTS_DIR)
@@ -143,8 +207,9 @@ pub fn conf_text(home: &Path, alias: &str, resolved: &ResolvedSsh, key: &Collect
         text.push_str("  IdentitiesOnly yes\n");
     }
     text.push_str(&format!(
-        "  HostKeyAlias {alias}\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  HostKeyAlgorithms {}\n",
+        "  HostKeyAlias {alias}\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile {}\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  HostKeyAlgorithms {}\n",
         quote(&pin_path(home, alias).to_string_lossy()),
+        super::host_key::NULL_FILE,
         host_key_algorithms(&key.algorithm),
     ));
     text
@@ -353,7 +418,7 @@ pub fn check_effective(home: &Path, alias: &str, effective: &ResolvedSsh) -> Res
         && Path::new(effective.user_known_hosts_files[0].trim_matches('"')) == pin;
     let ok = effective.host_key_alias.as_deref() == Some(alias)
         && pin_ok
-        && effective.global_known_hosts_files == ["/dev/null"]
+        && effective.global_known_hosts_files == [super::host_key::NULL_FILE]
         && matches!(effective.strict_host_key_checking.as_str(), "true" | "yes")
         && matches!(effective.update_host_keys.as_str(), "false" | "no");
     if ok {

@@ -30,8 +30,8 @@ use super::host_key::{
     destination_args, jump_options, pin_options, probe_host_key, resolve,
 };
 use super::pin::{
-    PinError, check_effective, forget, managed_alias, pin_path, pinned_key, rollback,
-    verify_managed, write_pin,
+    PinError, PinLock, check_effective, forget, has_managed_files, managed_alias, pin_path,
+    pinned_key, rollback, verify_managed, write_pin,
 };
 
 /// How long a review token stays usable (the person reads a fingerprint and decides).
@@ -44,6 +44,18 @@ const JOIN_POLL: Duration = Duration::from_secs(1);
 
 /// One writer of `~/.ssh/goat2-hosts` and `~/.ssh/config` at a time in this process (approve, check, rollback).
 static PIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Both pin locks: this process's, then [PinLock] (taken on a blocking thread) against other GOAT processes.
+async fn lock_pins(
+    home: &std::path::Path,
+) -> Result<(tokio::sync::MutexGuard<'static, ()>, PinLock), PinError> {
+    let local = PIN_LOCK.lock().await;
+    let home = home.to_path_buf();
+    let file = tokio::task::spawn_blocking(move || PinLock::acquire(&home))
+        .await
+        .map_err(|e| PinError::Io(format!("could not lock ~/.ssh/goat2-hosts: {e}")))??;
+    Ok((local, file))
+}
 
 /// The fleet side of a connect: a Pen invite, the install, and this fleet's members. Injectable for tests.
 #[async_trait]
@@ -202,6 +214,11 @@ impl SshConnector {
 
     /// Removes GOAT's alias and pin (`ssh_forget`).
     pub fn forget(&self, alias: &str) -> Result<SshForgetResult, String> {
+        // Blocking (callers use a blocking thread): waits for any other GOAT process publishing a pin.
+        let _lock = PinLock::acquire(&self.home).map_err(|e| match e {
+            PinError::Conflict(m) | PinError::Io(m) => m,
+            PinError::KeyChanged => "The pinned key changed.".into(),
+        })?;
         let removed = forget(&self.home, alias).map_err(|e| match e {
             PinError::Conflict(m) | PinError::Io(m) => m,
             PinError::KeyChanged => "The pinned key changed.".into(),
@@ -218,6 +235,14 @@ impl SshConnector {
 
     fn scratch_dir(&self) -> Result<tempfile_dir::Dir, String> {
         tempfile_dir::Dir::new(&self.scratch)
+    }
+
+    /// Drops a pending review (a caller that cannot show it to a person, such as an agent).
+    pub fn withdraw_review(&self, token: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token);
     }
 
     fn take_pending(&self, token: &str) -> Option<Pending> {
@@ -278,6 +303,12 @@ impl SshConnector {
             })
             .flatten()
             .filter(|s| *s != SshHostSource::KnownHosts);
+        // A GOAT alias with GOAT's files is GOAT's even when an earlier Host stanza shadows it (review R2 P1).
+        let source = if dest.is_plain_name() && has_managed_files(&self.home, &dest.hostname) {
+            Some(SshHostSource::Goat)
+        } else {
+            source
+        };
         let dest_args = destination_args(&dest);
         let resolved = match resolve(self.runner.as_ref(), dest_args.clone()).await {
             Ok(r) => r,
@@ -525,7 +556,9 @@ impl SshConnector {
         }
         let alias = pending.alias;
         {
-            let _writer = PIN_LOCK.lock().await;
+            let _writer = lock_pins(&self.home)
+                .await
+                .map_err(|e| pin_failure(target, &alias, e))?;
             let txn = write_pin(&self.home, &alias, resolved, &key)
                 .map_err(|e| pin_failure(target, &alias, e))?;
             let effective = resolve(self.runner.as_ref(), vec!["--".into(), alias.clone()]).await;

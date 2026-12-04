@@ -90,10 +90,12 @@ pub const PROBE_FLOOR: [&str; 21] = [
     "ConnectTimeout=10",
 ];
 
+/// The file ssh reads as "no known hosts" on this platform.
 #[cfg(windows)]
-const NULL_FILE: &str = "NUL";
+pub const NULL_FILE: &str = "NUL";
+/// The file ssh reads as "no known hosts" on this platform.
 #[cfg(not(windows))]
-const NULL_FILE: &str = "/dev/null";
+pub const NULL_FILE: &str = "/dev/null";
 
 /// `[-p port] -- <ssh argument>`.
 pub fn destination_args(dest: &SshDestination) -> Vec<String> {
