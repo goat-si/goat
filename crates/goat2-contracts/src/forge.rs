@@ -791,3 +791,38 @@ pub struct ThreadCardPullRequest {
     #[schemars(with = "String")]
     pub watch_started_at: Option<String>,
 }
+
+/// Serde adapter for `ThreadCard.pull_requests`: absent when empty, rejects explicit `null`, and
+/// enforces `CARD_PULL_REQUESTS_MAX` (32) on both serialize and deserialize.
+pub(crate) mod card_pull_requests_serde {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    use crate::{ThreadCardPullRequest, limits::CARD_PULL_REQUESTS_MAX};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Vec<ThreadCardPullRequest>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(list) if list.len() > CARD_PULL_REQUESTS_MAX => {
+                Err(<S::Error as ser::Error>::custom(format!(
+                    "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+                )))
+            }
+            Some(list) => serializer.serialize_some(list),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<ThreadCardPullRequest>>, D::Error> {
+        let list = Vec::<ThreadCardPullRequest>::deserialize(deserializer)?;
+        if list.len() > CARD_PULL_REQUESTS_MAX {
+            return Err(<D::Error as de::Error>::custom(format!(
+                "pullRequests exceeds max length {CARD_PULL_REQUESTS_MAX}"
+            )));
+        }
+        Ok(Some(list))
+    }
+}

@@ -7355,7 +7355,7 @@ pub enum HostFrame {
         sub_id: String,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
-        #[schemars(with = "u64")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
         epoch: u64,
     },
     /// Live host-wide computer-use control state pushed on WebSocket connect and whenever

@@ -1872,24 +1872,32 @@ async fn multi_pr_link_update_unlink_forget_and_persistence_roundtrip() {
 
     // 4. Unlinking PR #1 leaves PR #2 intact and persists.
     let mut rx = reloaded.subscribe_invalidations();
-    assert!(reloaded.unlink_thread_pr(
-        &tid,
-        &goat2_contracts::PullRequestRef {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(1).unwrap(),
-        }
-    ));
+    assert!(
+        reloaded
+            .unlink_thread_pr(
+                &tid,
+                &goat2_contracts::PullRequestRef {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: NonZeroU32::new(1).unwrap(),
+                }
+            )
+            .unwrap()
+    );
     let inv = rx.try_recv().expect("unlink should invalidate PR #1");
     assert_eq!(inv.number.get(), 1);
-    assert!(!reloaded.unlink_thread_pr(
-        &tid,
-        &goat2_contracts::PullRequestRef {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(1).unwrap(),
-        }
-    ));
+    assert!(
+        !reloaded
+            .unlink_thread_pr(
+                &tid,
+                &goat2_contracts::PullRequestRef {
+                    host: "github.com".into(),
+                    repository: "owner/repo".into(),
+                    number: NonZeroU32::new(1).unwrap(),
+                }
+            )
+            .unwrap()
+    );
     let remaining = reloaded.linked_thread_prs(&tid);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].summary.number.get(), 2);

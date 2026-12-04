@@ -799,9 +799,9 @@ pub struct ThreadCard {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
+        with = "crate::forge::card_pull_requests_serde"
     )]
-    #[ts(optional)]
+    #[ts(optional, as = "Option<Vec<crate::ThreadCardPullRequest>>")]
     #[schemars(with = "Vec<crate::ThreadCardPullRequest>", length(max = 32))]
     pub pull_requests: Option<Vec<crate::ThreadCardPullRequest>>,
     /// Wire-only. True when the latest finished run answered a non-terminal background progress

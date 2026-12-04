@@ -6723,11 +6723,13 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                     closed_at: None,
                 }
             });
-            forge.link_thread_pr(
-                thread_id.clone(),
-                thread_cwd.clone().unwrap_or_default(),
-                summary,
-            );
+            forge
+                .try_link_thread_pr(
+                    thread_id.clone(),
+                    thread_cwd.clone().unwrap_or_default(),
+                    summary,
+                )
+                .map_err(crate::forge::ws::map_forge_error)?;
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await
@@ -6755,7 +6757,9 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ));
             };
             let thread_cwd = crate::forge::ws::thread_cwd_for_card(&card);
-            forge.unlink_thread_pr(&thread_id, &pull_request);
+            forge
+                .unlink_thread_pr(&thread_id, &pull_request)
+                .map_err(crate::forge::ws::map_forge_error)?;
             let status = forge
                 .thread_pull_request(&thread_id, thread_cwd, false)
                 .await

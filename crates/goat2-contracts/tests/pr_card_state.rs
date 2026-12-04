@@ -113,6 +113,44 @@ fn thread_card_pr_and_background_wake_validate_and_omit_defaults() {
         serde_json::from_value::<ThreadCard>(null_prs).is_err(),
         "pullRequests: null must be rejected"
     );
+
+    // CARD_PULL_REQUESTS_MAX (32) is enforced by serde in both directions as well as JSON schema.
+    let mut max_card = file.card.clone();
+    let sample_pr = max_card.pull_requests.clone().unwrap().pop().unwrap();
+    max_card.pull_requests = Some(vec![
+        sample_pr.clone();
+        goat2_contracts::limits::CARD_PULL_REQUESTS_MAX
+    ]);
+    let max_json = serde_json::to_value(&max_card).expect("32 PRs must serialize");
+    assert!(card_schema.is_valid(&max_json));
+    assert_eq!(
+        serde_json::from_value::<ThreadCard>(max_json)
+            .expect("32 PRs must deserialize")
+            .pull_requests
+            .unwrap()
+            .len(),
+        goat2_contracts::limits::CARD_PULL_REQUESTS_MAX
+    );
+
+    let mut over_card = file.card.clone();
+    over_card.pull_requests = Some(vec![
+        sample_pr.clone();
+        goat2_contracts::limits::CARD_PULL_REQUESTS_MAX + 1
+    ]);
+    assert!(
+        serde_json::to_value(&over_card).is_err(),
+        "33 PRs must be rejected on serialize"
+    );
+    let mut over_json = serde_json::to_value(&max_card).unwrap();
+    over_json["pullRequests"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(&sample_pr).unwrap());
+    assert!(!card_schema.is_valid(&over_json));
+    assert!(
+        serde_json::from_value::<ThreadCard>(over_json).is_err(),
+        "33 PRs must be rejected on deserialize"
+    );
 }
 
 #[test]
@@ -235,6 +273,17 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
     assert!(host_schema.is_valid(&refreshes_json));
     assert_eq!(refreshes_json["type"], "pull_request_refreshes");
     assert_eq!(refreshes_json["epoch"], 7);
+
+    let unsafe_epoch = json!({
+        "type": "pull_request_refreshes",
+        "subId": "sub_pr_refreshes",
+        "epoch": goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER + 1
+    });
+    assert!(
+        !host_schema.is_valid(&unsafe_epoch),
+        "schema must enforce MAX_SAFE_WIRE_INTEGER on PullRequestRefreshes.epoch"
+    );
+    assert!(serde_json::from_value::<HostFrame>(unsafe_epoch).is_err());
 
     // HostStatus::thread_pr_tracking omitted when false, present when true.
     let status = HostFrame::HostStatus {
