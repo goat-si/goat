@@ -334,7 +334,7 @@ it("marks cached grants stale on disconnect without showing denied, blocks stale
     canRunStorageCleanupRpc: false,
     canRotateWebhookTokenRpc: false,
     canPrepareAcpRpc: false,
-    canCreateBranchRefRpc: false,
+    canCreateBranchRefRpc: true,
     canRemoveWorktreeRpc: true,
     canToggleScheduledTaskRpc: true,
     canArchiveBotRpc: true,

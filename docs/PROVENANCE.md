@@ -4073,3 +4073,9 @@ GOAT 1 references at `916b5ccc1b2`; full note in `docs/parity/failed-marks.md`.
 | `apps/web/src/v1/seam/goat2/timeline/messageSkills.ts`, `V1ThreadTimeline.tsx` (`skills` to MessagesTimeline) | `apps/web/src/components/ChatView.tsx` passing provider skills to `MessagesTimeline` | adapted: the thread's composer `$` catalog (catalog, global and built-in skills, other harnesses included), read only once a message may name a skill |
 | `apps/web/src/v1/seam/goat2/composer/useComposerSkillSources.ts` | none (moved out of GOAT 2's `useComposerTriggerSources.ts`) | written new: the composer's skill feeds and remote-machine rules, unchanged, shared by the composer menu and the timeline |
 | `apps/web/src/v1/seam/goat2/timeline/messageFileMentions.ts`, `TimelineUserMessageRow.logic.ts` | none; GOAT 1 left a bare `@path` as text | written new: a bare `@path` that `parseMarkdownFileLink` reads as a file becomes the link `serializeComposerFileLink` writes for a picked file, so it draws as v1's file chip |
+
+## Phone branch permissions (`goat2_rp_phone_branch_ops`)
+
+| GOAT 2 path | GOAT 1 source | Treatment |
+|---|---|---|
+| `crates/goat2-host-ws/src/ws/phone.rs`, `packages/v1/client-runtime/src/goat2/phonePolicy.ts` | `packages/contracts/src/clientRpcPermissions.ts:163-164` @ `916b5ccc1b2` | adapted: phone branch create/switch require source-control write scope |
