@@ -509,6 +509,7 @@ fn outgoing_v2_prompt(
 #[derive(Default)]
 struct State {
     turn: Option<ActiveTurn>,
+    wake: Option<HeldWake>,
     turn_counter: u64,
     prompt_counter: u64,
     request_counter: u64,
@@ -542,6 +543,11 @@ struct State {
     /// Highest cumulative token usage emitted for this session so far, keeping cumulative
     /// counters monotonic even once a long session's transcript exceeds the 8 MiB tail window.
     last_token_usage: Option<ThreadTokenUsageSnapshot>,
+}
+
+struct HeldWake {
+    key: String,
+    frames: Vec<Value>,
 }
 
 fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
@@ -1163,6 +1169,10 @@ impl Shared {
     }
 
     fn on_session_update(self: &Arc<Self>, params: &Value) -> bool {
+        self.on_session_update_inner(params, false)
+    }
+
+    fn on_session_update_inner(self: &Arc<Self>, params: &Value, replay: bool) -> bool {
         // v1 makeUndecodableNotificationHandler (autoAcceptEdits.ts:133-155): what an unreadable
         // update may have changed stays unknown to auto-accept (final review finding 2).
         if let Some((session, tool_call)) = unread_tool_call_update(params) {
@@ -1197,10 +1207,8 @@ impl Shared {
                     .subagent_tool_session(update)
                     .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
             });
-        // v1 adapter.ts:3880-3899: a frame of the agent's own wake turn after the prompt answered.
-        // With background work still running it waits for a continuation run (which GOAT 2 does not
-        // start); otherwise the turn finishes now. Either way it is not part of this turn.
-        if child.is_none() && self.flavor.is_wake_notification(params) {
+        // v1 adapter.ts:3880-3899: the wake belongs to a new provider turn.
+        if !replay && child.is_none() && self.flavor.is_wake_notification(params) {
             let finish = {
                 let state = self.state.lock().expect("state");
                 match state.turn.as_ref() {
@@ -1217,6 +1225,34 @@ impl Shared {
             if let Some((turn_id, seq, result)) = finish {
                 if let Some(result) = result {
                     self.finalize(&turn_id, seq, result);
+                } else {
+                    return false;
+                }
+            }
+            let mut state = self.state.lock().expect("state");
+            if state.turn.is_none() {
+                let mut offer = None;
+                if state.wake.is_none() {
+                    let key = format!("wake:{}", uuid::Uuid::new_v4());
+                    state.wake = Some(HeldWake {
+                        key: key.clone(),
+                        frames: Vec::new(),
+                    });
+                    offer = Some(key);
+                }
+                let wake = state.wake.as_mut().expect("wake");
+                if wake.frames.len() < 512 {
+                    wake.frames.push(params.clone());
+                }
+                drop(state);
+                if let Some(key) = offer {
+                    emit(
+                        self,
+                        EngineEvent::ContinuationRequested {
+                            key,
+                            text: "The agent continued after background work finished.".into(),
+                        },
+                    );
                 }
                 return false;
             }
@@ -3807,6 +3843,91 @@ impl EngineSession for AcpSession {
                 TurnStartResult::Unknown { reason }
             }
         }
+    }
+
+    async fn start_continuation(
+        &self,
+        key: &str,
+        _inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        let shared = &self.shared;
+        let (turn_id, prompt_seq, wake) = {
+            let mut state = shared.state.lock().expect("state");
+            if shared.exited.load(Ordering::SeqCst)
+                || shared.closing.load(Ordering::SeqCst)
+                || state.turn.is_some()
+                || state.wake.as_ref().is_none_or(|w| w.key != key)
+            {
+                return TurnStartResult::Declined {
+                    reason: "continuation no longer available".into(),
+                };
+            }
+            let wake = state.wake.take().expect("wake");
+            state.turn_counter += 1;
+            state.prompt_counter += 1;
+            let turn_id = turn_id_of(
+                &shared.session_id(),
+                &shared.launch_nonce,
+                state.turn_counter,
+            );
+            let (settled_tx, _) = watch::channel(false);
+            let projector = TurnProjector::new(
+                shared.thread_id.clone(),
+                shared.flavor.driver(),
+                shared.session_id(),
+                turn_id.clone(),
+                state.ordinal,
+            )
+            .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
+            let projector = projector.with_redaction(Arc::clone(&shared.tool_redaction));
+            let outgoing_prompt = None;
+            state.turn = Some(ActiveTurn {
+                turn_id: turn_id.clone(),
+                projector,
+                prompt_seq: state.prompt_counter,
+                interrupted: false,
+                settled_tx,
+                work_accepted: false,
+                prompt_settled: None,
+                finalize_generation: 0,
+                preserve_runtime: false,
+                outgoing_prompt,
+                consumed_prompt_message_id: None,
+                consumed_prompt_without_id: false,
+                schedule_tool_calls: HashSet::new(),
+                schedule_settle_ready: false,
+                background_command_tasks: HashSet::new(),
+                processed_task_kills: HashSet::new(),
+                idle_generation: 0,
+                idle_timer: None,
+                transcript_baseline: None,
+                transcript_settle_armed: false,
+                transcript_generation: 0,
+                transcript_timer: None,
+                token_usage_emitted: false,
+                pending_token_usage: None,
+                prompt_abort: None,
+            });
+            (turn_id, state.prompt_counter, wake)
+        };
+        if let Some(run_id) = settings.run_id.clone() {
+            emit(
+                shared,
+                EngineEvent::TurnStarted {
+                    run_id,
+                    turn: goat2_contracts::EngineTurnRef {
+                        driver: shared.flavor.engine_driver(),
+                        id: turn_id.clone(),
+                    },
+                },
+            );
+        }
+        for frame in wake.frames {
+            shared.on_session_update_inner(&frame, true);
+        }
+        shared.finalize(&turn_id, prompt_seq, Ok(json!({"stopReason": "end_turn"})));
+        TurnStartResult::Accepted { turn_id }
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
