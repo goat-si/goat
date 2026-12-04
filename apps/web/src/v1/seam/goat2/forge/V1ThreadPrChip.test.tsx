@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
+import type { HostClient } from "../../../../host/client.ts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { installForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_OPEN } from "./forgeUi.fixtures.ts";
-import { V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
+import { resetThreadPrDiscoveryForTest, V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
+
+const host = vi.hoisted(() => ({ client: null as HostClient | null }));
+vi.mock("../../../../host/HostProvider.tsx", () => ({ useOptionalHostClient: () => host.client }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,6 +19,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  resetThreadPrDiscoveryForTest();
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
       writable: true,
@@ -42,6 +47,8 @@ afterEach(() => {
   container.remove();
   installForgePort(null);
   setWebLocaleForTest(null);
+  host.client = null;
+  vi.restoreAllMocks();
 });
 
 async function flush(): Promise<void> {
@@ -52,6 +59,38 @@ async function flush(): Promise<void> {
 }
 
 describe("V1ThreadPrChip direct-open picker, arrow navigation, and EN/KO localization", () => {
+  it("discovers a PR on opening and avoids rediscovery on a version bump", async () => {
+    let version = 1;
+    let notify = () => {};
+    const calls: Array<boolean | undefined> = [];
+    const base = createTestForgePort({ enabled: true });
+    installForgePort({ ...base, getVersion: () => version, subscribe: (listener) => { notify = listener; return () => {}; },
+      getThreadPullRequest: async (input) => { calls.push(input.refresh); return { pullRequest: input.refresh ? PR_OPEN : null }; } });
+    await act(async () => { root.render(<V1ThreadPrChip threadId="discovery-open" cwd="/repo" onOpenPullRequest={() => {}} />); });
+    await flush();
+    expect(calls).toEqual([true]);
+    expect(container.textContent).toContain(`#${PR_OPEN.number}`);
+    await act(async () => { version++; notify(); });
+    await flush();
+    expect(calls.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("discovers again when a running thread settles after the throttle window", async () => {
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    let activeRunId: string | undefined = "run";
+    let notify = () => {};
+    host.client = { subscribe: (listener: () => void) => { notify = listener; return () => {}; },
+      getSnapshot: () => ({ state: { cards: { "discovery-settle": { id: "discovery-settle", activeRunId } } } }) } as unknown as HostClient;
+    const calls: Array<boolean | undefined> = [];
+    installForgePort({ ...createTestForgePort({ enabled: true }), getThreadPullRequest: async (input) => { calls.push(input.refresh); return { pullRequest: null }; } });
+    await act(async () => { root.render(<V1ThreadPrChip threadId="discovery-settle" cwd="/repo" onOpenPullRequest={() => {}} />); });
+    await flush();
+    now += 60_001;
+    await act(async () => { activeRunId = undefined; notify(); });
+    await flush();
+    expect(calls.filter(Boolean)).toHaveLength(2);
+  });
   it("supports ArrowDown/ArrowUp/Home/End/Enter/Escape across linked PRs and directly opens the picked PR in Right Panel", async () => {
     const pr123: PullRequestSummary = {
       ...PR_OPEN,

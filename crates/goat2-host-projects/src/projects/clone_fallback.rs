@@ -399,23 +399,30 @@ pub(super) fn open_pinned_destination_fallback(
         let _ = std::fs::remove_dir(&staging_root);
         return Err(CloneError::new(e.to_string()));
     }
+    // match, not map_err: a closure that drops the locks would move them, and both are kept below.
     #[cfg(windows)]
-    let work_lock = lock_windows_staging_dir(&staging_work).map_err(|e| {
-        let _ = std::fs::remove_dir(&staging_work);
-        drop(owner_lock);
-        let _ = std::fs::remove_file(&owner_file_path);
-        let _ = std::fs::remove_dir(&staging_root);
-        CloneError::new(e.to_string())
-    })?;
-    let (folder, _) = PinnedFolder::open(&staging_work).map_err(|e| {
-        #[cfg(windows)]
-        drop(work_lock);
-        let _ = std::fs::remove_dir(&staging_work);
-        drop(owner_lock);
-        let _ = std::fs::remove_file(&owner_file_path);
-        let _ = std::fs::remove_dir(&staging_root);
-        CloneError::new(e.to_string())
-    })?;
+    let work_lock = match lock_windows_staging_dir(&staging_work) {
+        Ok(lock) => lock,
+        Err(e) => {
+            let _ = std::fs::remove_dir(&staging_work);
+            drop(owner_lock);
+            let _ = std::fs::remove_file(&owner_file_path);
+            let _ = std::fs::remove_dir(&staging_root);
+            return Err(CloneError::new(e.to_string()));
+        }
+    };
+    let folder = match PinnedFolder::open(&staging_work) {
+        Ok((folder, _)) => folder,
+        Err(e) => {
+            #[cfg(windows)]
+            drop(work_lock);
+            let _ = std::fs::remove_dir(&staging_work);
+            drop(owner_lock);
+            let _ = std::fs::remove_file(&owner_file_path);
+            let _ = std::fs::remove_dir(&staging_root);
+            return Err(CloneError::new(e.to_string()));
+        }
+    };
 
     Ok(PinnedDestination {
         folder,

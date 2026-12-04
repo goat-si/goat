@@ -419,7 +419,9 @@ export async function packagePlatformRelease(
   const workDir = await mkdtemp(join(tmpdir(), `goat2-${platform}-desktop-`));
   try {
     const desktopStem = basename(desktopFileName, ".tar.gz");
-    const appDir = join(workDir, "stage", desktopStem);
+    // Windows: NSIS copies the folder's contents, so its name never ships. Keep it short: makensis cannot open
+    // paths over MAX_PATH (260) and helper node_modules files sit ~120 characters below it.
+    const appDir = join(workDir, "stage", platform === "windows" ? "app" : desktopStem);
     await mkdir(dirname(appDir), { recursive: true });
     await cp(electronDistDir, appDir, { recursive: true, verbatimSymlinks: true });
 

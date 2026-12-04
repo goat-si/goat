@@ -1,21 +1,12 @@
 //! Finished-run thread forks and merge-back (Part 5, lane P5-K).
 
-use crate::api::{CommandError, Reason};
-
 pub(crate) mod coordinator;
-pub(crate) mod history;
+pub(crate) use goat2_host_ports::core::fork::history;
 pub(crate) mod merge;
 pub(crate) mod merge_receipt;
 pub(crate) mod merge_summary;
-pub(crate) mod source;
+pub(crate) use goat2_host_ports::core::fork::source;
 
-pub(crate) type ForkResult<T> = Result<T, Box<CommandError>>;
-
-fn command_error(reason: Reason, message: impl Into<String>) -> Box<CommandError> {
-    Box::new(crate::api::command_error(reason, message))
-}
-
-#[cfg(test)]
-mod history_tests;
-#[cfg(test)]
-mod source_tests;
+// `history` and `source` (pure over the thread store; the WebSocket router pages history) live in goat2-host-ports
+// (PART_HOT Wave 2 W2-ports) with the two helpers they share with the rest of `fork`.
+pub(crate) use goat2_host_ports::core::fork::{ForkResult, command_error};

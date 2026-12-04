@@ -659,7 +659,8 @@ jobs:
             choco install nsis -y
           fi
           if [ -d "/c/Program Files (x86)/NSIS" ]; then
-            echo "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+            # GITHUB_PATH takes Windows paths: a /c/... entry reaches bash but not node's spawn (makensis ENOENT).
+            cygpath -w "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
           fi
 
       - name: Ensure xvfb on hosted Linux runners

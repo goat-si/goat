@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-mcp"
 version = "0.0.0"
-description = "GOAT 2 host: MCP router. Planned (PART_HOT Wave 2); empty until its lane moves the code."
+description = "GOAT 2 host: the authenticated agent MCP router, moved out of goat2-host (PART_HOT Wave 2 W2-mcp)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,5 +15,41 @@ workspace = true
 layer = 5
 
 [features]
-# Test helpers for goat2-host tests, filled in by this crate lane.
+# Test helpers for goat2-host tests: `Service::for_test` for the facade's router tests that open a whole `Host`.
 test-support = []
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-engines.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-mcp-catalog.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-screen.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+hmac.workspace = true
+libc.workspace = true
+rand.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+goat2-engine-acp.workspace = true
+goat2-engine-claude.workspace = true
+goat2-engine-sdk.workspace = true
+goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
+# KeyStore::fail_with_db for the keyed-call tests.
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-screen = { workspace = true, features = ["test-support"] }
+jsonschema.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

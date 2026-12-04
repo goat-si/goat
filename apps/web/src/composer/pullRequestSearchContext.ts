@@ -3,7 +3,14 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 
 export type PullRequestSearchScope =
   | { readonly kind: "local"; readonly cwd: string }
-  | { readonly kind: "remote"; readonly machine: string; readonly cwd: string | null }
+  | {
+      readonly kind: "remote";
+      /** Display label of the machine. */
+      readonly machine: string;
+      readonly cwd: string | null;
+      /** The machine identity the search is routed to; without it the search cannot run there. */
+      readonly machineRef?: MachineRef;
+    }
   | { readonly kind: "none" };
 
 // Repository scope for # pull-request search: distinguishes local repo, remote machine thread/draft,
@@ -18,7 +25,7 @@ export function pullRequestSearchContext(
   const machine = card ? card.machine : newThreadMachine;
   const remoteMachine = machine ? (machine.name.trim() || machine.nodeId) : null;
   const pullRequestScope: PullRequestSearchScope = remoteMachine
-    ? { kind: "remote", machine: remoteMachine, cwd }
+    ? { kind: "remote", machine: remoteMachine, cwd, ...(machine ? { machineRef: machine } : {}) }
     : cwd
       ? { kind: "local", cwd }
       : { kind: "none" };
