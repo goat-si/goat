@@ -1613,8 +1613,8 @@ const PARTIAL_LINE_MAX: usize = 4_096;
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Runs the script until its shell exits. Each output line goes to `on_line`. Dropping the
-/// future kills the script's process group; once the shell has exited, anything it left running
-/// in the background is left alone.
+/// future kills the script's process group until the output drain after the shell's exit ends;
+/// after that, anything the shell left running in the background is left alone.
 #[cfg(unix)]
 pub async fn run_setup_script(
     shell: &Path,
@@ -1724,21 +1724,53 @@ pub async fn run_setup_script_cancellable(
         state.clone(),
         forward.clone(),
     )));
-    let status = tokio::select! {
-        status = child.wait() => status?,
+    // The shell's exit is awaited without reaping it: until it is reaped its pid reserves the
+    // process group id, so the guard (a stop, or the future dropped) can signal the group during
+    // the drain below without reaching an unrelated group that reused the id.
+    let pid = child
+        .id()
+        .and_then(|id| libc::id_t::try_from(id).ok())
+        .ok_or_else(|| std::io::Error::other("the setup shell has no pid"))?;
+    let exited = tokio::task::spawn_blocking(move || {
+        loop {
+            // SAFETY: waitid writes into this zeroed siginfo; WNOWAIT leaves the child waitable.
+            let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+            let rc =
+                unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+            if rc == 0 {
+                break Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                break Err(err);
+            }
+        }
+    });
+    tokio::select! {
+        result = exited => result.map_err(std::io::Error::other)??,
         () = cancelled(&mut cancel) => {
             guard.kill_now();
             child.wait().await?;
             return Err(setup_stopped());
         }
-    };
-    guard.disarm();
+    }
     let drain = async {
         for r in &mut readers {
             let _ = r.await;
         }
     };
-    let _ = tokio::time::timeout(EXIT_DRAIN, drain).await;
+    tokio::select! {
+        biased;
+        () = cancelled(&mut cancel) => {
+            guard.kill_now();
+            child.wait().await?;
+            return Err(setup_stopped());
+        }
+        _ = tokio::time::timeout(EXIT_DRAIN, drain) => {}
+    }
+    // No await between disarming and reaping: once reaped, the group id is no longer ours.
+    guard.disarm();
+    let status = child.wait().await?;
     // A background child the script started may still hold the pipe: keep reading (and
     // discarding) until it closes it, so it never gets SIGPIPE; the readers end on their own.
     drop(stop_logging);
