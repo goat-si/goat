@@ -118,6 +118,10 @@ impl Default for AcpTimeouts {
 /// v1 `ACP_DEFERRED_FINALIZE_DEBOUNCE` (deferredBackground.ts:45-47): Grok summaries can trail
 /// hydrated tools by over two seconds.
 pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
+/// v1 Antigravity `postSettleCommandHold.timeout` (`AntigravityAdapterV2.ts:266-271`): agy
+/// sometimes never reports a background command's end; a run held only for such commands ends
+/// after this long without any update (30 minutes still leaves long commands room).
+pub const BACKGROUND_COMMAND_HOLD: Duration = Duration::from_secs(30 * 60);
 
 /// The ACP version `initialize` offers (v1 AcpSessionRuntime.ts:1427).
 pub const OFFERED_PROTOCOL_VERSION: u16 = 2;
@@ -158,6 +162,9 @@ pub struct AcpEngineFactory {
     pub(crate) probe_config: Arc<crate::probe::ProbeConfig>,
     /// How long a deferred turn waits after its background work ended before it finishes.
     deferred_finalize: Duration,
+    /// How long a run held only for native background commands may go without any update
+    /// before it is ended anyway ([BACKGROUND_COMMAND_HOLD]).
+    background_command_hold: Duration,
     /// Optional test override for [AcpFlavor::idle_turn_settlement] (`None` uses the flavor's).
     idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
     /// Optional test override for [AcpFlavor::transcript_settlement] (`None` uses the flavor's).
@@ -184,6 +191,7 @@ impl AcpEngineFactory {
             text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             advertisement_graces: (
@@ -211,6 +219,12 @@ impl AcpEngineFactory {
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
     pub fn with_deferred_finalize(mut self, debounce: Duration) -> Self {
         self.deferred_finalize = debounce;
+        self
+    }
+
+    /// Use this hold instead of [BACKGROUND_COMMAND_HOLD] (tests).
+    pub fn with_background_command_hold(mut self, hold: Duration) -> Self {
+        self.background_command_hold = hold;
         self
     }
 
@@ -704,6 +718,7 @@ struct Shared {
     /// Approved `execute` permissions that open client terminals under an asking policy.
     execute_grants: Mutex<ExecuteGrants>,
     deferred_finalize: Duration,
+    background_command_hold: Duration,
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
     cwd: String,
@@ -5418,6 +5433,7 @@ impl AcpEngineFactory {
             terminals,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: self.deferred_finalize,
+            background_command_hold: self.background_command_hold,
             idle_turn_settlement: (!self.probe)
                 .then(|| {
                     self.idle_turn_settlement
@@ -6555,6 +6571,7 @@ mod protocol_v2_tests {
             terminals: None,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: Duration::from_secs(3600),
+            background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
             cwd: String::new(),

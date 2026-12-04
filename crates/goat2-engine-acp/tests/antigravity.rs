@@ -3584,3 +3584,104 @@ async fn a_task_report_after_the_run_ended_requests_a_continuation() {
     .expect("the late task report requests a continuation");
     run.handle.session.shutdown().await;
 }
+
+/// v1 Antigravity `postSettleCommandHold` (30 minutes, `AntigravityAdapterV2.ts:266-271`;
+/// v1 test "settles a silent background command after the post-settle hold timeout"): when agy
+/// never reports a background command's end, the held run ends after the hold without any update,
+/// as done, with a visible notice, instead of running until Stop.
+#[tokio::test]
+async fn a_background_command_that_never_reports_ends_the_run_after_the_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let responded = dir.path().join("responded");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Run run_command",
+                "kind": "execute", "status": "in_progress",
+                "rawInput": {"CommandLine": "cargo test", "WaitMsBeforeAsync": 10000},
+                "content": [{"type": "content", "content": {"type": "text",
+                    "text": "Tool is running as a background task with task id: conv-1/task-60"}}]}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I'll wait for the checks."}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+            json!({"appendFile": responded.to_str().unwrap(), "lines": [1]}),
+        ],
+    );
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let handle = AcpEngineFactory::new(Arc::new(Antigravity::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_background_command_hold(Duration::from_millis(300))
+        .start(spec(
+            &work,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .unwrap();
+    let mut run = Run {
+        handle,
+        log,
+        _dir: dir,
+    };
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("check and commit"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+    // The agent proves it answered end_turn before the deadline below is armed.
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !responded.exists() {
+            while let Ok(event) = run.handle.events.try_recv() {
+                events.push(event);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the agent answered end_turn");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                let outcome = outcome.clone();
+                events.push(event);
+                break outcome;
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .expect("the hold ends a run whose background command never reports");
+    assert_eq!(outcome, TurnOutcome::Done);
+    let items = completed(&events);
+    assert!(
+        items.iter().any(|item| matches!(&item.body,
+            TurnItemBody::SystemNotice { message, .. } if message.contains("background command"))),
+        "{items:#?}"
+    );
+    let command = items
+        .iter()
+        .rfind(|item| item.id.0.contains("bg-1"))
+        .expect("the command item ends");
+    assert_eq!(command.status, TurnItemStatus::Completed);
+    run.handle.session.shutdown().await;
+}
