@@ -833,6 +833,13 @@ fn stage_approved_scripts(
     Ok(Staged::Ready((parsed, count)))
 }
 
+/// Test pause point before an import publishes anything: (entered, release).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static DEV_IMPORT_TEST_PAUSE: std::sync::Mutex<
+    Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+> = std::sync::Mutex::new(None);
+
 /// Run the person-only import from the local GOAT 2 (Dev) data directory into `host`.
 ///
 /// Validates all present source files upfront before writing any target file. Never modifies any
@@ -858,6 +865,17 @@ pub fn run_import(
     let staged_projects = stage_projects(target_data_dir, &source_root)?;
     let staged_scripts = stage_approved_scripts(target_data_dir, &source_root)?;
 
+    #[cfg(test)]
+    {
+        let pause = DEV_IMPORT_TEST_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+    }
     // Phase 2: Publish each staged artifact without overwriting any existing target file.
     let settings_status = match staged_settings {
         Staged::SkippedExisting => DevImportSectionStatus::SkippedExisting,
@@ -1024,6 +1042,72 @@ mod memory_turn_off_path_tests {
             at += line.len();
         }
         source
+    }
+
+    /// P0-01.8 (light check R2 P1): the import holds the memory send fence until it has finished,
+    /// also when the caller that awaits it is cancelled while it runs: no memory write is admitted
+    /// in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_import_keeps_the_memory_send_fence_until_it_finishes() {
+        use crate::core::{Host, HostOptions};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let dev_dir = root.path().join(".goat2-dev");
+        let target = root.path().join(".goat2");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(
+            dev_dir.join("settings.json"),
+            serde_json::to_vec(&goat2_contracts::HostSettingsFile {
+                version: goat2_contracts::HOST_SETTINGS_FILE_VERSION,
+                settings: goat2_contracts::HostSettings {
+                    memory_enabled: false,
+                    ..Default::default()
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let mut opts = HostOptions::new(target.clone(), 1, "t".into(), "/tmp".into());
+        opts.dev_data_dir = Some(dev_dir);
+        let (store, _) = crate::store::LaneAStore::open(&target).unwrap();
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&target).unwrap(),
+        )
+        .unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *super::DEV_IMPORT_TEST_PAUSE.lock().unwrap() = Some((entered_tx, release_rx));
+        let caller = {
+            let host = host.clone();
+            tokio::spawn(async move { host.import_from_dev().await })
+        };
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("the import runs");
+        // The caller goes away while the import runs.
+        caller.abort();
+        let _ = caller.await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(300),
+                host.inner.memory.send_fence_read()
+            )
+            .await
+            .is_err(),
+            "a memory write was admitted while the cancelled import still runs"
+        );
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), host.inner.memory.send_fence_read())
+            .await
+            .expect("admitted once the import finished");
+        assert!(!host.inner.memory.is_enabled(), "the import finished");
+        host.shutdown().await;
     }
 
     /// P0-01.8 (coordinator P2): every production path that sets the memory service's settings
