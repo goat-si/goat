@@ -192,6 +192,11 @@ export const GOAT_MIGRATION_NAMES: ReadonlySet<string> = new Set([
   "SuperRoomTitle",
   "SuperRoomArchive",
   "SuperRoomReferences",
+  "SuperRoomOutbox",
+  "SuperRoomQueueOrder",
+  "RemoveSuperRoomReplayMember",
+  "SuperRoomMemberModels",
+  "SuperRoomDeliveryWaves",
 ]);
 
 type MigrationEntry<E> = readonly [

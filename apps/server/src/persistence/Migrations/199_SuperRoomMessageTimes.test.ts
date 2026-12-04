@@ -7,7 +7,8 @@ import { makeRoomStore } from "../../superRoom/RoomStore.ts";
 import { migrationLedgerProblem } from "../migrationPreflight.ts";
 import previewRooms from "./198_ProjectSuperRooms.ts";
 import previewTimes from "./199_SuperRoomMessageTimes.ts";
-import { runMigrations } from "../Migrations.ts";
+import { reconcileGoatMigrationIds } from "../reconcileGoatMigrationIds.ts";
+import { migrationEntries, runMigrations } from "../Migrations.ts";
 
 it.effect("keeps historical dispatch and completion times distinct from posting times", () =>
   Effect.gen(function* () {
@@ -107,4 +108,31 @@ it.effect.each([
       );
       assert.isEmpty(yield* runMigrations());
     }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
+);
+
+it.effect("moves the entire room ledger when upstream claims the first GOAT id", () =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const firstGoat = migrationEntries.find(([, name]) => name === "ServerActivityIndexes")![0];
+    const next = [
+      ...migrationEntries.filter(([id]) => id < firstGoat),
+      [firstGoat, "NewUpstreamMigration", Effect.void] as const,
+      ...migrationEntries
+        .filter(([id]) => id >= firstGoat)
+        .map(([id, name, step]) => [id + 1, name, step] as const),
+    ];
+    yield* reconcileGoatMigrationIds(next);
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepEqual(
+      (yield* sql<{
+        migration_id: number;
+        name: string;
+      }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`).map((row) => [
+        row.migration_id,
+        row.name,
+      ]),
+      next.map(([id, name]) => [id, name]),
+    );
+    assert.isEmpty(yield* reconcileGoatMigrationIds(next));
+  }).pipe(Effect.provide(Sqlite.layer({ filename: ":memory:" }))),
 );
