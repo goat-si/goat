@@ -35,6 +35,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "thread_pull_request",
     "link_thread_pull_request",
     "unlink_thread_pull_request",
+    "watch_thread_pull_request",
     // ui_remote_panels.skills/1: the thread's own skill roots (the owner ignores any cwd).
     "rescan_global_skills",
 ];

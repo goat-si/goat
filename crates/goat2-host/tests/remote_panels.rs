@@ -177,10 +177,20 @@ struct TestHost {
 }
 
 async fn open_test_host(device: &str, name: &str, with_terminal: bool) -> TestHost {
+    open_test_host_with_forge(device, name, with_terminal, None).await
+}
+
+async fn open_test_host_with_forge(
+    device: &str,
+    name: &str,
+    with_terminal: bool,
+    forge: Option<goat2_host::forge::host::ForgeHostConfig>,
+) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
+    opts.forge = forge;
     #[cfg(unix)]
     let core = if with_terminal {
         let c = fake_core::FakeCore::start(vec![]).await;
@@ -227,8 +237,15 @@ struct Mesh {
 
 impl Mesh {
     async fn new(with_terminals: bool) -> Self {
+        Self::new_with_forge_b(with_terminals, None).await
+    }
+
+    async fn new_with_forge_b(
+        with_terminals: bool,
+        forge_b: Option<goat2_host::forge::host::ForgeHostConfig>,
+    ) -> Self {
         let a = open_test_host("device-a", "Mac A", with_terminals).await;
-        let b = open_test_host("device-b", "Mac B", with_terminals).await;
+        let b = open_test_host_with_forge("device-b", "Mac B", with_terminals, forge_b).await;
         let bound = Arc::new(BoundHost {
             host: b.host.clone(),
             binding: Mutex::new(Some("device-a".into())),
@@ -2251,5 +2268,172 @@ async fn remote_git_init_initializes_owner_workspace() {
     .await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(work.path().join(".git").exists());
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_watch_thread_pull_request_forwards_to_owner() {
+    use goat2_contracts::{PullRequestChecksState, PullRequestState, PullRequestSummary};
+    use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
+    use goat2_host::forge::protocol::{
+        PullRequestActivity as ProtoActivity, PullRequestCheck as ProtoCheck,
+        PullRequestDetail as ProtoDetail,
+    };
+    use goat2_host::forge::{ForgeBackend, ForgeBackendError, ForgeService, PullRequestRef};
+    use std::num::NonZeroU32;
+
+    struct RemoteWatchBackend(ProtoDetail);
+
+    #[async_trait]
+    impl ForgeBackend for RemoteWatchBackend {
+        async fn read_pull_request(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Ok(self.0.summary.clone())
+        }
+        async fn read_detail(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<ProtoDetail, ForgeBackendError> {
+            Ok(self.0.clone())
+        }
+        async fn read_activity(
+            &self,
+            _request: &PullRequestRef,
+        ) -> Result<ProtoActivity, ForgeBackendError> {
+            Ok(ProtoActivity {
+                comments: Vec::new(),
+                comments_truncated: false,
+                review_threads_truncated: false,
+                viewer: "bot-viewer".into(),
+                check_runs: Vec::new(),
+            })
+        }
+    }
+
+    let detail = ProtoDetail {
+        summary: PullRequestSummary {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: NonZeroU32::new(42).unwrap(),
+            url: "https://github.com/owner/repo/pull/42".into(),
+            state: PullRequestState::Open,
+            title: "Remote watched PR".into(),
+            head_branch: "feat/remote-watch".into(),
+            base_branch: "main".into(),
+            is_draft: false,
+            updated_at: Some("2026-12-04T09:00:00Z".into()),
+            synced_at: "2026-12-04T09:00:00Z".into(),
+            author: None,
+            additions: Some(4),
+            deletions: Some(1),
+            changed_files: Some(1),
+            review_decision: None,
+            checks_state: Some(PullRequestChecksState::Pending),
+            mergeability: None,
+            rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
+        },
+        body: Some("Body".into()),
+        head_sha: Some("deadbeef".into()),
+        reviewers: None,
+        checks: Some(vec![ProtoCheck {
+            name: "ci/rust".into(),
+            status: "pending".into(),
+            description: Some("running".into()),
+            url: Some("https://github.com/owner/repo/runs/1".into()),
+            required: Some(true),
+            placeholder: None,
+        }]),
+        merge_capabilities: None,
+    };
+    let forge_b = ForgeHostConfig {
+        service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
+        helper: None,
+        pr_driver: None,
+        credential_source: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    };
+    let mesh = Mesh::new_with_forge_b(false, Some(forge_b)).await;
+    let work = tempfile::tempdir().unwrap();
+    let tid = start_thread_in(&mesh.b.host, work.path()).await;
+    let mut ws = mesh.connect().await;
+
+    // Host A sends watch_thread_pull_request(watching=true) targeting Host B; it must pass
+    // PeerRpcBody::UiThreadPanel (ALLOWED_PANEL_TYPES) and register the watch on Host B.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "remote-watch-on",
+            "clientRequestId": "remote-watch-on",
+            "threadId": tid.as_str(),
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": true,
+            "url": "https://github.com/owner/repo/pull/42",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let watch_on = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-watch-on"
+    })
+    .await;
+    assert_eq!(watch_on["ok"], true, "{watch_on}");
+
+    let card_watching = mesh.b.host.serve_card(&tid).expect("owner card exists");
+    let prs_on = card_watching
+        .pull_requests
+        .as_deref()
+        .expect("owner card projects watched PR");
+    assert_eq!(prs_on.len(), 1);
+    assert_eq!(prs_on[0].number.get(), 42);
+    assert_eq!(prs_on[0].watching, Some(true));
+    assert_eq!(prs_on[0].watch_holding, Some(true));
+
+    // Stopping the watch remotely must also forward cleanly and clear watching on Host B.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "remote-watch-off",
+            "clientRequestId": "remote-watch-off",
+            "threadId": tid.as_str(),
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "owner/repo",
+                "number": 42
+            },
+            "watching": false,
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let watch_off = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "remote-watch-off"
+    })
+    .await;
+    assert_eq!(watch_off["ok"], true, "{watch_off}");
+
+    let card_unwatched = mesh.b.host.serve_card(&tid).expect("owner card exists");
+    let prs_off = card_unwatched
+        .pull_requests
+        .as_deref()
+        .expect("owner card retains linked PR");
+    assert_eq!(prs_off.len(), 1);
+    assert_eq!(prs_off[0].watching, None);
+
     mesh.close().await;
 }
