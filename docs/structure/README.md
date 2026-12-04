@@ -13,6 +13,7 @@ Rule above everything: lift from GOAT v1 first, from its actual source code (`do
 | [20_data.md](20_data.md) | On-disk layout and the 15 log events |
 | [30_wire.md](30_wire.md) | Host ↔ UI frames, MCP, engine protocols |
 | [40_deps.md](40_deps.md) | Allowed dependencies between crates/packages |
+| [41_host_crates.md](41_host_crates.md) | Planned split of goat2-host into layered goat2-host-* crates (PART_HOT) |
 | [60_planned.md](60_planned.md) | UI shells for surfaces whose backend is later or undecided |
 | [70_needs_you_dock.md](70_needs_you_dock.md) | Asks at the composer: approvals, questions (paging 1/2/3), secrets, bot decisions |
 | [71_inbox.md](71_inbox.md) | What reaches the person's inbox, counts, ordering, notifications, close rules (v1 audit) |

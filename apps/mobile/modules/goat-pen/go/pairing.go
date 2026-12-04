@@ -40,6 +40,7 @@ func (o *Op) OpenPairing(id *mobile.Identity, node *mobile.Node, service string,
 		return nil, errors.New("penbridge: identity and node are required")
 	}
 	v, err := o.run(timeoutMs, func() openResult {
+		tunnelPool.closeIdleForNode(id, node)
 		s, err := mobile.Pair(id, node, service, invite, timeoutMs)
 		if err != nil {
 			return openResult{err: classifyOpen(err)}

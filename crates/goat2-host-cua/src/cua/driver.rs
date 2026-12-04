@@ -1,0 +1,4119 @@
+//! One running cua-driver: spawn, typed calls, shutdown.
+//!
+//! The driver is started as `cua-driver mcp --direct --embedded` with a cleared environment:
+//! only the names goat-cu's own embedded host passes through (cua-driver-sdk embedded.rs
+//! `allowed_environment_name`) plus GOAT's fixed settings, so no GOAT credential, provider key
+//! or user policy file reaches it. Embedded mode ties its lifetime to this process (kqueue on
+//! macOS, parent-death signal on Linux) and its TCC identity to the app the host runs in.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use cua_driver_contract::{ToolInput, ToolOutput};
+use rmcp::model::CallToolRequestParams;
+use rmcp::service::RunningService;
+use rmcp::transport::TokioChildProcess;
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::Value;
+use tokio::io::AsyncBufReadExt;
+
+use super::{manifest, pin};
+
+/// Environment variable naming the driver executable, for a host that ships none beside itself
+/// (cargo runs, the live tests). A packaged app's bundled driver always wins ([DriverLaunch::for_host]).
+pub const DRIVER_ENV: &str = "GOAT2_CUA_DRIVER";
+
+/// The bundled driver's file name beside goat2-host (the Dev app: Contents/Resources/bin, where
+/// scripts/build-dev-app.sh puts the release asset scripts/fetch-cua-driver.sh verified).
+pub const BUNDLED_DRIVER: &str = if cfg!(windows) {
+    "cua-driver.exe"
+} else {
+    "cua-driver"
+};
+
+/// How long one call may take before GOAT stops waiting. The driver may still have acted, so a
+/// timeout is reported as unverifiable, never as "nothing happened".
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The capability manifest's file name in [DriverLaunch::state_dir].
+const MANIFEST_FILE: &str = "capability-manifest.yaml";
+
+/// Names passed through from the host environment: goat-cu's embedded allow list
+/// (cua-driver-sdk/src/embedded.rs `allowed_environment_name`, unchanged from 4691caa3 to the
+/// pinned 47b4f00f) minus the CUA_*
+/// settings GOAT sets itself.
+const PASSED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "NO_AT_BRIDGE",
+    "XAUTHORITY",
+];
+
+/// Environment variable naming a computer use helper app (`.app`), for a host outside an app
+/// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
+pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
+
+/// CLI flag carrying the overlay/safety Unix socket descriptor to a GOAT 2 computer use helper.
+/// On macOS the host launches helpers via direct `posix_spawn` (`POSIX_SPAWN_CLOEXEC_DEFAULT` +
+/// `posix_spawn_file_actions_adddup2` onto fd 3) so no `pre_exec` fork+exec runs and no descriptor
+/// ever has `FD_CLOEXEC` cleared in the parent process. Passing `--overlay-fd 3` exercises the
+/// helper's explicit-fd path while preserving fd-3 safety-channel compatibility with older
+/// installed GOAT 2 generations (during busy/deferred/rejected updates or grant-loss rollback).
+pub const OVERLAY_FD_ARG: &str = "--overlay-fd";
+
+/// Overlay/safety Unix socket descriptor placed atomically in the helper child via
+/// `posix_spawn_file_actions_adddup2` on macOS (and child-only `pre_exec` on non-macOS Unix tests).
+#[cfg(unix)]
+const OVERLAY_CHILD_FD: libc::c_int = 3;
+
+/// Bundle ids of the GOAT 2 computer use helpers (`GOAT Computer Use.app`, built by
+/// `scripts/build-computer-use-helper.sh`). Their grants are the ones computer use counts.
+pub const HELPER_BUNDLE_IDS: &[&str] = &[
+    "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.nightly.computer-use",
+    "si.goat.goat2.computer-use",
+];
+
+/// Bundle ids of existing installed signed computer use helpers eligible for read-only
+/// zero-regrant adoption (only accepted after Developer ID team `U9ATA49N28` + strict deep
+/// signature + pinned driver + protocol 1 greeting verification).
+pub const SHARED_HELPER_BUNDLE_IDS: &[&str] = &[
+    "si.goat.desktop.nightly.computer-use",
+    "si.goat.desktop.computer-use",
+];
+
+/// True when `bundle_id` is either a GOAT 2 helper or an eligible shared signed helper.
+pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
+    HELPER_BUNDLE_IDS.contains(&bundle_id) || SHARED_HELPER_BUNDLE_IDS.contains(&bundle_id)
+}
+
+/// The helper app that holds computer use's TCC grants and runs the driver as its own child:
+/// the host starts its executable in `--mcp` mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperApp {
+    pub app: PathBuf,
+    pub executable: PathBuf,
+    pub bundle_id: String,
+    pub source: super::helper::HelperSource,
+}
+
+impl HelperApp {
+    /// The helper app at `app`, accepted only when its code signature passes GOAT's Team-ID pin
+    /// policy ([super::permissions::verify_goat_bundle] under
+    /// [super::permissions::BundleTrustMode::AllowAdHocDevOnly]: release/nightly helpers ALWAYS
+    /// require Developer ID `U9ATA49N28` + strict deep `-R=`; dev helpers signed with a Team ID
+    /// must be `U9ATA49N28`; ad-hoc is allowed only for `.dev` helpers) and its bundle id is in
+    /// [HELPER_BUNDLE_IDS].
+    pub fn at(app: &Path) -> Option<Self> {
+        Self::at_with_mode(app, super::permissions::BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [HelperApp::at], under an explicit [super::permissions::BundleTrustMode]. When the
+    /// enclosing app is Developer ID signed (even `.dev`), callers pass
+    /// [super::permissions::BundleTrustMode::StrictTeamPin] so ad-hoc helpers are refused.
+    #[cfg(target_os = "macos")]
+    pub fn at_with_mode(app: &Path, mode: super::permissions::BundleTrustMode) -> Option<Self> {
+        let info = super::permissions::verify_goat_bundle(app, None, mode)?;
+        if !HELPER_BUNDLE_IDS.contains(&info.bundle_id.as_str()) {
+            return None;
+        }
+        let name = super::permissions::bundle_executable(app)?;
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return None;
+        }
+        let executable = app.join("Contents").join("MacOS").join(&name);
+        let is_regular =
+            std::fs::symlink_metadata(&executable).is_ok_and(|meta| meta.file_type().is_file());
+        is_regular.then(|| Self {
+            app: app.to_path_buf(),
+            executable,
+            bundle_id: info.bundle_id,
+            source: super::helper::HelperSource::Bundled,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn at_with_mode(_app: &Path, _mode: super::permissions::BundleTrustMode) -> Option<Self> {
+        None
+    }
+
+    /// The person-facing name of the app the grants belong to.
+    pub fn display_name(&self) -> &'static str {
+        helper_display_name(&self.bundle_id)
+    }
+
+    /// True when this helper bundle should receive the explicit `--overlay-fd` CLI flag.
+    ///
+    /// GOAT 2 helpers (`HELPER_BUNDLE_IDS`, `Bundled` / `Installed`) parse `--overlay-fd <n>` via
+    /// `OverlayChannelFd.resolve` (and older installed GOAT 2 generations retained across
+    /// busy/deferred/rejected updates or grant-loss rollback ignore unknown flags and still attach
+    /// to fd 3, which `posix_spawn_file_actions_adddup2` binds atomically in the child). Adopted
+    /// GOAT 1 signed helpers (`SHARED_HELPER_BUNDLE_IDS`, `SharedNightly` / `SharedStable`) omit
+    /// `--overlay-fd` and attach directly to fd 3 — on macOS also via direct `posix_spawn` with
+    /// zero `pre_exec`.
+    pub fn supports_explicit_overlay_fd(&self) -> bool {
+        matches!(
+            self.source,
+            super::helper::HelperSource::Bundled | super::helper::HelperSource::Installed
+        ) && HELPER_BUNDLE_IDS.contains(&self.bundle_id.as_str())
+    }
+}
+
+/// The person-facing name of a computer use helper by its bundle id.
+pub fn helper_display_name(bundle_id: &str) -> &'static str {
+    match bundle_id {
+        "si.goat.desktop.nightly.computer-use" | "si.goat.desktop.computer-use" => {
+            "GOAT Computer Use"
+        }
+        "si.goat.goat2.dev.computer-use" => "GOAT 2 Computer Use (Dev)",
+        "si.goat.goat2.nightly.computer-use" => "GOAT 2 Computer Use (Nightly)",
+        _ if bundle_id.ends_with(".dev.computer-use") => "GOAT 2 Computer Use (Dev)",
+        _ => "GOAT 2 Computer Use",
+    }
+}
+
+/// Determines the helper trust mode from the enclosing GOAT app bundle: Developer ID signed apps
+/// (including `.dev` in dev signed mode) and all release/nightly apps require
+/// [super::permissions::BundleTrustMode::StrictTeamPin], refusing ad-hoc helpers.
+#[cfg(target_os = "macos")]
+fn enclosing_app_trust_mode(app: &Path) -> super::permissions::BundleTrustMode {
+    let sig = super::permissions::read_code_signature(app);
+    super::permissions::mode_for_enclosing_app(sig.as_ref())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn enclosing_app_trust_mode(_app: &Path) -> super::permissions::BundleTrustMode {
+    super::permissions::BundleTrustMode::StrictTeamPin
+}
+
+/// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
+pub fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
+    let mode = enclosing_app_trust_mode(app);
+    let helpers = app.join("Contents").join("Helpers");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "app"))
+        .collect();
+    found.sort();
+    found.iter().find_map(|p| HelperApp::at_with_mode(p, mode))
+}
+
+/// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
+/// `Contents/Helpers` (ad-hoc and dev helpers run in place); elsewhere the one [HELPER_ENV]
+/// names. None when there is none (the host then runs its bundled driver directly).
+fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<HelperApp> {
+    let host_exe = host_exe?;
+    match enclosing_bundle(host_exe) {
+        Some(app) => find_bundled_helper(&app),
+        None => env
+            .filter(|v| !v.is_empty())
+            .and_then(|p| HelperApp::at(Path::new(&p))),
+    }
+}
+
+/// The `.app` a path lies in (`<X>.app/Contents/...`), outermost first.
+pub fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
+    let mut built = PathBuf::new();
+    let parts: Vec<_> = path.components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        built.push(part);
+        if let std::path::Component::Normal(name) = part
+            && Path::new(name).extension().is_some_and(|e| e == "app")
+            && matches!(parts.get(i + 1), Some(std::path::Component::Normal(n)) if *n == "Contents")
+        {
+            return Some(built);
+        }
+    }
+    None
+}
+
+/// Where the driver is and where its private state goes.
+#[derive(Debug, Clone)]
+pub struct DriverLaunch {
+    pub executable: PathBuf,
+    /// Private directory (0700): the capability manifest and the driver's home.
+    pub state_dir: PathBuf,
+    /// Run through this helper (its executable is [DriverLaunch::executable]) instead of the
+    /// driver directly.
+    pub helper: Option<HelperApp>,
+}
+
+impl DriverLaunch {
+    /// Full async resolution for a host: tries read-only shared signed helper adoption (Nightly
+    /// then Stable, verified by team `U9ATA49N28` + pinned driver + protocol 1 hello), then GOAT 2's
+    /// atomic managed helper installer at `<data_dir>/computer-use-helper/GOAT Computer Use.app`,
+    /// falling back cleanly to the bundled helper in `Contents/Helpers/`. Returns the resolved
+    /// launch (if any) and an optional diagnostic note.
+    pub async fn resolve_for_host(
+        data_dir: &Path,
+        state_dir: impl Into<PathBuf>,
+        busy: bool,
+    ) -> (Option<Self>, Option<String>) {
+        let state_dir = state_dir.into();
+        let host_exe = std::env::current_exe().ok();
+        let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+        let helper_env = std::env::var_os(HELPER_ENV);
+        let driver_env = std::env::var_os(DRIVER_ENV);
+        let resolution = super::helper::resolve_helper(
+            data_dir,
+            host_exe.as_deref(),
+            home_dir.as_deref(),
+            helper_env.as_deref(),
+            busy,
+        )
+        .await;
+        if let Some(helper) = resolution.helper {
+            return (
+                Some(Self::through(helper, state_dir)),
+                resolution.diagnostic_reason,
+            );
+        }
+        if host_exe.as_deref().and_then(enclosing_bundle).is_some() {
+            return (None, resolution.diagnostic_reason);
+        }
+        let launch = choose_executable(host_exe.as_deref(), driver_env).map(|executable| Self {
+            executable,
+            state_dir,
+            helper: None,
+        });
+        (launch, resolution.diagnostic_reason)
+    }
+
+    /// The driver this host uses: the one shipped beside goat2-host when there is one; a host in
+    /// an app bundle never runs a driver an inherited environment names; any other host may use
+    /// [DRIVER_ENV] ([choose_executable]). None when computer use has no driver here.
+    pub fn for_host(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let host_exe = std::env::current_exe().ok();
+        Self::plan(
+            host_exe.as_deref(),
+            std::env::var_os(HELPER_ENV),
+            std::env::var_os(DRIVER_ENV),
+            state_dir.into(),
+        )
+    }
+
+    /// [DriverLaunch::for_host]'s rule for a host at `host_exe`: its helper; else, for a
+    /// packaged host, nothing (the grants belong to the helper, never to the app: a packaged build
+    /// runs computer use only through its helper), so it answers `driver_unavailable` and never
+    /// runs a bare or inherited driver; else an unpackaged host's driver ([choose_executable]).
+    fn plan(
+        host_exe: Option<&Path>,
+        helper_env: Option<std::ffi::OsString>,
+        driver_env: Option<std::ffi::OsString>,
+        state_dir: PathBuf,
+    ) -> Option<Self> {
+        if let Some(helper) = find_helper(host_exe, helper_env) {
+            return Some(Self::through(helper, state_dir));
+        }
+        if host_exe.and_then(enclosing_bundle).is_some() {
+            return None;
+        }
+        Some(Self {
+            executable: choose_executable(host_exe, driver_env)?,
+            state_dir,
+            helper: None,
+        })
+    }
+
+    /// Through `helper`, which runs the driver as its child.
+    pub fn through(helper: HelperApp, state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: helper.executable.clone(),
+            state_dir: state_dir.into(),
+            helper: Some(helper),
+        }
+    }
+
+    /// The driver named by [DRIVER_ENV]; None when computer use is not configured.
+    pub fn from_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let executable = std::env::var_os(DRIVER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self {
+            executable: executable.into(),
+            state_dir: state_dir.into(),
+            helper: None,
+        })
+    }
+
+    /// The helper named by [HELPER_ENV] (the live tests); None when unset or not a GOAT 2 helper.
+    pub fn from_helper_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let app = std::env::var_os(HELPER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self::through(HelperApp::at(Path::new(&app))?, state_dir))
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.state_dir.join(MANIFEST_FILE)
+    }
+
+    /// The exact environment the driver gets, from `host_env`.
+    pub fn environment(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+    ) -> Vec<(String, String)> {
+        self.environment_with_extra(host_env, &[])
+    }
+
+    /// The exact environment the driver gets, from `host_env`, plus allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub fn environment_with_extra(
+        &self,
+        host_env: impl IntoIterator<Item = (String, String)>,
+        extra_env: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = host_env
+            .into_iter()
+            .filter(|(name, _)| PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(name)))
+            .collect();
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        for (name, value) in [
+            ("CUA_DRIVER_RS_HOME", path(self.state_dir.join("home"))),
+            ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_TELEMETRY_ENABLED", "false".into()),
+            ("CUA_DRIVER_RS_UPDATE_CHECK", "false".into()),
+            ("CUA_DRIVER_PERMISSION_MODE", "standard".into()),
+            ("CUA_DRIVER_DISABLE_UNRESTRICTED", "1".into()),
+            (
+                "CUA_DRIVER_CAPABILITY_MANIFEST_FILE",
+                path(self.manifest_path()),
+            ),
+            ("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED", "1".into()),
+        ] {
+            env.push((name.into(), value));
+        }
+        for (name, value) in extra_env {
+            if matches!(
+                name.as_str(),
+                super::private_mode::DRIVER_ALLOWED_PIDS_ENV
+                    | super::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV
+            ) {
+                env.push((name.clone(), value.clone()));
+            }
+        }
+        env
+    }
+}
+
+/// [DriverLaunch::for_host]'s rule: a bundled driver that is a file wins; a host inside an app
+/// bundle (a path with `.app/Contents/`) runs its bundled driver or none, never one an inherited
+/// [DRIVER_ENV] names (a broken bundle answers driver_unavailable); any other host may use a
+/// non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts as packaged.
+fn choose_executable(
+    host_exe: Option<&std::path::Path>,
+    env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let host_exe = host_exe?;
+    let beside = host_exe.parent()?.join(BUNDLED_DRIVER);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let packaged = host_exe
+        .components()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| {
+            matches!(pair, [std::path::Component::Normal(app), std::path::Component::Normal(contents)]
+                if std::path::Path::new(app).extension().is_some_and(|e| e == "app") && *contents == "Contents")
+        });
+    if packaged {
+        return None;
+    }
+    env.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CuaError {
+    #[error("computer use driver could not start: {0}")]
+    Start(String),
+    #[error(
+        "computer use driver reports version {got}, GOAT pins {}",
+        pin::DRIVER_VERSION
+    )]
+    Version { got: String },
+    #[error("{tool} is not allowed by GOAT's capability manifest; nothing was sent")]
+    NotAllowed { tool: String },
+    #[error("{tool} request is invalid: {reason}; nothing was sent")]
+    Invalid { tool: String, reason: String },
+    /// The driver answered with `isError`: a refusal or a failure it reported.
+    #[error("{tool}: {message}")]
+    Tool {
+        tool: String,
+        code: Option<String>,
+        message: String,
+        /// The refusal or failure record as the driver sent it.
+        structured: Option<Box<Value>>,
+    },
+    /// The call left GOAT but no usable answer came back: it may have acted.
+    #[error("{tool}: no answer from the driver ({reason}); the action may have happened")]
+    Unverifiable { tool: String, reason: String },
+    #[error("{tool} answer does not match the pinned contract: {reason}")]
+    Protocol { tool: String, reason: String },
+}
+
+/// An image content item of a driver answer (window screenshots, zoom), as sent: the caller
+/// gets the picture itself, never only a count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+/// A driver answer that was not an error.
+#[derive(Debug, Clone)]
+pub struct ToolReply {
+    pub tool: String,
+    pub structured: Option<Value>,
+    /// The text content items joined by newlines.
+    pub text: String,
+    /// Image content items in answer order.
+    pub images: Vec<ToolImage>,
+}
+
+impl ToolReply {
+    /// The structured result as the contract's output record (cua-driver-sdk typed_success).
+    pub fn typed<O: ToolOutput>(self) -> Result<O, CuaError> {
+        let tool = self.tool;
+        let structured = self.structured.ok_or_else(|| CuaError::Protocol {
+            tool: tool.clone(),
+            reason: "no structuredContent".into(),
+        })?;
+        let output: O = serde_json::from_value(structured).map_err(|e| CuaError::Protocol {
+            tool: tool.clone(),
+            reason: e.to_string(),
+        })?;
+        output
+            .validate()
+            .map_err(|reason| CuaError::Protocol { tool, reason })?;
+        Ok(output)
+    }
+}
+
+/// The helper service's hello (written to stderr before the driver starts, while stdout belongs
+/// to MCP): the pid of the process that holds the grants and its bundle id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperHello {
+    pub pid: u32,
+    pub bundle_id: String,
+}
+
+impl HelperHello {
+    fn parse(line: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value.get("type").and_then(Value::as_str) != Some("hello") {
+            return None;
+        }
+        if value.get("protocol").and_then(Value::as_u64)
+            != Some(super::helper::HELPER_PROTOCOL_VERSION)
+        {
+            return None;
+        }
+        Some(Self {
+            pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
+            bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
+        })
+    }
+}
+
+/// How long the host waits for a helper's hello after MCP is up (it is written before the
+/// driver starts, so it is normally already there).
+const HELLO_WAIT: Duration = Duration::from_secs(2);
+
+/// Count of currently running drivers launched through a helper app. Used to tell the managed
+/// helper installer whether a helper is busy so it never swaps binaries under an active session.
+static ACTIVE_HELPERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// True while at least one driver launched through a computer use helper is active in this host.
+pub fn is_helper_busy() -> bool {
+    ACTIVE_HELPERS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+struct ActiveHelperGuard;
+
+impl ActiveHelperGuard {
+    fn acquire() -> Self {
+        ACTIVE_HELPERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveHelperGuard {
+    fn drop(&mut self) {
+        ACTIVE_HELPERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// EventSourceUserData tag (`"GOATCUA1"` ASCII big-endian) stamped on synthetic CGEvents by
+/// `cua-driver` so the host/helper can discard driver-generated events defense-in-depth.
+pub const DRIVER_EVENT_USER_DATA_TAG: i64 = 0x474F_4154_4355_4131;
+
+/// Callback invoked immediately when the helper's overlay/safety channel emits `{"personStop": ...}`.
+pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
+/// Callback invoked when the helper's overlay/safety channel emits `{"humanInput": ...}`.
+pub type HumanInputCallback =
+    std::sync::Arc<dyn Fn(i64, Option<super::input_log::InputKind>) + Send + Sync>;
+
+/// Callbacks wired to the helper's overlay/safety channel (`--overlay-fd` on GOAT 2 helpers,
+/// legacy fd 3 on adopted GOAT 1 helpers).
+#[derive(Default, Clone)]
+pub struct DriverCallbacks {
+    pub on_emergency_stop: Option<EmergencyStopCallback>,
+    pub on_human_input: Option<HumanInputCallback>,
+}
+
+/// Overlay command acknowledgement sent back over the helper's overlay/safety channel
+/// (`{"ack": <seq>, "ok"?: <bool>, "reason"?: <str>}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayAck {
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
+/// Result of sending an overlay command and waiting for its matching `ack`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayHideOutcome {
+    NoChannel,
+    Confirmed,
+    Unconfirmed(Option<String>),
+    TimedOut,
+    ChannelClosed,
+}
+
+type PendingOverlayAcks = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<OverlayAck>>>,
+>;
+
+/// Grace window between `SIGTERM` (letting `cua-driver`'s `HeldJournal::drop` release modifiers)
+/// and forceful `SIGKILL` escalation.
+#[cfg(unix)]
+const SIGTERM_GRACE: Duration = Duration::from_millis(200);
+
+#[cfg(unix)]
+const SIGTERM_POLL: Duration = Duration::from_millis(10);
+
+#[cfg(unix)]
+fn is_child_pid_running(pid: u32) -> bool {
+    let pid_id = libc::id_t::from(pid);
+    if pid_id <= 1 {
+        return false;
+    }
+    // SAFETY: siginfo_t is plain data; zeroed is a valid initial state.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: non-reaping query of this process's own child.
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid_id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if r != 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    let exited = unsafe { info.si_pid() } != 0;
+    #[cfg(target_os = "macos")]
+    let exited = info.si_pid != 0;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let exited = false;
+    !exited
+}
+
+#[cfg(unix)]
+fn is_child_leader_unreaped(pid: u32) -> bool {
+    let pid = libc::id_t::from(pid);
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: siginfo_t is plain data, zeroed is a valid value; waitid only writes it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a read of this process's own child state; nothing is reaped (WNOWAIT).
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    r == 0
+}
+
+#[cfg(unix)]
+fn process_group_alive(pid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if raw_pid <= 1 {
+        return false;
+    }
+    // SAFETY: signal 0 checks only whether any process remains in the group.
+    let r = unsafe { libc::killpg(raw_pid, 0) };
+    if r == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(unix)]
+fn signal_child(pid: u32, is_process_group: bool, sig: libc::c_int) {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    if is_process_group {
+        // SAFETY: signals only the process group whose leader is our unreaped child.
+        unsafe {
+            libc::killpg(raw_pid, sig);
+        }
+    } else {
+        // SAFETY: signals only our own unreaped direct child process.
+        unsafe {
+            libc::kill(raw_pid, sig);
+        }
+    }
+}
+
+/// Defense-in-depth check for the driver's `GOATCUA1` synthetic event user-data tag.
+fn is_driver_tagged_user_data(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Number(n)) => {
+            n.as_i64() == Some(DRIVER_EVENT_USER_DATA_TAG)
+                || n.as_u64() == Some(DRIVER_EVENT_USER_DATA_TAG as u64)
+        }
+        Some(Value::String(s)) => {
+            s == "GOATCUA1" || s.parse::<i64>().ok() == Some(DRIVER_EVENT_USER_DATA_TAG)
+        }
+        _ => false,
+    }
+}
+
+/// Parses an fd 3 `{"humanInput": ...}` frame into `(at_ms, kind)`, discarding driver-tagged
+/// `GOATCUA1` events and malformed/negative/non-finite ages.
+fn parse_human_input_event(
+    msg: &Value,
+    now_ms: i64,
+) -> Option<(i64, Option<super::input_log::InputKind>)> {
+    let hi = msg.get("humanInput")?.as_object()?;
+    if is_driver_tagged_user_data(hi.get("userData")) {
+        return None;
+    }
+    let age_ms = match hi.get("ageMs") {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                if i < 0 {
+                    return None;
+                }
+                i
+            } else if let Some(u) = n.as_u64() {
+                i64::try_from(u).unwrap_or(i64::MAX)
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() || f < 0.0 {
+                    return None;
+                }
+                f as i64
+            } else {
+                return None;
+            }
+        }
+        None => 0,
+        Some(_) => return None,
+    };
+    let at = now_ms.saturating_sub(age_ms.max(0));
+    let kind = match hi.get("source").and_then(Value::as_str) {
+        Some("pointer") => Some(super::input_log::InputKind::Pointer),
+        Some("keyboard") => Some(super::input_log::InputKind::Keyboard),
+        _ => None,
+    };
+    Some((at, kind))
+}
+
+#[cfg(target_os = "macos")]
+mod macos_spawn {
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    use rmcp::RoleClient;
+    use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
+    use rmcp::transport::Transport;
+    use rmcp::transport::async_rw::AsyncRwTransport;
+
+    use super::{
+        OVERLAY_CHILD_FD, is_child_leader_unreaped, is_child_pid_running, process_group_alive,
+        signal_child,
+    };
+
+    const CHILD_MIN_SRC_FD: libc::c_int = OVERLAY_CHILD_FD + 1;
+    const GRACEFUL_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn set_cloexec(fd: &OwnedFd) -> std::io::Result<()> {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `fd` is an open descriptor owned by this caller.
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::FD_CLOEXEC == 0 {
+            // SAFETY: setting `FD_CLOEXEC` on our owned descriptor.
+            if unsafe { libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `fd` is an open descriptor owned by this caller.
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::O_NONBLOCK != 0 {
+            // SAFETY: clearing `O_NONBLOCK` on our owned child pipe end; `FD_CLOEXEC` is
+            // controlled by `F_SETFD` and remains untouched.
+            if unsafe { libc::fcntl(raw, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves `fd` to a descriptor `>= min_fd` with `FD_CLOEXEC` set atomically so `adddup2`
+    /// onto `0..=3` can never collide with any source descriptor.
+    fn ensure_fd_at_least(fd: OwnedFd, min_fd: libc::c_int) -> std::io::Result<OwnedFd> {
+        let raw = fd.as_raw_fd();
+        if raw >= min_fd {
+            set_cloexec(&fd)?;
+            return Ok(fd);
+        }
+        // SAFETY: `raw` is open and owned by `fd`; `F_DUPFD_CLOEXEC` duplicates it atomically
+        // onto the lowest available descriptor `>= min_fd` with `FD_CLOEXEC` set.
+        let duped = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, min_fd) };
+        if duped < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `duped` is a freshly created descriptor owned solely here.
+        let moved = unsafe { OwnedFd::from_raw_fd(duped) };
+        drop(fd);
+        Ok(moved)
+    }
+
+    /// Creates an anonymous pipe on macOS with `FD_CLOEXEC` set atomically in the kernel on
+    /// both descriptors at `open()` time (zero `pipe()` -> `F_SETFD` leak window). Uses a `0600`
+    /// FIFO in the already-verified `0700` `dir`, opens both ends with `O_CLOEXEC | O_NOFOLLOW |
+    /// O_NONBLOCK`, verifies matching user-owned `S_IFIFO` `(st_dev, st_ino)`, and unlinks the
+    /// path immediately. Both returned descriptors start `O_NONBLOCK` and `FD_CLOEXEC`.
+    fn make_atomic_cloexec_pipe(dir: &Path) -> std::io::Result<(OwnedFd, OwnedFd)> {
+        struct UnlinkOnDrop(CString);
+        impl Drop for UnlinkOnDrop {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is a valid NUL-terminated path created in `dir`.
+                unsafe {
+                    libc::unlink(self.0.as_ptr());
+                }
+            }
+        }
+
+        let fifo_path = dir.join(format!(
+            ".cua-pipe-{}-{}.fifo",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fifo_c = os_str_to_cstring(fifo_path.as_os_str())?;
+        // SAFETY: `fifo_c` is a valid NUL-terminated path inside user-owned `0700` `dir`.
+        if unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let unlink_guard = UnlinkOnDrop(fifo_c);
+
+        // SAFETY: `O_CLOEXEC` sets `FD_CLOEXEC` atomically at open time; `O_NOFOLLOW` refuses
+        // symlinks; `O_NONBLOCK` returns immediately before the writer opens.
+        let r_raw = unsafe {
+            libc::open(
+                unlink_guard.0.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if r_raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `r_raw` is a newly opened descriptor owned exclusively here.
+        let read_fd = unsafe { OwnedFd::from_raw_fd(r_raw) };
+
+        // SAFETY: `read_fd` is already open on the FIFO, so `O_WRONLY | O_NONBLOCK` succeeds
+        // immediately with `FD_CLOEXEC` set atomically in the kernel.
+        let w_raw = unsafe {
+            libc::open(
+                unlink_guard.0.as_ptr(),
+                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if w_raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `w_raw` is a newly opened descriptor owned exclusively here.
+        let write_fd = unsafe { OwnedFd::from_raw_fd(w_raw) };
+
+        // Unlink immediately so the FIFO stays anonymous on disk.
+        drop(unlink_guard);
+
+        // SAFETY: `stat` is plain data; `fstat` only reads our owned descriptors.
+        let (r_stat, w_stat, me) = unsafe {
+            let mut rs: libc::stat = std::mem::zeroed();
+            let mut ws: libc::stat = std::mem::zeroed();
+            if libc::fstat(read_fd.as_raw_fd(), &mut rs) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fstat(write_fd.as_raw_fd(), &mut ws) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            (rs, ws, libc::geteuid())
+        };
+        if (r_stat.st_mode & libc::S_IFMT) != libc::S_IFIFO
+            || (w_stat.st_mode & libc::S_IFMT) != libc::S_IFIFO
+            || r_stat.st_uid != me
+            || r_stat.st_dev != w_stat.st_dev
+            || r_stat.st_ino != w_stat.st_ino
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "anonymous pipe inode verification failed",
+            ));
+        }
+
+        Ok((read_fd, write_fd))
+    }
+
+    fn os_str_to_cstring(s: &OsStr) -> std::io::Result<CString> {
+        CString::new(s.as_bytes()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "argument or path contains interior NUL byte",
+            )
+        })
+    }
+
+    struct FileActionsGuard(libc::posix_spawn_file_actions_t);
+
+    impl FileActionsGuard {
+        fn new() -> std::io::Result<Self> {
+            let mut raw: libc::posix_spawn_file_actions_t = std::ptr::null_mut();
+            // SAFETY: initializes `posix_spawn_file_actions_t`.
+            let rc = unsafe { libc::posix_spawn_file_actions_init(&mut raw) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(Self(raw))
+        }
+
+        fn add_dup2(&mut self, src: libc::c_int, dst: libc::c_int) -> std::io::Result<()> {
+            // SAFETY: `self.0` is an initialized file actions object.
+            let rc = unsafe { libc::posix_spawn_file_actions_adddup2(&mut self.0, src, dst) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(())
+        }
+
+        fn add_chdir(&mut self, cwd: &CString) -> std::io::Result<()> {
+            // SAFETY: `self.0` is initialized and `cwd` is a valid NUL-terminated path.
+            let rc =
+                unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut self.0, cwd.as_ptr()) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for FileActionsGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was initialized in `FileActionsGuard::new`.
+            unsafe {
+                let _ = libc::posix_spawn_file_actions_destroy(&mut self.0);
+            }
+        }
+    }
+
+    struct SpawnAttrGuard(libc::posix_spawnattr_t);
+
+    impl SpawnAttrGuard {
+        fn new() -> std::io::Result<Self> {
+            let mut raw: libc::posix_spawnattr_t = std::ptr::null_mut();
+            // SAFETY: initializes `posix_spawnattr_t`.
+            let rc = unsafe { libc::posix_spawnattr_init(&mut raw) };
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            Ok(Self(raw))
+        }
+    }
+
+    impl Drop for SpawnAttrGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was initialized in `SpawnAttrGuard::new`.
+            unsafe {
+                let _ = libc::posix_spawnattr_destroy(&mut self.0);
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReapState {
+        /// Direct child `pid` is unreaped; signalling and non-blocking checks are valid under the
+        /// mutex and cannot race with reaping or PID reuse.
+        Unreaped(libc::pid_t),
+        /// A single blocking reaper owns `waitpid(pid, 0)` after `SIGKILL`; no second reaper may
+        /// start and no further signals may be sent.
+        Reaping,
+        /// `waitpid` has reaped `pid` (or confirmed `ECHILD`); OS PID reuse may now occur.
+        Reaped,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReapPoll {
+        StillRunning,
+        Reaping,
+        Reaped,
+    }
+
+    /// Single-owner coordinator for every signal, liveness query, and reap of one `posix_spawn`
+    /// helper child. Shared by `PosixSpawnTransport`, `CuaDriver`, and `DriverKillHandle` so
+    /// signalling and reaping can never race (preventing signals to recycled PIDs/groups) and
+    /// cancelling `close()` can never launch a second concurrent `waitpid`.
+    pub(super) struct ChildLifecycle {
+        state: Mutex<ReapState>,
+        done: Condvar,
+    }
+
+    impl ChildLifecycle {
+        pub(super) fn new(pid: libc::pid_t) -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new(ReapState::Unreaped(pid)),
+                done: Condvar::new(),
+            })
+        }
+
+        pub(super) fn pid(&self) -> Option<u32> {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => u32::try_from(pid).ok(),
+                ReapState::Reaping | ReapState::Reaped => None,
+            }
+        }
+
+        pub(super) fn is_running(&self) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => u32::try_from(pid).is_ok_and(is_child_pid_running),
+                ReapState::Reaping | ReapState::Reaped => false,
+            }
+        }
+
+        pub(super) fn is_alive(&self, is_group: bool) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Unreaped(pid) => {
+                    let Ok(u_pid) = u32::try_from(pid) else {
+                        return false;
+                    };
+                    if !is_child_leader_unreaped(u_pid) {
+                        return false;
+                    }
+                    if is_group {
+                        process_group_alive(u_pid)
+                    } else {
+                        is_child_pid_running(u_pid)
+                    }
+                }
+                ReapState::Reaping | ReapState::Reaped => false,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn is_reaped(&self) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            *guard == ReapState::Reaped
+        }
+
+        /// Sends `sig` to the unreaped child (or its process group) while holding the lifecycle
+        /// mutex, guaranteeing `waitpid` cannot reap the child and allow PID reuse between the
+        /// unreaped check and `killpg`/`kill`.
+        pub(super) fn signal(&self, is_group: bool, sig: libc::c_int) -> bool {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let ReapState::Unreaped(pid) = *guard else {
+                return false;
+            };
+            let Ok(u_pid) = u32::try_from(pid) else {
+                return false;
+            };
+            if !is_child_leader_unreaped(u_pid) {
+                return false;
+            }
+            signal_child(u_pid, is_group, sig);
+            true
+        }
+
+        fn try_reap_nonblocking(&self) -> ReapPoll {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                ReapState::Reaped => ReapPoll::Reaped,
+                ReapState::Reaping => ReapPoll::Reaping,
+                ReapState::Unreaped(pid) => {
+                    let Ok(u_pid) = u32::try_from(pid) else {
+                        *guard = ReapState::Reaped;
+                        self.done.notify_all();
+                        return ReapPoll::Reaped;
+                    };
+                    // Check without reaping first (`WNOWAIT`): if the leader has already exited
+                    // as a zombie while a descendant in its process group lingers, sweep the group
+                    // BEFORE `waitpid` reaps the leader and releases its pgid.
+                    // SAFETY: `siginfo_t` is plain data; `waitid(WNOWAIT)` does not reap.
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    let r = unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            u_pid,
+                            &mut info,
+                            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                        )
+                    };
+                    if r == 0 && info.si_pid == 0 {
+                        return ReapPoll::StillRunning;
+                    }
+                    if r == 0 {
+                        // SAFETY: leader is an unreaped zombie, so pgid `pid` is still ours.
+                        unsafe {
+                            let _ = libc::killpg(pid, libc::SIGKILL);
+                        }
+                    }
+                    let mut status: libc::c_int = 0;
+                    // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
+                    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                    if waited == pid
+                        || (waited < 0
+                            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+                    {
+                        *guard = ReapState::Reaped;
+                        self.done.notify_all();
+                        ReapPoll::Reaped
+                    } else {
+                        ReapPoll::StillRunning
+                    }
+                }
+            }
+        }
+
+        /// Idempotently transitions `Unreaped(pid) -> Reaping` under the mutex, sends `SIGKILL`
+        /// to the child's process group under the same mutex, and starts at most ONE blocking
+        /// reaper task that transitions `Reaping -> Reaped` upon `waitpid` completion.
+        pub(super) fn force_kill_and_start_reap(self: &Arc<Self>) {
+            let pid_to_reap = {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match *guard {
+                    ReapState::Reaped | ReapState::Reaping => return,
+                    ReapState::Unreaped(pid) => {
+                        // Signal the whole process group BEFORE any `waitpid` can reap a zombie
+                        // leader and release its pgid, so orphaned descendants never survive.
+                        if let Ok(u_pid) = u32::try_from(pid)
+                            && is_child_leader_unreaped(u_pid)
+                        {
+                            // SAFETY: signals only the process group led by our unreaped child.
+                            if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
+                                // SAFETY: fallback to the unreaped direct child itself.
+                                unsafe {
+                                    libc::kill(pid, libc::SIGKILL);
+                                }
+                            }
+                        }
+                        let mut status: libc::c_int = 0;
+                        // SAFETY: `pid` is our own unreaped direct child; guarded by `self.state`.
+                        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                        if waited == pid
+                            || (waited < 0
+                                && std::io::Error::last_os_error().raw_os_error()
+                                    == Some(libc::ECHILD))
+                        {
+                            *guard = ReapState::Reaped;
+                            self.done.notify_all();
+                            return;
+                        }
+                        *guard = ReapState::Reaping;
+                        pid
+                    }
+                }
+            };
+
+            let lifecycle = Arc::clone(self);
+            let reap = move || {
+                reap_blocking(pid_to_reap);
+                let mut guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = ReapState::Reaped;
+                lifecycle.done.notify_all();
+            };
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn_blocking(reap);
+            } else {
+                reap();
+            }
+        }
+
+        async fn wait_until_reaped(self: &Arc<Self>) {
+            let lifecycle = Arc::clone(self);
+            let _ = tokio::task::spawn_blocking(move || {
+                let guard = lifecycle.state.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = lifecycle
+                    .done
+                    .wait_while(guard, |state| *state != ReapState::Reaped)
+                    .unwrap_or_else(|e| e.into_inner());
+            })
+            .await;
+        }
+
+        pub(super) async fn wait_or_kill_and_reap(self: &Arc<Self>, timeout: Duration) {
+            let deadline = tokio::time::Instant::now() + timeout;
+            loop {
+                match self.try_reap_nonblocking() {
+                    ReapPoll::Reaped => return,
+                    ReapPoll::Reaping => {
+                        self.wait_until_reaped().await;
+                        return;
+                    }
+                    ReapPoll::StillRunning => {}
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.force_kill_and_start_reap();
+            self.wait_until_reaped().await;
+        }
+    }
+
+    fn kill_unreaped_child_group(pid: libc::pid_t) {
+        if let Ok(u_pid) = u32::try_from(pid)
+            && is_child_leader_unreaped(u_pid)
+        {
+            // SAFETY: signals only the process group led by our unreaped direct child.
+            if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 {
+                // SAFETY: fallback to the unreaped direct child itself.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    fn reap_blocking(pid: libc::pid_t) {
+        let mut status: libc::c_int = 0;
+        loop {
+            // SAFETY: `pid` is our own unreaped direct child.
+            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if r == pid
+                || (r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
+            {
+                break;
+            }
+        }
+    }
+
+    /// MCP client transport backed by a helper spawned directly with macOS `posix_spawn`:
+    /// zero `pre_exec`, zero `fork()`, atomic `O_CLOEXEC` pipes, and single-owner reaping.
+    pub(super) struct PosixSpawnTransport {
+        lifecycle: Arc<ChildLifecycle>,
+        transport: AsyncRwTransport<
+            RoleClient,
+            tokio::net::unix::pipe::Receiver,
+            tokio::net::unix::pipe::Sender,
+        >,
+    }
+
+    impl PosixSpawnTransport {
+        pub(super) fn id(&self) -> Option<u32> {
+            self.lifecycle.pid()
+        }
+
+        pub(super) fn lifecycle(&self) -> Arc<ChildLifecycle> {
+            Arc::clone(&self.lifecycle)
+        }
+    }
+
+    impl Drop for PosixSpawnTransport {
+        fn drop(&mut self) {
+            self.lifecycle.force_kill_and_start_reap();
+        }
+    }
+
+    impl Transport<RoleClient> for PosixSpawnTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: TxJsonRpcMessage<RoleClient>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            self.transport.send(item)
+        }
+
+        fn receive(
+            &mut self,
+        ) -> impl std::future::Future<Output = Option<RxJsonRpcMessage<RoleClient>>> + Send
+        {
+            self.transport.receive()
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            let res = self.transport.close().await;
+            self.lifecycle
+                .wait_or_kill_and_reap(GRACEFUL_WAIT_TIMEOUT)
+                .await;
+            res
+        }
+    }
+
+    pub(super) struct SpawnedHelper {
+        pub(super) transport: PosixSpawnTransport,
+        pub(super) stderr: tokio::net::unix::pipe::Receiver,
+        pub(super) overlay_host: std::os::unix::net::UnixStream,
+    }
+
+    /// Spawns a macOS computer use helper via kernel `posix_spawn` with
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT`, `POSIX_SPAWN_SETPGROUP`, `POSIX_SPAWN_SETSIGDEF` (SIGPIPE),
+    /// `POSIX_SPAWN_SETSIGMASK`, `posix_spawn_file_actions_addchdir_np`, and atomic child-only
+    /// `posix_spawn_file_actions_adddup2` onto fds 0/1/2/3.
+    ///
+    /// Neither the overlay socket nor any stdio descriptor ever has `FD_CLOEXEC` cleared in the
+    /// parent process, so unrelated concurrent spawns in the host cannot inherit them.
+    pub(super) fn spawn_helper(
+        executable: &Path,
+        args: &[&OsStr],
+        env: &[(String, String)],
+        cwd: &Path,
+    ) -> std::io::Result<SpawnedHelper> {
+        let resolved_exe = if executable.is_relative() {
+            std::env::current_dir()?.join(executable)
+        } else {
+            executable.to_path_buf()
+        };
+        let exe_c = os_str_to_cstring(resolved_exe.as_os_str())?;
+        let cwd_c = os_str_to_cstring(cwd.as_os_str())?;
+
+        let mut argv_c = Vec::with_capacity(args.len() + 1);
+        argv_c.push(exe_c.clone());
+        for arg in args {
+            argv_c.push(os_str_to_cstring(arg)?);
+        }
+        let mut argv_ptrs: Vec<*mut libc::c_char> =
+            argv_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+        argv_ptrs.push(std::ptr::null_mut());
+
+        // Deduplicate env keys (last wins, matching std::process::Command::envs).
+        let mut deduped: Vec<(&str, &str)> = Vec::with_capacity(env.len());
+        for (k, v) in env {
+            if let Some(slot) = deduped.iter_mut().find(|(ek, _)| *ek == k.as_str()) {
+                slot.1 = v.as_str();
+            } else {
+                deduped.push((k.as_str(), v.as_str()));
+            }
+        }
+        let mut envp_c = Vec::with_capacity(deduped.len());
+        for (k, v) in deduped {
+            if k.contains('=') || k.as_bytes().contains(&0) || v.as_bytes().contains(&0) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid helper environment entry",
+                ));
+            }
+            envp_c.push(CString::new(format!("{k}={v}")).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helper environment contains NUL byte",
+                )
+            })?);
+        }
+        let mut envp_ptrs: Vec<*mut libc::c_char> =
+            envp_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+        envp_ptrs.push(std::ptr::null_mut());
+
+        let (stdin_r, stdin_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (stdout_r, stdout_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (stderr_r, stderr_w) = make_atomic_cloexec_pipe(cwd)?;
+        let (overlay_host, overlay_child_stream) = std::os::unix::net::UnixStream::pair()?;
+        overlay_host.set_nonblocking(true)?;
+        // Child ends must be blocking (matching standard stdio pipes); parent ends keep O_NONBLOCK
+        // for Tokio pipe registration. `FD_CLOEXEC` was set atomically at open() and is never cleared.
+        clear_nonblocking(&stdin_r)?;
+        clear_nonblocking(&stdout_w)?;
+        clear_nonblocking(&stderr_w)?;
+
+        // Ensure every child source descriptor is >= 4 with FD_CLOEXEC intact so adddup2 onto
+        // 0, 1, 2, 3 has zero overlap and parent descriptors remain strictly close-on-exec.
+        let stdin_r = ensure_fd_at_least(stdin_r, CHILD_MIN_SRC_FD)?;
+        let stdout_w = ensure_fd_at_least(stdout_w, CHILD_MIN_SRC_FD)?;
+        let stderr_w = ensure_fd_at_least(stderr_w, CHILD_MIN_SRC_FD)?;
+        let overlay_child =
+            ensure_fd_at_least(OwnedFd::from(overlay_child_stream), CHILD_MIN_SRC_FD)?;
+
+        let mut actions = FileActionsGuard::new()?;
+        actions.add_chdir(&cwd_c)?;
+        actions.add_dup2(stdin_r.as_raw_fd(), libc::STDIN_FILENO)?;
+        actions.add_dup2(stdout_w.as_raw_fd(), libc::STDOUT_FILENO)?;
+        actions.add_dup2(stderr_w.as_raw_fd(), libc::STDERR_FILENO)?;
+        actions.add_dup2(overlay_child.as_raw_fd(), OVERLAY_CHILD_FD)?;
+
+        let mut attr = SpawnAttrGuard::new()?;
+        // SAFETY: `attr.0` is initialized; flags isolate child fds, start a new process group,
+        // clear inherited signal mask, and reset SIGPIPE to SIG_DFL (matching Rust std).
+        unsafe {
+            let flags = (libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+                | libc::POSIX_SPAWN_SETPGROUP
+                | libc::POSIX_SPAWN_SETSIGDEF
+                | libc::POSIX_SPAWN_SETSIGMASK) as libc::c_short;
+            let rc = libc::posix_spawnattr_setflags(&mut attr.0, flags);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let rc = libc::posix_spawnattr_setpgroup(&mut attr.0, 0);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let mut sigdef: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut sigdef);
+            libc::sigaddset(&mut sigdef, libc::SIGPIPE);
+            let rc = libc::posix_spawnattr_setsigdefault(&mut attr.0, &sigdef);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+            let mut sigmask: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut sigmask);
+            let rc = libc::posix_spawnattr_setsigmask(&mut attr.0, &sigmask);
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc));
+            }
+        }
+
+        let mut child_pid: libc::pid_t = 0;
+        // SAFETY: all pointers (`exe_c`, `actions.0`, `attr.0`, `argv_ptrs`, `envp_ptrs`) are
+        // valid and null-terminated for the duration of this synchronous `posix_spawn` call.
+        let rc = unsafe {
+            libc::posix_spawn(
+                &mut child_pid,
+                exe_c.as_ptr(),
+                &actions.0,
+                &attr.0,
+                argv_ptrs.as_ptr(),
+                envp_ptrs.as_ptr(),
+            )
+        };
+        // Close all child ends in the parent immediately (on both success and failure) so EOF
+        // fires cleanly when the helper exits.
+        drop(stdin_r);
+        drop(stdout_w);
+        drop(stderr_w);
+        drop(overlay_child);
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc));
+        }
+
+        let stdin_tx =
+            tokio::net::unix::pipe::Sender::from_owned_fd(stdin_w).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+        let stdout_rx =
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stdout_r).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+        let stderr_rx =
+            tokio::net::unix::pipe::Receiver::from_owned_fd(stderr_r).inspect_err(|_| {
+                kill_unreaped_child_group(child_pid);
+                reap_blocking(child_pid);
+            })?;
+
+        let transport = PosixSpawnTransport {
+            lifecycle: ChildLifecycle::new(child_pid),
+            transport: AsyncRwTransport::new(stdout_rx, stdin_tx),
+        };
+        Ok(SpawnedHelper {
+            transport,
+            stderr: stderr_rx,
+            overlay_host,
+        })
+    }
+}
+
+fn spawn_stderr_reader(
+    stderr: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>>,
+) {
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut seen = hello.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.is_none()
+                && let Some(h) = HelperHello::parse(&line)
+            {
+                *seen = Some(h);
+                continue;
+            }
+            drop(seen);
+            tracing::debug!(target: "goat2_host::cua::driver", "{line}");
+        }
+    });
+}
+
+#[cfg(unix)]
+fn attach_overlay_channel(
+    host_stream: std::os::unix::net::UnixStream,
+    on_emergency_stop: Option<EmergencyStopCallback>,
+    on_human_input: Option<HumanInputCallback>,
+    overlay_acks: &PendingOverlayAcks,
+) -> (
+    Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    OverlayTaskGuard,
+) {
+    let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) else {
+        return (None, OverlayTaskGuard(overlay_tasks));
+    };
+    let (read_half, mut write_half) = tokio_stream.into_split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    overlay_tasks.push(tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        while let Some(line) = rx.recv().await {
+            if write_half.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            if write_half.flush().await.is_err() {
+                break;
+            }
+        }
+    }));
+    let acks_reader = overlay_acks.clone();
+    overlay_tasks.push(tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(read_half).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg.get("personStop").is_some_and(|v| !v.is_null())
+                && let Some(cb) = on_emergency_stop.as_ref()
+            {
+                cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+            }
+            if let Some(seq) = msg.get("ack").and_then(Value::as_u64) {
+                let ok = msg.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let reason = msg.get("reason").and_then(Value::as_str).map(str::to_owned);
+                if let Some(waiter) = acks_reader
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&seq)
+                {
+                    let _ = waiter.send(OverlayAck { ok, reason });
+                }
+            }
+            if let Some((at, kind)) = parse_human_input_event(&msg, now_wall_ms())
+                && let Some(cb) = on_human_input.as_ref()
+            {
+                cb(at, kind);
+            }
+        }
+        // Channel closed (EOF/error): wake every pending ack waiter immediately.
+        acks_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }));
+    (Some(tx), OverlayTaskGuard(overlay_tasks))
+}
+
+#[cfg(unix)]
+fn now_wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Non-blocking kill handle for an active driver process, stored outside the engine's async
+/// mutex so emergency stop can immediately abort in-flight calls and terminate the driver
+/// without waiting on any call deadline.
+pub struct DriverKillHandle {
+    cancel_token: Option<rmcp::service::RunningServiceCancellationToken>,
+    pid: Option<u32>,
+    is_process_group: bool,
+    #[cfg(target_os = "macos")]
+    lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
+    abort_tx: tokio::sync::watch::Sender<bool>,
+    overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+}
+
+struct OverlayTaskGuard(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for OverlayTaskGuard {
+    fn drop(&mut self) {
+        for task in self.0.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+impl DriverKillHandle {
+    /// Queues an overlay command JSON line (`{"seq":0,"command":<command>}\n`) on the helper's
+    /// fd 3 channel without taking/closing the sender, so non-blocking callbacks and drop guards
+    /// can hide or transition the overlay without holding the engine mutex.
+    pub fn send_overlay_command(&self, command: Value) {
+        if let Some(tx) = self.overlay_tx.as_ref() {
+            let payload = serde_json::json!({
+                "seq": 0,
+                "command": command,
+            });
+            let _ = tx.send(format!("{payload}\n"));
+        }
+    }
+
+    /// Immediately hides any active native overlay without taking/closing the overlay sender.
+    pub fn send_overlay_hide(&self) {
+        self.send_overlay_command(serde_json::json!({"op": "hide"}));
+    }
+
+    /// Immediately hides any active native overlay with an explicit machine reason (e.g.
+    /// `"human_input"` or `"screen_locked"`) without taking/closing the overlay sender.
+    pub fn send_overlay_hide_with_reason(&self, reason: &str) {
+        self.send_overlay_command(serde_json::json!({"op": "hide", "reason": reason}));
+    }
+
+    /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
+    /// cancels the MCP client service, and terminates the child process/group (`SIGTERM` first
+    /// so `cua-driver`'s `HeldJournal` can release held modifiers/buttons, escalating to `SIGKILL`
+    /// after a 200 ms grace window if the child/group is still alive and unreaped).
+    pub fn kill_now(&mut self) {
+        #[cfg(unix)]
+        let grace = SIGTERM_GRACE;
+        #[cfg(not(unix))]
+        let grace = Duration::from_millis(200);
+        self.kill_now_with_grace(grace);
+    }
+
+    /// Like [DriverKillHandle::kill_now], with a configurable `SIGTERM` -> `SIGKILL` grace window.
+    pub fn kill_now_with_grace(&mut self, grace: Duration) {
+        if let Some(tx) = self.overlay_tx.take() {
+            let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
+        }
+        let _ = self.abort_tx.send(true);
+        if let Some(token) = self.cancel_token.take() {
+            token.cancel();
+        }
+        #[cfg(not(unix))]
+        let _ = grace;
+        #[cfg(target_os = "macos")]
+        if let Some(lifecycle) = self.lifecycle.as_ref() {
+            let is_group = self.is_process_group;
+            if lifecycle.signal(is_group, libc::SIGTERM) {
+                let lifecycle = std::sync::Arc::clone(lifecycle);
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        let deadline = tokio::time::Instant::now() + grace;
+                        while tokio::time::Instant::now() < deadline {
+                            if !lifecycle.is_alive(is_group) {
+                                return;
+                            }
+                            tokio::time::sleep(SIGTERM_POLL).await;
+                        }
+                        if lifecycle.is_alive(is_group) {
+                            lifecycle.signal(is_group, libc::SIGKILL);
+                        }
+                    });
+                } else {
+                    let _ = std::thread::Builder::new()
+                        .name("cua-sigkill-escalate".into())
+                        .spawn(move || {
+                            let deadline = tokio::time::Instant::now() + grace;
+                            while tokio::time::Instant::now() < deadline {
+                                if !lifecycle.is_alive(is_group) {
+                                    return;
+                                }
+                                std::thread::sleep(SIGTERM_POLL);
+                            }
+                            if lifecycle.is_alive(is_group) {
+                                lifecycle.signal(is_group, libc::SIGKILL);
+                            }
+                        });
+                }
+            }
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid
+            && is_child_leader_unreaped(pid)
+        {
+            let is_group = self.is_process_group;
+            let still_alive = |pid: u32, is_group: bool| -> bool {
+                if !is_child_leader_unreaped(pid) {
+                    return false;
+                }
+                if is_group {
+                    process_group_alive(pid)
+                } else {
+                    is_child_pid_running(pid)
+                }
+            };
+            signal_child(pid, is_group, libc::SIGTERM);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let deadline = tokio::time::Instant::now() + grace;
+                    while tokio::time::Instant::now() < deadline {
+                        if !still_alive(pid, is_group) {
+                            return;
+                        }
+                        tokio::time::sleep(SIGTERM_POLL).await;
+                    }
+                    if still_alive(pid, is_group) {
+                        signal_child(pid, is_group, libc::SIGKILL);
+                    }
+                });
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("cua-sigkill-escalate".into())
+                    .spawn(move || {
+                        let deadline = std::time::Instant::now() + grace;
+                        while std::time::Instant::now() < deadline {
+                            if !still_alive(pid, is_group) {
+                                return;
+                            }
+                            std::thread::sleep(SIGTERM_POLL);
+                        }
+                        if still_alive(pid, is_group) {
+                            signal_child(pid, is_group, libc::SIGKILL);
+                        }
+                    });
+            }
+        }
+    }
+}
+
+/// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
+pub struct CuaDriver {
+    client: RunningService<RoleClient, ()>,
+    manifest: String,
+    pid: Option<u32>,
+    version: String,
+    helper: Option<HelperHello>,
+    abort_tx: tokio::sync::watch::Sender<bool>,
+    abort_rx: tokio::sync::watch::Receiver<bool>,
+    overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    overlay_seq: std::sync::atomic::AtomicU64,
+    overlay_acks: PendingOverlayAcks,
+    _overlay_tasks: OverlayTaskGuard,
+    /// The helper's process group, ended with the driver (used on non-`macos_spawn` paths;
+    /// macOS `posix_spawn` helpers coordinate group kill + reaping exclusively through
+    /// `child_lifecycle`).
+    _group: Option<ProcessGroup>,
+    #[cfg(target_os = "macos")]
+    child_lifecycle: Option<std::sync::Arc<macos_spawn::ChildLifecycle>>,
+    _active_helper: Option<ActiveHelperGuard>,
+}
+
+/// A child started as the leader of its own process group: dropping this sends SIGKILL to the
+/// whole group, so a helper's service and driver never outlive the host's handle on them.
+pub struct ProcessGroup(pub u32);
+
+impl ProcessGroup {
+    /// Whether the group's leader is still this process's unreaped child (running or a zombie):
+    /// only then can the group id not have been handed to another group. waitid with WNOWAIT
+    /// reaps nothing; a leader already reaped answers ECHILD.
+    pub fn leader_unreaped(&self) -> bool {
+        #[cfg(unix)]
+        {
+            is_child_leader_unreaped(self.0)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // Only while the leader is still ours (lane G P2): once it has been reaped and its group
+        // is gone, the id may belong to an unrelated group, which must never be signalled.
+        #[cfg(unix)]
+        if self.leader_unreaped()
+            && let Ok(pgid) = libc::pid_t::try_from(self.0)
+        {
+            // SAFETY: signals only the group whose leader is this host's unreaped child.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl CuaDriver {
+    /// Write `manifest_text` to the private state dir, start the driver and check its version.
+    pub async fn start(launch: &DriverLaunch, manifest_text: &str) -> Result<Self, CuaError> {
+        Self::start_with_callbacks(launch, manifest_text, None).await
+    }
+
+    /// Start the driver with an optional immediate emergency-stop callback wired to the helper's
+    /// fd 3 overlay/safety channel (`{"personStop": ...}`).
+    pub async fn start_with_callbacks(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        on_emergency_stop: Option<EmergencyStopCallback>,
+    ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks(
+            launch,
+            manifest_text,
+            DriverCallbacks {
+                on_emergency_stop,
+                on_human_input: None,
+            },
+        )
+        .await
+    }
+
+    /// Start the driver with an optional emergency-stop callback and allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub async fn start_with_options(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        on_emergency_stop: Option<EmergencyStopCallback>,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks_and_options(
+            launch,
+            manifest_text,
+            DriverCallbacks {
+                on_emergency_stop,
+                on_human_input: None,
+            },
+            extra_env,
+        )
+        .await
+    }
+
+    /// Start the driver with fd 3 overlay/safety callbacks (`personStop`, `humanInput`, and
+    /// overlay command `ack` tracking).
+    pub async fn start_with_driver_callbacks(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+    ) -> Result<Self, CuaError> {
+        Self::start_with_driver_callbacks_and_options(launch, manifest_text, callbacks, &[]).await
+    }
+
+    /// Start the driver with fd 3 overlay/safety callbacks and allowlisted display-mask
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    pub async fn start_with_driver_callbacks_and_options(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, CuaError> {
+        let DriverCallbacks {
+            on_emergency_stop,
+            on_human_input,
+        } = callbacks;
+        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+            .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        let env = launch.environment_with_extra(std::env::vars(), extra_env);
+        let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
+        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
+        let overlay_acks: PendingOverlayAcks = Default::default();
+
+        #[cfg(target_os = "macos")]
+        let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if let Some(helper) =
+            launch.helper.as_ref()
+        {
+            let manifest_path = launch.manifest_path();
+            let fd_arg = OVERLAY_CHILD_FD.to_string();
+            let mut args: Vec<&std::ffi::OsStr> = vec![
+                std::ffi::OsStr::new("--mcp"),
+                std::ffi::OsStr::new("--capability-manifest"),
+                manifest_path.as_os_str(),
+            ];
+            if helper.supports_explicit_overlay_fd() {
+                args.push(std::ffi::OsStr::new(OVERLAY_FD_ARG));
+                args.push(std::ffi::OsStr::new(&fd_arg));
+            }
+            let spawned =
+                macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)
+                    .map_err(|e| {
+                        CuaError::Start(format!("{}: {e}", launch.executable.display()))
+                    })?;
+            let pid = spawned.transport.id();
+            let lifecycle = spawned.transport.lifecycle();
+            let (overlay_tx, overlay_tasks) = attach_overlay_channel(
+                spawned.overlay_host,
+                on_emergency_stop,
+                on_human_input,
+                &overlay_acks,
+            );
+            spawn_stderr_reader(spawned.stderr, hello.clone());
+            let client = ()
+                .serve(spawned.transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
+        } else {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            command
+                .args(["mcp", "--direct", "--embedded"])
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+            let (transport, stderr) = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let pid = transport.id();
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, None, None, OverlayTaskGuard(Vec::new()), client)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let (pid, overlay_tx, overlay_tasks, client) = {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            if let Some(helper) = launch.helper.as_ref() {
+                command
+                    .arg("--mcp")
+                    .arg("--capability-manifest")
+                    .arg(launch.manifest_path());
+                #[cfg(unix)]
+                if helper.supports_explicit_overlay_fd() {
+                    command
+                        .arg(OVERLAY_FD_ARG)
+                        .arg(OVERLAY_CHILD_FD.to_string());
+                }
+                #[cfg(not(unix))]
+                let _ = helper;
+            } else {
+                command.args(["mcp", "--direct", "--embedded"]);
+            }
+            command
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+
+            #[cfg(unix)]
+            let mut overlay_host: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            let mut overlay_child: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            if launch.helper.is_some() {
+                command.process_group(0);
+                let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
+                    .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
+                host_stream
+                    .set_nonblocking(true)
+                    .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
+                let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
+                // Non-macOS Unix (test-only helper path; real macOS helpers use `macos_spawn`
+                // above without `pre_exec`): bind `child_fd` onto fd 3 in the child only so
+                // `FD_CLOEXEC` is never cleared in the parent process.
+                // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
+                // libc functions (dup2, fcntl) are invoked.
+                unsafe {
+                    command.pre_exec(move || {
+                        if child_fd != OVERLAY_CHILD_FD
+                            && libc::dup2(child_fd, OVERLAY_CHILD_FD) < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        let flags = libc::fcntl(OVERLAY_CHILD_FD, libc::F_GETFD);
+                        if flags < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        if libc::fcntl(OVERLAY_CHILD_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC)
+                            < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                overlay_host = Some(host_stream);
+                overlay_child = Some(child_stream);
+            }
+
+            let spawned = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn();
+            #[cfg(unix)]
+            drop(overlay_child);
+            let (transport, stderr) = spawned
+                .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+            let pid = transport.id();
+            #[cfg(unix)]
+            let (overlay_tx, overlay_tasks) = match overlay_host {
+                Some(host_stream) => attach_overlay_channel(
+                    host_stream,
+                    on_emergency_stop,
+                    on_human_input,
+                    &overlay_acks,
+                ),
+                None => (None, OverlayTaskGuard(Vec::new())),
+            };
+            #[cfg(not(unix))]
+            let (overlay_tx, overlay_tasks) = {
+                let _ = (on_emergency_stop, on_human_input);
+                (None, OverlayTaskGuard(Vec::new()))
+            };
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| CuaError::Start(format!("MCP initialize failed: {e}")))?;
+            (pid, overlay_tx, overlay_tasks, client)
+        };
+
+        #[cfg(target_os = "macos")]
+        let group = if child_lifecycle.is_some() {
+            None
+        } else {
+            launch.helper.as_ref().and(pid).map(ProcessGroup)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
+        let version = client
+            .peer_info()
+            .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
+            .unwrap_or_default();
+        let helper = match &launch.helper {
+            None => None,
+            Some(app) => {
+                let waited = tokio::time::Instant::now() + HELLO_WAIT;
+                let seen = loop {
+                    let seen = hello.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if seen.is_some() || tokio::time::Instant::now() >= waited {
+                        break seen;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                match seen {
+                    Some(h) if h.bundle_id == app.bundle_id => Some(h),
+                    other => {
+                        drop(overlay_tasks);
+                        let _ = client.cancel().await;
+                        return Err(CuaError::Start(format!(
+                            "the computer use helper did not identify itself as {} ({other:?})",
+                            app.bundle_id
+                        )));
+                    }
+                }
+            }
+        };
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let driver = Self {
+            client,
+            manifest: manifest_text.to_owned(),
+            pid,
+            version,
+            helper,
+            abort_tx,
+            abort_rx,
+            overlay_tx,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks,
+            _overlay_tasks: overlay_tasks,
+            _group: group,
+            #[cfg(target_os = "macos")]
+            child_lifecycle,
+            _active_helper,
+        };
+        if driver.version != pin::DRIVER_VERSION {
+            let got = driver.version.clone();
+            driver.shutdown().await;
+            return Err(CuaError::Version { got });
+        }
+        Ok(driver)
+    }
+
+    /// Creates a lock-free kill handle for immediately aborting calls and stopping this driver.
+    pub fn kill_handle(&self) -> DriverKillHandle {
+        #[cfg(target_os = "macos")]
+        let is_process_group = self.child_lifecycle.is_some() || self._group.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let is_process_group = self._group.is_some();
+        DriverKillHandle {
+            cancel_token: Some(self.client.cancellation_token()),
+            pid: self.pid,
+            is_process_group,
+            #[cfg(target_os = "macos")]
+            lifecycle: self.child_lifecycle.clone(),
+            abort_tx: self.abort_tx.clone(),
+            overlay_tx: self.overlay_tx.clone(),
+        }
+    }
+
+    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
+    /// helper over fd 3. Returns `true` when queued on an active overlay channel.
+    pub fn send_overlay(&self, command: Value) -> bool {
+        let Some(tx) = self.overlay_tx.as_ref() else {
+            return false;
+        };
+        let seq = self
+            .overlay_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let payload = serde_json::json!({
+            "seq": seq,
+            "command": command,
+        });
+        tx.send(format!("{payload}\n")).is_ok()
+    }
+
+    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
+    /// helper over fd 3 and waits up to `timeout` for the matching `{"ack": N, ...}` reply.
+    pub async fn send_overlay_and_wait(
+        &self,
+        command: Value,
+        timeout: Duration,
+    ) -> OverlayHideOutcome {
+        let Some(tx) = self.overlay_tx.as_ref() else {
+            return OverlayHideOutcome::NoChannel;
+        };
+        let seq = self
+            .overlay_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        self.overlay_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(seq, ack_tx);
+        let payload = serde_json::json!({
+            "seq": seq,
+            "command": command,
+        });
+        if tx.send(format!("{payload}\n")).is_err() {
+            self.overlay_acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&seq);
+            return OverlayHideOutcome::ChannelClosed;
+        }
+        match tokio::time::timeout(timeout, ack_rx).await {
+            Ok(Ok(OverlayAck { ok: true, .. })) => OverlayHideOutcome::Confirmed,
+            Ok(Ok(OverlayAck { ok: false, reason })) => OverlayHideOutcome::Unconfirmed(reason),
+            Ok(Err(_)) => OverlayHideOutcome::ChannelClosed,
+            Err(_) => {
+                self.overlay_acks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&seq);
+                OverlayHideOutcome::TimedOut
+            }
+        }
+    }
+
+    /// True when the child process is still running (neither exited/zombie nor reaped).
+    pub fn is_child_running(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(lifecycle) = self.child_lifecycle.as_ref() {
+            return lifecycle.is_running();
+        }
+        #[cfg(unix)]
+        {
+            self.pid.is_some_and(is_child_pid_running)
+        }
+        #[cfg(not(unix))]
+        {
+            self.pid.is_some()
+        }
+    }
+
+    /// True when the driver transport or child process is dead/closed/aborted.
+    pub fn is_connection_lost(&self) -> bool {
+        self.client.is_transport_closed()
+            || self.client.is_closed()
+            || *self.abort_rx.borrow()
+            || !self.is_child_running()
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// The helper service that holds the grants, when the driver runs through one.
+    pub fn helper(&self) -> Option<&HelperHello> {
+        self.helper.as_ref()
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// One typed call: the contract's tool name, input validation and output record.
+    pub async fn call<I: ToolInput, O: ToolOutput>(&self, input: &I) -> Result<O, CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        self.call_raw(I::TOOL_NAME, args).await?.typed()
+    }
+
+    /// [CuaDriver::call] that also returns the answer's images (get_window_state with
+    /// `include_screenshot`, zoom): the typed record and the pictures it describes.
+    pub async fn call_with_images<I: ToolInput, O: ToolOutput>(
+        &self,
+        input: &I,
+    ) -> Result<(O, Vec<ToolImage>), CuaError> {
+        input.validate().map_err(|reason| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason,
+        })?;
+        let args = serde_json::to_value(input).map_err(|e| CuaError::Invalid {
+            tool: I::TOOL_NAME.into(),
+            reason: e.to_string(),
+        })?;
+        let mut reply = self.call_raw(I::TOOL_NAME, args).await?;
+        let images = std::mem::take(&mut reply.images);
+        Ok((reply.typed()?, images))
+    }
+
+    /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
+    /// Refused here, before anything is sent, when the manifest does not allow it.
+    pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        let Value::Object(arguments) = args else {
+            return Err(CuaError::Invalid {
+                tool: tool.into(),
+                reason: "arguments must be a JSON object".into(),
+            });
+        };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let result = match tokio::time::timeout(CALL_TIMEOUT, self.client.call_tool(params)).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => {
+                return Err(CuaError::Unverifiable {
+                    tool: tool.into(),
+                    reason: e.to_string(),
+                });
+            }
+            Err(_) => {
+                return Err(CuaError::Unverifiable {
+                    tool: tool.into(),
+                    reason: format!("no answer within {}s", CALL_TIMEOUT.as_secs()),
+                });
+            }
+        };
+        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+        let reply = reply_from_parts(
+            tool,
+            content,
+            result.structured_content,
+            result.is_error == Some(true),
+        )?;
+        Ok(reply)
+    }
+
+    /// Close the driver's stdin and wait for it to exit. If `kill_now()` already sent `SIGTERM`,
+    /// wait up to the `SIGTERM` grace window for the child to exit cleanly (`HeldJournal::drop`)
+    /// before cancelling the transport / dropping `ProcessGroup`.
+    pub async fn shutdown(self) {
+        #[cfg(unix)]
+        if *self.abort_rx.borrow() && self.is_child_running() {
+            let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+            while tokio::time::Instant::now() < deadline && self.is_child_running() {
+                tokio::time::sleep(SIGTERM_POLL).await;
+            }
+        }
+        if let Err(e) = self.client.cancel().await {
+            tracing::warn!("cua-driver shutdown: {e}");
+        }
+    }
+}
+
+/// A picture in a driver answer with the pixel size its header gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizedImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The pixel size a PNG or JPEG header gives; None for anything else or a header cut short.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let be = |at: usize| {
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        return Some((be(16), be(20)));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2;
+        while at + 4 <= bytes.len() {
+            if bytes[at] != 0xFF {
+                return None;
+            }
+            let marker = bytes[at + 1];
+            if marker == 0xFF {
+                at += 1;
+                continue;
+            }
+            let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+            let frame = (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker);
+            if frame && at + 9 <= bytes.len() {
+                let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
+                let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]);
+                return Some((u32::from(width), u32::from(height)));
+            }
+            at += 2 + length;
+        }
+    }
+    None
+}
+
+/// A structured driver answer for the desktop engine: the envelope `{ status, result?: { content,
+/// structuredContent?, isError }, error? }` read by `cua::driver_outcome` and
+/// `cua::desktop::driver_replies`, and the answer's pictures with their pixel sizes. `status` is
+/// `"settled"` for an answer, `"not_started"` when GOAT refused before sending (manifest,
+/// arguments) and `"unknown_outcome"` when the call left and no usable answer came back by its
+/// deadline.
+#[derive(Debug, Clone)]
+pub struct EnvelopeReply {
+    pub envelope: Value,
+    pub images: Vec<SizedImage>,
+}
+
+/// Host-enforced read-only boundary for `menu_bar_extras` (S1-12): GOAT 2 only ever allows
+/// `operation: "system"` or `operation: "list"` and refuses mutating keys (`item`, `menu_item`,
+/// `open_handle`) or operations (`open`, `click`, `close`).
+pub fn is_menu_bar_extras_read_only(args: &Value) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let op = map.get("operation").and_then(Value::as_str);
+    if !matches!(op, Some("system" | "list")) {
+        return false;
+    }
+    !["item", "menu_item", "open_handle"]
+        .iter()
+        .any(|forbidden| map.contains_key(*forbidden))
+}
+
+/// True when an `unknown_outcome` envelope came from an actual driver transport/process loss
+/// rather than a single slow call timing out on a still-healthy live driver.
+pub fn is_driver_connection_lost(envelope: &Value) -> bool {
+    envelope.get("status").and_then(Value::as_str) == Some("unknown_outcome")
+        && envelope
+            .get("error")
+            .and_then(|e| e.get("transportLost"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+impl CuaDriver {
+    /// One call answered as a structured driver envelope; never an Err: every outcome is an
+    /// envelope the engine classifies consistently.
+    pub async fn call_envelope(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        use base64::Engine as _;
+        let refused = |detail: &str, message: String| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "not_started",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": message}],
+                    "structuredContent": {"refused": "unsupported", "detail": detail, "message": message},
+                },
+            }),
+            images: Vec::new(),
+        };
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return refused(
+                "outside_manifest",
+                format!("{tool} is not in GOAT's capability manifest; nothing was sent."),
+            );
+        }
+        if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return refused(
+                "outside_manifest",
+                "menu_bar_extras is restricted to read-only system/list operations; nothing was sent."
+                    .to_owned(),
+            );
+        }
+        let sent_args = args.clone();
+        let Value::Object(arguments) = args else {
+            return refused(
+                "invalid_target",
+                format!("{tool} arguments must be a JSON object; nothing was sent."),
+            );
+        };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let lost = |reason: String, transport_lost: bool| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "unknown_outcome",
+                "error": {"code": -32000, "message": reason, "transportLost": transport_lost},
+            }),
+            images: Vec::new(),
+        };
+        let mut abort_rx = self.abort_rx.clone();
+        if *abort_rx.borrow() {
+            return lost(format!("{tool}: driver stopped"), true);
+        }
+        let call_fut = self.client.call_tool(params);
+        let result = tokio::select! {
+            biased;
+            _ = abort_rx.wait_for(|stopped| *stopped) => {
+                return lost(format!("{tool}: stopped by person"), true);
+            }
+            timed = tokio::time::timeout_at(deadline, call_fut) => {
+                match timed {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(e)) => {
+                        let transport_lost = matches!(
+                            &e,
+                            rmcp::ServiceError::TransportClosed
+                                | rmcp::ServiceError::TransportSend(_)
+                                | rmcp::ServiceError::Cancelled { .. }
+                        ) || self.is_connection_lost();
+                        return lost(
+                            format!("{tool}: no answer from the driver ({e})"),
+                            transport_lost,
+                        );
+                    }
+                    Err(_) => {
+                        let transport_lost = self.is_connection_lost();
+                        return lost(
+                            format!("{tool}: no answer before the call's deadline"),
+                            transport_lost,
+                        );
+                    }
+                }
+            }
+        };
+        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for item in content.as_array().into_iter().flatten() {
+            match item.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let (Some(mime), Some(data)) = (
+                        item.get("mimeType").and_then(Value::as_str),
+                        item.get("data").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let size = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .ok()
+                        .and_then(|bytes| image_size(&bytes));
+                    if let Some((width, height)) = size {
+                        images.push(SizedImage {
+                            mime_type: mime.to_owned(),
+                            data_base64: data.to_owned(),
+                            width,
+                            height,
+                        });
+                    }
+                }
+                _ => texts.push(item.clone()),
+            }
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("content".into(), Value::Array(texts));
+        if let Some(structured) = result.structured_content {
+            body.insert("structuredContent".into(), structured);
+        }
+        body.insert("isError".into(), Value::Bool(result.is_error == Some(true)));
+        // Mark unverified replies: an input error that may have acted becomes effect
+        // "unverifiable", so it reads back as unknown_outcome.
+        EnvelopeReply {
+            envelope: super::driver_outcome::mark_unverified(
+                Some(tool),
+                serde_json::json!({"status": "settled", "result": body}),
+                Some(&sent_args),
+            ),
+            images,
+        }
+    }
+}
+
+/// Split an MCP tool result into a reply or the driver's own error (cua-driver-sdk
+/// normalize_result / refusal_message: `code` or `refusal.code`, `message` or
+/// `refusal.message`, else the text).
+fn reply_from_parts(
+    tool: &str,
+    content: Value,
+    structured: Option<Value>,
+    is_error: bool,
+) -> Result<ToolReply, CuaError> {
+    let items = content.as_array().cloned().unwrap_or_default();
+    let text = items
+        .iter()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|i| i.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let images = items
+        .iter()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|i| {
+            Some(ToolImage {
+                mime_type: i.get("mimeType")?.as_str()?.to_owned(),
+                data_base64: i.get("data")?.as_str()?.to_owned(),
+            })
+        })
+        .collect();
+    let structured = structured.filter(Value::is_object);
+    if is_error {
+        let field = |key: &str| {
+            structured.as_ref().and_then(|s| {
+                s.get(key)
+                    .and_then(Value::as_str)
+                    .or_else(|| s.get("refusal")?.get(key)?.as_str())
+                    .map(str::to_owned)
+            })
+        };
+        return Err(CuaError::Tool {
+            tool: tool.into(),
+            code: field("code"),
+            message: field("message").unwrap_or_else(|| text.clone()),
+            structured: structured.map(Box::new),
+        });
+    }
+    Ok(ToolReply {
+        tool: tool.into(),
+        structured,
+        text,
+        images,
+    })
+}
+
+/// Publish `text` as `dir`/`name`, readable by this user only (writes to a private temp file and
+/// renames): `dir` must be a real directory this user owns (a wider mode is narrowed to 0700, a
+/// symlink or someone else's directory is refused), the text goes to a new 0600 file that did not
+/// exist before, is synced, and is renamed over `name`, so an existing file, or a symlink planted
+/// at `name`, is replaced, never written through.
+fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        builder.mode(0o700);
+        builder.create(dir)?;
+        let meta = std::fs::symlink_metadata(dir)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if !meta.file_type().is_dir() || meta.uid() != me {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not a directory this user owns", dir.display()),
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    builder.create(dir)?;
+    let target = dir.join(name);
+    let temp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let written = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map(|()| target)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn call_timeout_default_is_sixty_seconds() {
+        assert_eq!(super::CALL_TIMEOUT, std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_bundled_driver_wins_over_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("goat2-host");
+        let bundled = dir.path().join(BUNDLED_DRIVER);
+        let named = Some(std::ffi::OsString::from("/elsewhere/cua-driver"));
+        // Nothing beside a host outside an app: the environment names it (cargo runs, live tests).
+        assert_eq!(
+            choose_executable(Some(&host), named.clone()),
+            Some(PathBuf::from("/elsewhere/cua-driver"))
+        );
+        std::fs::write(&bundled, b"").unwrap();
+        // A driver beside the host: that copy, whatever the inherited environment says.
+        assert_eq!(
+            choose_executable(Some(&host), named.clone()),
+            Some(bundled.clone())
+        );
+        // A directory of that name is not a driver; an empty variable names nothing; an unknown
+        // host path gets no driver.
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join(BUNDLED_DRIVER)).unwrap();
+        assert_eq!(
+            choose_executable(
+                Some(&other.join("goat2-host")),
+                Some(std::ffi::OsString::new())
+            ),
+            None
+        );
+        assert_eq!(choose_executable(None, named.clone()), None);
+        // A host inside an app bundle whose driver is missing (or a directory): none, never the
+        // environment's.
+        let app_bin = dir.path().join("GOAT 2 (Dev).app/Contents/Resources/bin");
+        std::fs::create_dir_all(&app_bin).unwrap();
+        assert_eq!(
+            choose_executable(Some(&app_bin.join("goat2-host")), named.clone()),
+            None
+        );
+        std::fs::create_dir(app_bin.join(BUNDLED_DRIVER)).unwrap();
+        assert_eq!(
+            choose_executable(Some(&app_bin.join("goat2-host")), named),
+            None
+        );
+    }
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn image_sizes_come_from_png_and_jpeg_headers() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&800u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        assert_eq!(image_size(&png), Some((800, 600)));
+        assert_eq!(image_size(&png[..20]), None);
+        // SOI, an APP0 segment of 16 bytes, then SOF0 with height 300 and width 400.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        jpeg.extend_from_slice(&[0; 14]);
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x01, 0x90]);
+        assert_eq!(image_size(&jpeg), Some((400, 300)));
+        // A DHT segment (C4) is not a frame header.
+        let dht = [
+            0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x11, 0x08, 0x00, 0x02, 0x00,
+            0x03,
+        ];
+        assert_eq!(image_size(&dht), Some((3, 2)));
+        assert_eq!(image_size(b"GIF89a"), None);
+    }
+
+    /// G36 (lane G check 3): a packaged host without its helper has no computer use: not the
+    /// driver beside it, not an inherited GOAT2_CUA_DRIVER or GOAT2_CUA_HELPER.
+    #[test]
+    fn a_packaged_host_without_its_helper_runs_no_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("G.app/Contents/Resources/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(BUNDLED_DRIVER), "").unwrap();
+        let host = bin.join("goat2-host");
+        assert!(
+            DriverLaunch::plan(
+                Some(&host),
+                Some("/elsewhere/H.app".into()),
+                Some("/elsewhere/cua-driver".into()),
+                dir.path().join("cua"),
+            )
+            .is_none()
+        );
+        // An unpackaged host still runs the driver beside it.
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join(BUNDLED_DRIVER), "").unwrap();
+        let launch = DriverLaunch::plan(
+            Some(&plain.join("goat2-host")),
+            None,
+            None,
+            dir.path().join("cua"),
+        )
+        .expect("the driver beside an unpackaged host");
+        assert_eq!(launch.executable, plain.join(BUNDLED_DRIVER));
+        assert!(launch.helper.is_none());
+    }
+
+    /// Lane G P2: the group is killed only while its leader is still this host's unreaped
+    /// child; after it was reaped, dropping the handle signals nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_group_is_killed_only_while_its_leader_is_ours() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = ProcessGroup(child.id());
+        assert!(group.leader_unreaped());
+        drop(group);
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        // Reaped now: the id is no longer ours to signal.
+        let after = ProcessGroup(child.id());
+        assert!(!after.leader_unreaped());
+        drop(after);
+        assert!(!ProcessGroup(1).leader_unreaped());
+    }
+
+    #[test]
+    fn a_helper_hello_names_its_pid_and_bundle() {
+        assert_eq!(
+            HelperHello::parse(
+                r#"{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use"}"#
+            ),
+            Some(HelperHello {
+                pid: 4242,
+                bundle_id: "si.goat.goat2.dev.computer-use".into()
+            })
+        );
+        for line in [
+            r#"{"type":"refused","reason":"untrusted_parent"}"#,
+            r#"{"type":"hello","pid":-1,"bundleId":"x"}"#,
+            r#"{"type":"hello","bundleId":"x"}"#,
+            "GOAT 2 Computer Use: Start the helper through its launcher.",
+            "",
+        ] {
+            assert_eq!(HelperHello::parse(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_helper_is_looked_for_only_in_the_hosts_own_bundle() {
+        assert_eq!(
+            enclosing_bundle(Path::new(
+                "/Applications/GOAT 2 (Dev).app/Contents/Resources/bin/goat2-host"
+            )),
+            Some(PathBuf::from("/Applications/GOAT 2 (Dev).app"))
+        );
+        assert_eq!(enclosing_bundle(Path::new("/opt/goat2/goat2-host")), None);
+        assert_eq!(enclosing_bundle(Path::new("/x/Not.app/goat2-host")), None);
+        // A packaged host never takes a helper an inherited environment names.
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("G.app/Contents/Resources/bin/goat2-host");
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        assert_eq!(
+            find_helper(Some(&host), Some("/elsewhere/H.app".into())),
+            None
+        );
+        // An unpackaged host with a path that is no signed GOAT 2 helper gets none.
+        assert_eq!(
+            find_helper(Some(Path::new("/opt/goat2-host")), Some(dir.path().into())),
+            None
+        );
+    }
+
+    /// G36 live: the real helper (GOAT2_CUA_HELPER, scripts/build-computer-use-helper.sh) runs
+    /// the pinned driver as its child, says who it is, and the driver reports the helper service
+    /// as its responsible process, so its grants are the helper's.
+    #[tokio::test]
+    #[ignore = "real macOS: needs GOAT2_CUA_HELPER (a built GOAT 2 Computer Use .app)"]
+    async fn the_helper_runs_the_driver_under_its_own_responsibility() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch::from_helper_env(state.path().join("cua"))
+            .expect("GOAT2_CUA_HELPER names a signed GOAT 2 helper");
+        let text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let driver = CuaDriver::start(&launch, &text)
+            .await
+            .expect("helper starts");
+        assert_eq!(driver.version(), pin::DRIVER_VERSION);
+        let hello = driver.helper().cloned().expect("hello");
+        assert_eq!(hello.bundle_id, launch.helper.as_ref().unwrap().bundle_id);
+        let reply = driver
+            .call_raw("check_permissions", serde_json::json!({}))
+            .await
+            .expect("check_permissions");
+        let source = reply
+            .structured
+            .as_ref()
+            .and_then(|v| v.get("source"))
+            .cloned();
+        eprintln!("hello: {hello:?}; source: {source:?}");
+        let source = source.expect("source");
+        assert_eq!(
+            source["responsible_pid"].as_u64(),
+            Some(u64::from(hello.pid))
+        );
+        assert_ne!(source["pid"].as_u64(), Some(u64::from(hello.pid)));
+        // Prove the real compiled macOS helper attached its overlay/safety socket via
+        // `--overlay-fd` (no pre_exec) and acknowledges a hide command before clean shutdown.
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(serde_json::json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        driver.shutdown().await;
+    }
+
+    fn launch() -> DriverLaunch {
+        DriverLaunch {
+            executable: "/opt/cua-driver".into(),
+            state_dir: "/data/cua".into(),
+            helper: None,
+        }
+    }
+
+    #[test]
+    fn the_driver_gets_no_goat_secrets_and_cannot_be_switched_to_unrestricted() {
+        let host = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/Users/me"),
+            ("GOAT2_MCP_TOKEN", "secret"),
+            ("OPENAI_API_KEY", "sk-x"),
+            ("CUA_DRIVER_PERMISSION_MODE", "unrestricted"),
+            ("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "1"),
+            ("CUA_DRIVER_POLICY_FILE", "/tmp/p"),
+            ("DYLD_INSERT_LIBRARIES", "/tmp/x.dylib"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let env = launch().environment(host);
+        let get = |name: &str| {
+            let values: Vec<&str> = env
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert!(values.len() <= 1, "{name} set twice");
+            values.first().copied()
+        };
+        assert_eq!(get("PATH"), Some("/usr/bin"));
+        assert_eq!(get("HOME"), Some("/Users/me"));
+        for gone in [
+            "GOAT2_MCP_TOKEN",
+            "OPENAI_API_KEY",
+            "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS",
+            "CUA_DRIVER_POLICY_FILE",
+            "DYLD_INSERT_LIBRARIES",
+        ] {
+            assert_eq!(get(gone), None, "{gone} must not reach the driver");
+        }
+        assert_eq!(get("CUA_DRIVER_PERMISSION_MODE"), Some("standard"));
+        assert_eq!(get("CUA_DRIVER_DISABLE_UNRESTRICTED"), Some("1"));
+        assert_eq!(get("CUA_DRIVER_RS_TELEMETRY_ENABLED"), Some("false"));
+        assert_eq!(get("CUA_DRIVER_RS_UPDATE_CHECK"), Some("false"));
+        assert_eq!(
+            get("CUA_DRIVER_CAPABILITY_MANIFEST_FILE"),
+            Some("/data/cua/capability-manifest.yaml")
+        );
+        assert_eq!(get("CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"), Some("1"));
+        assert_eq!(get("CUA_DRIVER_RS_HOME"), Some("/data/cua/home"));
+    }
+
+    #[test]
+    fn both_refusal_shapes_carry_their_code_and_message() {
+        // Window-target paths: {"code", "effect": "refused", "message"}.
+        let flat = reply_from_parts(
+            "click",
+            json!([{"type": "text", "text": "refused"}]),
+            Some(json!({"code": "os_security_prompt", "effect": "refused", "message": "SecurityAgent is showing"})),
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = flat else {
+            panic!("{flat:?}")
+        };
+        assert_eq!(code.as_deref(), Some("os_security_prompt"));
+        assert_eq!(message, "SecurityAgent is showing");
+        // Element-token and daemon paths: {"status": "refused", "refusal": {code, message}}.
+        let nested = reply_from_parts(
+            "click",
+            json!([]),
+            Some(json!({"status": "refused", "refusal": {"code": "stale_token", "message": "snapshot changed"}})),
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = nested else {
+            panic!("{nested:?}")
+        };
+        assert_eq!(code.as_deref(), Some("stale_token"));
+        assert_eq!(message, "snapshot changed");
+        // No structure: the text is the message.
+        let bare = reply_from_parts(
+            "click",
+            json!([{"type": "text", "text": "boom"}]),
+            None,
+            true,
+        )
+        .unwrap_err();
+        let CuaError::Tool { code, message, .. } = bare else {
+            panic!("{bare:?}")
+        };
+        assert_eq!((code, message.as_str()), (None, "boom"));
+    }
+
+    #[test]
+    fn a_success_without_the_contract_shape_is_a_protocol_error() {
+        let reply =
+            reply_from_parts("list_apps", json!([]), Some(json!({"apps": "nope"})), false).unwrap();
+        let error = reply
+            .typed::<cua_driver_contract::ListAppsOutput>()
+            .unwrap_err();
+        assert!(matches!(error, CuaError::Protocol { .. }), "{error:?}");
+        let missing = reply_from_parts("list_apps", json!([]), None, false).unwrap();
+        assert!(matches!(
+            missing.typed::<cua_driver_contract::ListAppsOutput>(),
+            Err(CuaError::Protocol { .. })
+        ));
+    }
+
+    #[test]
+    fn images_reach_the_caller_with_their_data() {
+        let reply = reply_from_parts(
+            "get_window_state",
+            json!([
+                {"type": "text", "text": "window"},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="},
+                {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"}
+            ]),
+            Some(json!({"pid": 1, "window_id": 2})),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            reply.images,
+            [
+                ToolImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into()
+                },
+                ToolImage {
+                    mime_type: "image/jpeg".into(),
+                    data_base64: "/9j/4AAQ".into()
+                },
+            ]
+        );
+        assert_eq!(reply.text, "window");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_manifest_is_private_and_never_written_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("cua");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Someone left a link where the manifest goes, pointing at a file they want rewritten.
+        let victim = root.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join(MANIFEST_FILE)).unwrap();
+
+        let path = write_private(&dir, MANIFEST_FILE, "version: 3\n").unwrap();
+        assert_eq!(path, dir.join(MANIFEST_FILE));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the link was replaced, not followed"
+        );
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version: 3\n");
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "a wider state dir is narrowed");
+        // A rewrite replaces the file; no temp file is left behind.
+        write_private(&dir, MANIFEST_FILE, "version: 3\n# again\n").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(MANIFEST_FILE)]);
+    }
+
+    #[test]
+    fn display_mask_env_plumbing_and_menu_bar_extras_read_only_guard() {
+        // Forward-compatible DisplayMaskPolicy env allowlist plumbing + strict read-only guard.
+        let policy = crate::cua::private_mode::DisplayMaskPolicy::default_security(true)
+            .with_allowed_pids([101, 202]);
+        let mut extra = policy.to_driver_env();
+        extra.push(("UNRELATED_SECRET".into(), "never-pass".into()));
+        let env = launch().environment_with_extra(Vec::<(String, String)>::new(), &extra);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("CUA_DRIVER_ALLOWED_PIDS"), Some("101,202"));
+        assert!(
+            get("CUA_DRIVER_EXCLUDED_BUNDLES")
+                .is_some_and(|v| v.contains("com.apple.securityagent"))
+        );
+        assert_eq!(get("UNRELATED_SECRET"), None);
+
+        assert!(is_menu_bar_extras_read_only(
+            &json!({"operation": "system"})
+        ));
+        assert!(is_menu_bar_extras_read_only(
+            &json!({"operation": "list", "pid": 42})
+        ));
+        for forbidden in [
+            json!({"operation": "open", "pid": 42, "item": "Wi-Fi"}),
+            json!({"operation": "click", "pid": 42, "open_handle": "h1", "menu_item": "Quit"}),
+            json!({"operation": "close", "pid": 42, "open_handle": "h1"}),
+            json!({"operation": "list", "pid": 42, "item": "Wi-Fi"}),
+            json!({"operation": "list", "pid": 42, "open_handle": "h1"}),
+            json!({"pid": 42}),
+        ] {
+            assert!(!is_menu_bar_extras_read_only(&forbidden), "{forbidden}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_dir_that_is_a_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("cua");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let error = write_private(&link, MANIFEST_FILE, "version: 3\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            std::fs::read_dir(&real).unwrap().next().is_none(),
+            "nothing written"
+        );
+    }
+
+    #[test]
+    fn parse_human_input_event_filters_goatcua1_and_invalid_ages() {
+        use super::super::input_log::InputKind;
+        let now = 10_000;
+        // Driver-tagged numeric and string GOATCUA1 events are discarded.
+        for bad in [
+            json!({"humanInput": {"source": "pointer", "ageMs": 5, "userData": DRIVER_EVENT_USER_DATA_TAG}}),
+            json!({"humanInput": {"source": "keyboard", "ageMs": 5, "userData": "GOATCUA1"}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": 5, "userData": DRIVER_EVENT_USER_DATA_TAG.to_string()}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": -1}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": -0.5}}),
+            json!({"humanInput": {"source": "pointer", "ageMs": "bad"}}),
+            json!({"other": true}),
+        ] {
+            assert_eq!(parse_human_input_event(&bad, now), None, "{bad}");
+        }
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "pointer", "ageMs": 42}}),
+                now
+            ),
+            Some((9_958, Some(InputKind::Pointer)))
+        );
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "keyboard", "ageMs": 0, "userData": 123}}),
+                now
+            ),
+            Some((10_000, Some(InputKind::Keyboard)))
+        );
+        assert_eq!(
+            parse_human_input_event(
+                &json!({"humanInput": {"source": "scroll", "ageMs": 10}}),
+                now
+            ),
+            Some((9_990, None))
+        );
+    }
+
+    #[cfg(unix)]
+    use super::super::test_script::write_fake_executable;
+
+    #[cfg(unix)]
+    fn spawn_fake_child(
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        for attempt in 0..50 {
+            match command.spawn() {
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 49 => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fake_child_retries_text_file_busy_without_masking_other_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("busy-child");
+        write_fake_executable(&script, "#!/bin/sh\nexit 0\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
+        let error = std::process::Command::new(&script).spawn().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(writer);
+        });
+        let mut child = spawn_fake_child(&mut std::process::Command::new(&script)).unwrap();
+        release.join().unwrap();
+        assert!(child.wait().unwrap().success());
+        let error = spawn_fake_child(&mut std::process::Command::new(dir.path().join("missing")))
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn driver_kill_now_sends_sigterm_first_and_escalates_to_sigkill_if_ignored() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Child with SIGTERM handler: must receive SIGTERM first, run cleanup, and exit cleanly.
+        let ready1 = dir.path().join("child1.ready");
+        let cleaned1 = dir.path().join("child1.cleaned");
+        let script1 = dir.path().join("graceful-child.py");
+        write_fake_executable(
+            &script1,
+            format!(
+                r#"#!/usr/bin/env python3
+import signal, sys, time
+def on_term(_sig, _frame):
+    with open({cleaned:?}, "w") as f:
+        f.write("cleaned\n")
+        f.flush()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, on_term)
+with open({ready:?}, "w") as f:
+    f.write("ready\n")
+    f.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                cleaned = cleaned1.display().to_string(),
+                ready = ready1.display().to_string(),
+            ),
+        );
+        let mut child1 =
+            spawn_fake_child(std::process::Command::new(&script1).process_group(0)).unwrap();
+        let wait_ready1 = std::time::Instant::now();
+        while !ready1.exists() {
+            assert!(
+                wait_ready1.elapsed() < Duration::from_secs(10),
+                "graceful fake child never became ready"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (abort_tx1, _abort_rx1) = tokio::sync::watch::channel(false);
+        let mut handle1 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child1.id()),
+            is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
+            abort_tx: abort_tx1,
+            overlay_tx: None,
+        };
+        // Generous grace for the graceful-SIGTERM sub-case so signal cleanup never races
+        // CPU load; sub-case 2 exercises the real 200ms SIGKILL escalation grace.
+        handle1.kill_now_with_grace(Duration::from_secs(2));
+        let status1 = tokio::task::spawn_blocking(move || child1.wait().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            cleaned1.exists(),
+            "child must run SIGTERM cleanup before any SIGKILL (status: {status1:?})"
+        );
+        assert!(
+            status1.success(),
+            "graceful child must exit 0 on SIGTERM, got {status1:?}"
+        );
+
+        // 2. Child ignoring SIGTERM: must be forcefully killed with SIGKILL after the 200ms grace.
+        let ready2 = dir.path().join("child2.ready");
+        let script2 = dir.path().join("stubborn-child.py");
+        write_fake_executable(
+            &script2,
+            format!(
+                r#"#!/usr/bin/env python3
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({ready:?}, "w") as f:
+    f.write("ready\n")
+    f.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                ready = ready2.display().to_string(),
+            ),
+        );
+        let mut child2 =
+            spawn_fake_child(std::process::Command::new(&script2).process_group(0)).unwrap();
+        let wait_ready2 = std::time::Instant::now();
+        while !ready2.exists() {
+            assert!(
+                wait_ready2.elapsed() < Duration::from_secs(10),
+                "stubborn fake child never became ready"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (abort_tx2, _abort_rx2) = tokio::sync::watch::channel(false);
+        let mut handle2 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child2.id()),
+            is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
+            abort_tx: abort_tx2,
+            overlay_tx: None,
+        };
+        let kill_started = std::time::Instant::now();
+        handle2.kill_now();
+        let status2 = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || child2.wait().unwrap()),
+        )
+        .await
+        .expect("SIGKILL escalation must finish promptly")
+        .unwrap();
+        assert_eq!(
+            status2.signal(),
+            Some(libc::SIGKILL),
+            "child ignoring SIGTERM must be terminated by SIGKILL"
+        );
+        assert!(
+            kill_started.elapsed() >= Duration::from_millis(150),
+            "SIGKILL must wait for the SIGTERM grace window, elapsed {:?}",
+            kill_started.elapsed()
+        );
+
+        // 3. Process-group leader exited as an unreaped zombie while a grandchild in the group
+        //    is still alive: kill_now must still signal the group (F6).
+        let gc_ready = dir.path().join("gc.ready");
+        let gc_pid_file = dir.path().join("gc.pid");
+        let script3 = dir.path().join("zombie-leader.sh");
+        write_fake_executable(
+            &script3,
+            format!(
+                "#!/bin/sh\n/bin/sleep 30 &\necho $! > \"{pidf}\"\necho ready > \"{ready}\"\nexit 0\n",
+                pidf = gc_pid_file.display(),
+                ready = gc_ready.display(),
+            ),
+        );
+        let mut child3 =
+            spawn_fake_child(std::process::Command::new(&script3).process_group(0)).unwrap();
+        let wait_gc = std::time::Instant::now();
+        while !gc_ready.exists() || is_child_pid_running(child3.id()) {
+            assert!(
+                wait_gc.elapsed() < Duration::from_secs(10),
+                "zombie leader + grandchild setup timed out"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Leader is now an unreaped zombie, yet grandchild is still alive in the process group!
+        assert!(!is_child_pid_running(child3.id()));
+        assert!(is_child_leader_unreaped(child3.id()));
+        let gc_pid: libc::pid_t = std::fs::read_to_string(&gc_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 checks grandchild existence.
+        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0);
+
+        let (abort_tx3, _abort_rx3) = tokio::sync::watch::channel(false);
+        let mut handle3 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child3.id()),
+            is_process_group: true,
+            #[cfg(target_os = "macos")]
+            lifecycle: None,
+            abort_tx: abort_tx3,
+            overlay_tx: None,
+        };
+        handle3.kill_now();
+        let wait_dead = std::time::Instant::now();
+        while unsafe { libc::kill(gc_pid, 0) } == 0 {
+            assert!(
+                wait_dead.elapsed() < Duration::from_secs(5),
+                "grandchild in zombie leader's process group was not terminated"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let _ = child3.wait();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fd3_overlay_ack_human_input_and_channel_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("fd3.ready");
+        let exe = dir.path().join("fake-helper-fd3");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+def fd3_loop():
+    argv = sys.argv[1:]
+    assert "--overlay-fd" in argv, f"missing --overlay-fd in {{argv!r}}"
+    ov_fd = int(argv[argv.index("--overlay-fd") + 1])
+    fd = os.dup(ov_fd)
+    f_in = os.fdopen(fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        mode = cmd.get("mode")
+        if mode == "ok":
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif mode == "fail":
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": False, "reason": "panel_failed"}}) + "\n").encode())
+        elif mode == "emit_human":
+            # Send GOATCUA1-tagged event (must be filtered) then real keyboard event.
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5, "userData": {tag}}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"humanInput": {{"source": "keyboard", "ageMs": 15}}}}) + "\n").encode())
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif mode == "close":
+            os.close(ov_fd)
+            f_in.close()
+            return
+        # mode == "silent": intentionally do not ack
+
+threading.Thread(target=fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            ready_file = ready_file.display().to_string(),
+            tag = DRIVER_EVENT_USER_DATA_TAG,
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let seen_human = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = seen_human.clone();
+        let driver = CuaDriver::start_with_driver_callbacks(
+            &launch,
+            &manifest_text,
+            DriverCallbacks {
+                on_emergency_stop: None,
+                on_human_input: Some(std::sync::Arc::new(move |at, kind| {
+                    seen_clone.lock().unwrap().push((at, kind));
+                })),
+            },
+        )
+        .await
+        .expect("start fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide", "mode": "ok"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "fail"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Unconfirmed(Some("panel_failed".into()))
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "silent"}),
+                    Duration::from_millis(60)
+                )
+                .await,
+            OverlayHideOutcome::TimedOut
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "emit_human"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_hi = std::time::Instant::now();
+        while seen_human.lock().unwrap().is_empty() {
+            assert!(wait_hi.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let events = seen_human.lock().unwrap().clone();
+        assert_eq!(
+            events.len(),
+            1,
+            "GOATCUA1 pointer event must be ignored, only keyboard event delivered: {events:?}"
+        );
+        assert_eq!(
+            events[0].1,
+            Some(super::super::input_log::InputKind::Keyboard)
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "close"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::ChannelClosed
+        );
+        driver.shutdown().await;
+    }
+
+    #[test]
+    fn helper_supports_explicit_overlay_fd_classification() {
+        let make = |bundle_id: &str, source: super::super::helper::HelperSource| HelperApp {
+            app: PathBuf::from("/Applications/Helper.app"),
+            executable: PathBuf::from("/Applications/Helper.app/Contents/MacOS/Helper"),
+            bundle_id: bundle_id.to_owned(),
+            source,
+        };
+        for bundle_id in HELPER_BUNDLE_IDS {
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} bundled must use explicit --overlay-fd"
+            );
+            assert!(
+                make(bundle_id, super::super::helper::HelperSource::Installed)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} installed must use explicit --overlay-fd"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd()
+            );
+        }
+        for bundle_id in SHARED_HELPER_BUNDLE_IDS {
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedNightly)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared nightly must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::SharedStable)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} shared stable must retain legacy fd 3"
+            );
+            assert!(
+                !make(bundle_id, super::super::helper::HelperSource::Bundled)
+                    .supports_explicit_overlay_fd(),
+                "{bundle_id} must retain legacy fd 3 regardless of source"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket() {
+        use std::os::unix::io::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("explicit-fd.ready");
+        let meta_file = dir.path().join("explicit-fd.meta.json");
+        let exe = dir.path().join("fake-helper-explicit-fd");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        // Open a CLOEXEC sentinel file in the parent so we prove the child never inherits
+        // unrelated parent descriptors, and also occupy low fds so child_fd > 3.
+        let sentinel_path = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel_path, "secret-sentinel").unwrap();
+        let sentinel_file = std::fs::File::open(&sentinel_path).unwrap();
+        let sentinel_fd = sentinel_file.as_raw_fd();
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import errno, json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+assert {overlay_flag:?} in argv, f"missing --overlay-fd in {{argv!r}}"
+idx = argv.index({overlay_flag:?})
+ov_fd = int(argv[idx + 1])
+
+sentinel_inherited = True
+try:
+    os.fstat({sentinel_fd})
+except OSError as e:
+    if e.errno == errno.EBADF:
+        sentinel_inherited = False
+    else:
+        raise
+
+st = os.fstat(ov_fd)
+assert stat.S_ISSOCK(st.st_mode), f"fd {{ov_fd}} is not a socket"
+
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"ov_fd": ov_fd, "sentinel_inherited": sentinel_inherited, "argv": argv}}, mf)
+    mf.flush()
+
+def overlay_loop():
+    dup_fd = os.dup(ov_fd)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=overlay_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            sentinel_fd = sentinel_fd,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start GOAT 2 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["sentinel_inherited"].as_bool(),
+            Some(false),
+            "unrelated CLOEXEC sentinel fd must not be inherited: {meta}"
+        );
+        assert!(
+            meta["ov_fd"].as_i64().is_some_and(|fd| fd >= 3),
+            "explicit --overlay-fd must be >= 3: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(2))
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        drop(sentinel_file);
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adopted_goat1_helper_keeps_legacy_fd3_overlay_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("adopted-fd3.ready");
+        let meta_file = dir.path().join("adopted-fd3.meta.json");
+        let exe = dir.path().join("fake-adopted-goat1-helper");
+        let bundle_id = "si.goat.desktop.nightly.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+st = os.fstat(3)
+assert stat.S_ISSOCK(st.st_mode), "adopted GOAT 1 helper expects overlay socket on fd 3"
+with open({meta_file:?}, "w") as mf:
+    json.dump({{"has_overlay_flag": {overlay_flag:?} in argv, "argv": argv}}, mf)
+    mf.flush()
+
+def fd3_loop():
+    dup_fd = os.dup(3)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            overlay_flag = OVERLAY_FD_ARG,
+            meta_file = meta_file.display().to_string(),
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("GOAT Computer Use.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::SharedNightly,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start adopted GOAT 1 fake helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap();
+        assert_eq!(
+            meta["has_overlay_flag"].as_bool(),
+            Some(false),
+            "adopted GOAT 1 helper must not receive --overlay-fd: {meta}"
+        );
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn older_installed_goat2_helper_without_overlay_fd_flag_support_keeps_safety_channel() {
+        // Simulates an older signed GOAT 2 Installed helper retained across a busy/deferred/
+        // rejected update or grant-loss rollback (helper.rs:1403-1417, 1464-1477, 1659-1674):
+        // it ignores unknown CLI flags like `--overlay-fd` and attaches strictly to fixed fd 3.
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("old-installed.ready");
+        let exe = dir.path().join("fake-older-installed-goat2-helper");
+        let bundle_id = "si.goat.goat2.computer-use";
+        let version = pin::DRIVER_VERSION;
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, stat, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+# Older GOAT 2 Overlay.swift ignores --overlay-fd and hardcodes channel = 3.
+st = os.fstat(3)
+assert stat.S_ISSOCK(st.st_mode), "older installed GOAT 2 helper expects overlay socket on fd 3"
+
+def legacy_fd3_loop():
+    dup_fd = os.dup(3)
+    f_in = os.fdopen(dup_fd, "r", buffering=1)
+    with open({ready_file:?}, "w") as rf:
+        rf.write("ready\n")
+        rf.flush()
+    for line in f_in:
+        msg = json.loads(line)
+        seq = msg.get("seq", 0)
+        cmd = msg.get("command", {{}})
+        if cmd.get("mode") == "person_stop":
+            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+        elif cmd.get("op") == "hide":
+            os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=legacy_fd3_loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            bundle_id = bundle_id,
+            ready_file = ready_file.display().to_string(),
+            version = version,
+        );
+        write_fake_executable(&exe, script);
+
+        let helper = HelperApp {
+            app: dir.path().join("GOAT Computer Use.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Installed,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let stops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stops_clone = stops.clone();
+        let driver = CuaDriver::start_with_callbacks(
+            &launch,
+            &manifest_text,
+            Some(std::sync::Arc::new(move |reason| {
+                stops_clone.lock().unwrap().push(reason);
+            })),
+        )
+        .await
+        .expect("start older installed GOAT 2 helper");
+
+        let wait_ready = std::time::Instant::now();
+        while !ready_file.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            driver
+                .send_overlay_and_wait(
+                    json!({"op": "hide", "mode": "person_stop"}),
+                    Duration::from_secs(2)
+                )
+                .await,
+            OverlayHideOutcome::Confirmed
+        );
+        let wait_stop = std::time::Instant::now();
+        while stops.lock().unwrap().is_empty() {
+            assert!(wait_stop.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            &[super::super::leases::EMERGENCY_STOP_ESC_REASON.to_owned()]
+        );
+
+        driver.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_unrelated_spawns_never_inherit_overlay_socket_or_pipes() {
+        // Proves that launching CUA helpers never leaves non-CLOEXEC sockets or stdio pipes in
+        // the parent process: unrelated concurrent `Command::spawn` calls (e.g. engine/agent
+        // spawns) must never inherit any non-baseline Unix socket OR any CUA anonymous FIFO pipe
+        // (identified by `state_dir`'s `st_dev`, distinguishing our atomic `O_CLOEXEC` FIFOs from
+        // `st_dev == 0` `pipe()` fds created by unrelated parallel Rust tests calling std::Command).
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dev = std::fs::metadata(dir.path()).unwrap().dev();
+        let probe_exe = dir.path().join("unrelated-fd-probe");
+        write_fake_executable(
+            &probe_exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import errno, json, os, stat, sys
+STATE_DEV = {state_dev}
+descriptors = []
+for fd in range(3, 128):
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISSOCK(st.st_mode) or (stat.S_ISFIFO(st.st_mode) and st.st_dev == STATE_DEV):
+            descriptors.append([fd, stat.S_IFMT(st.st_mode), st.st_dev, st.st_ino])
+    except OSError as e:
+        if e.errno != errno.EBADF:
+            raise
+if len(sys.argv) > 1 and sys.argv[1] == "--dump":
+    sys.stdout.write(json.dumps(descriptors))
+    sys.exit(0)
+baseline = {{tuple(x) for x in json.loads(sys.argv[1])}}
+leaked = [d for d in descriptors if tuple(d) not in baseline]
+if leaked:
+    sys.stderr.write(f"LEAKED_FDS={{leaked}}\n")
+    sys.exit(2)
+"#,
+                state_dev = state_dev,
+            ),
+        );
+        let baseline_out = std::process::Command::new(&probe_exe)
+            .arg("--dump")
+            .output()
+            .expect("baseline unrelated probe");
+        assert!(baseline_out.status.success());
+        let baseline_json = String::from_utf8(baseline_out.stdout).unwrap();
+
+        let helper_exe = dir.path().join("fake-helper-concurrent");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let version = pin::DRIVER_VERSION;
+        write_fake_executable(
+            &helper_exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys, threading
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}}}) + "\n")
+sys.stderr.flush()
+
+argv = sys.argv[1:]
+ov_fd = int(argv[argv.index("--overlay-fd") + 1])
+
+def loop():
+    with os.fdopen(os.dup(ov_fd), "r", buffering=1) as f_in:
+        for line in f_in:
+            msg = json.loads(line)
+            seq = msg.get("seq", 0)
+            os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
+
+threading.Thread(target=loop, daemon=True).start()
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    if req.get("method") == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req.get("id"),
+            "result": {{
+                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+                bundle_id = bundle_id,
+                version = version,
+            ),
+        );
+
+        let stop_probes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completed_probes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let leaked_probes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let mut probe_threads = Vec::new();
+        for _ in 0..2 {
+            let stop = stop_probes.clone();
+            let completed = completed_probes.clone();
+            let leaked = leaked_probes.clone();
+            let exe = probe_exe.clone();
+            let baseline = baseline_json.clone();
+            probe_threads.push(std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let out = std::process::Command::new(&exe)
+                        .arg(&baseline)
+                        .output()
+                        .expect("spawn unrelated probe");
+                    if !out.status.success() {
+                        leaked.lock().unwrap().push(format!(
+                            "status={:?} stderr={}",
+                            out.status,
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                    completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }));
+        }
+
+        let manifest_text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        for round in 0..6 {
+            let helper = HelperApp {
+                app: dir.path().join("FakeHelper.app"),
+                executable: helper_exe.clone(),
+                bundle_id: bundle_id.to_owned(),
+                source: super::super::helper::HelperSource::Bundled,
+            };
+            let launch = DriverLaunch::through(helper, dir.path().join(format!("cua-{round}")));
+            let driver = CuaDriver::start(&launch, &manifest_text)
+                .await
+                .expect("start helper concurrently with unrelated spawns");
+            assert_eq!(
+                driver
+                    .send_overlay_and_wait(json!({"op": "hide"}), Duration::from_secs(2))
+                    .await,
+                OverlayHideOutcome::Confirmed
+            );
+            driver.shutdown().await;
+        }
+
+        // Wait until at least 8 unrelated spawns have run concurrently before stopping them.
+        let wait_probes = std::time::Instant::now();
+        while completed_probes.load(std::sync::atomic::Ordering::Relaxed) < 8 {
+            assert!(wait_probes.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop_probes.store(true, std::sync::atomic::Ordering::Relaxed);
+        for handle in probe_threads {
+            handle.join().unwrap();
+        }
+        let leaks = leaked_probes.lock().unwrap().clone();
+        assert!(
+            leaks.is_empty(),
+            "unrelated concurrent spawns inherited socket/pipe fd(s): {leaks:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn posix_spawn_lifecycle_serializes_kill_now_cancellation_and_reap() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("stubborn.ready");
+        let script = dir.path().join("stubborn-reap.py");
+        write_fake_executable(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({ready:?}, "w") as rf:
+    rf.write("ready\n")
+    rf.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                ready = ready.display().to_string(),
+            ),
+        );
+
+        let child = spawn_fake_child(std::process::Command::new(&script).process_group(0)).unwrap();
+        let raw_pid = libc::pid_t::try_from(child.id()).unwrap();
+        // Transfer reap ownership to ChildLifecycle (prevent std::process::Child from racing).
+        std::mem::forget(child);
+        let wait_ready = std::time::Instant::now();
+        while !ready.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let lifecycle = macos_spawn::ChildLifecycle::new(raw_pid);
+        assert!(lifecycle.is_running());
+
+        // Start a graceful wait and cancel it mid-flight, then race force_kill_and_start_reap +
+        // signal calls from multiple tasks; exactly one reaper must run and all post-reap
+        // signals must return false.
+        let lc_cancel = std::sync::Arc::clone(&lifecycle);
+        let _ = tokio::time::timeout(
+            Duration::from_millis(30),
+            lc_cancel.wait_or_kill_and_reap(Duration::from_secs(10)),
+        )
+        .await;
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let lc = std::sync::Arc::clone(&lifecycle);
+            tasks.push(tokio::spawn(async move {
+                let _ = lc.signal(true, libc::SIGTERM);
+                lc.force_kill_and_start_reap();
+                lc.wait_or_kill_and_reap(Duration::from_secs(2)).await;
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert!(lifecycle.is_reaped());
+        assert!(!lifecycle.is_running());
+        assert!(!lifecycle.signal(true, libc::SIGKILL));
+        assert!(!is_child_leader_unreaped(raw_pid as u32));
+    }
+}

@@ -37,6 +37,11 @@ export function ComputerUseReadiness({
   readonly details?: boolean;
 }) {
   const result = computerUseReadinessSteps(input);
+  const unavailableReason =
+    (input.display?.capability === "unavailable" && input.display.reason.trim()) ||
+    (result.report === "unsupported"
+      ? input.failure?.trim() || "Computer use is unsupported on this platform."
+      : null);
   return (
     <View accessibilityLabel="Computer use readiness" className="gap-4 p-4">
       <Text textRole="body">
@@ -46,7 +51,7 @@ export function ComputerUseReadiness({
             ? "Computer use is ready on this host. It starts with the next agent turn."
             : result.rechecksWithNextTurn
               ? "Computer use checks itself again before the next agent uses it on this host."
-              : "Computer use setup needs attention."}
+              : unavailableReason || "Computer use setup needs attention."}
       </Text>
       {details ? <ComputerUseReadinessDetails result={result} /> : null}
     </View>

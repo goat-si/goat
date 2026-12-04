@@ -243,6 +243,7 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),

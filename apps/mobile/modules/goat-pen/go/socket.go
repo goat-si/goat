@@ -260,7 +260,8 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 		timeoutMs = 15000
 	}
 	v, err := o.run(timeoutMs, func() openResult {
-		stream, err := mobile.Dial(id, node, service, timeoutMs)
+		tunnelPool.closeIdleForNode(id, node)
+		stream, err := dial(id, node, service, timeoutMs)
 		if err != nil {
 			return openResult{err: classifyOpen(err)}
 		}

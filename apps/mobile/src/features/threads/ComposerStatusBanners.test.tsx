@@ -16,10 +16,13 @@ import {
   PlanId,
   RunId,
   ThreadId,
+  ThreadPullRequestLink,
   type OrchestrationV2ProviderGoal,
   type OrchestrationV2ThreadProjection,
 } from "@goat/contracts";
+import { derivePendingBackgroundWork } from "@goat/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -139,7 +142,12 @@ vi.mock("../../state/use-atom-command", () => ({
 import { ComposerStatusBanners } from "./ComposerStatusBanners";
 import { deriveComposerTasksFromProjection } from "./composerTasksPresentation";
 import { FloatingWorkingControl } from "./floating-working-control";
-import { goalFloatingStatus } from "./floating-working-status";
+import {
+  backgroundStopThreadIds,
+  goalFloatingStatus,
+  piExtensionForControl,
+  resolveComposerBackgroundPlacement,
+} from "./floating-working-status";
 
 type LogLine = Parameters<typeof applyThreadEvents>[2][number];
 type ThreadCard = Parameters<typeof projectShellSnapshot>[0][number];
@@ -695,5 +703,336 @@ describe("mobile composer status banners", () => {
     expect(childBtn).not.toBeNull();
     await act(async () => childBtn!.click());
     expect(openChild).toHaveBeenCalledOnce();
+  });
+
+  it("folds one waiting child, one watched PR, agents, and one queued message into a single capsule row with one Stop", async () => {
+    const parentCard = makeCard("parent-1", { status: "idle" });
+    const childCard = makeCard("child-1", {
+      title: "Audit composer UX",
+      parent: { threadId: "parent-1", byItemId: "mcp:run-1:task.create:child-1" },
+      status: "running",
+      activeRunId: "child-run-1",
+      activeRunStartedAt: AT2,
+    });
+    const shellSnap = projectShellSnapshot([parentCard, childCard], [], "env-local", []);
+    const parentWire = shellSnap.threads.find((t) => t.id === "parent-1");
+    expect(parentWire).toBeDefined();
+    const parentShell = presentThreadShell(ENV_ID, parentWire!, null);
+    const watchedPr = Schema.decodeUnknownSync(ThreadPullRequestLink)({
+      host: "github.com",
+      repository: "acme/goat",
+      number: 42,
+      url: "https://github.com/acme/goat/pull/42",
+      source: "manual",
+      linkedAt: AT1,
+      snapshot: {
+        state: "open",
+        title: "Single status capsule",
+        headBranch: "feat/capsule",
+        baseBranch: "goat2",
+        isDraft: false,
+        updatedAt: AT1,
+        syncedAt: AT1,
+        checksState: "pending",
+        reviewDecision: "review-required",
+      },
+      stack: null,
+      watch: {
+        startedAt: AT1,
+        headSha: "abc1234",
+        failedChecks: [],
+        passed: false,
+        remarksThrough: AT1,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: true,
+      },
+    });
+    // Derive the PR watch task through the shared projection used for v1/watched PR threads.
+    const prWatchTasks = derivePendingBackgroundWork({
+      latestRun: null,
+      providerThreads: [],
+      turnItems: [],
+      pullRequests: [watchedPr],
+    });
+    const combinedTasks = [...parentShell.pendingBackgroundTasks, ...prWatchTasks];
+    expect(backgroundStopThreadIds(parentShell.id, parentShell.pendingBackgroundTasks, false)).toEqual([
+      ThreadId.make("child-1"),
+      parentShell.id,
+    ]);
+
+    const onOpenBackground = vi.fn();
+    const onOpenAgents = vi.fn();
+    const onOpenQueue = vi.fn();
+    const onStopBackground = vi.fn();
+    const agents = { label: "1/1", accessibilityLabel: "1 of 1 agents working" };
+
+    const placement = resolveComposerBackgroundPlacement({
+      baseStatus: null,
+      suppressed: false,
+      pendingBackgroundTasks: combinedTasks,
+      pullRequests: [watchedPr],
+      activeThreadBusy: false,
+      canOperateThread: true,
+      stopping: false,
+      availableWidth: 390,
+      showScrollToEnd: false,
+      agents,
+      queuedCount: 1,
+      devicePreviewCount: 0,
+      browserTabCount: 0,
+      onOpenBackgroundWork: onOpenBackground,
+      onStopBackgroundWork: onStopBackground,
+    });
+
+    expect(placement.cardBackgroundTasks).toEqual([]);
+    expect(placement.floatingStatus?.kind).toBe("background");
+    expect(placement.effectiveBackgroundTasks).toHaveLength(2);
+
+    await using view = await renderIntoDom(
+      <div data-testid="composer-status-surface">
+        <div data-testid="floating-capsule">
+          <FloatingWorkingControl
+            colorScheme="light"
+            status={placement.floatingStatus}
+            extensionStatus={piExtensionForControl(placement.floatingStatus, null)}
+            devicePreview={null}
+            browserPreview={null}
+            showScrollToEnd={false}
+            onScrollToEnd={vi.fn()}
+            agents={agents}
+            onOpenAgents={onOpenAgents}
+            queuedCount={1}
+            onOpenQueue={onOpenQueue}
+          />
+        </div>
+        <div data-testid="composer-banners">
+          <ComposerStatusBanners
+            tasks={null}
+            goal={null}
+            activeThreadBusy={false}
+            canOperateThread
+            pendingBackgroundTasks={placement.cardBackgroundTasks}
+            backgroundStopPending={false}
+            onOpenBackgroundWork={onOpenBackground}
+            onStopBackgroundWork={onStopBackground}
+            onSendGoalCommand={vi.fn()}
+          />
+        </div>
+      </div>,
+    );
+
+    const capsuleEl = view.container.querySelector('[data-testid="floating-capsule"]')!;
+    const bannersEl = view.container.querySelector('[data-testid="composer-banners"]')!;
+    expect(capsuleEl.textContent).toContain("Waiting · Audit composer UX +1");
+    expect(capsuleEl.textContent).toContain("1/1");
+    expect(capsuleEl.textContent).toContain("1 queued");
+    expect(bannersEl.textContent).toBe("");
+
+    const stopButtons = view.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Stop background work"]',
+    );
+    expect(stopButtons).toHaveLength(1);
+
+    const openBackgroundBtn = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Waiting on 1 subagent and 1 monitor: Audit composer UX, Watching pull request #42"]',
+    );
+    expect(openBackgroundBtn).not.toBeNull();
+    await act(async () => openBackgroundBtn!.click());
+    expect(onOpenBackground).toHaveBeenCalledOnce();
+
+    const agentsBtn = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open agents, 1 of 1 agents working"]',
+    );
+    expect(agentsBtn).not.toBeNull();
+    await act(async () => agentsBtn!.click());
+    expect(onOpenAgents).toHaveBeenCalledOnce();
+
+    const queueBtn = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open queue, 1 messages"]',
+    );
+    expect(queueBtn).not.toBeNull();
+    await act(async () => queueBtn!.click());
+    expect(onOpenQueue).toHaveBeenCalledOnce();
+
+    await act(async () => stopButtons[0]!.click());
+    expect(onStopBackground).toHaveBeenCalledOnce();
+
+    // Narrow width fallback: when segments leave too little room for the label,
+    // move background work to the card while keeping exactly one Stop total.
+    const narrowPlacement = resolveComposerBackgroundPlacement({
+      baseStatus: null,
+      suppressed: false,
+      pendingBackgroundTasks: parentShell.pendingBackgroundTasks,
+      pullRequests: [watchedPr],
+      activeThreadBusy: false,
+      canOperateThread: true,
+      stopping: false,
+      availableWidth: 260,
+      showScrollToEnd: true,
+      agents,
+      queuedCount: 1,
+      devicePreviewCount: 1,
+      browserTabCount: 1,
+      onOpenBackgroundWork: onOpenBackground,
+      onStopBackgroundWork: onStopBackground,
+    });
+    expect(narrowPlacement.floatingStatus).toBeNull();
+    expect(narrowPlacement.cardBackgroundTasks).toHaveLength(2);
+
+    await view.rerender(
+      <div data-testid="composer-status-surface">
+        <div data-testid="floating-capsule">
+          <FloatingWorkingControl
+            colorScheme="light"
+            status={narrowPlacement.floatingStatus}
+            devicePreview={{ count: 1, onPress: vi.fn() }}
+            browserPreview={{ count: 1, onPress: vi.fn() }}
+            showScrollToEnd
+            onScrollToEnd={vi.fn()}
+            agents={agents}
+            onOpenAgents={onOpenAgents}
+            queuedCount={1}
+            onOpenQueue={onOpenQueue}
+          />
+        </div>
+        <div data-testid="composer-banners">
+          <ComposerStatusBanners
+            tasks={null}
+            goal={null}
+            activeThreadBusy={false}
+            canOperateThread
+            pendingBackgroundTasks={narrowPlacement.cardBackgroundTasks}
+            backgroundStopPending={false}
+            onOpenBackgroundWork={onOpenBackground}
+            onStopBackgroundWork={onStopBackground}
+            onSendGoalCommand={vi.fn()}
+          />
+        </div>
+      </div>,
+    );
+
+    const narrowStopButtons = view.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Stop background work"]',
+    );
+    expect(narrowStopButtons).toHaveLength(1);
+    expect(view.container.querySelector('[data-testid="floating-capsule"]')?.textContent).not.toContain(
+      "Stop",
+    );
+    expect(view.container.querySelector('[data-testid="composer-banners"]')?.textContent).toContain(
+      "Waiting on 1 subagent and 1 monitor",
+    );
+  });
+
+  it("keeps tasks and goal banners separate while folding watched PR checks/reviews into the capsule", async () => {
+    const reviewPr = Schema.decodeUnknownSync(ThreadPullRequestLink)({
+      host: "github.com",
+      repository: "acme/goat",
+      number: 99,
+      url: "https://github.com/acme/goat/pull/99",
+      source: "manual",
+      linkedAt: AT1,
+      snapshot: {
+        state: "open",
+        title: "Review PR",
+        headBranch: "feat/review-pr",
+        baseBranch: "goat2",
+        isDraft: false,
+        updatedAt: AT1,
+        syncedAt: AT1,
+        checksState: "passing",
+        reviewDecision: "review-required",
+      },
+      stack: null,
+      watch: {
+        startedAt: AT1,
+        headSha: "def5678",
+        failedChecks: [],
+        passed: true,
+        remarksThrough: AT1,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+        checksPending: false,
+      },
+    });
+
+    const placement = resolveComposerBackgroundPlacement({
+      baseStatus: null,
+      suppressed: false,
+      pendingBackgroundTasks: [],
+      pullRequests: [reviewPr],
+      activeThreadBusy: false,
+      canOperateThread: true,
+      stopping: false,
+      availableWidth: 390,
+      showScrollToEnd: false,
+      agents: null,
+      queuedCount: 0,
+      devicePreviewCount: 1,
+      browserTabCount: 0,
+      onOpenBackgroundWork: vi.fn(),
+      onStopBackgroundWork: vi.fn(),
+    });
+
+    expect(placement.floatingStatus).toMatchObject({
+      kind: "background",
+      label: "Waiting · PR #99 review",
+      icon: "eye",
+    });
+    expect(placement.cardBackgroundTasks).toEqual([]);
+
+    const goal: OrchestrationV2ProviderGoal = {
+      objective: "Land single status capsule",
+      status: "active",
+    };
+
+    await using view = await renderIntoDom(
+      <div>
+        <FloatingWorkingControl
+          colorScheme="light"
+          status={placement.floatingStatus}
+          devicePreview={{ count: 1, onPress: vi.fn() }}
+          browserPreview={null}
+          showScrollToEnd={false}
+          onScrollToEnd={vi.fn()}
+          agents={null}
+          onOpenAgents={vi.fn()}
+          queuedCount={0}
+          onOpenQueue={vi.fn()}
+        />
+        <ComposerStatusBanners
+          tasks={{
+            runId: RunId.make("run-1"),
+            explanation: null,
+            countLabel: "1/2 tasks",
+            currentStep: "Verify single capsule",
+            completedSteps: 1,
+            totalSteps: 2,
+            live: true,
+            steps: [
+              { id: "s1", text: "Fold background status", status: "completed" },
+              { id: "s2", text: "Verify single capsule", status: "running" },
+            ],
+          }}
+          goal={goal}
+          activeThreadBusy={false}
+          canOperateThread
+          pendingBackgroundTasks={placement.cardBackgroundTasks}
+          backgroundStopPending={false}
+          onOpenBackgroundWork={vi.fn()}
+          onStopBackgroundWork={vi.fn()}
+          onSendGoalCommand={vi.fn()}
+        />
+      </div>,
+    );
+
+    expect(view.container.textContent).toContain("Waiting · PR #99 review");
+    expect(view.container.textContent).toContain("1/2 tasks");
+    expect(view.container.textContent).toContain("Goal set");
+    expect(
+      view.container.querySelectorAll('button[aria-label="Stop background work"]'),
+    ).toHaveLength(1);
   });
 });

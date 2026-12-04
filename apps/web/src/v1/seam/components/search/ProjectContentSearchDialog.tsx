@@ -22,7 +22,6 @@ import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { FileIcon, LoaderCircleIcon, SearchIcon } from "../../../components/solar";
 import { cn } from "../../../lib/utils";
 import { useRightPanelStore } from "../../../rightPanelStore";
-import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../../goat2/remote/RemoteSurfaceNotice";
 import { GOAT2_ENVIRONMENT_ID } from "../../goat2/environment";
 import { searchWorkspaceContents } from "../../goat2/files/hostFiles.ts";
 import { usePalettePort, type PaletteHostPort } from "../../goat2/palette/palettePort.ts";
@@ -35,15 +34,17 @@ const MAX_QUERY_LENGTH = 256;
 function resolveActiveThreadCwd(port: PaletteHostPort | null): {
   readonly activeThreadId: string | null;
   readonly cwd: string | null;
+  readonly machine: import("@goat2/contracts-rs").MachineRef | null;
 } {
   const activeThreadId = port?.activeThreadId ?? null;
   if (!activeThreadId || !port) {
-    return { activeThreadId: null, cwd: null };
+    return { activeThreadId: null, cwd: null, machine: null };
   }
+  const card = findThreadCard(port.cards() ?? {}, activeThreadId);
   const direct = port.cwd?.trim();
-  if (direct) return { activeThreadId, cwd: direct };
-  const cardCwd = effectiveThreadCwd(port.cards()?.[activeThreadId])?.trim();
-  return { activeThreadId, cwd: cardCwd || null };
+  if (direct) return { activeThreadId, cwd: direct, machine: card?.machine ?? null };
+  const cardCwd = effectiveThreadCwd(card)?.trim();
+  return { activeThreadId, cwd: cardCwd || null, machine: card?.machine ?? null };
 }
 
 function renderHighlightedLine(
@@ -113,12 +114,12 @@ function renderHighlightedLine(
   return parts;
 }
 
-function LocalProjectContentSearchDialog(props: {
+export function ProjectContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }) {
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
-  const { activeThreadId, cwd } = resolveActiveThreadCwd(port);
+  const { activeThreadId, cwd, machine } = resolveActiveThreadCwd(port);
   const canSearch = Boolean(activeThreadId && cwd);
   const isOffline = Boolean(port && !port.connected);
 
@@ -166,6 +167,7 @@ function LocalProjectContentSearchDialog(props: {
         {
           cwd,
           ...(activeThreadId ? { threadId: activeThreadId } : {}),
+          ...(machine ? { machine } : {}),
           query,
           limit: SEARCH_LIMIT,
           caseSensitive,
@@ -196,7 +198,7 @@ function LocalProjectContentSearchDialog(props: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeThreadId, caseSensitive, cwd, hostClient, isOffline, query, useRegex, wholeWord]);
+  }, [activeThreadId, caseSensitive, cwd, hostClient, isOffline, machine, query, useRegex, wholeWord]);
 
   const openMatch = (match: ProjectContentMatch) => {
     if (activeThreadId) {
@@ -431,12 +433,4 @@ function LocalProjectContentSearchDialog(props: {
       </div>
     </div>
   );
-}
-
-export function ProjectContentSearchDialog(props: Parameters<typeof LocalProjectContentSearchDialog>[0]) {
-  const port = usePalettePort();
-  const machine = useRemoteThreadMachine(port?.activeThreadId ?? null);
-  const card = port?.activeThreadId ? findThreadCard(port.cards() ?? {}, port.activeThreadId) : null;
-  const remote = machine ?? card?.machine ?? null;
-  return remote ? <RemoteSurfaceNotice surface="Content search" machine={remote} /> : <LocalProjectContentSearchDialog {...props} />;
 }

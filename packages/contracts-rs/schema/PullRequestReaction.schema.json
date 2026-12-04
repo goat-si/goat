@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "PullRequestReactionContent": {
+      "enum": [
+        "thumbs-up",
+        "thumbs-down",
+        "laugh",
+        "hooray",
+        "confused",
+        "heart",
+        "rocket",
+        "eyes"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actors": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "content": {
+      "$ref": "#/$defs/PullRequestReactionContent"
+    },
+    "count": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "viewerHasReacted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "content",
+    "count",
+    "actors",
+    "viewerHasReacted"
+  ],
+  "title": "PullRequestReaction",
+  "type": "object"
+}

@@ -4,6 +4,9 @@
 //! answer never appears in any frame (refused before the dedupe cache, generic bad_frame when
 //! malformed). The fleet feed (lane R-E) answers with this device's live sample.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::Duration;
 

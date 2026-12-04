@@ -117,7 +117,16 @@ describe("V1AgentsDetailsSection parity (Lineage / Previous agents)", () => {
     expect(previous?.textContent).toContain("Failed");
     expect(previous?.textContent).toContain("Done");
     expect(previous?.textContent).not.toContain("Separate launch");
-    expect(container.querySelector("[data-lineage-launched-group]")?.textContent).toContain("Separate launch");
+    const launchedGroup = container.querySelector("[data-lineage-launched-group]");
+    const launchedToggle = launchedGroup?.querySelector<HTMLButtonElement>("[data-lineage-launched-toggle]");
+    expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(launchedToggle?.textContent).toContain("Launched");
+    expect(launchedToggle?.textContent).toContain("1");
+    expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
+    act(() => {
+      launchedToggle?.click();
+    });
+    expect(launchedGroup?.textContent).toContain("Separate launch");
     act(() => {
       container.querySelector<HTMLButtonElement>('[aria-label="Open previous agent: Task 2"]')?.click();
     });

@@ -1,6 +1,9 @@
 //! P3-R asset service: thread files kept for frames, workspace files, minted URLs served over
 //! HTTP with v1's headers, and the create_asset_url command (crates/goat2-host/src/assets).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};

@@ -39,6 +39,8 @@ import { BotsTabScreen } from "./BotsTabScreen";
 import { InboxTabScreen } from "./InboxTabScreen";
 import { LibraryTabScreen } from "./LibraryTabScreen";
 import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
+import { ThreadsTabHeader } from "./ThreadsTabHeader";
+import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import {
   WorkspaceTabsContext,
@@ -182,13 +184,15 @@ function WorkspaceRootContent() {
   // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
   const usesMuseDock =
     !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
+  // Every phone tab draws the same WorkspaceTabHeader, so the avatar and top row never move on a
+  // tab switch. iPad and Duo keep Threads' native header with its integrated search.
   const usesCustomHeader =
     !settingsOpen &&
     !sidebarNavigation &&
     (state.selectedTab === "bots" ||
       state.selectedTab === "inbox" ||
       state.selectedTab === "library" ||
-      (state.selectedTab === "threads" && demoEnabled));
+      (state.selectedTab === "threads" && (demoEnabled || usesMuseDock)));
   const bottomClearance = usesMuseDock
     ? museDockBottomClearance({
         bottomInset: insets.bottom,
@@ -307,6 +311,16 @@ function WorkspaceRootContent() {
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (
               <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+            ) : usesCustomHeader ? (
+              <View className="flex-1">
+                <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
+                {/* The header above already takes the top safe area. */}
+                <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
+                  <WorkspaceTabHeaderAboveContext value>
+                    <HomeRouteScreen />
+                  </WorkspaceTabHeaderAboveContext>
+                </SafeAreaInsetsContext>
+              </View>
             ) : (
               <HomeRouteScreen />
             )
@@ -325,7 +339,7 @@ function WorkspaceRootContent() {
         {enabled.length === 0 && !settingsOpen ? null : (
             settingsOpen
               ? Platform.OS === "ios"
-              : state.selectedTab === "threads" && !demoEnabled
+              : state.selectedTab === "threads" && !demoEnabled && !usesCustomHeader
           ) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : !usesCustomHeader ? (

@@ -11,8 +11,8 @@ import { threadListV2ShowMoreAccessibilityLabel } from "./threadListV2";
 export const LAUNCH_GROUP_INDENT = 16;
 
 const DOT_CLASS = {
-  working: "bg-adaptive-sky-600-400",
-  attention: "bg-adaptive-amber-700-400",
+  working: "bg-foreground-muted",
+  attention: "bg-adaptive-blue-600-400",
   finished: "bg-adaptive-emerald-600-400",
 } as const satisfies Record<LaunchChildState, string>;
 

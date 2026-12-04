@@ -514,4 +514,96 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     expect(container.textContent).toContain("Mini Worker Thread");
     expect(container.querySelector('[title="Mac Mini"]')).not.toBeNull();
   });
+
+  it("renders a worktree marker for a local managed worktree child and distinct globe hues for two remote children", () => {
+    const launcher = makeCard("t-coord", "Coordinator", 0, { status: "running" });
+    const localWorktreeChild = makeCard("t-local-wt", "Wave 0a local worktree", 1, {
+      status: "running",
+      workspace: {
+        mode: "worktree",
+        managed: true,
+        root: "/Users/dev/goat2",
+        worktreePath: "/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-abc",
+        branch: "goat2_hot_w0a",
+        preparation: null,
+      },
+      launchedBy: {
+        kind: "launch",
+        threadId: launcher.id,
+        environmentId: null,
+        threadTitle: launcher.title,
+        via: "thread_launch",
+      },
+    });
+    const remoteChildA = makeCard("t-cc-01", "Lane on cc-01", 2, {
+      machine: { nodeId: "peer-cc-01", name: "cc-01" },
+      status: "running",
+      workspace: {
+        mode: "local",
+        managed: false,
+        root: "/home/ubuntu/Developer/goat2",
+        worktreePath: null,
+        branch: "goat2_hot_1a_skills",
+        preparation: null,
+      },
+      launchedBy: {
+        kind: "launch",
+        threadId: launcher.id,
+        environmentId: "origin-mac",
+        threadTitle: launcher.title,
+        via: "thread_launch",
+      },
+    });
+    const remoteChildB = makeCard("t-cc-02", "Lane on cc-02", 3, {
+      machine: { nodeId: "peer-cc-02", name: "cc-02" },
+      status: "running",
+      workspace: {
+        mode: "local",
+        managed: false,
+        root: "/home/ubuntu/Developer/goat2",
+        worktreePath: null,
+        branch: "goat2_hot_1a_speech",
+        preparation: null,
+      },
+      launchedBy: {
+        kind: "launch",
+        threadId: launcher.id,
+        environmentId: "origin-mac",
+        threadTitle: launcher.title,
+        via: "thread_launch",
+      },
+    });
+    const cards: Record<string, Goat2SidebarCard> = {
+      [launcher.id]: launcher,
+      [localWorktreeChild.id]: localWorktreeChild,
+      [remoteChildA.id]: remoteChildA,
+      [remoteChildB.id]: remoteChildB,
+    };
+
+    const { container } = renderSidebar({ cards, activeThreadId: launcher.id });
+    const summary = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
+    act(() => summary.click());
+
+    // Exactly one worktree indicator: on the local managed worktree child, not on the main-checkout remote children.
+    const worktreeIndicators = container.querySelectorAll('[data-testid^="thread-worktree-"]');
+    expect(worktreeIndicators).toHaveLength(1);
+    expect(container.querySelector('[data-testid="thread-worktree-t-local-wt"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="thread-worktree-t-cc-01"]')).toBeNull();
+    expect(container.querySelector('[data-testid="thread-worktree-t-cc-02"]')).toBeNull();
+
+    // The two remote machine globes have non-empty, distinct hue classes (not grey).
+    const hueOfRemoteRow = (rowSelector: string): string => {
+      const row = container.querySelector<HTMLElement>(rowSelector)!;
+      expect(row).not.toBeNull();
+      const svgs = [...row.querySelectorAll("svg")];
+      const globe = svgs.find((svg) => /\btext-(orange|emerald|violet|pink|amber|teal|lime|rose)-\d+\b/.test(svg.getAttribute("class") ?? ""));
+      const match = globe?.getAttribute("class")?.match(/\btext-(orange|emerald|violet|pink|amber|teal|lime|rose)-\d+\b/);
+      return match?.[0] ?? "";
+    };
+    const hueA = hueOfRemoteRow('[data-sidebar-row="peer-cc-01:t-cc-01"]');
+    const hueB = hueOfRemoteRow('[data-sidebar-row="peer-cc-02:t-cc-02"]');
+    expect(hueA).not.toBe("");
+    expect(hueB).not.toBe("");
+    expect(hueA).not.toBe(hueB);
+  });
 });

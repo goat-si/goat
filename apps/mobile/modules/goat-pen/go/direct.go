@@ -1,0 +1,59 @@
+package penbridge
+
+import (
+	"sync"
+
+	"github.com/goat-si/goat/apps/pen/mobile"
+)
+
+// The direct candidates each paired node told this phone (pen/mobile DirectAddrCache, contract "Direct addresses"):
+// one cache for the process, in memory until SetDirectAddrCacheFile gives it a file.
+var direct = struct {
+	sync.Mutex
+	path  string
+	cache *mobile.DirectAddrCache
+}{cache: mobile.NewDirectAddrCache("")}
+
+func directCache() *mobile.DirectAddrCache {
+	direct.Lock()
+	defer direct.Unlock()
+	return direct.cache
+}
+
+// SetDirectAddrCacheFile keeps the cache in the file at path (the app's no-backup storage) and loads what it holds. The
+// native module calls it when it starts; calling it again with the same path keeps the cache it has.
+func SetDirectAddrCacheFile(path string) {
+	direct.Lock()
+	defer direct.Unlock()
+	if path == direct.path {
+		return
+	}
+	direct.path, direct.cache = path, mobile.NewDirectAddrCache(path)
+}
+
+// NodeWithDirectHints describes a node for a dial: its relays, the direct candidates LAN discovery found (lanHints,
+// newline-separated) and the ones the node itself told this phone earlier, merged (pen/mobile NodeFromHints drops
+// duplicates and unusable ones). Every candidate still has to pass the Noise handshake with noisePub.
+func NodeWithDirectHints(nodeID, noisePub, lanHints, relays string) (*mobile.Node, error) {
+	return mobile.NodeFromHints(nodeID, noisePub, lanHints+"\n"+directCache().Hints(nodeID, noisePub), relays)
+}
+
+// ForgetDirectAddrs drops what a node told this phone; call it when the phone unpairs the node.
+func ForgetDirectAddrs(nodeID string) { directCache().Forget(nodeID) }
+
+// ClearDirectAddrs drops every node's entry and the file (sign-out, reset).
+func ClearDirectAddrs() { directCache().Clear() }
+
+// dial is mobile.Dial followed by the cache's Observe: a session a relay won asks the node for its candidates in the
+// background (or drops cached ones that lost the race), and the node's 4401 forgets it.
+func dial(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (*mobile.Stream, error) {
+	cache := directCache()
+	epoch := cache.Epoch() // a dial under way while the phone unpairs must not fill the cache again
+	s, err := mobile.Dial(id, node, service, timeoutMs)
+	path := ""
+	if err == nil {
+		path = s.Path()
+	}
+	cache.ObserveDial(epoch, id, node, path, mobile.RelayCloseCode(err))
+	return s, err
+}

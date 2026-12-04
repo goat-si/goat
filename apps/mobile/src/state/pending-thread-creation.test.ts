@@ -72,7 +72,7 @@ describe("resolvePendingThreadCreation", () => {
       line: {
         v: 1, seq: 1, at: "2026-12-03T00:00:00Z", type: "input.accepted",
         inputId: "in-host-1", clientRequestId: message.commandId,
-        from: { kind: "user" }, mode: "steer", text: message.text,
+        from: { kind: "user" }, mode: "steer", text: message.text, startsRun: true,
       },
     });
     const early = projectGoat2Thread(state, { environmentId: message.environmentId });

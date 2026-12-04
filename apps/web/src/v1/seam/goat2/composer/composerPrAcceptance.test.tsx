@@ -125,14 +125,14 @@ afterEach(() => {
 });
 
 const PR_ERROR_CASES: ReadonlyArray<readonly [reason: string, en: string, ko: string, silentRetry: boolean]> = [
-  ["no_repository", "No GitHub remote found for this repository.", "이 저장소에서 GitHub 원격을 찾지 못했어요.", false],
-  ["authentication_required", "Sign in to GitHub to search pull requests.", "풀 리퀘스트를 검색하려면 GitHub에 로그인해 주세요.", false],
+  ["no_repository", "No supported Git remote found for this repository.", "이 저장소에서 지원하는 Git 원격을 찾지 못했어요.", false],
+  ["authentication_required", "Sign in to your Git host to search pull requests.", "풀 리퀘스트를 검색하려면 Git 호스트에 로그인해 주세요.", false],
   ["forbidden", "You don't have access to search pull requests in this repository.", "이 저장소의 풀 리퀘스트에 접근할 권한이 없어요.", false],
-  ["rate_limited", "GitHub search is rate limited. Try again in a moment.", "GitHub 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.", false],
+  ["rate_limited", "Pull request search is rate limited. Try again in a moment.", "풀 리퀘스트 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.", false],
   ["payload_too_large", "Too many pull requests to list. Type a title or number to narrow the search.", "풀 리퀘스트가 너무 많아요. 제목이나 번호를 입력해 범위를 좁혀 주세요.", false],
   ["not_available", "Pull request search isn't available for this repository.", "이 저장소에서는 풀 리퀘스트를 검색할 수 없어요.", false],
-  ["timeout", "Couldn't reach GitHub to search pull requests.", "GitHub에 연결하지 못해 풀 리퀘스트를 검색할 수 없어요.", true],
-  ["network", "Couldn't reach GitHub to search pull requests.", "GitHub에 연결하지 못해 풀 리퀘스트를 검색할 수 없어요.", true],
+  ["timeout", "Couldn't reach the repository host to search pull requests.", "저장소 호스트에 연결하지 못해 풀 리퀘스트를 검색할 수 없어요.", true],
+  ["network", "Couldn't reach the repository host to search pull requests.", "저장소 호스트에 연결하지 못해 풀 리퀘스트를 검색할 수 없어요.", true],
   ["unknown_internal_failure", "Couldn't search pull requests.", "풀 리퀘스트를 검색하지 못했어요.", false],
 ];
 

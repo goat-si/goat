@@ -58,6 +58,7 @@ import {
   projectGoat2Thread,
   type Goat2ThreadState,
 } from "./threadProjection.ts";
+import { deriveGoat2PendingQueueIds } from "./threadProjectionQueue.ts";
 import {
   createIncrementalThreadStreamCache,
   findProjectedItem,
@@ -599,32 +600,14 @@ export function subscribeGoat2Thread(
         const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
           const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
           if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
-          const queuedIds: Array<string> = [];
-          const queuedSet = new Set<string>();
+          const queuedIds = deriveGoat2PendingQueueIds(nextState);
           if (nextState.checkpointFold) {
-            for (const q of nextState.checkpointFold.queuedInputs) {
-              if (!queuedSet.has(q.inputId)) { queuedSet.add(q.inputId); queuedIds.push(q.inputId); }
-            }
             for (const req of nextState.checkpointFold.openRequests) {
               recordGoat2OpenRequest(wire, input.threadId, req);
             }
           }
           for (const line of nextState.lines) {
-            if (line.type === "input.accepted" && !queuedSet.has(line.inputId)) {
-              queuedSet.add(line.inputId);
-              queuedIds.push(line.inputId);
-            } else if (line.type === "input.changed" && line.cancelled === true) {
-              const idx = queuedIds.indexOf(line.inputId);
-              if (idx >= 0) queuedIds.splice(idx, 1);
-            } else if (line.type === "input.delivered" && line.outcome === "accepted") {
-              const idx = queuedIds.indexOf(line.inputId);
-              if (idx >= 0) queuedIds.splice(idx, 1);
-            } else if (line.type === "run.started") {
-              for (const id of line.inputIds) {
-                const idx = queuedIds.indexOf(id);
-                if (idx >= 0) queuedIds.splice(idx, 1);
-              }
-            } else if (line.type === "request.opened") {
+            if (line.type === "request.opened") {
               recordGoat2OpenRequest(wire, input.threadId, line);
             } else if (line.type === "request.resolved") {
               clearGoat2OpenRequest(wire, input.threadId, line.requestId);

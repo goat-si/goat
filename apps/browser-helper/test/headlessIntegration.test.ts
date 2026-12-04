@@ -532,13 +532,27 @@ describe.skipIf(!browserAvailable)("headless Chromium integration", () => {
     expect(staleClick.outcome).toEqual({ kind: "refused", reason: "field_mismatch" });
 
     // Upload via CDP isolated world DOM.describeNode + DOM.setFileInputFiles
+    // (requires explicit authorized upload root; fails closed without one).
     const tmpDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "goat2-bh-upload-"));
     const tmpFile = NodePath.join(tmpDir, "sample.txt");
     NodeFs.writeFileSync(tmpFile, "hello isolated upload");
     try {
+      const deniedWithoutRoot = await manager.handleTabRequest({
+        id: "dyn-upload-denied",
+        threadKey,
+        request: {
+          op: "upload",
+          tabRef,
+          target: { kind: "selector", selector: "#file-upload" },
+          files: [tmpFile],
+        },
+      });
+      expect(deniedWithoutRoot.outcome).toEqual({ kind: "refused", reason: "params_not_allowed" });
+
       const uploaded = await manager.handleTabRequest({
         id: "dyn-upload-1",
         threadKey,
+        allowedUploadRoots: [tmpDir],
         request: {
           op: "upload",
           tabRef,

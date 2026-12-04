@@ -1,3 +1,4 @@
+import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 
 // Build separately with `pnpm build:prototype` before running this config.

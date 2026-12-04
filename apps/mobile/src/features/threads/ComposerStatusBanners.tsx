@@ -15,6 +15,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { ComposerTasksSnapshot, ComposerTaskStep } from "./composerTasksPresentation";
+import { isPullRequestWatchTaskId } from "./floating-working-status";
 
 const STEP_STATUS_LABELS: Record<ComposerTaskStep["status"], string> = {
   completed: "Completed",
@@ -200,6 +201,14 @@ function ComposerBackgroundWorkBanner(props: {
   const openAccessibilityLabel = `${presentation.title}: ${presentation.items.map((item) => item.label).join(", ")}`;
   const stopDisabled = !props.canOperateThread || props.stopping;
 
+  const firstItem = presentation.items[0];
+  const iconName =
+    firstItem !== undefined && isPullRequestWatchTaskId(firstItem.taskId)
+      ? "eye"
+      : presentation.waiting
+        ? "person.2"
+        : "terminal";
+
   return (
     <View className="mx-4 mb-2 flex-row items-center gap-2.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
       <Pressable
@@ -209,7 +218,7 @@ function ComposerBackgroundWorkBanner(props: {
         className="min-h-[32px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
       >
         <SymbolView
-          name={presentation.waiting ? "person.2" : "terminal"}
+          name={iconName}
           size={14}
           tintColorClassName="accent-icon-muted"
           type="monochrome"
@@ -244,7 +253,8 @@ function ComposerBackgroundWorkBanner(props: {
 
 /**
  * Stacked status banners docked directly above the mobile composer:
- * plan/todo task progress, provider goal progress, and pending background work.
+ * plan/todo task progress, provider goal progress, and overflow pending background work
+ * (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
  * Shares presentation wording with desktop via `@goat/client-runtime/state/thread-execution`.
  */
 export function ComposerStatusBanners(props: {

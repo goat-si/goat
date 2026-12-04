@@ -1,0 +1,158 @@
+// The structural guard for remote threads (owner 2026-12-04): every thread-scoped client frame declares what happens
+// for a thread on another machine (REMOTE_THREAD_OPS in @goat2/contracts-rs), and the web client refuses an unsupported
+// one with its reason instead of sending it to this host. The typecheck already fails on a missing entry; this test
+// ties the table to the wire schema the host is generated from.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MACHINE_SCOPED_BUT_REFUSED, REMOTE_THREAD_OPS, remoteThreadOp } from "@goat2/contracts-rs";
+import { HostClient } from "./client.ts";
+import { memoryStorage } from "./outbox.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
+import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
+
+type Variant = { properties?: Record<string, { const?: string; enum?: string[] }> };
+const schema = JSON.parse(readFileSync(new URL("../../../../packages/contracts-rs/schema/ClientFrame.schema.json", import.meta.url), "utf8")) as { oneOf?: Variant[]; anyOf?: Variant[] };
+const variants = (schema.oneOf ?? schema.anyOf ?? []).map((v) => ({ type: v.properties?.type?.const ?? v.properties?.type?.enum?.[0] ?? "", props: Object.keys(v.properties ?? {}) }));
+
+describe("REMOTE_THREAD_OPS", () => {
+  it("declares every thread-scoped ClientFrame of the wire schema, and nothing else", () => {
+    const threadScoped = variants.filter((v) => v.props.includes("threadId")).map((v) => v.type).sort();
+    expect(threadScoped.length).toBeGreaterThan(50);
+    expect(Object.keys(REMOTE_THREAD_OPS).sort()).toEqual(threadScoped);
+  });
+
+  it("routes to the owner exactly the frames that can carry the thread's machine, minus the ones the host still refuses", () => {
+    const refused = new Set<string>(MACHINE_SCOPED_BUT_REFUSED);
+    const machineScoped = variants.filter((v) => v.props.includes("threadId") && v.props.includes("machine") && !refused.has(v.type)).map((v) => v.type).sort();
+    const owner = Object.entries(REMOTE_THREAD_OPS).filter(([, op]) => op.remote === "owner").map(([type]) => type).sort();
+    expect(owner).toEqual(machineScoped);
+  });
+
+  it("knows nothing about frames that name no thread", () => {
+    expect(remoteThreadOp("start_thread")).toBeNull();
+    expect(remoteThreadOp("subscribe_fleet")).toBeNull();
+  });
+});
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "open";
+  sent: ClientFrame[] = [];
+  private frameCbs = new Set<(f: HostFrame) => void>();
+  send(frame: ClientFrame) { this.sent.push(frame); }
+  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+  onState() { return () => {}; }
+  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  close() {}
+}
+
+const card = (id: string, machine?: { nodeId: string; name: string }): ThreadCard => ({
+  id, kind: "user", title: id, projectId: null, botId: null, parent: null, ...(machine ? { machine } : {}),
+  engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, runtimeMode: "full-access", cwd: "/tmp" },
+  engineRef: null, status: "idle", needsYou: null, latestAnswerExcerpt: "", latestRunCompletedAt: null, children: { running: 0, total: 0 },
+  followUpMode: "steer", archivedAt: null, updatedAt: "2026-12-04T00:00:00Z", epoch: "e1", appliedSeq: 1, cardSeq: 1,
+} as ThreadCard);
+
+describe("HostClient remote thread guard", () => {
+  function connected() {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
+    if (!sub) throw new Error("expected subscribe_cards");
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 0 } });
+    transport.emit({ type: "card_changed", subId: sub.subId, card: card("t-remote", { nodeId: "mbp-hub", name: "jun's MacBook Pro" }) });
+    transport.emit({ type: "card_changed", subId: sub.subId, card: card("t-local") });
+    return { transport, client };
+  }
+
+  it("refuses an action the host does not forward for a thread on another machine, with the reason, sending nothing", async () => {
+    const { transport, client } = connected();
+    const result = await client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
+    expect(result).toMatchObject({ ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: "Renaming a thread on jun's MacBook Pro isn't available from here yet." } });
+    expect(transport.sent.some((f) => f.type === "rename_thread")).toBe(false);
+    client.close();
+  });
+
+  it("sends a message with attachments for a thread on another machine (drafts of this host; the host carries the bytes to the owner)", () => {
+    const { transport, client } = connected();
+    expect(remoteThreadOp("send_input")?.remote).toBe("owner");
+    const attachments = [{ type: "file" as const, id: "att_draft1", name: "Report.pdf", mimeType: "application/pdf", sizeBytes: 15 }];
+    void client.command({ type: "send_input", threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" }, text: "see attached", mode: "followup", attachments });
+    client.sendMessage({ threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } }, "from the composer", "followup", attachments);
+    const sends = transport.sent.filter((f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input");
+    expect(sends).toHaveLength(2);
+    for (const send of sends) expect(send).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" }, attachments });
+    client.close();
+  });
+
+  it("never subscribes to preview frames of a thread on another machine (this host would stream its own desktop)", () => {
+    const { transport, client } = connected();
+    const stopRemote = client.subscribePreviewFrames({ threadId: "t-remote" }, () => {});
+    expect(transport.sent.some((f) => f.type === "subscribe_preview_frames")).toBe(false);
+    const stopLocal = client.subscribePreviewFrames({ threadId: "t-local" }, () => {});
+    expect(transport.sent.filter((f) => f.type === "subscribe_preview_frames")).toHaveLength(1);
+    stopRemote(); stopLocal(); client.close();
+  });
+
+  it("with a host that forwards thread commands, sends a remote rename with the thread's own id and machine", () => {
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    expect(client.remoteThreadCommands()).toBe(true);
+    void client.command({ type: "rename_thread", threadId: "t-remote", title: "New name" });
+    void client.command({ type: "rename_thread", threadId: "t-local", title: "Local name" });
+    const renames = transport.sent.filter((f) => f.type === "rename_thread");
+    expect(renames[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" }, title: "New name" });
+    expect(renames[1]).not.toHaveProperty("machine");
+    client.close();
+  });
+
+  it("still sends the same action for a local thread, and a forwarded one for the remote thread", () => {
+    const { transport, client } = connected();
+    void client.command({ type: "rename_thread", threadId: "t-local", title: "New name" });
+    void client.command({ type: "stop_thread", threadId: "t-remote", machine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } });
+    expect(transport.sent.filter((f) => f.type === "rename_thread" || f.type === "stop_thread").map((f) => f.type)).toEqual(["rename_thread", "stop_thread"]);
+    client.close();
+  });
+
+  function hostStatus(transport: ScriptedTransport, extra: Record<string, unknown>) {
+    const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!sub) throw new Error("expected subscribe_host_status");
+    transport.emit({
+      type: "host_status", subId: sub.subId,
+      pressure: { level: "normal" }, disk: { totalBytes: 1, freeBytes: 1 }, admission: { running: 0, starting: 0 },
+      ...extra,
+    } as unknown as HostFrame);
+  }
+
+  it("sends archive and delete of a thread on another machine to that machine, once the host forwards them", async () => {
+    const { transport, client } = connected();
+    // No host_status yet (or a host before remoteDeleteArchive): an update message, nothing sent.
+    const refused = await client.command({ type: "delete_thread", threadId: "t-remote" });
+    expect(refused).toMatchObject({ ok: false, error: { reason: "remote_outdated", message: "Update the GOAT 2 host this app is connected to before deleting or archiving threads on jun's MacBook Pro." } });
+    expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
+    hostStatus(transport, { remoteDeleteArchive: true });
+    void client.command({ type: "delete_thread", threadId: "t-remote" });
+    void client.command({ type: "archive_thread", threadId: "t-remote", archived: true });
+    void client.command({ type: "delete_thread", threadId: "t-local" });
+    const sent = transport.sent.filter((f) => f.type === "delete_thread" || f.type === "archive_thread");
+    expect(sent).toMatchObject([
+      { type: "delete_thread", threadId: "t-remote", machine: { nodeId: "mbp-hub" } },
+      { type: "archive_thread", threadId: "t-remote", archived: true, machine: { nodeId: "mbp-hub" } },
+      { type: "delete_thread", threadId: "t-local" },
+    ]);
+    expect(sent[2]).not.toHaveProperty("machine");
+    client.close();
+  });
+
+  it("reports the host's soft delete setting for the delete dialog", () => {
+    const { transport, client } = connected();
+    expect(client.softDeleteReceipts()).toBeNull();
+    hostStatus(transport, { softDeleteReceipts: false });
+    expect(client.softDeleteReceipts()).toBe(false);
+    hostStatus(transport, { softDeleteReceipts: true });
+    expect(client.softDeleteReceipts()).toBe(true);
+    client.close();
+  });
+});
+

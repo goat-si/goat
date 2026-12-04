@@ -30,6 +30,7 @@ pub mod dev_import;
 pub mod fleet_update;
 pub mod forge;
 pub mod gateway;
+pub mod git_sync;
 pub mod handoff_request;
 pub mod host_status;
 pub mod ids;
@@ -44,6 +45,7 @@ pub mod model;
 pub mod panel;
 pub mod peer;
 pub mod phone;
+pub mod preview_frames;
 pub mod probe;
 pub mod project;
 pub mod project_clone;
@@ -58,6 +60,7 @@ pub mod secret;
 pub mod secret_tool;
 pub mod serde_util;
 pub use serde_util::is_ecmascript_whitespace;
+pub mod forge_pr;
 pub mod settings;
 pub mod sidecar;
 pub mod skills_mcp;
@@ -110,7 +113,9 @@ pub use desktop_apps::{
 pub use dev_import::*;
 pub use fleet_update::*;
 pub use forge::*;
+pub use forge_pr::*;
 pub use gateway::*;
+pub use git_sync::*;
 pub use handoff_request::*;
 pub use host_status::*;
 pub use ids::*;
@@ -123,7 +128,11 @@ pub use memory_sync::*;
 pub use model::*;
 pub use panel::*;
 pub use peer::*;
-pub use phone::{MAX_PHONES, PhoneCapacity, PhoneInvite, PhonePairingOutcome, PhoneRow};
+pub use phone::{
+    AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
+    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
+};
+pub use preview_frames::*;
 pub use probe::*;
 pub use project::*;
 pub use project_clone::*;

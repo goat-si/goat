@@ -201,7 +201,8 @@ func (rc Racer) Dial(ctx context.Context, relays []string, nodeID string) (Conn,
 	results := make(chan result, len(relays))
 	for _, u := range relays {
 		go func() {
-			c, err := Dial(rctx, u, nodeID)
+			// The race pings each socket itself, so it always dials sockets of its own (never a tunnel session).
+			c, err := dialSocket(rctx, u, nodeID, nil)
 			if err != nil {
 				emit(DialEvent(rctx), u)
 				results <- result{url: u, err: err}
@@ -273,18 +274,25 @@ func (rc Racer) Dial(ctx context.Context, relays []string, nodeID string) (Conn,
 	return nil, "", errs[len(errs)-1]
 }
 
-// Dial opens a client socket to nodeID through the relay.
+// Dial opens a client session to nodeID through the relay: on a shared tunnel when ctx carries Tunnels (WithTunnels)
+// and the relay offers one, otherwise on a client socket of its own.
 func Dial(ctx context.Context, relayURL, nodeID string) (Conn, error) {
-	return dial(ctx, relayURL, nodeID, nil)
+	if t := tunnelsOf(ctx); t != nil {
+		c, err := t.open(ctx, relayURL, nodeID, IsControl(ctx))
+		if !errors.Is(err, errTunnelUnsupported) {
+			return c, err
+		}
+	}
+	return dialSocket(ctx, relayURL, nodeID, nil)
 }
 
 // DialDirect opens a client socket to a member's direct listener (contract "Direct listener"): as Dial, but the
 // address comes from a member's record, so the dial follows no redirect.
 func DialDirect(ctx context.Context, listenerURL, nodeID string) (Conn, error) {
-	return dial(ctx, listenerURL, nodeID, noRedirect)
+	return dialSocket(ctx, listenerURL, nodeID, noRedirect)
 }
 
-func dial(ctx context.Context, relayURL, nodeID string, client *http.Client) (Conn, error) {
+func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Client) (Conn, error) {
 	u, err := wire.WebSocketURL(relayURL, "/v1/client/"+nodeID)
 	if err != nil {
 		return nil, err

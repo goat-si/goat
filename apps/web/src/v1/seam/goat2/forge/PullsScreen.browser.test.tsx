@@ -1,0 +1,192 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
+import type {
+  Project,
+  PullRequestDetail,
+  PullRequestListResult,
+  PullRequestSummary,
+} from "@goat2/contracts-rs";
+import { App } from "../../../../App.tsx";
+import { HostClient } from "../../../../host/client.ts";
+import { blankCard, FakeHost } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import type { OutboxEntry } from "../../../../host/outbox.ts";
+import { UiStore } from "../../../../ui-state/uiState.ts";
+import { installForgePort, type ForgePort } from "./forgePort.ts";
+
+const PR_BROWSER: PullRequestSummary = {
+  host: "github.com",
+  repository: "goat-si/goat",
+  number: 901,
+  url: "https://github.com/goat-si/goat/pull/901",
+  state: "open",
+  title: "Dedicated Pulls route browser proof",
+  headBranch: "feat/pulls-browser",
+  baseBranch: "goat2",
+  isDraft: false,
+  updatedAt: "2026-12-03T12:00:00Z",
+  syncedAt: "2026-12-03T12:00:00Z",
+  author: { login: "jun", name: "Jun", avatarUrl: null },
+  additions: 95,
+  deletions: 12,
+  changedFiles: 4,
+  checksState: "passing",
+  reviewDecision: "approved",
+  mergeability: "mergeable",
+};
+
+const PR_BROWSER_DETAIL: PullRequestDetail = {
+  summary: PR_BROWSER,
+  body: "Renders in Chromium inside GOAT 2's full main area.",
+  headSha: "cafebabe1234",
+  reviewers: [{ login: "reviewer", name: "Reviewer", avatarUrl: null }],
+  checks: [
+    { name: "chromium-browser", status: "success", description: "All checks green", url: "https://ci.example/901" },
+  ],
+  mergeCapabilities: { merge: true, squash: true, rebase: true },
+};
+
+const PROJECT_GOAT: Project = {
+  id: "proj-browser",
+  title: "goat",
+  workspaceRoot: "/workspace/goat",
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+  deletedAt: null,
+};
+
+function memoryStorage() {
+  let entries: OutboxEntry[] = [];
+  return {
+    load: () => entries,
+    save: (next: OutboxEntry[]) => {
+      entries = next;
+    },
+  };
+}
+
+function makeBrowserForgePort(): ForgePort {
+  return {
+    isEnabled: () => true,
+    getVersion: () => 1,
+    subscribe: () => () => {},
+    getGitStatus: async () => {
+      throw new Error("unused");
+    },
+    runGitAction: async () => {
+      throw new Error("unused");
+    },
+    getThreadPullRequest: async () => ({ pullRequest: null }),
+    listPullRequests: async (): Promise<PullRequestListResult> => ({
+      scopeId: "browser:scope",
+      host: "github.com",
+      repository: "goat-si/goat",
+      items: [PR_BROWSER],
+      truncated: false,
+      continues: false,
+    }),
+    getPullRequest: async () => ({ summary: PR_BROWSER, detail: PR_BROWSER_DETAIL }),
+    subscribePullRequest: () => () => {},
+    listProviders: async () => [],
+  };
+}
+
+afterEach(() => {
+  installForgePort(null);
+});
+
+describe("PullsScreen (Chromium browser)", () => {
+  it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
+    await page.viewport(1440, 900);
+    installForgePort(makeBrowserForgePort());
+    const world = demoWorld();
+    world.projects = [PROJECT_GOAT];
+    world.forgePullRequests = {
+      host: "github.com",
+      repository: "goat-si/goat",
+      items: [PR_BROWSER],
+    };
+    const card = blankCard("t-browser", "thread", "Browser thread", "2026-12-03T10:00:00Z", {
+      botId: null,
+      parent: null,
+      model: "m",
+      cwd: "/workspace/goat",
+    });
+    world.threads["t-browser"] = { card, lines: [] };
+
+    const fakeHost = new FakeHost(world);
+    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
+    const store = new UiStore(
+      { mode: "bots", botId: "main", threadId: "t-browser", sidebarOpen: true },
+      null,
+    );
+
+    const mount = document.createElement("div");
+    mount.style.cssText = "width:1440px;height:900px;";
+    document.body.append(mount);
+    const root = createRoot(mount);
+
+    try {
+      flushSync(() =>
+        root.render(
+          <HostProvider
+            value={{
+              client,
+              desktop: false,
+              build: null,
+              now: () => new Date("2026-12-03T12:05:00Z"),
+            }}
+          >
+            <App ui={store} scene={null} />
+          </HostProvider>,
+        ),
+      );
+
+      await expect
+        .poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]'))
+        .not.toBeNull();
+
+      const pullsBtn = mount.querySelector<HTMLElement>(
+        '[data-rail-dest="pullRequests"] [role="button"]',
+      )!;
+      pullsBtn.click();
+
+      await expect
+        .poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]'))
+        .not.toBeNull();
+
+      expect(store.get().mode).toBe("pulls");
+      expect(mount.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
+      expect(mount.querySelector("[data-pulls-main]")).not.toBeNull();
+
+      const rowButton = mount.querySelector<HTMLButtonElement>(
+        '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]',
+      )!;
+      rowButton.click();
+
+      await expect
+        .poll(() => mount.querySelector("[data-pulls-detail-pane]")?.textContent ?? "")
+        .toContain("Renders in Chromium inside GOAT 2's full main area.");
+
+      // First Escape closes the detail pane.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await expect.poll(() => mount.querySelector("[data-pulls-detail-pane]")).toBeNull();
+      expect(store.get().mode).toBe("pulls");
+
+      // Second Escape leaves Pulls via history.back() back to Bots mode.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await expect.poll(() => store.get().mode).toBe("bots");
+      await expect.poll(() => mount.querySelector('[data-bot-row="main"]')).not.toBeNull();
+    } finally {
+      root.unmount();
+      client.close();
+      fakeHost.close();
+      mount.remove();
+    }
+  });
+});

@@ -44,6 +44,26 @@ func (o *Op) attach(c io.Closer) bool {
 	return true
 }
 
+// detach stops o's cancellation from closing c (it goes back to a pool). False when o was already stopped: its close of
+// c may be running, so c must not be reused.
+func (o *Op) detach(c io.Closer) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.reason != nil {
+		return false
+	}
+	if o.active == c {
+		o.active = nil
+	}
+	return true
+}
+
+func (o *Op) isStopped() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.reason != nil
+}
+
 type openResult struct {
 	value any
 	err   error

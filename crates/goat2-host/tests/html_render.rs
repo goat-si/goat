@@ -2,6 +2,9 @@
 //! asset service (crates/goat2-host/src/html_render, v1 apps/server/src/htmlRender/HtmlRender.ts and
 //! apps/server/src/mcp/toolkits/html/handlers.ts @916b5ccc1b2).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

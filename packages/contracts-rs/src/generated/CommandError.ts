@@ -17,7 +17,9 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  *   thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`
  *   (stale notes revision; planned, not sent yet);
  * - `resource_exhausted` / `child_budget`;
- * - `invalid_request` / `invalid_request`, `payload_too_large`;
+ * - `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this
+ *   build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,
+ *   nothing written), `payload_too_large`;
  * - `resource_exhausted` / `payload_too_large`: the answer would have been over
  *   [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets
  *   the same answer, so narrow it;

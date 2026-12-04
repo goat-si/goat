@@ -369,3 +369,53 @@ func writeAllToFileDescriptor(_ fd: Int32, data: Data) -> (ok: Bool, errorCode: 
     writeChunk: { Darwin.write(fd, $0, $1) },
     lastError: { errno })
 }
+
+/// Resolves the overlay/safety Unix socket descriptor passed by the host (`--overlay-fd <n>` or
+/// `--overlay-fd=<n>`), allowing `posix_spawn` without `pre_exec` on macOS.
+///
+/// - Absent flag: returns `legacyFd` (3) so older hosts keep working.
+/// - Present flag: accepts only a single canonical base-10 `Int32 >= 3`; fails closed (`nil`) on
+///   missing, malformed, stdio (`0..2`), overflow, or duplicate flags.
+enum OverlayChannelFd {
+  static let flag = "--overlay-fd"
+  static let legacyFd: Int32 = 3
+
+  static func resolve(arguments: [String]) -> Int32? {
+    var parsed: Int32?
+    var sawFlag = false
+    var index = 0
+    while index < arguments.count {
+      let arg = arguments[index]
+      if arg == "--" { break }
+      let rawValue: String?
+      if arg == flag {
+        guard !sawFlag else { return nil }
+        sawFlag = true
+        guard index + 1 < arguments.count else { return nil }
+        rawValue = arguments[index + 1]
+        index += 2
+      } else if arg.hasPrefix(flag + "=") {
+        guard !sawFlag else { return nil }
+        sawFlag = true
+        rawValue = String(arg.dropFirst(flag.count + 1))
+        index += 1
+      } else {
+        rawValue = nil
+        index += 1
+      }
+      if let rawValue {
+        guard let fd = parseStrictFd(rawValue) else { return nil }
+        parsed = fd
+      }
+    }
+    return sawFlag ? parsed : legacyFd
+  }
+
+  private static func parseStrictFd(_ raw: String) -> Int32? {
+    guard !raw.isEmpty else { return nil }
+    if raw.count > 1 && raw.first == "0" { return nil }
+    guard raw.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else { return nil }
+    guard let value = Int32(raw), value >= legacyFd else { return nil }
+    return value
+  }
+}

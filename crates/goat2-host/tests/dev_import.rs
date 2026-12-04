@@ -849,7 +849,7 @@ fn dev_import_allowed_for_owner_paired_device_and_absent_from_mcp_catalog() {
         }
     ));
     // 2. Neither command is exposed in any MCP catalog JSON file (MCP agents remain refused).
-    let catalog_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/catalog");
+    let catalog_dir = Path::new(goat2_host_mcp_catalog::CATALOG_DIR).join("catalog");
     for entry in std::fs::read_dir(&catalog_dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|s| s.to_str()) == Some("json") {
@@ -1283,8 +1283,6 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
 
 #[tokio::test]
 async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
-    use std::process::Command;
-
     let root = tempfile::tempdir().unwrap();
     let dev_dir = root.path().join(".goat2-dev");
     let nightly_dir = root.path().join(".goat2");
@@ -1295,7 +1293,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
 
     // 1. Create a real git repository with a >24h-old Dev fork snapshot ref.
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = goat2_host_testkit::git()
             .current_dir(&shared_repo)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")

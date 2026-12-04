@@ -1,3 +1,4 @@
+import { prReaders } from "./pr-reads.ts";
 import * as Effect from "effect/Effect";
 import { driver } from "../../v1/packages/source-control-gitcafe/src/server/driver.ts";
 import { normalizeDestination } from "../host/settings.ts";
@@ -32,8 +33,12 @@ export const createGitCafeAdapter: ProviderAdapterFactory = async (runtime: Prov
     catch (error) { return failed(signal, error); }
   };
   const input = (key: PullRequestKey, credential: CredentialSnapshot) => ({ ...key, host: hostFor(credential, key.host) });
+  const reads = prReaders(provider, (effect, key, credential, signal) => { input(key, credential); return invoke(effect, credential, signal); });
   return {
     kind: "gitcafe",
+    getPullRequestTimeline: reads.timeline as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestTimeline"]>,
+    getPullRequestDiff: reads.diff as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiff"]>,
+    getPullRequestDiffFileContents: reads.contents as NonNullable<import("./types.ts").ProviderAdapter["getPullRequestDiffFileContents"]>,
     async status(request, signal) {
       const base = { kind: "gitcafe", label: "GitCafe", status: "available" as const, version: null, installHint: "Configure a GitCafe token.", detail: null };
       if (!request.credential) return { ...base, auth: { status: "unknown", account: null, host: null, detail: null } };

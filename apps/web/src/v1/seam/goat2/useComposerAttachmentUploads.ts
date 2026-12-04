@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput } from "@goat2/contracts-rs";
+import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput, type MachineRef } from "@goat2/contracts-rs";
 import type { DesktopSnapShotContext } from "../../../env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../desktop/snapShot.ts";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
@@ -19,7 +19,16 @@ export type ComposerUploads = { available: boolean; add: (files: File[]) => void
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 
-export function useComposerAttachmentUploads({ threadId }: { threadId: string | null }): ComposerUploads {
+/**
+ * The thread an upload is minted for. A thread on another machine (machine set) is not on this host, so its files are
+ * minted as drafts here (as a new thread's are); when the message is sent, this host carries their bytes to the
+ * thread's machine before the send (crates/goat2-host-core/src/mcp/remote_attachments.rs), and the machine names its own
+ * copies in the message. An owner too old to take them refuses that send with its reason, and the files stay here.
+ */
+const uploadTarget = (threadId: string | null, machine: MachineRef | null) =>
+  threadId && !machine ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {};
+
+export function useComposerAttachmentUploads({ threadId, machine = null }: { threadId: string | null; machine?: MachineRef | null | undefined }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
@@ -73,7 +82,7 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
       else {
         count++;
         if (imageLike) imageBytes += file.size;
-        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}) });
+        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...uploadTarget(threadId, machine) });
       }
       added.push(entry);
     }
@@ -83,7 +92,7 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
 
   const add = useCallback((files: File[]) => {
     appendFiles(files);
-  }, [threadId, available]);
+  }, [threadId, machine, available]);
 
   const addSnapShot = (result: SnapShotCaptureSuccess) => {
     const file = snapShotResultToFile(result);
@@ -105,7 +114,7 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
-      ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}),
+      ...uploadTarget(threadId, machine),
     });
   };
   const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {

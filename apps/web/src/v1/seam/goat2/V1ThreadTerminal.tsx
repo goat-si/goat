@@ -1,4 +1,3 @@
-import { RemoteSurfaceNotice, useRemoteThreadMachine } from "./remote/RemoteSurfaceNotice";
 import { ThreadId, type ResolvedKeybindingsConfig } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
@@ -101,8 +100,7 @@ export function useThreadTerminalDrawer(threadId: string | null, cwd: string | n
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
   const keybindings = useResolvedKeybindings();
   const folder = useThreadTerminalCwd(threadId, cwd);
-  const machine = useRemoteThreadMachine(threadId);
-  const available = threadId !== null && (folder !== null || machine !== null);
+  const available = threadId !== null && folder !== null;
   return {
     open: available && open,
     available,
@@ -140,7 +138,6 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   composerArea?: HTMLElement | null;
 }) {
   const client = useClient();
-  const machine = useRemoteThreadMachine(threadId);
   const threadRef = threadId === null ? null : refOf(threadId);
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
@@ -175,7 +172,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
   const toggle = useEffectEvent((event: KeyboardEvent) => {
-    if ((folder === null && machine === null) || threadId === null) return;
+    if (folder === null || threadId === null) return;
     const terminalFocus = isTerminalFocused();
     if (
       !shouldToggleThreadTerminalOnKeyDown(event, {
@@ -206,7 +203,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
             <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>Dismiss</button>
           </div>
         )}
-        {machine ? (open ? <RemoteSurfaceNotice surface="Terminal" machine={machine} /> : null) : <AppAtomRegistryProvider>
+        <AppAtomRegistryProvider>
           <ChatTerminalDrawers
             activeThreadKey={threadRef ? scopedThreadKey(threadRef) : null}
             activeTerminalOpen={open}
@@ -219,7 +216,7 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
             keybindings={keybindings}
             onAddTerminalContext={handleAddTerminalContext}
           />
-        </AppAtomRegistryProvider>}
+        </AppAtomRegistryProvider>
       </V1Boundary>
     </div>
   );

@@ -483,7 +483,13 @@ export function V1ThreadComposer(props: {
                       </div>
                       <div
                         data-chat-composer-footer="true"
-                        className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"
+                        className={cn(
+                          "flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4",
+                          // Progressive narrow-width compacting matching GOAT 1's ComposerControlsBar (<=560px: mode & effort to icon-only; <=420px: model label to icon-only).
+                          "@max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:pointer-events-none @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:invisible @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:absolute @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:w-max @max-[560px]/composer-surface:[&_[data-resting-block=mode]_[data-composer-control-label]]:max-w-none",
+                          "@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only @max-[560px]/composer-surface:[&_[data-model-effort-icon]]:block! @max-[560px]/composer-surface:[&_[data-model-effort]]:px-1.5!",
+                          "@max-[420px]/composer-surface:ps-1 @max-[420px]/composer-surface:pe-2 @max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:gap-0! @max-[420px]/composer-surface:[&_[data-model-chip-frame]]:px-1.5! @max-[420px]/composer-surface:[&_[data-resting-controls-spacer]]:min-w-1 @max-[420px]/composer-surface:[&_[data-chat-composer-actions=right]]:gap-1",
+                        )}
                       >
                         {props.showAttach !== false ? (
                           <span

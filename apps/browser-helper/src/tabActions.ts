@@ -1,5 +1,4 @@
-import * as NodeFs from "node:fs";
-import * as NodePath from "node:path";
+import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import {
   buildReadPage,
   evaluateCondition,
@@ -24,9 +23,12 @@ import {
   type TabNavPhase,
 } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
+import { ScreenshotRedactionError } from "./screenshotRedaction.ts";
+import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
+
+export { isAllowedNavigationUrl };
 
 export const MAX_REPLY_VALUE_BYTES = 8 * 1024 * 1024 - 64 * 1024;
-const MAX_URL_CHARS = 8192;
 const MAX_KEY_CHARS = 64;
 const MAX_TEXT_CHARS = 65_536;
 
@@ -104,19 +106,6 @@ export function dispatchedOk(requestId: string, value?: unknown): ScreenTabOutco
 
 export function fitsValueBudget(value: unknown): boolean {
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_REPLY_VALUE_BYTES;
-}
-
-/** Allows http:, https:, data:, and about:blank; refuses file:, javascript:, chrome:, etc. */
-export function isAllowedNavigationUrl(raw: string): boolean {
-  if (raw.length === 0 || raw.length > MAX_URL_CHARS) return false;
-  if (/[\x00-\x1f\x7f]/.test(raw)) return false;
-  if (raw.toLowerCase() === "about:blank") return true;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "data:";
-  } catch {
-    return false;
-  }
 }
 
 function parseModifiers(raw: unknown): ReadonlyArray<ModifierKey> | null {
@@ -248,8 +237,10 @@ export async function executeTabOp(input: {
   readonly request: Readonly<Record<string, unknown>>;
   readonly deadline: number;
   readonly monotonicNow: () => number;
+  readonly allowedUploadRoots?: ReadonlyArray<string>;
+  readonly allowLoopbackEgress?: boolean;
 }): Promise<ScreenTabOutcome> {
-  const { tab, op, requestId, request, deadline, monotonicNow } = input;
+  const { tab, op, requestId, request, deadline, monotonicNow, allowedUploadRoots, allowLoopbackEgress } = input;
   const expired = (): boolean => monotonicNow() >= deadline;
 
   if (expired()) return refused("expired");
@@ -258,7 +249,9 @@ export async function executeTabOp(input: {
   switch (op) {
     case "navigate": {
       const url = request["url"];
-      if (typeof url !== "string" || !isAllowedNavigationUrl(url)) return refused("params_not_allowed");
+      if (typeof url !== "string" || !isAllowedNavigationUrl(url, { allowLoopback: allowLoopbackEgress ?? true })) {
+        return refused("params_not_allowed");
+      }
       if (expired()) return refused("expired");
       tab.setNavState("loading");
       try {
@@ -391,15 +384,22 @@ export async function executeTabOp(input: {
     }
 
     case "screenshot": {
-      const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow));
-      const value = {
-        mimeType: "image/png",
-        base64: captured.png.toString("base64"),
-        width: captured.width,
-        height: captured.height,
-      };
-      if (!fitsValueBudget(value)) return refused("unavailable");
-      return { kind: "ok", value };
+      try {
+        const captured = await tab.page.screenshotPng(remainingMs(deadline, monotonicNow));
+        const value = {
+          mimeType: "image/png",
+          base64: captured.png.toString("base64"),
+          width: captured.width,
+          height: captured.height,
+        };
+        if (!fitsValueBudget(value)) return refused("unavailable");
+        return { kind: "ok", value };
+      } catch (err) {
+        if (err instanceof ScreenshotRedactionError) {
+          return refused("redaction_refused");
+        }
+        return refused("unavailable");
+      }
     }
 
     case "click": {
@@ -727,39 +727,33 @@ export async function executeTabOp(input: {
 
     case "upload": {
       const target = parseTarget(request["target"]);
-      const files = request["files"];
-      if (
-        !target ||
-        !Array.isArray(files) ||
-        files.length === 0 ||
-        files.length > 16 ||
-        !files.every((f): f is string => typeof f === "string" && f.length > 0 && f.length <= 4096)
-      ) {
+      if (!target) {
         return refused("params_not_allowed");
       }
-      for (const filePath of files) {
-        if (!NodePath.isAbsolute(filePath)) {
-          return refused("params_not_allowed");
-        }
-        try {
-          const stat = NodeFs.statSync(filePath);
-          if (!stat.isFile()) {
-            return refused("params_not_allowed");
-          }
-          NodeFs.accessSync(filePath, NodeFs.constants.R_OK);
-        } catch {
-          return refused("params_not_allowed");
-        }
+      const staged = stageUploadFiles(request["files"], allowedUploadRoots);
+      if (!staged.ok) {
+        return refused(staged.reason);
       }
       const state: EffectState = { effectStarted: false };
       const node = await resolveTargetBackendId(tab, target);
-      if ("kind" in node) return node;
-      if (expired()) return failEffect(state, "expired");
+      if ("kind" in node) {
+        staged.cleanup();
+        return node;
+      }
+      if (expired()) {
+        staged.cleanup();
+        return failEffect(state, "expired");
+      }
       try {
-        const status = await tab.page.uploadFilesByBackendId(node.backendNodeId, files);
-        if (status === "ok") return dispatchedOk(requestId);
+        const status = await tab.page.uploadFilesByBackendId(node.backendNodeId, staged.stagedFiles);
+        if (status === "ok") {
+          trackTabUploadStaging(tab.ref.tabId, staged.cleanup);
+          return dispatchedOk(requestId);
+        }
+        staged.cleanup();
         return failEffect(state, status);
       } catch {
+        staged.cleanup();
         return { kind: "unknown", reason: "lost_channel" };
       }
     }

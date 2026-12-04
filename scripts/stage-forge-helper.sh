@@ -20,34 +20,49 @@ cd "$REPO"
 rm -rf apps/forge-helper/dist
 pnpm --filter @goat2/forge-helper build
 rm -rf "$OUT"
-pnpm --filter @goat2/forge-helper deploy --prod "$OUT"
+NODE_LINKER="${GOAT2_HELPER_NODE_LINKER:-}"
+if [[ "$NODE_LINKER" == "hoisted" ]]; then
+  pnpm_config_node_linker=hoisted pnpm --filter @goat2/forge-helper deploy --prod "$OUT"
+else
+  pnpm --filter @goat2/forge-helper deploy --prod "$OUT"
+fi
 [[ -f "$OUT/dist/main.js" ]] || { echo "forge helper build has no dist/main.js" >&2; exit 1; }
 
 NM="$OUT/node_modules"
 kb() { du -sk "$1" | cut -f1; }
 BEFORE="$(kb "$OUT")"
 
-efx=0
-for d in "$NM"/.pnpm/effect@*; do [[ -d "$d" ]] && efx=$((efx + 1)); done
-if [[ $efx -gt 1 ]]; then
-  echo "forge helper deploy has $efx copies of effect (expected at most 1): align effect versions in apps/forge-helper dependencies" >&2
-  ls -d "$NM"/.pnpm/effect@* >&2
-  exit 1
-fi
+if [[ "$NODE_LINKER" == "hoisted" ]]; then
+  rm -rf "$NM/.pnpm"
+  if [[ -n "$(find "$NM" -path '*/.bin/*' -prune -o -type l -print | head -1)" ]]; then
+    echo "forge helper (hoisted): unexpected package symlink in node_modules:" >&2
+    find "$NM" -path '*/.bin/*' -prune -o -type l -print >&2
+    exit 1
+  fi
+else
+  efx=0
+  for d in "$NM"/.pnpm/effect@*; do [[ -d "$d" ]] && efx=$((efx + 1)); done
+  if [[ $efx -gt 1 ]]; then
+    echo "forge helper deploy has $efx copies of effect (expected at most 1): align effect versions in apps/forge-helper dependencies" >&2
+    ls -d "$NM"/.pnpm/effect@* >&2
+    exit 1
+  fi
 
-for d in "$NM"/.pnpm/@*; do
-  [[ -d "$d" ]] || continue
-  name="${d##*/}"
-  [[ "$name" =~ ^@[^@+]*$ ]] && rm -rf "$d"
-done
+  for d in "$NM"/.pnpm/@*; do
+    [[ -d "$d" ]] || continue
+    name="${d##*/}"
+    [[ "$name" =~ ^@[^@+]*$ ]] && rm -rf "$d"
+  done
+fi
 if [[ -n "$(find -L "$NM" -type l 2>/dev/null | head -1)" ]]; then
-  echo "forge helper: a symlink is broken after dropping the .pnpm hash layout:" >&2
+  echo "forge helper: a symlink is broken after staging:" >&2
   find -L "$NM" -type l >&2
   exit 1
 fi
 
 find "$OUT" -type f -name '*.map' -delete
 find "$NM" -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete
+rm -rf "$NM/effect/src" "$NM/effect/ai-docs"
 for e in "$NM"/.pnpm/effect@*/node_modules/effect; do
   [[ -d "$e" ]] && rm -rf "$e/src" "$e/ai-docs"
 done

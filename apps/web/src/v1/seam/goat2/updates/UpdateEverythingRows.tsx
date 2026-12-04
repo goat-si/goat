@@ -14,6 +14,7 @@ import { Checkbox } from "../../../components/ui/checkbox";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
 import {
+  describeFleetRowNote,
   formatMachineDisplayName,
   formatVersionDelta,
   isNeedsPrepareItem,
@@ -22,6 +23,20 @@ import {
   isSelectableRuntimeItem,
   type RowProgressState,
 } from "./updateEverything.logic.ts";
+
+function RowNote({ error, applyFailed }: { readonly error: string | null | undefined; readonly applyFailed: boolean }) {
+  const t = useWebT();
+  const note = describeFleetRowNote(error);
+  if (!note) return null;
+  if (note.kind === "version_unknown") {
+    return <p className="mt-1 text-xs text-muted-foreground">{t("fleetUpdates.dialog.latestVersionUnknown")}</p>;
+  }
+  return (
+    <p className="mt-1 text-xs text-error-foreground" role="alert">
+      {note.message ?? t(applyFailed ? "fleetUpdates.dialog.applyError" : "fleetUpdates.dialog.checkError")}
+    </p>
+  );
+}
 
 export function RowStatusIndicator({
   progress,
@@ -262,11 +277,7 @@ export function AppServerRow({
             </div>
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
           </label>
-          {rowError ? (
-            <p className="mt-1 text-xs text-error-foreground" role="alert">
-              {rowError}
-            </p>
-          ) : null}
+          <RowNote error={rowError} applyFailed={progress?.status === "failed"} />
         </div>
       </div>
 
@@ -343,11 +354,7 @@ export function RuntimeRow({
             </div>
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
           </label>
-          {rowError ? (
-            <p className="mt-1 text-xs text-error-foreground" role="alert">
-              {rowError}
-            </p>
-          ) : null}
+          <RowNote error={rowError} applyFailed={progress?.status === "failed"} />
         </div>
       </div>
 

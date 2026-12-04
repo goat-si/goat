@@ -20,8 +20,19 @@ import type { AuthorizedRemoteEnvironment } from "../authorization/service.ts";
 import type { VerifiedSshEndpoint } from "../environment/descriptor.ts";
 import type { SshPairingGrant } from "../connection/catalog.ts";
 
+export interface Goat2PenSocketOpenOptions {
+  /**
+   * The socket races a resumed socket for the same machine. The platform must not evict the
+   * resumed socket for it: one of the two closes when the race ends.
+   */
+  readonly replacement?: true;
+}
+
 export class Goat2PenSocket extends Context.Service<Goat2PenSocket, {
-  readonly open: (target: Goat2PenConnectionTarget) => Socket.WebSocketLike;
+  readonly open: (
+    target: Goat2PenConnectionTarget,
+    options?: Goat2PenSocketOpenOptions,
+  ) => Socket.WebSocketLike;
 }>()("@goat/client-runtime/platform/capabilities/Goat2PenSocket") {}
 
 export interface PreparedSshEnvironment {

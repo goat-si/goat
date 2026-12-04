@@ -21,7 +21,7 @@ import type {
   VcsSwitchRefInput,
   VcsSwitchRefResult,
 } from "@goat/contracts";
-import type { GitDeleteBranchResult, GitStatusResult } from "@goat2/contracts-rs";
+import type { GitDeleteBranchResult, GitStatusResult, MachineRef } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -142,7 +142,7 @@ function toVcsBranchStatus(status: GitStatusResult): VcsBranchStatus {
 
 async function readGoat2GitStatus(
   client: HostClient,
-  input: { readonly cwd: string; readonly includePr: boolean },
+  input: { readonly cwd: string; readonly includePr: boolean; readonly threadId?: string; readonly machine?: MachineRef },
 ): Promise<GitStatusResult> {
   const port = getForgePort(client);
   if (port.isEnabled()) {
@@ -168,6 +168,7 @@ function createGitStatusAtom<A>(
   cwd: string,
   includePr: boolean,
   map: (status: GitStatusResult) => A,
+  scope?: { readonly threadId?: string; readonly machine?: MachineRef },
 ): Atom.Atom<AsyncResult.AsyncResult<A, Error>> {
   return Atom.make((get): AsyncResult.AsyncResult<A, Error> => {
     const client =
@@ -228,7 +229,12 @@ function createGitStatusAtom<A>(
     const fetchPrStatus = (localStatus: GitStatusResult, currentGen: number, prAttempt = 0) => {
       if (!live || !forgeEnabled || currentGen !== generation) return;
       clearPrRetryTimer();
-      void readGoat2GitStatus(client, { cwd, includePr: true }).then(
+      void readGoat2GitStatus(client, {
+        cwd,
+        includePr: true,
+        ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+        ...(scope?.machine ? { machine: scope.machine } : {}),
+      }).then(
         (prStatus) => {
           if (!live || currentGen !== generation) return;
           clearPrRetryTimer();
@@ -257,7 +263,12 @@ function createGitStatusAtom<A>(
       const currentGen = ++generation;
       // Local-first (v1 GitManager readLocalStatus + readRemoteStatus): always fetch local git status
       // with includePr: false first so branch and diff counts render immediately without waiting on GitHub.
-      void readGoat2GitStatus(client, { cwd, includePr: false }).then(
+      void readGoat2GitStatus(client, {
+        cwd,
+        includePr: false,
+        ...(scope?.threadId ? { threadId: scope.threadId } : {}),
+        ...(scope?.machine ? { machine: scope.machine } : {}),
+      }).then(
         (status) => {
           if (!live || currentGen !== generation) return;
           clearRetryTimer();
@@ -300,6 +311,7 @@ function createGitStatusAtom<A>(
         if (forgeEnabled) fetchStatus();
       },
       client,
+      scope,
     );
     stopRefsWatch = subscribeGoat2Refs(() => {
       if (forgeEnabled) fetchStatus();
@@ -320,25 +332,42 @@ function createGitStatusAtom<A>(
 }
 
 const statusFamily = Atom.family((key: string) => {
-  const { cwd, includeRemote } = JSON.parse(key) as {
+  const { cwd, includeRemote, threadId, machine } = JSON.parse(key) as {
     readonly cwd: string;
     readonly includeRemote?: boolean;
+    readonly threadId?: string;
+    readonly machine?: MachineRef;
   };
   return createGitStatusAtom(
     `goat2-vcs:status:${key}`,
     cwd,
     includeRemote !== false,
     toVcsStatusResult,
+    threadId || machine ? { ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : undefined,
   );
 });
 
-const branchFamily = Atom.family((cwd: string) =>
-  createGitStatusAtom(`goat2-vcs:branch:${cwd}`, cwd, false, toVcsBranchStatus),
-);
+const branchFamily = Atom.family((key: string) => {
+  const parsed = key.startsWith("{")
+    ? (JSON.parse(key) as { readonly cwd: string; readonly threadId?: string; readonly machine?: MachineRef })
+    : { cwd: key };
+  return createGitStatusAtom(
+    `goat2-vcs:branch:${key}`,
+    parsed.cwd,
+    false,
+    toVcsBranchStatus,
+    parsed.threadId || parsed.machine
+      ? { ...(parsed.threadId ? { threadId: parsed.threadId } : {}), ...(parsed.machine ? { machine: parsed.machine } : {}) }
+      : undefined,
+  );
+});
 
 type Target = { readonly environmentId: EnvironmentId; readonly input: unknown };
 const listRefsFamily = Atom.family((key: string) => {
-  const [environmentId, input] = JSON.parse(key) as [EnvironmentId, VcsListRefsInput];
+  const [environmentId, input] = JSON.parse(key) as [
+    EnvironmentId,
+    VcsListRefsInput & { readonly threadId?: string; readonly machine?: MachineRef },
+  ];
   return Atom.make(
     Effect.tryPromise({
       try: () => listGoat2Refs(input, environmentId),
@@ -350,7 +379,7 @@ const listRefsFamily = Atom.family((key: string) => {
 export const vcsEnvironment = {
   status: (target: {
     readonly environmentId: EnvironmentId;
-    readonly input: VcsStatusSubscriptionInput;
+    readonly input: VcsStatusSubscriptionInput & { readonly threadId?: string; readonly machine?: MachineRef };
   }): Atom.Atom<AsyncResult.AsyncResult<VcsStatusResult, Error>> | null => {
     if (target.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
     const cwd = target.input.cwd.trim();
@@ -359,26 +388,41 @@ export const vcsEnvironment = {
       JSON.stringify({
         cwd,
         ...(target.input.includeRemote === undefined ? {} : { includeRemote: target.input.includeRemote }),
+        ...(target.input.threadId ? { threadId: target.input.threadId } : {}),
+        ...(target.input.machine ? { machine: target.input.machine } : {}),
       }),
     );
   },
   branch: (target: {
     readonly environmentId: EnvironmentId;
-    readonly input: VcsStatusInput;
+    readonly input: VcsStatusInput & { readonly threadId?: string; readonly machine?: MachineRef };
   }): Atom.Atom<AsyncResult.AsyncResult<VcsBranchStatus, Error>> | null => {
     if (target.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
     const cwd = target.input.cwd.trim();
     if (cwd.length === 0) return null;
-    return branchFamily(cwd);
+    return branchFamily(
+      target.input.threadId || target.input.machine
+        ? JSON.stringify({
+            cwd,
+            ...(target.input.threadId ? { threadId: target.input.threadId } : {}),
+            ...(target.input.machine ? { machine: target.input.machine } : {}),
+          })
+        : cwd,
+    );
   },
-  listRefs: (target: { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput }) =>
-    listRefsFamily(JSON.stringify([target.environmentId, target.input])),
+  listRefs: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: VcsListRefsInput & { readonly threadId?: string; readonly machine?: MachineRef };
+  }) => listRefsFamily(JSON.stringify([target.environmentId, target.input])),
   readRefs: {
     label: "environment-data:vcs:read-refs",
     run: async (_registry, target) => {
       try {
         return AsyncResult.success(
-          await listGoat2Refs(target.input as VcsListRefsInput, target.environmentId),
+          await listGoat2Refs(
+            target.input as VcsListRefsInput & { readonly threadId?: string; readonly machine?: MachineRef },
+            target.environmentId,
+          ),
         );
       } catch (e) {
         return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
@@ -393,7 +437,7 @@ export const vcsEnvironment = {
         return AsyncResult.failure(Cause.fail(new Error("Remote git status is unavailable.")));
       }
       const client = resolveGoat2VcsClient();
-      const input = target.input as { readonly cwd?: string; readonly localOnly?: boolean } | null;
+      const input = target.input as { readonly cwd?: string; readonly localOnly?: boolean; readonly threadId?: string; readonly machine?: MachineRef } | null;
       const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
       if (client === null || typeof client.gitStatus !== "function") {
         return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
@@ -405,6 +449,8 @@ export const vcsEnvironment = {
         const status = await readGoat2GitStatus(client, {
           cwd,
           includePr: input?.localOnly === true ? false : true,
+          ...(input?.threadId ? { threadId: input.threadId } : {}),
+          ...(input?.machine ? { machine: input.machine } : {}),
         });
         return AsyncResult.success(toVcsStatusResult(status));
       } catch (e) {
@@ -422,6 +468,7 @@ export const vcsEnvironment = {
         const input = target.input as VcsCreateRefInput & {
           readonly startPoint?: string;
           readonly threadId?: string;
+          readonly machine?: MachineRef;
           readonly cwdOnlyIntent?: "local_draft" | "project";
         };
         const created = await createGoat2Branch({
@@ -430,6 +477,7 @@ export const vcsEnvironment = {
           ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
           checkout: input.switchRef ?? false,
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.machine !== undefined ? { machine: input.machine } : {}),
           ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
         });
         return AsyncResult.success({
@@ -447,11 +495,16 @@ export const vcsEnvironment = {
         return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
       }
       try {
-        const input = target.input as VcsSwitchRefInput & { readonly threadId?: string; readonly cwdOnlyIntent?: "local_draft" | "project" };
+        const input = target.input as VcsSwitchRefInput & {
+          readonly threadId?: string;
+          readonly machine?: MachineRef;
+          readonly cwdOnlyIntent?: "local_draft" | "project";
+        };
         const switched = await checkoutGoat2Branch({
           cwd: input.cwd,
           branch: input.refName,
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          ...(input.machine !== undefined ? { machine: input.machine } : {}),
           ...(input.cwdOnlyIntent !== undefined ? { cwdOnlyIntent: input.cwdOnlyIntent } : {}),
         });
         return AsyncResult.success({

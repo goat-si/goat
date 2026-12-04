@@ -1,0 +1,36 @@
+{
+  "$defs": {
+    "GitPullStatus": {
+      "description": "GOAT v1 `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+      "enum": [
+        "pulled",
+        "skipped_up_to_date"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "GOAT v1 `VcsPullResult`, `packages/contracts/src/git.ts:358-363` at 064e2b2814d.",
+  "properties": {
+    "refName": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/GitPullStatus"
+    },
+    "upstreamRef": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "refName",
+    "upstreamRef"
+  ],
+  "title": "GitPullResult",
+  "type": "object"
+}

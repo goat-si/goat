@@ -246,6 +246,17 @@ describe("projectGoat2Thread", () => {
     expect(p.activeRunId).toBe("r1");
   });
 
+  it("keeps scheduled firings queued behind a running turn out of the timeline until their own run starts (P0 phone queued)", () => {
+    const firing = (seq: number, n: number): LogLine =>
+      line(seq, at(seq), { type: "input.accepted", inputId: `f${n}`, from: { kind: "system" }, mode: "followup", text: `Inbox check ${n}`, clientRequestId: `fire-${n}` });
+    const busy = [accepted(1, "i1", "long task"), started(2, "r1", ["i1"]), firing(3, 1), firing(4, 2), firing(5, 3)];
+    expect(kinds(project(busy))).toEqual(["user_message:input:i1"]);
+    const p = project([...busy, line(6, at(6), { type: "run.finished", runId: "r1", outcome: "completed" }), started(7, "r2", ["f1"])]);
+    expect(p.undecodable).toEqual([]);
+    expect(kinds(p)).toEqual(["user_message:input:i1", "system_notice:input:f1"]);
+  });
+
+
   it("shows a system input (engine continuation) as a quiet system notice, never as a person's message", () => {
     const p = project([
       line(1, at(1), { type: "input.accepted", inputId: "k1", from: { kind: "system" }, mode: "followup", text: "Continue: the background task finished.", clientRequestId: "continuation:k1" }),

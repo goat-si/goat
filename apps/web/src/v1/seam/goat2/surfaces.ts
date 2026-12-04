@@ -261,6 +261,7 @@ export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = lazy(() => im
 export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
 export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
 export const V1UsageScreen: typeof Api.V1UsageScreen = lazy(() => import("./usage/V1UsageScreen.tsx").then((m) => ({ default: m.V1UsageScreen })));
+export const V1PullRequestsScreen: typeof Api.V1PullRequestsScreen = lazy(() => import("./forge/V1PullRequestsScreen.tsx").then((m) => ({ default: m.V1PullRequestsScreen })));
 export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
@@ -388,17 +389,30 @@ export const ComputerUseEscStopNotice: typeof Api.ComputerUseEscStopNotice = Com
 export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
 export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
 export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
+import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
+export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
 
 import { SetupScriptApprovalCard as SetupScriptApprovalCardComp } from "./worktree/SetupScriptApprovalCard.tsx";
 import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
+import {
+  notifyDeleteReceiptsChanged as notifyDeleteReceiptsChangedFn,
+  showThreadDeletedUndoToast as showThreadDeletedUndoToastFn,
+  subscribeDeleteReceiptsChanged as subscribeDeleteReceiptsChangedFn,
+} from "./sidebar/threadDeleteUndoToast.ts";
 import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "../components/ProviderUpdatesAction.tsx";
 import { UpdateEverythingDialog as UpdateEverythingDialogComp } from "./updates/UpdateEverythingDialog.tsx";
 export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = SetupScriptApprovalCardComp;
 export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
+export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast = showThreadDeletedUndoToastFn;
+export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
+export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
 export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
 
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
-import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn } from "./composer/threadComposerBanners.ts";
+import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn } from "./composer/threadComposerBanners.ts";
+import { cardActiveRun as cardActiveRunFn } from "./timeline/timelineHelpers.tsx";
 export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
 export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;
+export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;
+export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;

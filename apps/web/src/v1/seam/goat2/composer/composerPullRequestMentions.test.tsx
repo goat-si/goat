@@ -65,9 +65,15 @@ function dispatchKey(target: HTMLElement, key: string): KeyboardEvent {
 }
 
 describe("Composer # PR mentions (Verdict #99)", () => {
-  it("opens non-blocking remote notice naming the machine in EN/KO, passes Enter/Tab through, and respects Escape", async () => {
+  it("opens non-blocking remote notice naming the machine in EN/KO when its host is too old, passes Enter/Tab through, and respects Escape", async () => {
+    // The search is sent to the thread's machine; an older host there refuses it (client.ts remotePanelsOutdatedError).
     const port: ComposerPullRequestPort = {
-      listPullRequests: vi.fn(),
+      listPullRequests: vi.fn(async () => {
+        throw Object.assign(new Error("This host runs an older GOAT 2; update it to use remote Files, terminal and Git on Mac Studio."), {
+          code: "unavailable",
+          reason: "remote_outdated",
+        });
+      }),
       getPullRequest: vi.fn(),
     };
     const submitted: string[] = [];
@@ -126,13 +132,18 @@ describe("Composer # PR mentions (Verdict #99)", () => {
 
     act(() => root.render(createElement(Harness)));
     act(() => editorHandle!.insertText("#123"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
 
     const menu = document.querySelector('[data-composer-trigger-menu="true"]');
     expect(menu).not.toBeNull();
     expect(menu?.textContent).toContain("Pull request search on Mac Studio isn't available yet.");
     expect(menu?.textContent).not.toContain("Open a repository");
     expect(menu?.querySelectorAll('[role="option"]')).toHaveLength(0);
-    expect(port.listPullRequests).not.toHaveBeenCalled();
+    expect(port.listPullRequests).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/srv/repo", machine: { nodeId: "node-studio", name: "Mac Studio" } }),
+    );
     expect(port.getPullRequest).not.toHaveBeenCalled();
 
     // KO localization through webT.
@@ -350,7 +361,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
     const statusSpan = errorRow?.querySelector('[role="status"]');
     expect(statusSpan).not.toBeNull();
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(statusSpan?.textContent).toBe("Couldn't reach GitHub to search pull requests.");
+    expect(statusSpan?.textContent).toBe("Couldn't reach the repository host to search pull requests.");
     expect(errorRow?.textContent).not.toContain("secret=xyz");
 
     const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="composer-search-retry-button"]');
@@ -563,7 +574,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
     act(() => errorHandle!.insertText("#bug"));
     await act(async () => vi.advanceTimersByTimeAsync(180));
     const errorEl = document.querySelector('[data-composer-search-error="true"]')!;
-    expect(errorEl.textContent).toContain("GitHub 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.");
+    expect(errorEl.textContent).toContain("풀 리퀘스트 검색 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.");
     expect(errorEl.textContent).not.toContain("token=abc");
     const retryBtn = errorEl.querySelector<HTMLButtonElement>('[data-testid="composer-search-retry-button"]')!;
     expect(retryBtn.textContent).toBe("다시 시도");
@@ -643,7 +654,7 @@ describe("Composer # PR mentions (Verdict #99)", () => {
       await act(async () => vi.advanceTimersByTimeAsync(260));
       expect(calls).toBe(2);
       expect(document.querySelector('[data-composer-search-error="true"] [role="status"]')?.textContent).toBe(
-        "Couldn't reach GitHub to search pull requests.",
+        "Couldn't reach the repository host to search pull requests.",
       );
 
       // Manual Retry runs 1 immediate request without silent retry; closing and reopening the same `#` query re-enables silent retry (2 calls).

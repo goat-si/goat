@@ -7,7 +7,7 @@ import {
 } from "./supervisorState.ts";
 import { exitUnlessInterrupted } from "./exitUnlessInterrupted.ts";
 import type { EstablishmentProgress, SetupPreparation } from "./establishmentProgress.ts";
-import { makeConnectedLeaseMonitor } from "./connectedLease.ts";
+import { makeConnectedLeaseMonitor, type AdoptableReplacement } from "./connectedLease.ts";
 import type { DesktopSshPreparationProgress } from "@goat/contracts";
 import { withLocalTracing, withRelayClientTracing } from "@goat/shared/relayTracing";
 import * as Cause from "effect/Cause";
@@ -55,6 +55,7 @@ import {
   connectionRoutes,
   entryWithRoutes,
   insertRoute,
+  usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
 
@@ -284,6 +285,38 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       : entryWithRoutes(latest, [route, ...routes.filter((candidate) => candidate !== route)]);
   });
 
+  // A Pen replacement session that won a resume race waits here for the next attempt.
+  const heldReplacement = yield* Ref.make(Option.none<AdoptableReplacement>());
+  const closeHeld = (held: Option.Option<AdoptableReplacement>) =>
+    Option.isSome(held) ? Scope.close(held.value.scope, Exit.void) : Effect.void;
+  const discardReplacement = Ref.getAndSet(heldReplacement, Option.none()).pipe(
+    Effect.flatMap(closeHeld),
+  );
+  const adoptReplacement = (replacement: AdoptableReplacement) =>
+    Ref.getAndSet(heldReplacement, Option.some(replacement)).pipe(Effect.flatMap(closeHeld));
+  /** Moves a held replacement into the attempt scope, so the attempt owns its socket from now. */
+  const takeReplacement = Effect.uninterruptible(
+    Effect.gen(function* () {
+      const held = yield* Ref.getAndSet(heldReplacement, Option.none());
+      if (Option.isNone(held)) return undefined;
+      const { connection, scope } = held.value;
+      const routeId = connectionRouteId(connection.prepared.target);
+      if (
+        !usableRoutes(yield* Ref.get(currentEntry)).some(
+          (route) => connectionRouteId(route.target) === routeId,
+        )
+      ) {
+        yield* Scope.close(scope, Exit.void);
+        return undefined;
+      }
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+      return {
+        ...connection,
+        refusedRouteIds: [],
+      } satisfies ConnectionDriver.EnvironmentConnectionLease;
+    }),
+  );
+
   const learnRoutesFrom = Effect.fnUntraced(function* (
     learn: NonNullable<EnvironmentSupervisorOptions["learnRoutes"]>,
     lease: ConnectedLease,
@@ -453,6 +486,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   ) {
     const sequence = yield* Ref.get(attemptSequence);
     const terminalReports = new Map<string, DesktopSshPreparationProgress["outcome"]>();
+    const adopted = yield* takeReplacement;
+    if (adopted !== undefined) return adopted;
     return yield* driver.connect(
       yield* attemptEntry,
       (progress) =>
@@ -827,6 +862,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (!(yield* Ref.get(intent)).desired) return false;
       return Option.isSome(yield* SubscriptionRef.get(session));
     }),
+    adoptReplacement,
   });
 
   const runAttempt = Effect.fnUntraced(function* (
@@ -1223,6 +1259,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         resetRetryLadder();
         latestFailure = null;
         replacing = false;
+        yield* discardReplacement;
         yield* clearLease;
         yield* Ref.set(evidence, {});
         yield* setState(availableState(currentIntent, generation));
@@ -1230,6 +1267,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         continue;
       }
       if (yield* Ref.get(suspended)) {
+        yield* discardReplacement;
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
         handleSignal(yield* waitForSignal);
@@ -1237,6 +1275,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
       const ignoreOffline = replacing || retryRequested;
       if (currentIntent.network === "offline" && !ignoreOffline) {
+        yield* discardReplacement;
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
         handleSignal(yield* waitForSignal);
@@ -1402,7 +1441,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   const updateEntry = (next: ConnectionCatalogEntry) => Ref.set(currentEntry, next);
 
-  yield* Effect.addFinalizer(() => Queue.shutdown(signals).pipe(Effect.andThen(clearLease)));
+  yield* Effect.addFinalizer(() =>
+    Queue.shutdown(signals).pipe(Effect.andThen(clearLease), Effect.andThen(discardReplacement)),
+  );
 
   return EnvironmentSupervisor.of({
     target,

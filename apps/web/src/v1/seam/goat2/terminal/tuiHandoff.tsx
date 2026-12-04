@@ -63,8 +63,6 @@ const laidOut = () => new Promise<void>((resolve) => requestAnimationFrame(() =>
 export async function openThreadTuiInDrawer(
   client: HostClient, threadId: string, scope?: ParentNode | null,
 ): Promise<string | null> {
-  const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
-  if (machine) return `Terminal on ${machine.name.trim() || machine.nodeId} isn't available yet · Local threads only for now`;
   const registry = threadTerminals(client, threadId);
   if (opening.has(registry)) return null;
   opening.add(registry);
@@ -106,8 +104,8 @@ export async function openThreadTuiInDrawer(
  * (default: the shown drawer in the document). */
 export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null) {
   const client = useClient();
-  const status = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.status);
-  const engineRef = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.engineRef ?? null);
+  const status = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.status);
+  const engineRef = useHostSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.engineRef ?? null);
   const connection = useHostSelector((snapshot) => snapshot.connection);
   const [pending, setPending] = useState(false);
   const blocker = tuiHandoffBlocker(status === undefined ? null : { status, engineRef }, connection);

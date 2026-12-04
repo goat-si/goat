@@ -253,8 +253,16 @@ export function recordGoat2ThreadSeq(wire: Goat2Wire, threadId: string, seq: num
 }
 
 export function getGoat2ThreadSeq(wire: Goat2Wire, threadId: string): number | undefined {
-  const seq = wireRegistries.get(wire)?.threads.get(threadId)?.appliedSeq;
-  return seq !== undefined && seq > 0 ? seq : undefined;
+  const reg = wireRegistries.get(wire);
+  if (!reg) return undefined;
+  const threadSeq = reg.threads.get(threadId)?.appliedSeq ?? 0;
+  const remote = decodeRemoteMachineThreadId(threadId);
+  const remoteCardSeq =
+    remote !== null
+      ? (reg.cards.get(cardRegistryKey(remote.threadId, { nodeId: remote.nodeId, name: remote.nodeId }))?.appliedSeq ?? 0)
+      : 0;
+  const seq = Math.max(threadSeq, remoteCardSeq);
+  return seq > 0 ? seq : undefined;
 }
 
 export function recordGoat2ThreadQueue(
@@ -348,6 +356,17 @@ export function getGoat2ProjectRoot(wire: Goat2Wire, projectId: string): string 
     return rest.length > 0 ? rest : undefined;
   }
   return undefined;
+}
+
+export function listGoat2ProjectRoots(
+  wire: Goat2Wire,
+): ReadonlyArray<{ readonly projectId: string; readonly workspaceRoot: string }> {
+  const roots = wireRegistries.get(wire)?.projectRoots;
+  if (!roots) return [];
+  return Array.from(roots.entries(), ([projectId, workspaceRoot]) => ({
+    projectId,
+    workspaceRoot,
+  }));
 }
 
 export function getGoat2ThreadCwd(wire: Goat2Wire, threadId: string): string | undefined {

@@ -367,7 +367,7 @@ async fn a_git_status_key_is_reserved_and_rerun() {
     let work = tempfile::tempdir().unwrap();
     let cwd = std::fs::canonicalize(work.path()).unwrap();
     std::fs::write(cwd.join("a.txt"), "a").unwrap();
-    let init = std::process::Command::new("git")
+    let init = goat2_host_testkit::git()
         .args(["init", "-q"])
         .current_dir(&cwd)
         .status()
@@ -375,7 +375,7 @@ async fn a_git_status_key_is_reserved_and_rerun() {
     assert!(init.success());
     // Hermetic: the machine's global excludes must not hide a.txt (lane G 2026-11-30).
     std::fs::write(cwd.join(".git/no-global-excludes"), b"").unwrap();
-    let config = std::process::Command::new("git")
+    let config = goat2_host_testkit::git()
         .args(["config", "core.excludesFile"])
         .arg(cwd.join(".git/no-global-excludes"))
         .current_dir(&cwd)

@@ -178,6 +178,34 @@ struct HelperSafetyTests {
     let privateSignal = HelperSafety.safetySignal(type: "privateMode", active: true, redactRects: [clipped])
     check("redact rectangles included only when present", (privateSignal["redactRects"] as? [[String: Int]]) == [clipped.toDictionary()] && signal["redactRects"] == nil)
 
+    // Case-insensitive app approval matching host normalized app_key.
+    check("approved apps nil allows any bundle", HelperSafety.isApprovedApp(bundleId: "com.apple.Notes", approvedApps: nil))
+    check("approved apps matches mixed-case bundle id", HelperSafety.isApprovedApp(bundleId: "com.apple.Notes", approvedApps: ["com.apple.notes"]))
+    check("approved apps rejects unapproved bundle id", !HelperSafety.isApprovedApp(bundleId: "com.apple.Safari", approvedApps: ["com.apple.notes"]))
+    check("approved apps rejects empty bundle id", !HelperSafety.isApprovedApp(bundleId: "  ", approvedApps: ["com.apple.notes"]))
+
+    // Post-capture live window title privacy check.
+    check(
+      "post-capture check refuses private browsing title when privateMode is enabled",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [
+          kCGWindowNumber as String: 9,
+          kCGWindowOwnerPID as String: 42,
+          kCGWindowName as String: "Bank — Private Browsing",
+        ],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: true,
+        isOwnedByHost: { _ in false }) == "private")
+    check(
+      "post-capture check allows non-private title when privateMode is enabled",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [
+          kCGWindowNumber as String: 9,
+          kCGWindowOwnerPID as String: 42,
+          kCGWindowName as String: "Docs",
+        ],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: true,
+        isOwnedByHost: { _ in false }) == nil)
+
     exit(failures == 0 ? 0 : 1)
   }
 }

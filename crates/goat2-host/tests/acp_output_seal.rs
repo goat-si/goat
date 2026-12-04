@@ -3,6 +3,9 @@
 //! `goat2_thread_store::seal_tool_output` (the ACP crate's own test restates the store's rules,
 //! as it does not depend on the store).
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use goat2_contracts::TurnItemBody;
 use goat2_engine_acp::tool_redaction::ToolRedaction;
 use serde_json::json;

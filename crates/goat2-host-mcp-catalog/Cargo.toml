@@ -1,0 +1,23 @@
+[package]
+name = "goat2-host-mcp-catalog"
+version = "0.0.0"
+description = "GOAT 2 host: the agent MCP catalog (registry.json, catalog/*.json, loader, fingerprint, screen-target API), moved out of goat2-host (PART_HOT Wave 2 W2-catalog)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 1
+
+[dependencies]
+goat2-contracts.workspace = true
+serde_json.workspace = true
+
+[features]
+# Test helpers for goat2-host tests, filled in by this crate lane.
+test-support = []

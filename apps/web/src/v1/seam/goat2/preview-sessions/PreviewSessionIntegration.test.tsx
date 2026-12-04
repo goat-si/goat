@@ -7,6 +7,7 @@ import { emptyState, emptyThread } from "../../../../host/store.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { PreviewSessionStack } from "./PreviewSessionStack.tsx";
+import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
@@ -172,4 +173,67 @@ it("keeps each unresolved current call stoppable after a browser call completes"
   await act(async () => unresolved.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
   expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t" });
   expect(client.stopComputerUse).not.toHaveBeenCalled();
+});
+
+it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergencyStopCoordinator across threads and expanded cards, ignores completed 60s desktop cards once control ends, and stops browser on Escape", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  for (const [id, target] of [["app-thread", { kind: "app", label: "Notes" }], ["tab-thread", { kind: "tab", label: "example.test" }]] as const) {
+    state.cards[id] = { ...thread_card__example, id, title: id, activeRunId: `run-${id}`, status: "running", archivedAt: null, fenced: null, machine: null } as never;
+    const runId = `run-${id}`;
+    const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
+    state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call })], running: { current: { ...call, id: "current" } } };
+  }
+  let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const listeners = new Set<() => void>();
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn().mockResolvedValue({ ok: true }), resumeComputerUse: vi.fn().mockResolvedValue({ ok: true }) };
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => { act(() => root.unmount()); container.remove(); };
+
+  // Selected thread is tab-thread (browser only visible); app-thread runs desktop automation in the background.
+  await act(async () => root.render(
+    <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+      <ComputerUseEmergencyStopCoordinator />
+      <PreviewSessionStack threadId="tab-thread" onOpenThread={() => {}} />
+    </HostProvider>,
+  ));
+  const browserArticle = container.querySelector<HTMLElement>("article")!;
+  expect(browserArticle.textContent).toContain("example.test");
+  const expandBtn = browserArticle.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
+  expandBtn.focus();
+
+  // 1. Cross-thread non-expanded focused browser card: Escape triggers host-wide stopComputerUse (not stop_thread).
+  await act(async () => {
+    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped with Esc");
+  expect(client.command).not.toHaveBeenCalled();
+
+  // 2. Cross-thread expanded browser card while desktop is active: Escape collapses AND triggers stopComputerUse.
+  client.stopComputerUse.mockClear();
+  await act(async () => expandBtn.click());
+  expect(browserArticle.getAttribute("data-expanded")).toBe("true");
+  await act(async () => {
+    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  expect(browserArticle.getAttribute("data-expanded")).toBe("false");
+  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped with Esc");
+  expect(client.command).not.toHaveBeenCalled();
+
+  // 3. When desktop tool call completes (retained for 60s preview window, running empty, no desktop cursor),
+  // Escape no longer triggers spurious stopComputerUse and stops the focused browser session instead.
+  client.stopComputerUse.mockClear();
+  const nextThreads = {
+    ...state.threads,
+    "app-thread": { ...state.threads["app-thread"]!, running: {} },
+  };
+  snapshot = { ...snapshot, state: { ...state, threads: nextThreads } };
+  await act(async () => { for (const listener of listeners) listener(); });
+  expandBtn.focus();
+  await act(async () => {
+    expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "tab-thread" });
 });

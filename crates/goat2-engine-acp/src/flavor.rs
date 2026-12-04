@@ -895,10 +895,17 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn is_wake_notification(&self, _params: &Value) -> bool {
         false
     }
+    /// Whether uncorrelated root updates after settlement may start a continuation.
+    fn enables_post_settle_continuation(&self, _init: &InitializeInfo) -> bool {
+        false
+    }
     /// v1 `deferFinalizeForBackgroundWork`: after the prompt answers, the turn stays open while
     /// background tasks or subagents run.
     fn defers_finalize_for_background_work(&self) -> bool {
         false
+    }
+    fn defers_finalize_for_initialized_agent(&self, _init: &InitializeInfo) -> bool {
+        self.defers_finalize_for_background_work()
     }
     /// v1 `preserveRuntimeOnSettledInterrupt`: interrupting a turn whose prompt already answered
     /// neither cancels nor restarts the agent (its background work keeps running).

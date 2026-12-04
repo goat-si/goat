@@ -3377,6 +3377,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -3515,6 +3519,51 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Subscribe to live desktop computer-use preview frames for a thread's active window\n(port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while\nthe thread's computer-use window gate is open; unsubscribing stops capture.",
+      "properties": {
+        "bundleId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "frameIntervalMs": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 500,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "format": "uint32",
+          "maximum": 480,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_preview_frames",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -4623,6 +4672,10 @@
         "itemId": {
           "$ref": "#/$defs/ItemId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5387,6 +5440,9 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5432,6 +5488,9 @@
             "boolean",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "paths": {
           "items": {
@@ -5486,6 +5545,9 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5538,6 +5600,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5575,6 +5640,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5604,6 +5672,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5611,6 +5682,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_close",
@@ -5633,6 +5707,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5640,6 +5717,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_clear",
@@ -5668,6 +5748,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5681,6 +5764,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_restart",
@@ -5751,6 +5837,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
         "type": {
           "const": "list_refs",
           "type": "string"
@@ -5781,6 +5870,9 @@
         "includePr": {
           "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
           "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -5843,6 +5935,9 @@
           "maxItems": 4096,
           "minItems": 1,
           "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "prBaseBranch": {
           "maxLength": 256,
@@ -5908,6 +6003,9 @@
         "cwdOnlyIntent": {
           "$ref": "#/$defs/GitCwdOnlyIntent"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5957,6 +6055,9 @@
         "cwdOnlyIntent": {
           "$ref": "#/$defs/GitCwdOnlyIntent"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6004,6 +6105,9 @@
         "force": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -6040,10 +6144,16 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "forge_providers",
@@ -6087,6 +6197,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "query": {
           "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
           "type": "string"
@@ -6103,6 +6216,9 @@
         },
         "state": {
           "$ref": "#/$defs/PullRequestListState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "pull_request_list",
@@ -6137,6 +6253,9 @@
         "includeDetail": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
         },
@@ -6147,6 +6266,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "pull_request_get",
@@ -6170,6 +6292,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "refresh": {
           "type": "boolean"
@@ -6203,6 +6328,9 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -6243,6 +6371,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
         },
@@ -6276,6 +6407,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -6401,6 +6535,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -6414,6 +6551,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "subscribe_terminal",
@@ -6435,8 +6575,14 @@
         "data": {
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_input",
@@ -6459,6 +6605,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -6467,6 +6616,9 @@
         },
         "terminalId": {
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "terminal_resize",
@@ -6761,10 +6913,16 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "workspace_git_status",
@@ -6863,10 +7021,16 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "type": {
           "const": "subscribe_workspace",
@@ -7232,6 +7396,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7269,6 +7437,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7353,7 +7525,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Retry a workspace_preparation failure without sending a new message. When supported,\na thread outside that state is refused as failed_precondition / not_retryable.",
+      "description": "Retry without typing a new message: a workspace_preparation failure, or a run the host\nstopped because its provider did not recover (the card's providerWait is exhausted): that\nrun's messages are sent again as follow-ups (once per run and message, so a repeated Retry\nsends nothing more) and the wait leaves the card. When supported, a thread outside those\nstates is refused as failed_precondition / not_retryable.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -7363,6 +7535,10 @@
         "expectedRunId": {
           "$ref": "#/$defs/RunId",
           "description": "Run ID of the observed setup refusal; required by the host when skipping."
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7401,6 +7577,10 @@
         "expectedLatestRunId": {
           "$ref": "#/$defs/RunId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7429,6 +7609,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7493,6 +7677,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7527,6 +7715,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7559,6 +7751,10 @@
         "enabled": {
           "type": "boolean"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7588,6 +7784,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "orderKey": {
           "maxLength": 128,
@@ -7626,6 +7826,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -7686,12 +7890,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements\nthis operation the real host returns `not_available` through normal deduplication.",
+      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. When 7-day soft-delete\nreceipts are enabled (the default), `command_result.value.deleteReceipt` carries the\nrecovery receipt so the UI can offer immediate Undo.\n\nWith `machine` naming another machine, the host forwards the delete to that machine (a host\nthat sends `host_status.remoteDeleteArchive`; the machine must advertise\n`ui_thread_control.delete_archive/1`, otherwise `remote_outdated`), which deletes under its\nown soft-delete setting. The answer then carries no `deleteReceipt`: the receipt lives on\nthat machine and only that machine can restore it.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the thread; omitted for this host."
         },
         "reqId": {
           "maxLength": 256,
@@ -7711,6 +7919,96 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List non-expired, unrestored 7-day soft-delete recovery receipts on this host (owner\nscope `orchestration:read` per v1 RpcAuthorization.ts; allowed on local UI and\nowner-paired devices, refused for MCP agents and mesh peers). Answered by\n`command_result.value.deleteReceipts`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_delete_receipts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Restore a soft-deleted thread from its 7-day recovery receipt (owner scope\n`orchestration:operate` per v1 RpcAuthorization.ts; allowed on local UI and\nowner-paired devices, refused for MCP agents and mesh peers). Answered by\n`command_result.value.threadId`; the restored card arrives on `subscribe_cards`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "receiptId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "restore_deleted_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "receiptId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Permanently remove a soft-delete recovery receipt and its on-disk snapshot before the\n7-day retention window expires (owner scope `orchestration:operate` per v1\nRpcAuthorization.ts; allowed on local UI and owner-paired devices, refused for MCP\nagents and mesh peers). Answered by `command_result.value.purgedDeleteReceiptId`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "receiptId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "purge_delete_receipt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "receiptId"
       ],
       "type": "object"
     },
@@ -8104,6 +8402,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8134,6 +8436,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8161,6 +8467,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,
@@ -8207,6 +8517,10 @@
         },
         "interactionMode": {
           "$ref": "#/$defs/ProviderInteractionModeKnown"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "modelSelection": {
           "anyOf": [
@@ -8363,6 +8677,10 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8400,6 +8718,10 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8436,6 +8758,10 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8468,6 +8794,10 @@
         },
         "inputId": {
           "$ref": "#/$defs/InputId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there\n(host status `remoteThreadCommands`; a host before it ignores or refuses the field)."
         },
         "reqId": {
           "maxLength": 256,

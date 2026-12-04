@@ -2,22 +2,32 @@
 // one face engine; only the head path and colour differ).
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { goatBotFaceMotion, type GoatBotFaceState } from "@goat/client-runtime/goatBot";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { V1BotFaceForCards } from "./BotFaceV1.tsx";
 
 const base = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goat2SidebarCard;
 
+// The face claims the page's one motion once its IntersectionObserver has seen it on screen, a few tasks after the
+// render. A fixed 150 ms sleep raced that beside the browser project's parallel files (no animation read yet), so a
+// moving state waits for its eye animation; a still state has none to wait for.
+async function settledEyes(host: HTMLElement): Promise<HTMLElement> {
+  const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
+  if (goatBotFaceMotion(face.dataset.botFace as GoatBotFaceState) !== null) {
+    await vi.waitFor(() => expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations().length).toBeGreaterThan(0), { timeout: 5000 });
+  }
+  return host.querySelector<HTMLElement>("[data-face-eyes]")!;
+}
+
 async function drawn(main: boolean, card: Goat2SidebarCard | null, waitingCount: number, reading: boolean) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={card} workers={[]} waitingCount={waitingCount} reading={reading} />));
-  // The face claims the page's one motion once it is seen on screen.
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  const eyes = await settledEyes(host);
   const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
-  const eyes = host.querySelector<HTMLElement>("[data-face-eyes]")!;
   const frames = eyes.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
   const timing = eyes.getAnimations().map((a) => a.effect?.getTiming().duration);
   const out = { state: face.dataset.botFace, frames, timing, memberBody: host.innerHTML.includes("data-part=\"body\"") };
@@ -59,7 +69,7 @@ it("keeps the moving face's eye animation running across re-renders with the sam
   const draw = (main: boolean) => flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={{ ...running }} workers={[]} waitingCount={0} />));
   for (const main of [true, false]) {
     draw(main);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await settledEyes(host);
     const eyes = () => host.querySelector<HTMLElement>("[data-face-eyes]")!;
     const [first] = eyes().getAnimations();
     expect(first, String(main)).toBeDefined();
@@ -86,8 +96,8 @@ it("keeps the page's one moving face on the same bot while running cards log new
   const moving = () => ["a", "b"].filter((id) => host.querySelector<HTMLElement>(`[data-bot=${id}] [data-face-eyes]`)!.getAnimations().length > 0);
   // b's run started last, so b moves (v1 FaceMotionArbiter: the newest start wins).
   draw(t0, t0 + 1_000);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  expect(moving()).toEqual(["b"]);
+  // Both faces claim motion once their IntersectionObservers report them on screen (see settledEyes).
+  await vi.waitFor(() => expect(moving()).toEqual(["b"]), { timeout: 5000 });
   // a logs new lines: its card time moves past b's, but its run did not start again.
   for (let i = 1; i <= 3; i++) {
     draw(t0 + 2_000 * i, t0 + 1_000);

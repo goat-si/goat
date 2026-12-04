@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { desktopChannelIdentity, GOAT2_DESKTOP_UPDATE_FEED_BASE_URL } from "../app/desktopChannel.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   BUNDLED_RELEASE_PUBLIC_KEY_FILENAME,
@@ -935,5 +936,57 @@ describe("createDesktopUpdaterBackend", () => {
     } finally {
       backend.dispose();
     }
+  });
+
+  it("packaged Dev has no feed while Nightly and Stable wire goat2-releases feeds and channel locks", async () => {
+    const dir = await makeTempDir();
+    const expectedFeed = "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds";
+    assert.equal(GOAT2_DESKTOP_UPDATE_FEED_BASE_URL, expectedFeed);
+    const makePackaged = (channel: "dev" | "nightly" | "stable", appVersion: string) => {
+      const identity = desktopChannelIdentity(channel);
+      const ipcMain = new FakeIpcMain();
+      const requestedUrls: string[] = [];
+      const backend = createDesktopUpdaterBackend({
+        appVersion, isPackaged: true, isDevChannel: channel === "dev",
+        bundleId: identity.bundleId, packagedFeedBaseUrl: identity.updateFeedBaseUrl,
+        userDataDir: join(dir, `${channel}-userData`),
+        execPath: join(dir, `${identity.displayName}.app`, "Contents", "MacOS", identity.displayName),
+        resourcesPath: join(dir, `${channel}-resources`), platform: "darwin", arch: "arm64", env: {}, autoDownload: false,
+        fetch: async (input) => {
+          requestedUrls.push(String(input));
+          return new Response(JSON.stringify({ version: appVersion, url: "https://github.com/goat-si/goat2-releases/releases/download/v1/goat2.dmg" }), { status: 200, headers: { "content-type": "application/json" } });
+        },
+        runningWork: makeIdleWork(), ipcMain, isTrustedInvoke: (e) => e === trustedEvent,
+        getBroadcastTargets: () => [], askInstall: async () => "now", openVerifiedArtifact: async () => "", quitApp: () => undefined,
+      });
+      return { identity, ipcMain, requestedUrls, backend };
+    };
+
+    const dev = makePackaged("dev", "0.0.2100");
+    try {
+      assert.deepEqual([dev.identity.updateFeedBaseUrl, dev.backend.buildDefaultChannel, dev.backend.hasUpdateFeed], [null, "dev", false]);
+    } finally { dev.backend.dispose(); }
+
+    const nightly = makePackaged("nightly", "0.1.0-nightly.20261203.1");
+    nightly.backend.configure();
+    try {
+      assert.deepEqual([nightly.identity.updateFeedBaseUrl, nightly.backend.buildDefaultChannel, nightly.backend.environment.channel, nightly.backend.hasUpdateFeed], [expectedFeed, "nightly", "nightly", true]);
+      assert.equal(((await nightly.ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as { checked: boolean }).checked, true);
+      assert.deepEqual(nightly.requestedUrls, [`${expectedFeed}/nightly.json`]);
+      await assert.rejects(() => nightly.ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest"), /Nightly build/);
+      await assert.rejects(() => nightly.ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "dev"), /Nightly build/);
+    } finally { nightly.backend.dispose(); }
+
+    const stable = makePackaged("stable", "1.0.0");
+    stable.backend.configure();
+    try {
+      assert.deepEqual([stable.identity.updateFeedBaseUrl, stable.backend.buildDefaultChannel, stable.backend.environment.channel, stable.backend.hasUpdateFeed], [expectedFeed, "latest", "latest", true]);
+      const check = (await stable.ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as { checked: boolean; state: DesktopUpdateState };
+      assert.deepEqual([check.checked, check.state.channel], [true, "latest"]);
+      const switched = (await stable.ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "nightly")) as DesktopUpdateState;
+      assert.equal(switched.channel, "nightly");
+      assert.deepEqual(stable.requestedUrls, [`${expectedFeed}/latest.json`, `${expectedFeed}/nightly.json`]);
+      await assert.rejects(() => stable.ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "dev"), /dev update channel/i);
+    } finally { stable.backend.dispose(); }
   });
 });

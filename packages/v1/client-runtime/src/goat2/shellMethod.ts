@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ThreadId,
@@ -161,10 +162,39 @@ const remoteFolderProjectIdOf = (card: ThreadCard): string | null => {
 const cardStoreKey = (threadId: string, machine?: MachineRef | null): string =>
   machine ? `${machine.nodeId}\0${threadId}` : threadId;
 
+const mapRemoteLaunchedBy = (
+  launchedBy: OrchestrationV2ThreadShell["launchedBy"],
+  machine: MachineRef,
+  envId: string,
+  hostNodeId: string | undefined,
+): OrchestrationV2ThreadShell["launchedBy"] => {
+  if (launchedBy === undefined) return undefined;
+  const launcherNode = launchedBy.environmentId?.trim() || null;
+  const environmentId = EnvironmentId.make(envId);
+  if (launcherNode === null) {
+    return {
+      ...launchedBy,
+      environmentId,
+      threadId: ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, launchedBy.threadId)),
+    };
+  }
+  const isLocalHost =
+    launcherNode === envId || (hostNodeId !== undefined && launcherNode === hostNodeId);
+  return {
+    ...launchedBy,
+    environmentId,
+    threadId: isLocalHost
+      ? launchedBy.threadId
+      : ThreadId.make(encodeRemoteMachineThreadId(launcherNode, launchedBy.threadId)),
+  };
+};
+
 const projectCard = (
   card: ThreadCard,
   byKey: ReadonlyMap<string, ThreadCard>,
   inbox: readonly DecisionItem[],
+  envId: string,
+  hostNodeId: string | undefined,
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
 ): OrchestrationV2ThreadShell | null => {
   if (!card.machine) return projectThreadShell(card, byKey, inbox, localActiveChildren);
@@ -190,9 +220,11 @@ const projectCard = (
   const scopedProjectId = ProjectId.make(
     remoteFolderId ?? `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(machine.nodeId)}:${projected.projectId}`,
   );
+  const launchedBy = mapRemoteLaunchedBy(projected.launchedBy, machine, envId, hostNodeId);
   return {
     ...projected,
     remoteMachine: machine,
+    ...(launchedBy !== undefined ? { launchedBy } : {}),
     ...(card.openAsks !== undefined ? { remoteOpenAsks: card.openAsks } : {}),
     // needsYou names only the newest request; openAsks also finds older requests.
     // Peers predating openAsks expose only the newest request kind.
@@ -536,7 +568,7 @@ export function subscribeGoat2Shell(
         ) => {
           const card = cards.get(key);
           const before = shells.get(key);
-          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox) : null;
+          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox, envId, wire.hostNodeId) : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
           if (!shouldEmit) return;
@@ -573,7 +605,7 @@ export function subscribeGoat2Shell(
           folderShells.clear();
           const localActiveChildren = indexActiveBackgroundChildren(cards.values());
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox, localActiveChildren);
+            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren);
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -596,7 +628,7 @@ export function subscribeGoat2Shell(
             const oldFolder = removeFromFolder(key);
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
-            const shell = card ? projectCard(card, cards, inbox, localActiveChildren) : null;
+            const shell = card ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren) : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
               const newFolder = joinFolder(key, card);

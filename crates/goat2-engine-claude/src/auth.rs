@@ -562,6 +562,11 @@ mod pty {
                 .stdin(Stdio::from(slave.try_clone()?))
                 .stdout(Stdio::from(slave.try_clone()?))
                 .stderr(Stdio::from(slave));
+            // Kept as a pre_exec hook (allowlisted, scripts/lib/ratchet-source.ts): a sign-in CLI needs the terminal as its
+            // controlling terminal, which takes setsid + TIOCSCTTY in the child, and std has no spawn option for either.
+            // The hook makes std fork, and on macOS a fork while another host thread is inside a libSystem initializer can
+            // kill the child before exec (goat2-engine-acp `process.rs`). Accepted: this runs only when a person signs in
+            // to Claude, and a killed child shows as a failed sign-in they can retry.
             // SAFETY: only async-signal-safe calls between fork and exec.
             unsafe {
                 command.pre_exec(|| {

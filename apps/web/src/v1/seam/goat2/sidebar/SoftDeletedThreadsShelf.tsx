@@ -1,6 +1,7 @@
-// Collapsible 7-day soft-deleted threads restore shelf for the sidebar.
-// Matches the host ThreadDeleteReceipt shape, computes retention countdowns cleanly, and protects permanent deletion with a two-step confirmation.
-import { useId, useState, type CSSProperties } from "react";
+// Collapsible 7-day soft-deleted threads restore list for Settings › Archived threads (Verdict #36).
+// Matches the host ThreadDeleteReceipt wire contract, computes retention countdowns cleanly,
+// and protects permanent deletion with a keyboard-accessible two-step confirmation.
+import { useId, useRef, useState, type CSSProperties } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 
 const SANS = 'var(--font-sans, "SF Pro", system-ui, sans-serif)';
@@ -21,9 +22,9 @@ const textStyle = (size: number, line: number, color: string, weight?: number): 
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
 });
 
-/** Soft-delete recovery receipt matching host ThreadDeleteReceipt (camelCase JSON). */
+/** Soft-delete recovery receipt matching host wire ThreadDeleteReceipt + optional display projectName. */
 export interface SoftDeletedThreadReceipt {
-  readonly receiptId?: string | undefined;
+  readonly receiptId: string;
   readonly threadId: string;
   readonly title?: string | null | undefined;
   readonly projectName?: string | null | undefined;
@@ -63,12 +64,16 @@ export interface SoftDeletedThreadsShelfProps {
   readonly defaultExpanded?: boolean | undefined;
   /** True while initially fetching soft-deleted thread receipts. */
   readonly loading?: boolean | undefined;
-  /** Thread ID currently undergoing restore or permanent deletion. */
-  readonly pendingThreadId?: string | null | undefined;
-  /** Optional error banner message from the last restore or delete attempt. */
+  /** Receipt ID currently undergoing restore or permanent deletion. */
+  readonly pendingReceiptId?: string | null | undefined;
+  /** Which operation is in flight for `pendingReceiptId`. */
+  readonly pendingAction?: "restore" | "delete" | null | undefined;
+  /** Optional error banner message from the last fetch, restore, or delete attempt. */
   readonly error?: string | null | undefined;
-  readonly onRestore: (threadId: string) => void;
-  readonly onDeletePermanently: (threadId: string) => void;
+  readonly onRetry?: (() => void) | undefined;
+  readonly onDismissError?: (() => void) | undefined;
+  readonly onRestore: (receiptId: string) => void;
+  readonly onDeletePermanently: (receiptId: string) => void;
 }
 
 function Chevron({ expanded }: { readonly expanded: boolean }) {
@@ -96,24 +101,46 @@ function Chevron({ expanded }: { readonly expanded: boolean }) {
   );
 }
 
+const FOCUS_RING_CLASS =
+  "transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#0169CC)]";
+
 export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
   const {
     receipts,
     nowMs,
     defaultExpanded = true,
     loading = false,
-    pendingThreadId = null,
+    pendingReceiptId = null,
+    pendingAction = null,
     error = null,
+    onRetry,
+    onDismissError,
     onRestore,
     onDeletePermanently,
   } = props;
   const webT = useWebT();
   const panelId = useId();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [confirmingThreadId, setConfirmingThreadId] = useState<string | null>(null);
+  const [confirmingReceiptId, setConfirmingReceiptId] = useState<string | null>(null);
+  const deleteButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const cancelConfirmRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const activeReceipts = receipts.filter((receipt) => !receipt.restoredAt);
   const effectiveNow = nowMs ?? Date.now();
+
+  const openConfirm = (receiptId: string) => {
+    setConfirmingReceiptId(receiptId);
+    queueMicrotask(() => {
+      cancelConfirmRefs.current.get(receiptId)?.focus();
+    });
+  };
+
+  const closeConfirm = (receiptId: string) => {
+    setConfirmingReceiptId(null);
+    queueMicrotask(() => {
+      deleteButtonRefs.current.get(receiptId)?.focus();
+    });
+  };
 
   const formatRetention = (remaining: RetentionRemaining): string | null => {
     if (remaining.status === "expired") return webT("sidebar.deleted.expired");
@@ -135,9 +162,8 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        gap: 6,
-        paddingBlock: 8,
-        paddingInline: 8,
+        gap: 8,
+        paddingTop: 12,
         width: "100%",
       }}
     >
@@ -147,7 +173,7 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((open) => !open)}
-        className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
+        className={FOCUS_RING_CLASS}
         style={{
           alignItems: "center",
           backgroundColor: "transparent",
@@ -158,25 +184,25 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
           display: "flex",
           gap: 6,
           justifyContent: "space-between",
-          paddingBlock: 5,
+          paddingBlock: 6,
           paddingInline: 6,
           width: "100%",
         }}
       >
         <span style={{ alignItems: "center", display: "inline-flex", gap: 6, minWidth: 0 }}>
           <Chevron expanded={expanded} />
-          <span style={textStyle(12, 16, MUTED, 600)}>{webT("sidebar.deleted.heading")}</span>
+          <span style={textStyle(13, 18, INK, 600)}>{webT("sidebar.deleted.heading")}</span>
         </span>
         <span
           data-soft-deleted-count=""
           aria-label={webT("sidebar.deleted.countAria", { count: activeReceipts.length })}
           style={{
-            ...textStyle(11, 15, FAINT, 500),
+            ...textStyle(12, 16, MUTED, 500),
             backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             borderRadius: 999,
             fontVariantNumeric: "tabular-nums",
             paddingBlock: 1,
-            paddingInline: 6,
+            paddingInline: 8,
           }}
         >
           {activeReceipts.length}
@@ -184,7 +210,7 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
       </button>
 
       {expanded ? (
-        <div id={panelId} data-soft-deleted-panel="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div id={panelId} data-soft-deleted-panel="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {error !== null && error.trim().length > 0 ? (
             <div
               role="alert"
@@ -195,23 +221,76 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                 borderRadius: 8,
                 boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
                 display: "flex",
-                gap: 6,
-                paddingBlock: 6,
-                paddingInline: 8,
+                flexWrap: "wrap",
+                gap: 8,
+                justifyContent: "space-between",
+                paddingBlock: 8,
+                paddingInline: 10,
                 ...textStyle(12, 16, DANGER_TEXT),
               }}
             >
-              <span
-                aria-hidden
-                style={{
-                  backgroundColor: DANGER,
-                  borderRadius: 999,
-                  flexShrink: 0,
-                  height: 6,
-                  width: 6,
-                }}
-              />
-              <span>{error}</span>
+              <span style={{ alignItems: "center", display: "inline-flex", gap: 6, minWidth: 0 }}>
+                <span
+                  aria-hidden
+                  style={{
+                    backgroundColor: DANGER,
+                    borderRadius: 999,
+                    flexShrink: 0,
+                    height: 6,
+                    width: 6,
+                  }}
+                />
+                <span>{error}</span>
+              </span>
+              {onRetry || onDismissError ? (
+                <span style={{ alignItems: "center", display: "inline-flex", gap: 6, flexShrink: 0 }}>
+                  {onRetry ? (
+                    <button
+                      type="button"
+                      data-soft-deleted-retry=""
+                      onClick={onRetry}
+                      className={FOCUS_RING_CLASS}
+                      style={{
+                        alignItems: "center",
+                        backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                        border: "none",
+                        borderRadius: 6,
+                        boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                        boxSizing: "border-box",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        height: 24,
+                        paddingInline: 8,
+                        ...textStyle(12, 16, INK, 500),
+                      }}
+                    >
+                      {webT("sidebar.deleted.retry")}
+                    </button>
+                  ) : null}
+                  {onDismissError ? (
+                    <button
+                      type="button"
+                      data-soft-deleted-dismiss-error=""
+                      onClick={onDismissError}
+                      className={FOCUS_RING_CLASS}
+                      style={{
+                        alignItems: "center",
+                        backgroundColor: "transparent",
+                        border: "none",
+                        borderRadius: 6,
+                        boxSizing: "border-box",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        height: 24,
+                        paddingInline: 8,
+                        ...textStyle(12, 16, MUTED, 500),
+                      }}
+                    >
+                      {webT("sidebar.deleted.dismiss")}
+                    </button>
+                  ) : null}
+                </span>
+              ) : null}
             </div>
           ) : null}
 
@@ -219,7 +298,14 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
             <div
               role="status"
               data-soft-deleted-loading=""
-              style={{ paddingBlock: 10, paddingInline: 6, ...textStyle(12, 16, MUTED) }}
+              style={{
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                borderRadius: 8,
+                boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                paddingBlock: 12,
+                paddingInline: 12,
+                ...textStyle(12, 16, MUTED),
+              }}
             >
               {webT("sidebar.deleted.loading")}
             </div>
@@ -234,11 +320,11 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                 flexDirection: "column",
                 gap: 2,
                 paddingBlock: 10,
-                paddingInline: 10,
+                paddingInline: 12,
               }}
             >
-              <div style={textStyle(12, 16, INK, 500)}>{webT("sidebar.deleted.emptyTitle")}</div>
-              <div style={textStyle(11, 15, MUTED)}>{webT("sidebar.deleted.emptyDescription")}</div>
+              <div style={textStyle(13, 18, INK, 500)}>{webT("sidebar.deleted.emptyTitle")}</div>
+              <div style={textStyle(12, 16, MUTED)}>{webT("sidebar.deleted.emptyDescription")}</div>
             </div>
           ) : (
             <ul
@@ -260,34 +346,39 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                 const remaining = computeRetentionRemaining(receipt.expiresAt, effectiveNow);
                 const retentionText = formatRetention(remaining);
                 const isExpired = remaining.status === "expired";
-                const isBusy = pendingThreadId === receipt.threadId;
-                const isConfirming = confirmingThreadId === receipt.threadId;
+                const isBusy = pendingReceiptId === receipt.receiptId;
+                const isDeleting = isBusy && pendingAction === "delete";
+                const isRestoring = isBusy && !isDeleting;
+                const isConfirming = confirmingReceiptId === receipt.receiptId;
                 const subtitleParts = [receipt.projectName?.trim(), retentionText].filter(
                   (part): part is string => part !== null && part !== undefined && part.length > 0,
                 );
 
                 return (
                   <li
-                    key={receipt.receiptId ?? receipt.threadId}
-                    data-soft-deleted-item={receipt.threadId}
+                    key={receipt.receiptId}
+                    data-soft-deleted-item={receipt.receiptId}
+                    data-soft-deleted-thread={receipt.threadId}
                     aria-busy={isBusy || undefined}
                     style={{
+                      alignItems: "center",
                       backgroundColor: "var(--goat2-surface, #FFFFFF)",
                       borderRadius: 8,
                       boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
                       boxSizing: "border-box",
                       display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
+                      flexWrap: "wrap",
+                      gap: 10,
+                      justifyContent: "space-between",
                       opacity: isBusy ? 0.65 : 1,
                       paddingBlock: 8,
-                      paddingInline: 10,
+                      paddingInline: 12,
                     }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                    <div style={{ display: "flex", flex: "1 1 180px", flexDirection: "column", gap: 2, minWidth: 0 }}>
                       <div
                         style={{
-                          ...textStyle(12, 16, INK, 500),
+                          ...textStyle(13, 18, INK, 500),
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
@@ -297,9 +388,9 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                       </div>
                       {subtitleParts.length > 0 ? (
                         <div
-                          data-soft-deleted-retention={receipt.threadId}
+                          data-soft-deleted-retention={receipt.receiptId}
                           style={{
-                            ...textStyle(11, 15, isExpired ? DANGER_TEXT : FAINT),
+                            ...textStyle(12, 16, isExpired ? DANGER_TEXT : MUTED),
                             fontVariantNumeric: "tabular-nums",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
@@ -314,85 +405,86 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                     {isConfirming ? (
                       <div
                         role="group"
-                        data-soft-deleted-confirm={receipt.threadId}
+                        data-soft-deleted-confirm={receipt.receiptId}
                         onKeyDown={(event) => {
                           if (event.key === "Escape") {
                             event.preventDefault();
-                            setConfirmingThreadId(null);
+                            closeConfirm(receipt.receiptId);
                           }
                         }}
                         style={{
                           alignItems: "center",
-                          display: "flex",
+                          display: "inline-flex",
                           flexWrap: "wrap",
                           gap: 6,
-                          justifyContent: "space-between",
                         }}
                       >
-                        <span style={textStyle(11, 15, DANGER_TEXT, 500)}>
+                        <span style={textStyle(12, 16, DANGER_TEXT, 500)}>
                           {webT("sidebar.deleted.confirmPrompt")}
                         </span>
-                        <div style={{ alignItems: "center", display: "inline-flex", gap: 6 }}>
-                          <button
-                            type="button"
-                            data-soft-deleted-cancel-delete={receipt.threadId}
-                            disabled={isBusy}
-                            aria-label={webT("sidebar.deleted.cancelDeleteAria", { title: displayTitle })}
-                            onClick={() => setConfirmingThreadId(null)}
-                            className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
-                            style={{
-                              alignItems: "center",
-                              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                              border: "none",
-                              borderRadius: 6,
-                              boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                              boxSizing: "border-box",
-                              cursor: isBusy ? "default" : "pointer",
-                              display: "inline-flex",
-                              height: 24,
-                              paddingInline: 8,
-                              ...textStyle(11, 15, MUTED, 500),
-                            }}
-                          >
-                            {webT("sidebar.deleted.cancel")}
-                          </button>
-                          <button
-                            type="button"
-                            data-soft-deleted-confirm-delete={receipt.threadId}
-                            disabled={isBusy}
-                            aria-label={webT("sidebar.deleted.confirmDeleteAria", { title: displayTitle })}
-                            onClick={() => {
-                              setConfirmingThreadId(null);
-                              onDeletePermanently(receipt.threadId);
-                            }}
-                            className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
-                            style={{
-                              alignItems: "center",
-                              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                              border: "none",
-                              borderRadius: 6,
-                              boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
-                              boxSizing: "border-box",
-                              cursor: isBusy ? "default" : "pointer",
-                              display: "inline-flex",
-                              height: 24,
-                              paddingInline: 8,
-                              ...textStyle(11, 15, DANGER_TEXT, 600),
-                            }}
-                          >
-                            {webT("sidebar.deleted.confirmDelete")}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
+                        <button
+                          ref={(node) => {
+                            if (node) cancelConfirmRefs.current.set(receipt.receiptId, node);
+                            else cancelConfirmRefs.current.delete(receipt.receiptId);
+                          }}
+                          type="button"
+                          data-soft-deleted-cancel-delete={receipt.receiptId}
+                          disabled={isBusy}
+                          aria-label={webT("sidebar.deleted.cancelDeleteAria", { title: displayTitle })}
+                          onClick={() => closeConfirm(receipt.receiptId)}
+                          className={FOCUS_RING_CLASS}
+                          style={{
+                            alignItems: "center",
+                            backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                            border: "none",
+                            borderRadius: 6,
+                            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                            boxSizing: "border-box",
+                            cursor: isBusy ? "default" : "pointer",
+                            display: "inline-flex",
+                            height: 28,
+                            paddingInline: 10,
+                            ...textStyle(12, 16, MUTED, 500),
+                          }}
+                        >
+                          {webT("sidebar.deleted.cancel")}
+                        </button>
                         <button
                           type="button"
-                          data-soft-deleted-restore={receipt.threadId}
+                          data-soft-deleted-confirm-delete={receipt.receiptId}
+                          disabled={isBusy}
+                          aria-label={webT("sidebar.deleted.confirmDeleteAria", { title: displayTitle })}
+                          onClick={() => {
+                            setConfirmingReceiptId(null);
+                            onDeletePermanently(receipt.receiptId);
+                          }}
+                          className={FOCUS_RING_CLASS}
+                          style={{
+                            alignItems: "center",
+                            backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                            border: "none",
+                            borderRadius: 6,
+                            boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset",
+                            boxSizing: "border-box",
+                            cursor: isBusy ? "default" : "pointer",
+                            display: "inline-flex",
+                            height: 28,
+                            paddingInline: 10,
+                            ...textStyle(12, 16, DANGER_TEXT, 600),
+                          }}
+                        >
+                          {webT("sidebar.deleted.confirmDelete")}
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, gap: 6 }}>
+                        <button
+                          type="button"
+                          data-soft-deleted-restore={receipt.receiptId}
                           disabled={isBusy || isExpired}
                           aria-label={webT("sidebar.deleted.restoreAria", { title: displayTitle })}
-                          onClick={() => onRestore(receipt.threadId)}
-                          className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
+                          onClick={() => onRestore(receipt.receiptId)}
+                          className={FOCUS_RING_CLASS}
                           style={{
                             alignItems: "center",
                             backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -402,23 +494,27 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                             boxSizing: "border-box",
                             cursor: isBusy || isExpired ? "default" : "pointer",
                             display: "inline-flex",
-                            height: 24,
+                            height: 28,
                             opacity: isBusy || isExpired ? 0.5 : 1,
-                            paddingInline: 8,
-                            ...textStyle(11, 15, INK, 500),
+                            paddingInline: 10,
+                            ...textStyle(12, 16, INK, 500),
                           }}
                         >
-                          {isBusy
+                          {isRestoring
                             ? webT("sidebar.deleted.restoring")
                             : webT("sidebar.deleted.restore")}
                         </button>
                         <button
+                          ref={(node) => {
+                            if (node) deleteButtonRefs.current.set(receipt.receiptId, node);
+                            else deleteButtonRefs.current.delete(receipt.receiptId);
+                          }}
                           type="button"
-                          data-soft-deleted-delete={receipt.threadId}
+                          data-soft-deleted-delete={receipt.receiptId}
                           disabled={isBusy}
                           aria-label={webT("sidebar.deleted.deleteAria", { title: displayTitle })}
-                          onClick={() => setConfirmingThreadId(receipt.threadId)}
-                          className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#2F6FED)]"
+                          onClick={() => openConfirm(receipt.receiptId)}
+                          className={FOCUS_RING_CLASS}
                           style={{
                             alignItems: "center",
                             backgroundColor: "transparent",
@@ -428,13 +524,15 @@ export function SoftDeletedThreadsShelf(props: SoftDeletedThreadsShelfProps) {
                             boxSizing: "border-box",
                             cursor: isBusy ? "default" : "pointer",
                             display: "inline-flex",
-                            height: 24,
+                            height: 28,
                             opacity: isBusy ? 0.5 : 1,
-                            paddingInline: 8,
-                            ...textStyle(11, 15, MUTED, 500),
+                            paddingInline: 10,
+                            ...textStyle(12, 16, MUTED, 500),
                           }}
                         >
-                          {webT("sidebar.deleted.delete")}
+                          {isDeleting
+                            ? webT("sidebar.deleted.deleting")
+                            : webT("sidebar.deleted.delete")}
                         </button>
                       </div>
                     )}

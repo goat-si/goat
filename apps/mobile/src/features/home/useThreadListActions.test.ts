@@ -139,6 +139,10 @@ vi.mock("../../state/thread-order", () => ({
     };
   },
 }));
+vi.mock("../../state/hostSoftDelete", () => ({
+  // useAtomCommand is the identity here: the delete dialog reads host_status.softDeleteReceipts through this.
+  readHostSoftDeleteReceiptsCommand: async () => AsyncResult.success(null),
+}));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { threadShellsAtom: "thread-shells" },
   threadEnvironment: {
@@ -274,6 +278,8 @@ describe("thread list operation permissions", () => {
 
   it("rechecks permission after a retained delete confirmation", async () => {
     useThreadListActions().confirmDeleteThread(makeThread());
+    // The dialog opens once the host's soft delete setting is read.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     const confirm = state.dialogs[0]?.onConfirm;
     expect(confirm).toBeTypeOf("function");
     state.scopes.get(primaryEnvironmentId)!.clear();

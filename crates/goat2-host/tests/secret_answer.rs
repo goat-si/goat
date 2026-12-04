@@ -2,6 +2,9 @@
 //! `SecretRequests` / `HostSecretLedger` wiring, `handoff.create` delivery, `secret_reader`
 //! wiring, and `docs/structure/71` I-3 redaction / zero-dedupe invariants.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -343,6 +346,7 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
     // AnswerSecretRequest never wrote anything into DedupeCache.
     h.host
         .command(ClientFrame::RenameThread {
+            machine: None,
             req_id: "ren-1".into(),
             client_request_id: "ans-key-1".into(),
             thread_id: thread_id.clone(),
@@ -898,6 +902,7 @@ impl<S: tracing::Subscriber> Layer<S> for Capture {
 async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies() {
     let logs = Arc::new(Mutex::new(String::new()));
     let subscriber = tracing_subscriber::registry().with(Capture(logs.clone()));
+    goat2_host_testkit::keep_tracing_callsites_live();
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let canaries = [
@@ -992,6 +997,31 @@ async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies()
         .await;
     surfaces.push(format!("{ok3:?}"));
     assert!(ok3.is_ok());
+
+    // Any thread on this host may read another (docs/lanes/MCP-T3.md section 1): an unrelated
+    // thread's reads of this one must not carry a saved value either.
+    let (_, reader) = start_running_thread(&h, "canary-reader").await;
+    for view in [None, Some("activity"), Some("summary")] {
+        let read = h
+            .host
+            .thread_read(
+                &reader,
+                goat2_host::api::ThreadReadArgs {
+                    thread_id: thread_id.clone(),
+                    host: None,
+                    before: None,
+                    limit: Some(100),
+                    view: view.map(str::to_owned),
+                    tail: None,
+                    after_position: None,
+                    run_limit: None,
+                    max_chars_per_item: None,
+                },
+            )
+            .await;
+        assert!(matches!(read, SurfaceResult::Ok { .. }), "{read:?}");
+        surfaces.push(format!("{read:?}"));
+    }
 
     let thread_log = std::fs::read_to_string(
         h.dir

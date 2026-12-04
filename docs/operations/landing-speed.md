@@ -1,0 +1,195 @@
+# Landing speed: how goat2 lands branches fast
+
+Owner request 2026-12-04. This page is the procedure for landing work on `goat2` quickly, for a person or a
+coordinator running the landing desk. AGENTS.md and `docs/lanes/PART1.md` ("Fast merge") link here; where an older
+bullet there disagrees with this page about trains, this page wins. The safety rules (squash only, never force
+`goat2`, the merge locks, disk preflight, review by risk) are unchanged and live in PART1.
+
+## 1. What slowed us down (measured 2026-12-03)
+
+Source: the last 60 `CI` runs on `goat2` pushes (`gh run list -R goat-si/goat --workflow ci.yml --branch goat2`,
+10:39-21:50 UTC) and the job log of the one green run, 47138377133 @ `0a3dc301037`.
+
+| Finding | Number |
+|---|---|
+| Runs cancelled by a newer push (`cancel-in-progress` on `goat2` pushes) | 49 of 60 (82%); 10 failed, **1 green** |
+| Time between pushes | median 5.8 min, 5.4 pushes/hour; 55 of 59 gaps shorter than the 27 min Rust job |
+| Rust job, green run | 27.2 min = Clippy 4.0 min + "Run core Rust tests" 21.3 min |
+| Inside the test step | compile 11 min 47 s, then running 9 min 32 s |
+| Test binaries | 241 binaries, 5,007 tests, run **one after another** (their run times add up to ~545 s, the whole run phase); slowest is the `goat2-host` lib binary, 100 s for 2,945 tests |
+| `goat2-host` integration test targets | 83 of 304 in the workspace, each a separately linked binary |
+| Other jobs (median of the 11 finished runs) | Web & Desktop 8.7 min, Mobile 9.1 min, Pen 1.2 min, Hygiene 0.2 min |
+| Red step hiding later steps | 16:26-21:50 UTC every Rust job that got that far stopped at Clippy, so no Rust test ran on `goat2` for ~5.5 h |
+
+What this means: landing one Rust branch at a time and waiting for its CI costs ~27 min per branch, and with
+pushes every ~6 min the CI result almost never arrives because the next push cancels it. A red early step
+(Clippy) also hides every test failure behind it.
+
+## 2. Who lands what
+
+| Change | Lands it | How |
+|---|---|---|
+| Docs only (`docs/`, `*.md`) | the lane | `scripts/lane-merge.sh goat2_<lane> "docs-only: ..."` |
+| TypeScript only (nothing under `crates/`, no `Cargo.toml`/`Cargo.lock`) | the lane | `scripts/lane-merge.sh goat2_<lane> "<what; APPROVE sha>"` |
+| Any Rust change | the desk | lane sends READY (section 3); desk lands it in the next train |
+| CI workflows, `scripts/lane-merge.sh`, `rust-toolchain.toml`, workspace-wide `Cargo.lock` changes | the desk | a train of one (never batched; like Rust's `rollup=never`) |
+
+## 3. Lane: the READY report
+
+Send it to the desk (`thread.send`) when review approved the exact head and your branch is pushed. One block:
+
+```text
+READY goat2_<lane> @ <full sha>
+what: <one line; becomes the squash message>
+review: <reviewer> APPROVE @ <sha>   (or: light check / none, docs-only)
+depends on: <goat2_<other>@<sha> | none>   (it must land first; same train is fine)
+touches: <crates, e.g. goat2-host-assets> | ts | docs | manifests | contracts
+local gate: <command> -> <result> on <host> at goat2 <sha>
+waivers: <owner-waived test names | none>
+risk: <one line | none>
+```
+
+**Push a dependency early.** A branch other lanes build on (for example `goat2_hot_w2_0`) is pushed as soon as its
+interface is stable, before it lands. Dependent lanes start from its head (PART1 "Stacked start") and, when it lands,
+`git rebase --onto origin/goat2 <old dependency head> <branch>`. Do not wait for the dependency's CI to start work.
+
+## 4. Desk: one train
+
+1. **Cut a train** as soon as the desk is idle and at least one READY waits. No minimum size, no waiting for more.
+   At most **6** branches (a red train then needs at most 3 bisect steps). READYs that arrive while a train is gating
+   wait for the next train; never restart a gating train to add one.
+2. **Order** the train:
+   1. branches others depend on, and branches touching `crates/goat2-contracts/` or a shared manifest;
+   2. each stacked child right after its parent (assets -> projects, screen -> cua);
+   3. the rest in READY order.
+   If a parent drops out, its children drop too.
+3. **Build the tip**: on detached `origin/goat2`, one squash commit per branch, in order, with the same message
+   format `lane-merge.sh` writes:
+   ```sh
+   git fetch -q origin goat2 goat2_a goat2_b
+   git checkout -q --detach origin/goat2 && BASE=$(git rev-parse HEAD)
+   PARENTS="goat2_b:goat2_a"                 # child:parent pairs from the READY "depends on" lines
+   parent_of() { for pr in $PARENTS; do [ "${pr%%:*}" = "$1" ] && echo "${pr#*:}"; done; return 0; }
+   SKIPPED=" "
+   for b in goat2_a goat2_b; do              # the train, in order
+     # a child of a skipped parent is skipped too: its branch carries the parent's commits
+     p=$(parent_of "$b")
+     if [ -n "$p" ] && [[ "$SKIPPED" == *" $p "* ]]; then SKIPPED="$SKIPPED$b "; continue; fi
+     if ! git merge --squash -q "origin/$b"; then
+       git reset -q --hard; SKIPPED="$SKIPPED$b "; echo "CONFLICT $b: skipped, hand back"; continue
+     fi
+     git -c user.name=JUN -c user.email=jun@lidgeai.com commit -q \
+       -m "$b: <what> (squash of $b@$(git rev-parse --short=11 "origin/$b"))"
+   done
+   echo "skipped:$SKIPPED"
+   ```
+   A conflicting branch and every branch stacked on it leave the train (the lane merges `origin/goat2`, fixes,
+   re-sends READY; or a desk prep agent resolves it for the next train). The other branches continue.
+4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
+   (`BASE..HEAD`): `pnpm install --frozen-lockfile`; `cargo fmt --check`; `cargo check --workspace --all-targets
+   --locked`; for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and `goat2-parity` for
+   `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when `goat2-host` is tested and
+   `cargo build -p goat2-host --bins` when `goat2-parity` is tested; `pnpm -r typecheck` when TS or contracts
+   changed; `pnpm check:ratchets`; the Pen gate when `pen/` changed, the goat-pen Go gate when
+   `apps/mobile/modules/goat-pen/go/` changed, the mobile tests when their inputs changed; the conflict-marker
+   check. The whole-workspace gate (`--full-tests`) when a squash touches a root manifest or an unowned `crates/`
+   path. `scripts/lane-merge.sh --batch goat2_a@<sha> "<what a>" goat2_b@<sha> "<what b>" ...` does steps 3-5 in
+   one command: the squashes in order, this gate once on the tip, then the push. It stops on a squash that does not
+   apply (`CONFLICT: squash k`) and, on a red gate, bisects by squash (`BROKEN BY squash k`); either way nothing is
+   pushed, and the desk drops that branch and its stacked children and reruns. The loop above is the manual fallback.
+5. **Push once**, plain (never force), under the merge locks (PART1 manual fallback shows them). If `goat2` moved
+   since `BASE` and the new commits share no path, manifest or contracts with the train, rebase onto it and push
+   without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate.
+6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
+   `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke
+   check. The full suite (Rust tests, Pen, Web & Desktop, Web browser, Mobile) runs only when dispatched on an exact
+   commit: `scripts/ci-full.sh <sha>` (`ci.yml lane=full`; `--lane rust|web|mobile|pen` for one area). A release
+   needs a green full run on its exact SHA (docs/RELEASE.md "Full CI before a release"); the desk dispatches one
+   whenever it wants evidence for a tip, and a dispatched run is never cancelled by a later push. A later push
+   no longer cancels a running `goat2` push run either: one runs, the newest push waits (an older waiting run is
+   replaced). Find a dispatched run on its pinned branch (`gh run list -R goat-si/goat --workflow ci.yml --branch
+   ci/full-<sha12> --event workflow_dispatch -L 1`) or a push run and record its `headSha`:
+   `gh run list -R goat-si/goat --workflow ci.yml --branch goat2 -L 3 --json databaseId,event,headSha,status,conclusion`.
+   Push runs share one group, so a newer pending push run replaces an older pending one. That is fine: a run counts for the train
+   only when `status` is `completed`, `conclusion` is `success` or `failure` (never `cancelled`, `skipped` or
+   `timed_out`) and its `headSha` contains the train (`git merge-base --is-ancestor <train tip> <headSha>`). If no
+   such run exists yet, dispatch again after the running one ends.
+7. **Do not wait for CI before the next train.** Gate the next train while CI runs; push it when ready. A red result
+   is bisected over every squash since the last green tip.
+8. Tell each lane its squash SHA. The lane ends; the desk keeps the queue.
+
+## 5. Red on the tip: bisect by squash
+
+Each squash is one commit, so bisect with the one failing command, locally, never with full CI:
+
+```sh
+git bisect start <red tip> <last green or BASE>
+git bisect run sh -c '<the failing command, e.g. cargo test -p goat2-host-assets --lib some::test>'
+git bisect reset
+```
+
+- The first bad squash is the culprit. If the failure only shows when two squashes meet, the later one is the
+  culprit and its lane owns the interaction.
+- Not pushed yet: rebuild the train without it and without every branch stacked on it. Pushed: revert the culprit
+  together with every later squash that depends on it (its stacked children, or a squash that no longer builds without
+  it), newest first, in one push (`git revert --no-edit <child sha> <culprit sha>`, never force); or fix forward
+  when a one-line fix is obvious and faster. Check the reverted tip with the failing command before pushing.
+- Only the culprit and its dependents go back to their lanes. Everything else stays landed.
+- Clippy or compile red: the failing file names the squash; skip bisect.
+
+## 6. Known-red base
+
+If `goat2` is red for a reason already recorded (backlog or coordinator ledger) with a lane fixing it, do not wait.
+Land trains and judge them by **new** failures only: compare the failing jobs/tests with the recorded ones. Fix the
+known red first when it is an early step (Clippy, compile): it hides every later failure (section 1, 5.5 h).
+
+## 7. Further speedups, ranked
+
+| # | Change | Expected gain | Effort |
+|---|---|---|---|
+| 1 | A tip CI that finishes: dispatch after each train (section 4.6), or stop cancelling running `goat2` push runs (GitHub keeps one running + one pending per group) | from 1 finished run in 60 to one per CI cycle | done: `goat2` push runs are no longer cancelled (lane `goat2_speed_ci_batch`) |
+| 2 | Rust tests sharded across runners, lint separate (lane `goat2_speed_ci_batch`) | Rust 27 min -> 8 min 15 s after job start on a green branch run (47218392872; slowest shard 8 min 7 s), 12 min 22 s with every cache cold; tests run even when Clippy is red | done: `Rust lint` + 6 `Rust tests (<shard>)` jobs (`scripts/ci-rust-tests.sh`) + aggregate `Rust` |
+| 3 | One integration test binary per crate (`tests/it/main.rs` + modules): `goat2-host`'s 83 first, then the core crates | each shard's compile/link phase (160-390 s) is now the wall: the core shard links 141 test binaries and spends 245-386 s before its first test, against a 125-155 s run phase (nextest measurement, row 4); matklad reports a large compile-time cut from this on Cargo | medium; follow-up after W2-core (the W2 lanes are moving `goat2-host` test files) |
+| 4 | cargo-nextest (tests from all binaries in parallel; optional build archive reused by shards) | measured, no gain on `ubuntu-latest` (lane `goat2_speed_ci_nextest`, 2026-12-04): run phase per shard incl. doc tests, nextest (branch runs 47231131777 / 47234189247) against cargo test (`goat2` run 47228941508): core 138/147 s vs 154, host-crates 71/75 vs 56, host-it-1 69/125 vs 72, host-it-2 99/64 vs 84, host-it-3 45/47 vs 82, host-lib (one binary) 87 vs 62; sum about equal (480/515 s vs 518 s). The 4-CPU runners are CPU-bound (sum of test times / 4 = wall in every shard), so overlapping binaries only removes idle tails, and nextest pays a process start per test. Aggregate `Rust` 9 min 42 s / 11 min 5 s against 8 min 15 s / 8 min 18 s, set by the core shard's compile | not adopted; revisit with larger runners (row 8). It surfaced tests with short wall-clock windows that fail under steady load: `goat2-host-assets` `browser_capture.rs:932` (real Chrome, 20 s), `goat2-host/tests/thread_actions.rs:1983` (300 ms snooze); and flaky tests that fail under cargo test too: `goat2-host-engines` `usage_ledger/service.rs:818` (15/100 module runs, 13/200 alone), `goat2-host/tests/acp_registry.rs:1572`, `:1835` |
+| 5 | CI on lane branches before READY (a PR into `goat2`, so it can read `goat2`'s cache) | fewer red trains, desk stops waiting on CI | medium |
+| 6 | A second desk for disjoint crates (Desk A keeps `goat2-host`, manifests and contracts) | up to 2x throughput when the queue is disjoint | low-medium |
+| 7 | Change-based Rust test selection (changed crates + reverse deps, full run periodically) | small until `goat2-host` is split: every `goat2-host-*` change pulls in `goat2-host` | medium |
+| 8 | Faster runners: self-hosted for `goat2` pushes only, or paid larger runners | large compile cut on warm self-hosted targets | medium; security review (public repo) or cost |
+| 9 | cargo-hakari workspace-hack crate | 1.1-1.7x on scoped `-p` builds | medium; new crate |
+
+## 8. Research notes (public sources)
+
+- **Batching and queues.** GitHub merge queue: min/max group size 1-100, a wait time, and a failed entry is removed and
+  the entries behind it rebuilt without it; workflows must trigger on `merge_group`
+  ([docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)).
+  bors-ng splits a failed batch in two, O(E log N) builds against O(N) one by one
+  ([bors-ng](https://github.com/bors-ng/bors-ng)). Rust rolls up small PRs because CI takes ~3 h, bisects a failed
+  rollup by hand and drops the culprit; `rollup=never` for changes "we would likely want to bisect to"
+  ([rollups](https://forge.rust-lang.org/release/rollups.html), [reviews](https://forge.rust-lang.org/compiler/reviews.html)).
+  Zuul tests changes speculatively in parallel and drops a failing one, retesting those behind it
+  ([gating](https://zuul-ci.org/docs/zuul/latest/gating.html)). Uber SubmitQueue: 5% conflict chance with 2 concurrent
+  changes, 40% with 16; large batches fail and split often
+  ([paper](https://dl.acm.org/doi/10.1145/3302424.3303970)). Chromium's CQ tests each change alone and reuses a passing
+  dry run ([cq.md](https://chromium.googlesource.com/chromium/src/+/main/docs/infra/cq.md)).
+- **Batch size and bisect.** Trunk halves a failed batch, suggests starting at 4 and keeping batch failures under 10%
+  ([Trunk](https://docs.trunk.io/merge-queue/optimizations/batching)); Mergify documents multi-way splits
+  ([Mergify](https://docs.mergify.com/merge-queue/batches/failures/)).
+- **Tests.** nextest: 1.37-3.38x faster than `cargo test` ([benchmarks](https://nexte.st/docs/benchmarks/));
+  `count:` partitioning is deprecated for `slice:`/`hash:` ([partitioning](https://nexte.st/docs/ci-features/partitioning/));
+  build once, run elsewhere ([archiving](https://nexte.st/docs/ci-features/archiving/)). One integration test binary
+  instead of many ([matklad](https://matklad.github.io/2021/02/27/delete-cargo-integration-tests.html)).
+- **Caching.** Swatinem/rust-cache keeps dependencies only, not workspace crates
+  ([rust-cache](https://github.com/Swatinem/rust-cache)). A run restores caches from its own branch, the default branch
+  (`dev` here) or a PR's base, not from sibling branches
+  ([caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)). sccache cannot
+  cache linked or incremental crates ([sccache](https://github.com/mozilla/sccache)). kache shares compiler outputs
+  across worktrees copy-on-write and has a CI action ([kache](https://github.com/kunobi-ninja/kache)).
+- **Selection.** determinator maps changed files to affected packages and recommends periodic full runs
+  ([determinator](https://docs.rs/determinator/latest/determinator/)); cargo-hakari stops feature unification from
+  rebuilding on `-p` subsets ([hakari](https://docs.rs/cargo-hakari/latest/cargo_hakari/about/index.html)).
+- **CI plumbing.** One running + one pending run per concurrency group; `cancel-in-progress` cancels the running one
+  ([concurrency](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/control-the-concurrency-of-workflows-and-jobs)).
+  Public repos get 4 CPU / 16 GB `ubuntu-latest`
+  ([runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)); GitHub recommends
+  self-hosted runners only for private repositories
+  ([self-hosted](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners)).

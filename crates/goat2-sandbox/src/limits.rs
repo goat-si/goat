@@ -246,18 +246,102 @@ pub fn read_policy_from_fd(fd: i32) -> Result<SandboxPolicy, SandboxError> {
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     let file = File::from(owned);
 
-    let mut buf = Vec::new();
-    let mut limited = file.take((MAX_POLICY_BYTES + 1) as u64);
-    limited
-        .read_to_end(&mut buf)
-        .map_err(|source| SandboxError::Io {
-            stage: "read_policy_fd",
-            source,
-        })?;
+    // Read at explicit offsets from 0 where the descriptor allows it: another process holding the
+    // same open file (goat2-host passes a read-only copy by number) cannot move this read's offset.
+    // A pipe or socket cannot seek (ESPIPE) and is read from where it is.
+    let mut buf = vec![0u8; MAX_POLICY_BYTES + 1];
+    let mut len = 0;
+    let mut positioned = true;
+    while len < buf.len() {
+        let read = if positioned {
+            std::os::unix::fs::FileExt::read_at(&file, &mut buf[len..], len as u64)
+        } else {
+            (&file).read(&mut buf[len..])
+        };
+        match read {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if positioned && len == 0 && e.raw_os_error() == Some(libc::ESPIPE) => {
+                positioned = false;
+            }
+            // goat2-host's carrier off Linux is a POSIX shared-memory object: XNU fails pread with
+            // ESPIPE (not a vnode) and read with ENXIO (`fo_no_read`), so map it instead.
+            Err(source) if len == 0 => match read_mapped_policy(&file) {
+                Ok(mapped) => {
+                    buf = mapped;
+                    len = buf.len();
+                    break;
+                }
+                Err(too_large @ SandboxError::PolicyTooLarge { .. }) => return Err(too_large),
+                Err(_) => {
+                    return Err(SandboxError::Io {
+                        stage: "read_policy_fd",
+                        source,
+                    });
+                }
+            },
+            Err(source) => {
+                return Err(SandboxError::Io {
+                    stage: "read_policy_fd",
+                    source,
+                });
+            }
+        }
+    }
+    buf.truncate(len);
     // Close the policy descriptor immediately before validation/further setup.
-    drop(limited);
+    drop(file);
 
     SandboxPolicy::from_json_slice(&buf)
+}
+
+/// The policy in a descriptor that can only be mapped (a macOS POSIX shared-memory object): its
+/// size is rounded up to a page with zero bytes, which JSON text never contains, so they are cut.
+/// An object larger than [MAX_POLICY_BYTES] rounded up to a page is refused whatever it holds.
+#[cfg(unix)]
+fn read_mapped_policy(file: &File) -> Result<Vec<u8>, SandboxError> {
+    use std::os::fd::AsRawFd;
+    let io_error = |source| SandboxError::Io {
+        stage: "map_policy_fd",
+        source,
+    };
+    let size = file.metadata().map_err(io_error)?.len();
+    if size == 0 {
+        return Err(io_error(io::Error::other("an empty policy object")));
+    }
+    // SAFETY: plain sysconf query.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as u64;
+    let limit = (MAX_POLICY_BYTES as u64).div_ceil(page) * page;
+    if size > limit {
+        return Err(SandboxError::PolicyTooLarge {
+            limit: MAX_POLICY_BYTES,
+            actual: usize::try_from(size).unwrap_or(usize::MAX),
+        });
+    }
+    let len = size as usize;
+    // SAFETY: maps the object's `len` bytes (at most one page over MAX_POLICY_BYTES) of a live
+    // descriptor read-only, copies them and unmaps; the mapping is not used after munmap.
+    let mut bytes = unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        if map == libc::MAP_FAILED {
+            return Err(io_error(io::Error::last_os_error()));
+        }
+        let bytes = std::slice::from_raw_parts(map.cast::<u8>(), len).to_vec();
+        libc::munmap(map, len);
+        bytes
+    };
+    while bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    Ok(bytes)
 }
 
 /// Clear the current process environment table in place.
@@ -306,6 +390,30 @@ mod tests {
 
     use super::*;
 
+    /// `fd` moved to a high number (one slot of 20 per test, below the soft descriptor limit,
+    /// which is 256 in a default macOS shell), so a descriptor another test opens meanwhile (the
+    /// lowest free number) never takes it while this test checks or closes it by number.
+    fn high_fd(fd: i32, slot: i32) -> i32 {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        let soft = i32::try_from(limit.rlim_cur).unwrap_or(i32::MAX);
+        let floor = 900.min(soft.saturating_sub(64)) + slot * 20;
+        let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor) };
+        assert!(
+            (floor..floor + 20).contains(&high),
+            "{high}: {}",
+            io::Error::last_os_error()
+        );
+        unsafe { libc::close(fd) };
+        high
+    }
+
     #[test]
     fn read_policy_from_fd_rejects_stdio_and_closed_fds() {
         for fd in [-1, 0, 1, 2] {
@@ -318,12 +426,13 @@ mod tests {
         // Open a pipe, close read end, confirm InvalidPolicyFd.
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let read_fd = high_fd(fds[0], 0);
         unsafe {
-            libc::close(fds[0]);
+            libc::close(read_fd);
             libc::close(fds[1]);
         }
         assert!(matches!(
-            read_policy_from_fd(fds[0]),
+            read_policy_from_fd(read_fd),
             Err(SandboxError::InvalidPolicyFd(_))
         ));
     }
@@ -332,7 +441,7 @@ mod tests {
     fn read_policy_from_fd_reads_valid_policy_and_closes_fd() {
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        let read_fd = fds[0];
+        let read_fd = high_fd(fds[0], 1);
         let mut writer = unsafe { File::from_raw_fd(fds[1]) };
         let payload = serde_json::to_vec(&SandboxPolicy::default()).unwrap();
         writer.write_all(&payload).unwrap();
@@ -343,6 +452,39 @@ mod tests {
 
         // Descriptor must already be closed.
         assert_eq!(unsafe { libc::fcntl(read_fd, libc::F_GETFD) }, -1);
+    }
+
+    /// The mapped form (goat2-host's shm object off Linux): the policy followed by zero bytes
+    /// parses, cut at the padding, up to MAX_POLICY_BYTES rounded up to a page; one byte more is
+    /// refused as too large even when it holds a short policy and zeros.
+    #[test]
+    fn read_mapped_policy_cuts_the_zero_page_padding() {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let limit = (MAX_POLICY_BYTES as u64).div_ceil(page) * page;
+        let json = serde_json::to_vec(&SandboxPolicy::default()).unwrap();
+        let mut largest = json.clone();
+        largest.resize(MAX_POLICY_BYTES, b' ');
+        for (payload, size) in [
+            (json.clone(), json.len() as u64 + 4096),
+            (largest.clone(), limit),
+        ] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&payload).unwrap();
+            file.set_len(size).unwrap();
+            let bytes = read_mapped_policy(&file).unwrap();
+            assert_eq!(bytes, payload);
+            assert_eq!(
+                SandboxPolicy::from_json_slice(&bytes).unwrap(),
+                SandboxPolicy::default()
+            );
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&json).unwrap();
+        file.set_len(limit + 1).unwrap();
+        assert!(matches!(
+            read_mapped_policy(&file),
+            Err(SandboxError::PolicyTooLarge { .. })
+        ));
     }
 
     #[test]
@@ -357,7 +499,7 @@ mod tests {
         use std::io::Seek;
         let mut reader = tmp;
         reader.rewind().unwrap();
-        let raw_fd = reader.into_raw_fd();
+        let raw_fd = high_fd(reader.into_raw_fd(), 2);
 
         let err = read_policy_from_fd(raw_fd).unwrap_err();
         assert!(matches!(err, SandboxError::PolicyTooLarge { .. }));

@@ -32,6 +32,10 @@ describe("thread workspace saves", () => {
     setGoat2FilesClient(client);
     try {
       onState?.("open");
+      const statusSub = sent.find((frame) => frame.type === "subscribe_host_status");
+      if (statusSub && statusSub.type === "subscribe_host_status") {
+        onFrame?.({ type: "host_status", subId: statusSub.subId, remotePanels: true } as HostFrame);
+      }
       const subscription = sent.find((frame) => frame.type === "subscribe_cards");
       if (!subscription || subscription.type !== "subscribe_cards") throw new Error("missing cards subscription");
       const card = demoWorld().threads["t-main"]!.card;
@@ -75,16 +79,37 @@ describe("thread workspace saves", () => {
       onState?.("open");
       const subscription = sent.find((frame) => frame.type === "subscribe_host_status");
       if (!subscription || subscription.type !== "subscribe_host_status") throw new Error("missing status subscription");
-      onFrame?.({ type: "host_status", subId: subscription.subId, ...(supported ? { workspaceFilesThreadScope: true } : {}) } as HostFrame);
-      const result = await projectEnvironment.writeFile.run(appAtomRegistry, {
+      onFrame?.({
+        type: "host_status",
+        subId: subscription.subId,
+        remotePanels: true,
+        ...(supported ? { workspaceFilesThreadScope: true } : {}),
+      } as HostFrame);
+      const localResult = await projectEnvironment.writeFile.run(appAtomRegistry, {
         environmentId: GOAT2_ENVIRONMENT_ID,
-        input: { cwd: "/repo", relativePath: "plan.md", contents: "saved", threadId: "thread-1", machine: { nodeId: "node-1", name: "host" } },
+        input: { cwd: "/repo", relativePath: "plan.md", contents: "saved", threadId: "thread-1" },
       });
-      expect(result._tag).toBe("Success");
-      const write = sent.find((frame) => frame.type === "workspace_write_file");
-      expect(write).toMatchObject({ type: "workspace_write_file", cwd: "/repo", relativePath: "plan.md", contents: "saved" });
-      expect(write && "threadId" in write ? write.threadId : undefined).toBe("thread-1");
-      expect(write && "machine" in write ? write.machine : undefined).toEqual({ nodeId: "node-1", name: "host" });
+      expect(localResult._tag).toBe("Success");
+      const localWrite = sent.find((frame) => frame.type === "workspace_write_file");
+      expect(localWrite).toMatchObject({ type: "workspace_write_file", cwd: "/repo", relativePath: "plan.md", contents: "saved" });
+      expect(localWrite && "threadId" in localWrite ? localWrite.threadId : undefined).toBe("thread-1");
+      expect(localWrite && "machine" in localWrite ? localWrite.machine : undefined).toBeUndefined();
+
+      // Remote writes ALWAYS carry threadId and machine regardless of workspaceFilesThreadScope.
+      const remoteResult = await projectEnvironment.writeFile.run(appAtomRegistry, {
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        input: { cwd: "/repo", relativePath: "remote.md", contents: "saved-remote", threadId: "thread-remote", machine: { nodeId: "node-1", name: "host" } },
+      });
+      expect(remoteResult._tag).toBe("Success");
+      const remoteWrite = sent.filter((frame) => frame.type === "workspace_write_file").at(-1);
+      expect(remoteWrite).toMatchObject({
+        type: "workspace_write_file",
+        cwd: "/repo",
+        relativePath: "remote.md",
+        contents: "saved-remote",
+        threadId: "thread-remote",
+        machine: { nodeId: "node-1", name: "host" },
+      });
       if (supported) {
         onState?.("closed");
         onState?.("open");

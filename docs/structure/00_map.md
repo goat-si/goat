@@ -40,7 +40,7 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | Piece | Lang | What | Lane |
 |---|---|---|---|
 | `crates/goat2-host/src/worktree/` | Rust | runs the `git` program (no libgit2); owns the managed folder `<data dir>/worktrees` (override `worktreesDirectory`); create/remove/list, start-from-origin fetch, preparation log, setup script, preflight; card wiring after C5 | P5-W |
-| `crates/goat2-host/src/terminal/` | Rust | terminals in herdr-core `hc` (bundled pinned `hc`, labels `goat2.thread` / `goat2.data`; touches only its own labelled terminals) | P3-T |
+| `crates/goat2-host-terminal/src/terminal/` | Rust | terminals in herdr-core (crate goat2-host-terminal; the WebSocket glue stays at crates/goat2-host/src/terminal/ws.rs) `hc` (bundled pinned `hc`, labels `goat2.thread` / `goat2.data`; touches only its own labelled terminals) | P3-T |
 | `packages/agent-cursor` | TS | one cursor spec (`cursorSpec.json`, theme `goat.default`), goat-cu cursor-motion port (vendored MIT source), v1 cursor ordering on `AgentCursorSnapshot`; no runtime deps | P3-K |
 
 | `apps/web/src/notifications/` | TS | thread notification coordinator over cards, prefs, dock badge; no notification for the thread being viewed (71 I-11) | P5-N |
@@ -61,3 +61,9 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `apps/mobile` | TS/React Native (Expo SDK 58.0.x, RN 0.88, React 19.3, React Navigation 7; 10 native modules in `modules/`) | GOAT mobile app lifted from v1 `apps/mobile` @916b5ccc (2,448 files; 14 test/config files adapted for paths, listed in PROVENANCE). Still speaks the v1 hub-proxy / orchestration protocol, not connected to goat2-host yet; seams and their GOAT 2 replacements in `docs/lanes/PART9.md` "M-0 inventory" | M-0, then M-A..M-H |
 | `packages/v1/*` | TS | v1 workspace closure the mobile app imports (27 packages, names kept `@goat/*`): client-runtime, contracts, shared, pen-protocol, effect-acp, provider-* (13), source-control-* (9). Only `apps/mobile` may depend on them; retired piece by piece as M-A..M-H move to `contracts-rs` | M-0 |
 | `scripts/lib/{brand-assets,node-runtime,public-config,third-party-licenses}.ts`, `third-party-licenses/`, `third-party-licenses.config.json`, `assets/{dev,nightly,prod}/`, `apps/server/src/device/deviceToolVersions.json`, `native/libghostty-vt/LICENSE`, `apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES` | - | v1 support files for `apps/mobile` (licenses, brand assets, config loader), verbatim | M-0 |
+
+## Planned 2026-12-03 (PART_HOT)
+
+| Path | Lang | What | Lane | State |
+|---|---|---|---|---|
+| `crates/goat2-host-*` | Rust | layered crates split out of `goat2-host` (kit, api, peer, store, testkit, then 17 feature crates); table and rules in [41_host_crates.md](41_host_crates.md) | PART_HOT | planned |

@@ -50,8 +50,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   output, and Codex only while its session lives; 262/262 old items showed "Output isn't available any more"). Readers
   (`get_turn_item`) use the blob first, the engine's `read_item` only as a fallback. GOAT 1 also kept tool output.
 - Follow-ups: human/worker threads `steer`, bot threads `followup`, `interrupt` only by explicit button.
-  As in v1: a steer refused at admission (or a start onto a native turn GOAT never owned,
-  `CodexTurnStartGuard.ts:113-172`) fails closed; a steer the engine declines after admission becomes a
+  As in v1: a steer refused at admission fails closed. An ordinary start onto a Codex turn GOAT never owned is sent
+  into that turn as a steer and the run adopts it (v1 `CodexTurnStartGuard.ts:139-213`); if Codex refuses that
+  steer the start waits for the turn to end (owner 2026-12-04, goat2_codex_orphan_turn; v1 failed there), and a
+  thread busy with no turn Codex can name still fails closed. A steer the engine declines after admission becomes a
   queued followup with the same message id, child-result wakes too (`EffectWorker.ts:310-360`). No
   interrupt demotion: Stop holds the queue, stops wait-mode children, async children keep running and
   report later as inputs (`ChildNeedsStop.ts:5-50`). Owner decision 2026-11-28, see docs/parity/.
@@ -99,29 +101,38 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
-- **Merge v3: the lane lands itself, the warm landing desk takes the rest (owner rule 2026-12-03, supersedes
-  batch merge trains and the READY_TO_MERGE wait; where older bullets below disagree, this block wins).**
-  1. Right after the review APPROVE on the exact head, the lane runs
-     `bash <(git show origin/goat2:scripts/lane-merge.sh) <branch> "<what; APPROVE sha>"` from its clean worktree
-     (pen-cc VMs through the goat2-relay origin, as before). Nobody waits for a coordinator train.
-  2. Conflict: merge origin/goat2 into the branch, fix, rerun lane-merge.sh. A conflict fix gets no new review unless
-     it changes behaviour in the thread store/log, secrets, mesh/Pen or CUA permissions; then one light check, and
-     only P0/P1 block.
-  3. The gate is lane-merge.sh's diff-scoped gate. No full-workspace batch runs before a push. The coordinator
-     runs one full post-push sweep about every 3 hours (lidge + mac-studio); a red sweep is fixed forward by the
-     merge that broke it.
-  4. One review round by default. P0 blocks. P1/P2 are judged by the lane: fix them when they break normal use or
+- **Merge v4: who lands what, and the desk's batch train (owner 2026-12-04, supersedes Merge v3 of 2026-12-03;
+  where older bullets below disagree, this block wins). Procedure, READY format and numbers:
+  `docs/operations/landing-speed.md` (it wins on trains).**
+  1. **Docs-only and TS-only lanes land themselves** right after the review APPROVE on the exact head:
+     `bash <(git show origin/goat2:scripts/lane-merge.sh) <branch> "<what; APPROVE sha>"` from the clean worktree
+     (pen-cc VMs through the goat2-relay origin). They never wait for a train.
+  2. **Any Rust change goes to the landing desk** (one standing thread on mac-studio with the warm Cargo target): the
+     lane pushes, sends READY (landing-speed.md section 3) and ends. CI workflows, `scripts/lane-merge.sh`,
+     `rust-toolchain.toml` and workspace-wide `Cargo.lock` changes go to the desk as a train of one.
+  3. **One batch train per landing.** The desk lands every waiting READY together with
+     `scripts/lane-merge.sh --batch <branch>@<sha> "<what>" ...`: one squash commit per branch on origin/goat2, one
+     gate on the combined tip, one push, one CI run for the whole train. Red gate: it bisects by squash, names the
+     squash that broke and pushes nothing; the desk drops that branch (and branches stacked on it) and reruns. A red
+     CI on a pushed train is bisected the same way, by squash commit.
+  4. **Push early when others depend on you.** A lane whose work other lanes build on pushes its branch as soon as
+     the shared part is stable, so dependents start from it; after it lands they rebase onto goat2.
+  5. **Do not wait for CI on a base that is red for a recorded reason** (the failing job and the lane fixing it are
+     written down): land, and judge your run by the failures the recorded red does not explain.
+  6. Conflict: merge origin/goat2 into the branch, fix, rerun (or re-send READY). A conflict fix gets no new review
+     unless it changes behaviour in the thread store/log, secrets, mesh/Pen or CUA permissions; then one light
+     check, and only P0/P1 block.
+  7. The gate is lane-merge.sh's diff-scoped gate. The coordinator runs one full post-push sweep about every 3 hours
+     (lidge + mac-studio); a red sweep is fixed forward by the merge that broke it.
+  8. One review round by default. P0 blocks. P1/P2 are judged by the lane: fix them when they break normal use or
      are cheap, otherwise list them in the merge message. P3 and below are ignored.
-  5. GitHub Actions: formatting, compile/clippy, typecheck, ratchets, Pen, hygiene, and all four test suites (Rust,
-     web, desktop, mobile) fail their CI jobs when red (no `continue-on-error` muting). Independent post-test
-     diagnostics in `Web & Desktop` still report while preserving job failure, and obsolete `goat2` push runs cancel
-     in favor of the latest tip.
-  6. After the push the lane reports the squash SHA (origin.report or thread.report_result) and ends.
-  7. **Warm landing desk (mac-studio).** One standing thread on mac-studio keeps the warm Cargo target and lands
-     hand-offs one at a time in the same fast mode: squash onto the live tip, diff-scoped gate, push, with parallel
-     prep agents for conflicts and no batch gate. Hand a branch to it (thread.send: branch, approved SHA, one line of
-     what) instead of landing yourself when the branch touches Rust and you are on a 4-core pen-cc VM, when
-     lane-merge.sh failed twice on conflicts or lost rounds, or when your lane has already ended.
+  9. GitHub Actions: formatting, clippy, typecheck, ratchets, Pen, hygiene and all four test suites fail their jobs
+     when red (no `continue-on-error` muting). Rust runs as `Rust lint` plus parallel `Rust tests (<shard>)`
+     jobs, so a lint red never hides test results; the aggregate `Rust` check is red unless all are green. A
+     `goat2` push run is never cancelled by a later push: one runs, the newest push waits, so every landed tip
+     gets a finished result.
+  10. After the push the squash SHA is reported (the desk tells each lane; a self-landing lane uses origin.report or
+     thread.report_result) and the lane ends.
 - **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
@@ -150,7 +161,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      - **Every review answers "what does GOAT 1 do here that this slice doesn't?"** (cite v1 `file:line` at the pin): missed
        v1 conditions, half-merged features and cross-lane halves are the bugs reviews kept missing (G12, G16).
   5. **Host changes are checked on macOS and Linux.** A squash that touches `crates/goat2-host` (or a crate it depends on)
-     merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on macbookpro2 within the hour (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
+     merged from a Linux machine gets a post-merge `cargo build -p goat2-screen-cell && cargo test -p 'goat2-host*'` on macbookpro2 within the hour (the glob also takes every goat2-host-* crate split out of goat2-host, PART_HOT) (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
      Mac a post-merge run on a Linux lane machine; the merging lane owns any OS-only red it finds (fix forward at once).
    - **Where heavy work runs (owner 2026-11-30, revised 23:15: pen-linux is CI-only).** Builds and test runs go to the
      strongest idle machine of the right OS, not to the lane's own machine: Linux full gates (`lane-merge.sh` whole
@@ -184,6 +195,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   **POST-PUSH CHECK RED (exit 2) = your merge broke goat2: fixing it forward is your top priority, tell the owner.**
   Exit 1 = nothing pushed (gate failed, conflict, or 4 rounds lost): fix or rerun. The lane branch is yours to
   rewrite (`--force-with-lease`); `goat2` itself is never forced. The block below is the manual fallback only.
+  **Batch train (desk):** `scripts/lane-merge.sh --batch goat2_<a>@<sha> "<what a>" goat2_<b>@<sha> "<what b>" ...`
+  does the same per squash in the order given, with one gate, one push and the same lock and fast path; red gate =
+  `BROKEN BY squash <k>` and nothing pushed; lane branches are not replanted. Fixture test: `scripts/test-lane-merge.sh`.
 - Manual fallback (only if the script cannot run): commit on `goat2_<lane>` and push it. When green locally, merge
   into `goat2` **locally**, one merger at a time:
   ```sh

@@ -104,7 +104,10 @@ export function turnCapabilityAvailability(
   if (status.platform === "other")
     return {
       state: "unavailable",
-      reason: "Computer use isn't available on this host.",
+      reason:
+        (status.display?.capability === "unavailable" ? status.display.reason.trim() : "") ||
+        status.failure?.trim() ||
+        "Computer use isn't available on this host.",
       setup: false,
     };
   if (status.display?.capability === "unavailable")

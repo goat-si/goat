@@ -91,11 +91,12 @@ export function isActiveChildBackgroundCard(child: ThreadCard): boolean {
 
 function hasActiveParentRun(card: ThreadCard): boolean {
   if (card.fenced) return false;
+  // Match GOAT 1 derivePendingBackgroundWork: hide background-work rows only while the parent itself
+  // is actively executing (not while waiting on user input `needs_you`, idle, or failed).
   return (
-    card.activeRunId != null ||
     card.status === "running" ||
     card.status === "queued" ||
-    card.status === "needs_you"
+    (card.activeRunId != null && card.status !== "needs_you" && card.status !== "idle" && card.status !== "failed")
   );
 }
 
@@ -103,7 +104,7 @@ interface PendingBackgroundSubagentTask {
   readonly taskId: string;
   readonly kind: "subagent";
   readonly description: string;
-  readonly childThreadId: string;
+  readonly childThreadId?: string;
   readonly startedAt?: string;
 }
 
@@ -138,6 +139,30 @@ function pendingBackgroundTasksFor(
 ): ReadonlyArray<PendingBackgroundSubagentTask> {
   // Match GOAT 1 orchestrationV2PendingBackgroundWork: hide background-work rows while the parent itself is running.
   if (hasActiveParentRun(card)) return [];
+  return withCountedChildren(card, childTasksFor(card, byId, activeChildrenByParent));
+}
+
+/** The host counts its running children (card.children.running) even when it has not sent their cards (a peer's
+ * children not relayed): the missing ones still hold the thread, as in the web sidebar (cardShell.ts). */
+function withCountedChildren(
+  card: ThreadCard,
+  tasks: ReadonlyArray<PendingBackgroundSubagentTask>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
+  if (card.fenced) return tasks;
+  const running = card.children?.running ?? 0;
+  if (tasks.length >= running) return tasks;
+  const counted: PendingBackgroundSubagentTask[] = [...tasks];
+  for (let i = tasks.length; i < running; i++) {
+    counted.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  return counted;
+}
+
+function childTasksFor(
+  card: ThreadCard,
+  byId: ReadonlyMap<string, ThreadCard>,
+  activeChildrenByParent?: ReadonlyMap<string, ReadonlyArray<PendingBackgroundSubagentTask>>,
+): ReadonlyArray<PendingBackgroundSubagentTask> {
   if (activeChildrenByParent !== undefined) {
     return activeChildrenByParent.get(card.id) ?? [];
   }
@@ -201,10 +226,14 @@ function shell(
     modelSelection: { ...card.engine.modelSelection, options: card.engine.modelSelection.options ?? undefined },
     runtimeMode: card.engine.runtimeMode, interactionMode: "default",
     branch: card.workspace?.branch ?? null, worktreePath: card.workspace?.worktreePath ?? null,
+    ...(card.effectiveCwd?.trim() ? { effectiveCwd: card.effectiveCwd.trim() } : {}),
+    ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
+    // P0 "A turn waits forever when the model never answers": the run's wait on its model.
+    ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,

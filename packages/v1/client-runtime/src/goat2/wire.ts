@@ -3,6 +3,8 @@ import type * as Socket from "effect/socket/Socket";
 import { HOST_FRAME_MAX_BYTES, type UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { utf8ByteLength } from "./utf8.ts";
+import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
 
 export const PHONE_WIRE_PROTOCOL_VERSION = 1;
@@ -45,6 +47,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   phone_pairing_ended: true,
   phones: true,
   ping: true,
+  preview_frame: true,
   project_clones: true,
   projects: true,
   providers: true,
@@ -88,7 +91,9 @@ const uuid = () => {
 // not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
 export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
-export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number } = {}) => Effect.acquireRelease(Effect.sync(() => {
+export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {
+  // This wire, once built: remote machine names are remembered per wire (remoteThreadIdentity.ts rememberRemoteMachine).
+  let self: object | null = null;
   const newId = options.newId ?? uuid;
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
@@ -98,6 +103,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
   let greeting: PhoneHello | undefined;
   let latestComputerUseState: ComputerUseStateFrame | undefined;
+  let remoteMarkReadSupported: boolean | null = null;
+  /** Host status remoteThreadCommands: the paired host forwards change_thread, queue edits, rename, settle... */
+  let remoteThreadCommandsSupported: boolean | null = null;
+  let remoteDeleteArchiveSupported: boolean | null = null;
+  let softDeleteReceipts: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -127,6 +137,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       timer = undefined;
     }
     closedError = error;
+    remoteMarkReadSupported = null;
+    remoteThreadCommandsSupported = null;
+    remoteDeleteArchiveSupported = null;
+    softDeleteReceipts = null;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -167,6 +181,12 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (obj.type === "phone_hello") return fail("Duplicate phone_hello");
     if (!HOST_TYPES.has(obj.type as string)) return;
     const frame = raw as HostFrame;
+    if (frame.type === "host_status") {
+      remoteMarkReadSupported = frame.remoteMarkRead === true;
+      remoteThreadCommandsSupported = frame.remoteThreadCommands === true;
+      remoteDeleteArchiveSupported = frame.remoteDeleteArchive === true;
+      softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
+    }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
       latestComputerUseState = frame;
@@ -193,7 +213,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   });
   const send = (frame: ClientFrame) => Effect.flatMap(hello, () => Effect.suspend(() => { const e = sendNow(frame); return e ? Effect.fail(e) : Effect.void; }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (body: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+  const command = (raw: CommandBody, options?: { clientRequestId?: string }) => Effect.flatMap(hello, () => Effect.callback<Extract<HostFrame, { type: "command_result" }>["value"], Failure | Goat2CommandError | Goat2ResultUnknownError>(resume => {
+    const scoped = scopeRemoteThreadCommand(raw, self ?? undefined);
+    if (scoped instanceof Goat2CommandError) { resume(Effect.fail(scoped)); return; }
+    const body = scoped;
     const reqId = newId();
     requests.set(reqId, { receive: frame => {
       if (frame.type !== "command_result" && frame.type !== "error") return;
@@ -276,6 +299,32 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow({ ...body, subId } as ClientFrame);
     if (e) { pendingSubscriptions.delete(subId); return yield* Effect.fail(e); }
   }), { bufferSize: Infinity });
+  /**
+   * One round trip to the host: subscribes to host status and settles on the host's first answer
+   * for that subscription (the status or an error both prove the host is reading this socket),
+   * then unsubscribes. A socket the OS killed in background never answers; callers bound it.
+   */
+  const probe = Effect.flatMap(hello, () => Effect.callback<void, Failure>(resume => {
+    const subId = newId();
+    const settle = () => { subscriptions.delete(subId); pendingSubscriptions.delete(subId); };
+    subscriptions.set(subId, {
+      receive: frame => { settle(); if (frame.type !== "error") sendNow({ type: "unsubscribe", subId }); resume(Effect.void); },
+      close: e => { settle(); resume(Effect.fail(e)); },
+    });
+    pendingSubscriptions.add(subId);
+    const error = sendNow({ type: "subscribe_host_status", subId });
+    if (error) {
+      settle();
+      // A socket that reports open but cannot send is dead: close it now so the session ends and
+      // reconnects, instead of waiting for the silence watchdog.
+      if (!closedError && socket.readyState === 1) {
+        finish(new Goat2WireClosedError({ code: 4000, reason: "probe could not be sent" }));
+        socket.close(4000, "probe could not be sent");
+      }
+      resume(Effect.fail(error));
+    }
+    return Effect.sync(() => { if (subscriptions.delete(subId)) { pendingSubscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); } });
+  }));
   const onComputerUseState = (listener: (frame: ComputerUseStateFrame) => void): (() => void) => {
     if (latestComputerUseState) listener(latestComputerUseState);
     if (closedError) return () => {};
@@ -298,8 +347,34 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  return { hello, closed, command, read, queryUsage, subscribe, send, onComputerUseState, computerUseStates, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, subscribe, probe, send, onComputerUseState, computerUseStates, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteMarkReadSupported, remoteThreadCommands: () => remoteThreadCommandsSupported, remoteDeleteArchive: () => remoteDeleteArchiveSupported, softDeleteReceipts: () => softDeleteReceipts, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
+  self = wireObject;
+  return wireObject;
 }), wire => Effect.sync(wire.dispose));
+
+/**
+ * Every command naming a remote thread ('goat2-remote:<node>:<thread>') goes through REMOTE_THREAD_OPS, shared with the
+ * web client: a frame the host forwards leaves with the thread's own id and machine (whatever method built it), any
+ * other one is refused here with the reason, so it never reaches the paired host as a foreign id (which refuses it, or
+ * for a cwd-scoped frame acts on the paired host's own folder).
+ */
+export function scopeRemoteThreadCommand(body: CommandBody, wire?: object): CommandBody | Goat2CommandError {
+  const threadId = (body as { readonly threadId?: unknown }).threadId;
+  if (typeof threadId !== "string" || decodeRemoteMachineThreadId(threadId) === null) return body;
+  const target = wireThread(threadId, wire);
+  const supports = (wire as { readonly remoteThreadCommands?: () => boolean | null } | undefined)?.remoteThreadCommands?.() ?? null;
+  const op = remoteThreadOp(body.type, { remoteThreadCommands: supports });
+  if (op?.remote === "owner") {
+    const explicit = (body as { readonly machine?: unknown }).machine;
+    return { ...body, threadId: target.threadId, ...(explicit ? {} : { machine: target.machine }) } as CommandBody;
+  }
+  const machineName = target.machine?.name || target.machine?.nodeId || "another machine";
+  return new Goat2CommandError({
+    code: "failed_precondition",
+    reason: "remote_unsupported",
+    message: op?.remote === "unsupported" ? remoteThreadOpRefusal(op, machineName) : "This action is unavailable on a remote thread.",
+  });
+}

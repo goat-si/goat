@@ -5,6 +5,8 @@
 import { useMemo } from "react";
 import { EDITORS, type EditorId, type EnvironmentId } from "@goat/contracts";
 import { useDesktopAvailableEditors } from "./state/shell";
+import { useRemoteThreadMachine } from "./goat2/remote/RemoteSurfaceNotice";
+import { useTimelineThreadId } from "./goat2/timeline/threadContext";
 
 export interface RemoteOpenHost {
   readonly kind: string;
@@ -25,7 +27,9 @@ export interface RemoteOpenResolution {
 }
 
 const LOCAL_EXEC: RemoteOpenState = { mode: "local-exec" };
+const REMOTE_UNAVAILABLE: RemoteOpenState = { mode: "remote-unavailable" };
 const RESOLVED_LOCAL: RemoteOpenResolution = { state: LOCAL_EXEC, isResolved: true };
+const RESOLVED_REMOTE_UNAVAILABLE: RemoteOpenResolution = { state: REMOTE_UNAVAILABLE, isResolved: true };
 const UNRESOLVED_LOCAL: RemoteOpenResolution = { state: LOCAL_EXEC, isResolved: false };
 
 const REMOTE_CAPABLE_EDITOR_IDS = new Set<EditorId>(
@@ -37,11 +41,16 @@ export function resolveRemoteOpenState(_input: object): RemoteOpenState {
 }
 
 export function useRemoteOpenResolution(environmentId: EnvironmentId | null): RemoteOpenResolution {
+  const threadId = useTimelineThreadId();
+  const isRemoteThread = useRemoteThreadMachine(threadId) !== null;
+  if (isRemoteThread) return RESOLVED_REMOTE_UNAVAILABLE;
   return environmentId !== null ? RESOLVED_LOCAL : UNRESOLVED_LOCAL;
 }
 
 export function useRemoteOpenState(_environmentId: EnvironmentId | null): RemoteOpenState {
-  return LOCAL_EXEC;
+  const threadId = useTimelineThreadId();
+  const isRemoteThread = useRemoteThreadMachine(threadId) !== null;
+  return isRemoteThread ? REMOTE_UNAVAILABLE : LOCAL_EXEC;
 }
 
 export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {

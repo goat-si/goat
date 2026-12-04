@@ -29,19 +29,34 @@ const isDraftToStarted = (from: Place, to: Place) =>
   from.mode === "threads" && to.mode === "threads" && from.threadId === null && to.threadId !== null;
 
 let replaceNext = false;
+let currentHistoryIndex = 0;
+
 /** The next change of place replaces the current history entry (a thread just started from the New thread draft). */
 export function replaceNextPlace(): void {
   replaceNext = true;
+}
+
+/** True when `window.history.back()` will land on an earlier in-app `goat2Place` entry rather than leaving the app. */
+export function canGoBackInUiHistory(): boolean {
+  return currentHistoryIndex > 0;
 }
 
 export function bindUiHistory(store: UiStore): () => void {
   let restoring = false;
   // A reload keeps its own entry's place: the store's saved state may come from another tab (shared localStorage),
   // so an entry that already has a place wins; only a new entry is seeded from the store.
-  const existing = (window.history.state as { goat2Place?: Place } | null)?.goat2Place;
+  const rawState = window.history.state as { goat2Place?: Place; goat2HistoryIndex?: number } | null;
+  const existing = rawState?.goat2Place;
   if (existing) restore(existing);
   let current = placeOf(store.get());
-  window.history.replaceState({ ...(window.history.state as object | null), goat2Place: current }, "");
+  currentHistoryIndex =
+    typeof rawState?.goat2HistoryIndex === "number" && rawState.goat2HistoryIndex >= 0
+      ? rawState.goat2HistoryIndex
+      : 0;
+  window.history.replaceState(
+    { ...(rawState as object | null), goat2Place: current, goat2HistoryIndex: currentHistoryIndex },
+    "",
+  );
   const unsubscribe = store.subscribe(() => {
     const place = placeOf(store.get());
     if (keyOf(place) === keyOf(current)) return;
@@ -50,8 +65,18 @@ export function bindUiHistory(store: UiStore): () => void {
     const replace = replaceNext;
     replaceNext = false;
     if (restoring) return;
-    if ((replace && isDraftToStarted(previous, place)) || onlyPanelOpenChanged(previous, place)) window.history.replaceState({ goat2Place: place }, "");
-    else window.history.pushState({ goat2Place: place }, "");
+    if ((replace && isDraftToStarted(previous, place)) || onlyPanelOpenChanged(previous, place)) {
+      window.history.replaceState(
+        { goat2Place: place, goat2HistoryIndex: currentHistoryIndex },
+        "",
+      );
+    } else {
+      currentHistoryIndex += 1;
+      window.history.pushState(
+        { goat2Place: place, goat2HistoryIndex: currentHistoryIndex },
+        "",
+      );
+    }
   });
   function restore(place: Place) {
     restoring = true;
@@ -63,8 +88,13 @@ export function bindUiHistory(store: UiStore): () => void {
     restoring = false;
   }
   const onPop = (event: PopStateEvent) => {
-    const place = (event.state as { goat2Place?: Place } | null)?.goat2Place;
+    const state = event.state as { goat2Place?: Place; goat2HistoryIndex?: number } | null;
+    const place = state?.goat2Place;
     if (!place) return;
+    currentHistoryIndex =
+      typeof state?.goat2HistoryIndex === "number" && state.goat2HistoryIndex >= 0
+        ? state.goat2HistoryIndex
+        : 0;
     current = place;
     restore(place);
   };

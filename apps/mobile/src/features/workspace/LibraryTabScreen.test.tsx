@@ -580,6 +580,21 @@ describe("LibraryTabScreen live production data", () => {
     mocks.workspace.environments = [];
     const { host, unmount } = renderLibrary();
 
+    // Owner report 2026-12-04: one shared tab header on Bots, Threads, Inbox and Library,
+    // with the title inline in the top row (GOAT 1 has no large tab titles).
+    const header = host.querySelector('[data-testid="workspace-tab-header"]');
+    expect(
+      header?.querySelector('[data-testid="workspace-tab-header-leading"] button[aria-label="Account"]'),
+    ).not.toBeNull();
+    expect(header?.querySelector('[data-testid="workspace-tab-header-title"]')?.textContent).toBe(
+      "Library",
+    );
+    expect(
+      header?.querySelector(
+        '[data-testid="workspace-tab-header-trailing"] button[aria-label="Filter library"]',
+      ),
+    ).not.toBeNull();
+
     const scanButton = host.querySelector(
       'button[aria-label="Scan pairing QR code"]',
     ) as HTMLButtonElement | null;

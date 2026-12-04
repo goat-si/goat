@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download the goat-cu driver GOAT 2 pins (crates/goat2-host/src/cua/pin.rs) and prove it is the
+# Download the goat-cu driver GOAT 2 pins (crates/goat2-host-cua/src/cua/pin.rs) and prove it is the
 # release: the archive must match the release's SHA256SUMS, the sha256 pinned here, and its SLSA
 # build attestation (built by goat-cu's goat-ci from the pinned commit).
 #

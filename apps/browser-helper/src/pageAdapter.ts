@@ -1,5 +1,9 @@
 import { chromium, type Browser, type BrowserContext, type CDPSession, type ConsoleMessage, type Dialog, type Page } from "playwright-core";
 import {
+  createGuardedPlaywrightContext,
+  type GuardedContextHandle,
+} from "./contextEgressGuard.ts";
+import {
   DOM_CENTER_BY_ID_SCRIPT,
   DOM_CENTER_BY_SELECTOR_SCRIPT,
   DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT,
@@ -18,6 +22,7 @@ import type {
   ObservedDialog,
   ObservedFrame,
 } from "./observation.ts";
+import { prepareScreenshotRedaction } from "./screenshotRedaction.ts";
 
 export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
 
@@ -115,7 +120,10 @@ export interface BrowserContextLike {
 }
 
 export interface BrowserLike {
-  newContext(options: { readonly viewport: { readonly width: number; readonly height: number } }): Promise<BrowserContextLike>;
+  newContext(options: {
+    readonly viewport: { readonly width: number; readonly height: number };
+    readonly allowLoopbackEgress?: boolean;
+  }): Promise<BrowserContextLike>;
   close(): Promise<void>;
   isConnected(): boolean;
   onDisconnected(handler: () => void): void;
@@ -124,6 +132,7 @@ export interface BrowserLike {
 export type BrowserLauncher = (options: {
   readonly executablePath: string;
   readonly args: ReadonlyArray<string>;
+  readonly chromiumSandbox: boolean;
   readonly timeoutMs?: number;
 }) => Promise<BrowserLike>;
 
@@ -214,6 +223,7 @@ function wrapPlaywrightPage(
   page: Page,
   context: BrowserContext,
   defaultViewport: { readonly width: number; readonly height: number },
+  guarded: GuardedContextHandle,
 ): PageLike {
   let cdpSession: CDPSession | null = null;
   let cdpSessionPromise: Promise<CDPSession> | null = null;
@@ -323,18 +333,38 @@ function wrapPlaywrightPage(
     url: () => page.url(),
     title: () => page.title(),
     async goto(url, timeoutMs) {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      const endNav = guarded.beginAgentNavigation(page, url);
+      try {
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      } finally {
+        endNav();
+      }
     },
     async goBack(timeoutMs) {
-      const response = await page.goBack({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
-      return response !== null;
+      const endNav = guarded.beginAgentNavigation(page);
+      try {
+        const response = await page.goBack({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        return response !== null;
+      } finally {
+        endNav();
+      }
     },
     async goForward(timeoutMs) {
-      const response = await page.goForward({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
-      return response !== null;
+      const endNav = guarded.beginAgentNavigation(page);
+      try {
+        const response = await page.goForward({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+        return response !== null;
+      } finally {
+        endNav();
+      }
     },
     async reload(timeoutMs) {
-      await page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      const endNav = guarded.beginAgentNavigation(page, page.url());
+      try {
+        await page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) });
+      } finally {
+        endNav();
+      }
     },
     async close() {
       if (!page.isClosed()) await page.close();
@@ -552,9 +582,21 @@ function wrapPlaywrightPage(
     },
 
     async screenshotPng(timeoutMs) {
-      const png = await page.screenshot({ type: "png", timeout: Math.max(100, timeoutMs) });
-      const dims = parsePngDimensions(png, this.viewportSize());
-      return { png, width: dims.width, height: dims.height };
+      const mainSession = await ensureCdpSession();
+      const redaction = await prepareScreenshotRedaction({
+        page,
+        context,
+        mainSession,
+      });
+      try {
+        await redaction.verify();
+        const png = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, timeoutMs) });
+        await redaction.verify({ postCapture: true });
+        const dims = parsePngDimensions(png, this.viewportSize());
+        return { png, width: dims.width, height: dims.height };
+      } finally {
+        await redaction.cleanup();
+      }
     },
 
     async evaluateExpression(expression, timeoutMs) {
@@ -577,16 +619,17 @@ function wrapPlaywrightPage(
 }
 
 function wrapPlaywrightContext(
-  context: BrowserContext,
+  guarded: GuardedContextHandle,
   viewport: { readonly width: number; readonly height: number },
 ): BrowserContextLike {
   return {
     async newPage() {
-      const page = await context.newPage();
-      return wrapPlaywrightPage(page, context, viewport);
+      const page = await guarded.context.newPage();
+      await guarded.attachPageGuard(page);
+      return wrapPlaywrightPage(page, guarded.context, viewport, guarded);
     },
     async close() {
-      await context.close();
+      await guarded.close();
     },
   };
 }
@@ -594,8 +637,12 @@ function wrapPlaywrightContext(
 function wrapPlaywrightBrowser(browser: Browser): BrowserLike {
   return {
     async newContext(options) {
-      const ctx = await browser.newContext({ viewport: { ...options.viewport } });
-      return wrapPlaywrightContext(ctx, options.viewport);
+      const allowLoopback = options.allowLoopbackEgress ?? true;
+      const guarded = await createGuardedPlaywrightContext(browser, {
+        viewport: options.viewport,
+        allowLoopback,
+      });
+      return wrapPlaywrightContext(guarded, options.viewport);
     },
     async close() {
       await browser.close();
@@ -648,12 +695,18 @@ function chromiumLaunchEnv(): Record<string, string> | undefined {
 }
 
 /** Default Playwright Chromium launcher for headless server browsing. */
-export const playwrightBrowserLauncher: BrowserLauncher = async ({ executablePath, args, timeoutMs }) => {
+export const playwrightBrowserLauncher: BrowserLauncher = async ({
+  executablePath,
+  args,
+  chromiumSandbox,
+  timeoutMs,
+}) => {
   const launchEnv = chromiumLaunchEnv();
   const browser = await chromium.launch({
     headless: true,
     executablePath,
     args: [...args],
+    chromiumSandbox,
     ...(timeoutMs !== undefined ? { timeout: Math.max(100, timeoutMs) } : {}),
     ...(launchEnv ? { env: launchEnv } : {}),
   });

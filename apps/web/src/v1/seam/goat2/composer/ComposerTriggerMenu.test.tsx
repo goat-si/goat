@@ -81,13 +81,13 @@ const SAMPLE_PROVIDERS = [
 ] as unknown as ServerProviderEntry[];
 
 it.each([
-  ["no_repository", "No GitHub remote found for this repository.", false],
-  ["authentication_required", "Sign in to GitHub to search pull requests.", false],
+  ["no_repository", "No supported Git remote found for this repository.", false],
+  ["authentication_required", "Sign in to your Git host to search pull requests.", false],
   ["forbidden", "You don't have access to search pull requests in this repository.", false],
   ["not_available", "Pull request search isn't available for this repository.", false],
-  ["rate_limited", "GitHub search is rate limited. Try again in a moment.", false],
+  ["rate_limited", "Pull request search is rate limited. Try again in a moment.", false],
   ["payload_too_large", "Too many pull requests to list. Type a title or number to narrow the search.", false],
-  ["transport", "Couldn't reach GitHub to search pull requests.", true],
+  ["transport", "Couldn't reach the repository host to search pull requests.", true],
 ])("shows the %s PR search state with retry", async (reason, text, silentRetry) => {
   vi.useFakeTimers();
   const port = { listPullRequests: vi.fn(async () => { throw Object.assign(new Error("fixture"), { reason }); }), getPullRequest: vi.fn() };

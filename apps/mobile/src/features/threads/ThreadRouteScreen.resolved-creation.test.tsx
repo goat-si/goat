@@ -55,6 +55,8 @@ type MockThreadSelection = {
 };
 
 const mocks = vi.hoisted(() => ({
+  gitActionsEnabled: [] as Array<boolean | undefined>,
+  gitStateEnabled: [] as Array<boolean | undefined>,
   router: null as ReturnType<typeof nav.StackRouter> | null,
   routerOptions: {
     routeNames: ["Home", "Thread", "ThreadSettings"],
@@ -151,6 +153,7 @@ vi.mock("./ThreadScreenHost", () => ({
   },
   ThreadScreenBinding: (props: {
     readonly selectedThread?: { readonly id?: string; readonly title?: string };
+    readonly resolvedFromThreadId?: string | null;
     readonly header?: ReactNode;
   }) =>
     createElement(
@@ -158,6 +161,7 @@ vi.mock("./ThreadScreenHost", () => ({
       {
         "data-testid": "thread-screen-binding",
         "data-thread-id": props.selectedThread?.id ?? "",
+        "data-resolved-from-thread-id": props.resolvedFromThreadId ?? "",
       },
       props.header,
     ),
@@ -290,13 +294,13 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => vi.fn(async () => ({ _tag: "Success", value: {} })),
 }));
 vi.mock("../../state/use-selected-thread-git-actions", () => ({
-  useSelectedThreadGitActions: () => ({
+  useSelectedThreadGitActions: (options?: { readonly enabled?: boolean }) => (mocks.gitActionsEnabled.push(options?.enabled), {
     onPullSelectedThreadBranch: vi.fn(),
     onRunSelectedThreadGitAction: vi.fn(),
   }),
 }));
 vi.mock("../../state/use-selected-thread-git-state", () => ({
-  useSelectedThreadGitState: () => ({ gitOperationLabel: null }),
+  useSelectedThreadGitState: (options?: { readonly enabled?: boolean }) => (mocks.gitStateEnabled.push(options?.enabled), { gitOperationLabel: null }),
 }));
 vi.mock("../../state/use-selected-thread-requests", () => ({
   useSelectedThreadRequests: () => ({
@@ -560,6 +564,11 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
       expect(container.querySelector('[data-testid="thread-screen-binding"]')?.getAttribute("data-thread-id")).toBe(
         String(HOST_THREAD_ID),
       );
+      expect(
+        container
+          .querySelector('[data-testid="thread-screen-binding"]')
+          ?.getAttribute("data-resolved-from-thread-id"),
+      ).toBe(String(LOCAL_THREAD_ID));
     } finally {
       await act(async () => {
         root.unmount();
@@ -607,6 +616,39 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
       });
       // Modal above Thread stays untouched with its original key and params.
       expect(mocks.navState!.routes.at(-1)).toEqual(modalRouteBefore);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  it("gives a remote thread no git status, git actions or git inspector (they would read or change the paired host's own repo at that path)", async () => {
+    initSubmittedDraftStack();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const { vcsEnvironment } = await import("../../state/vcs");
+    vi.mocked(vcsEnvironment.status).mockClear();
+    mocks.gitActionsEnabled = [];
+    mocks.gitStateEnabled = [];
+    try {
+      const remote = { ...makeShell(HOST_THREAD_ID), source: { createdBy: "user", pendingRuntimeRequest: null, remoteMachine: { nodeId: "mbp-hub", name: "jun's MacBook Pro" } } } as unknown as EnvironmentThreadShell;
+      mocks.selection = {
+        ...mocks.selection,
+        selectedThread: remote,
+        selectedThreadCreation: {
+          message: mocks.selection.selectedThreadCreation!.message,
+          outcome: { kind: "delivered", message: mocks.selection.selectedThreadCreation!.message, resolvedThreadId: HOST_THREAD_ID },
+        },
+      };
+      await act(async () => {
+        const route = currentThreadRoute();
+        root.render(createElement(ThreadRouteScreen, { key: route.key, route: route as unknown as ThreadRouteScreenProps["route"], inspectorPresentation: { onClose: vi.fn() } }));
+      });
+      expect(mocks.gitActionsEnabled.length).toBeGreaterThan(0);
+      expect(mocks.gitActionsEnabled.every((enabled) => enabled === false)).toBe(true);
+      expect(mocks.gitStateEnabled.every((enabled) => enabled === false)).toBe(true);
+      expect(vcsEnvironment.status).not.toHaveBeenCalled();
     } finally {
       await act(async () => {
         root.unmount();

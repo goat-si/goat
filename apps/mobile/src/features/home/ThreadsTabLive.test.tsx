@@ -126,6 +126,9 @@ vi.mock("../workspace/LibraryTabScreen", () => ({
 vi.mock("../workspace/ThreadsTabDemoView", () => ({
   ThreadsTabDemoView: () => <div data-testid="threads-tab-demo-view">Demo Threads</div>,
 }));
+vi.mock("../workspace/ThreadsTabHeader", () => ({
+  ThreadsTabHeader: () => <div data-testid="threads-tab-header" />,
+}));
 vi.mock("../workspace/WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: () => null,
   museDockBottomClearance: () => 120,
@@ -199,6 +202,13 @@ describe("ThreadsTabLive", () => {
 
     expect(host.querySelector('[data-testid="home-route-screen"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="threads-tab-demo-view"]')).toBeNull();
+    // Phones draw the shared tab header above the live list (owner report 2026-12-04).
+    const header = host.querySelector('[data-testid="threads-tab-header"]');
+    expect(header).not.toBeNull();
+    expect(
+      header!.compareDocumentPosition(host.querySelector('[data-testid="home-route-screen"]')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     act(() => {
       root.unmount();

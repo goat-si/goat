@@ -11,7 +11,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -31,7 +30,7 @@ import {
   useMobilePreviewDemoState,
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
-import { AccountAvatarButton } from "./AccountMenuPopover";
+import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
@@ -508,7 +507,6 @@ export function BotsTabScreen(props: {
       ? (fleetMachines.find((machine) => machine.environmentId === selectedEnvId)?.label ??
         machineLabelById.get(String(selectedEnvId)) ?? null)
       : null;
-  const accountInitial = demoEnabled ? demo.accountName : "G";
 
   const renderDemoBotRow = (bot: DemoBotItem) => (
     <Pressable
@@ -542,36 +540,32 @@ export function BotsTabScreen(props: {
   );
 
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      {/* Top Bar: circular Account (left), Machine Pill (center), circular + (right) */}
-      <View className="flex-row items-center justify-between gap-2 px-4 pt-2 pb-3">
-        <AccountAvatarButton label={accountInitial} onPress={props.onOpenAccountMenu} />
-
-        <MachinePill
-          testID="bots-machine-pill"
-          machineName={activeMachineLabel}
-          onlineCount={onlineMachines}
-          totalCount={totalMachines}
-          needsYouCount={allLiveNeedsYouItems.length}
-          active={selectedEnvId !== null}
-          onPress={() =>
-            hasAnyMachine
-              ? setFleetSheetOpen(true)
-              : openSettings(navigation, "SettingsEnvironmentNew")
-          }
-        />
-
-        <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
-          <Pressable
-            accessibilityRole="button"
+    <View className="flex-1 bg-screen">
+      <WorkspaceTabHeader
+        onOpenAccountMenu={props.onOpenAccountMenu}
+        title={
+          <MachinePill
+            testID="bots-machine-pill"
+            machineName={activeMachineLabel}
+            onlineCount={onlineMachines}
+            totalCount={totalMachines}
+            needsYouCount={allLiveNeedsYouItems.length}
+            active={selectedEnvId !== null}
+            onPress={() =>
+              hasAnyMachine
+                ? setFleetSheetOpen(true)
+                : openSettings(navigation, "SettingsEnvironmentNew")
+            }
+          />
+        }
+        trailing={
+          <WorkspaceTabHeaderButton
             accessibilityLabel={gt("New chat or bot")}
+            icon="plus"
             onPress={props.onNewTask}
-            className="flex-1 items-center justify-center active:opacity-75"
-          >
-            <SymbolView name="plus" size={19} tintColorClassName="accent-icon" />
-          </Pressable>
-        </GlassSurface>
-      </View>
+          />
+        }
+      />
 
       <ScrollView
         className="flex-1"

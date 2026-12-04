@@ -15,6 +15,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as GoatServerConfig,
+  ThreadId,
 } from "@goat/contracts";
 import type {
   ApprovalResponder,
@@ -59,6 +60,8 @@ export interface ThreadDetailScreenProps {
   readonly worktreeSetupDetails?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
   readonly selectedThread: EnvironmentThreadShell;
+  /** Local draft thread ID handed off to `selectedThread.id` after creation so the body stays mounted. */
+  readonly resolvedFromThreadId?: ThreadId | null;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;

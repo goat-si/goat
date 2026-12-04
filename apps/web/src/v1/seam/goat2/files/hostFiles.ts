@@ -15,6 +15,7 @@ import {
   type ProjectWriteFileResult,
 } from "@goat/contracts";
 
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import {
@@ -92,6 +93,9 @@ export async function readWorkspaceFile(input: {
   } as Parameters<HostClient["workspaceReadFile"]>[0]);
   const file = answer.ok ? answer.value?.workspaceFile : undefined;
   if (!file) {
+    if (answer.error?.reason && !FAILURES.has(answer.error.reason) && answer.error.message) {
+      throw new Error(answer.error.message);
+    }
     throw new ProjectReadFileError({
       cwd: input.cwd,
       relativePath: input.relativePath,
@@ -132,16 +136,23 @@ export async function writeWorkspaceFile(input: {
       failure: "workspace_path_outside_root",
     });
   }
-  const answer = await connected().workspaceWriteFile(input);
+  const client = connected();
+  const answer = await client.workspaceWriteFile(input);
   const written = answer.ok ? answer.value?.workspaceFileWritten : undefined;
   if (!written) {
+    if (answer.error?.reason && !FAILURES.has(answer.error.reason) && answer.error.message) {
+      throw new Error(answer.error.message);
+    }
     throw new ProjectWriteFileError({
       cwd: input.cwd,
       relativePath: input.relativePath,
       failure: failureOf(answer.error),
     });
   }
-  notifyWorkspaceMutation(input.cwd);
+  const machineNodeId =
+    input.machine?.nodeId ??
+    (input.threadId ? findThreadCard(client.getSnapshot().state.cards, input.threadId)?.machine?.nodeId : undefined);
+  notifyWorkspaceMutation(input.cwd, machineNodeId);
   return written as unknown as ProjectWriteFileResult;
 }
 
@@ -199,11 +210,15 @@ export async function searchWorkspaceContents(
 }
 
 /** A host URL for a workspace file (images, PDF, media, large-file pages), relative to the host's origin. */
-export async function workspaceAssetUrl(cwd: string, relativePath: string): Promise<{
+export async function workspaceAssetUrl(
+  cwd: string,
+  relativePath: string,
+  scope?: WorkspaceFileScope,
+): Promise<{
   readonly relativeUrl: string;
   readonly expiresAt: number;
 }> {
-  const answer = await connected().workspaceAssetUrl(cwd, relativePath);
+  const answer = await connected().workspaceAssetUrl(cwd, relativePath, scope);
   const url = answer.ok ? answer.value?.assetUrl : undefined;
   if (!url) throw new Error(answer.error?.message ?? "The file could not be shown.");
   return url as { relativeUrl: string; expiresAt: number };

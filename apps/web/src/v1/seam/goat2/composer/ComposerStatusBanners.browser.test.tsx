@@ -486,3 +486,63 @@ it("stacks active goal and tasks together inside ComposerBannerStack and shows S
     ctx.cleanup();
   }
 });
+
+it("shows the run's wait on its model (cause, attempt) and, once the host gave up, Retry sends retry_thread", async () => {
+  const retrying = await mountThreadColumn({
+    parentRunning: true,
+    parentCardPatch: {
+      providerWait: {
+        state: "retrying",
+        runId: "run-parent-1",
+        failure: { class: "transport_error", message: "stream disconnected", code: null, retryable: true },
+        retry: { attempt: 2, maxAttempts: 5, retryDelayMs: null },
+        since: AT,
+        givesUpAt: "2026-12-03T08:15:00.000Z",
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(retrying.host.textContent).toContain("Reconnecting to the model");
+      expect(retrying.host.textContent).toContain("Attempt 2 of 5");
+      expect(retrying.host.textContent).toContain("stream disconnected");
+    });
+    expect([...retrying.host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Retry")).toBe(false);
+  } finally {
+    retrying.cleanup();
+  }
+
+  const exhausted = await mountThreadColumn({
+    parentRunning: false,
+    parentCardPatch: {
+      providerWait: {
+        state: "exhausted",
+        runId: "run-parent-1",
+        failure: {
+          class: "transport_error",
+          message: "No answer from the provider for 15 minutes after a connection retry: stream disconnected",
+          code: null,
+          retryable: false,
+        },
+        retry: { attempt: 3, maxAttempts: 5, retryDelayMs: null },
+        since: AT,
+      },
+    },
+  });
+  try {
+    const retry = await vi.waitFor(() => {
+      expect(exhausted.host.textContent).toContain("Lost the connection to the model");
+      expect([...exhausted.host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Change model")).toBe(true);
+      const button = [...exhausted.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    retry.click();
+    await vi.waitFor(() => {
+      expect(exhausted.sentFrames.some((f) => f.type === "retry_thread" && f.threadId === "t-banner-test")).toBe(true);
+    });
+  } finally {
+    exhausted.cleanup();
+  }
+});
+

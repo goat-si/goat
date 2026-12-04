@@ -1,0 +1,72 @@
+name: v1 packages
+
+# Every packages/v1/* suite (the GOAT 1 package closure used by mobile and the providers). No CI job ran them, so 22 of
+# 24 suites failed at setup unnoticed until 87467264f37. A workflow of its own so it is not a release gate yet: the
+# release gate (scripts/goat2-release.ts, goat2-release.yml) needs a green run of the whole ci.yml workflow on the SHA,
+# so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry.
+
+on:
+  push:
+    branches:
+      - goat2
+      - main
+  pull_request:
+    branches:
+      - goat2
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # Same rule as ci.yml: pull requests cancel the running check, branch pushes let it finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Same runner rule as ci.yml: the lidge pool for pushes, manual runs and same-repository pull requests while
+  # LIDGE_RUNNERS is on, ubuntu-latest otherwise (fork pull requests never reach the self-hosted box).
+  v1-packages:
+    name: v1 packages
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      # A lidge slot keeps _work between jobs (GOAT 1 dev checkouts with .repos/ included), and git cannot always
+      # switch such a tree cleanly, so every self-hosted job starts from an empty workspace. The box's 32 cores are
+      # shared by up to 14 jobs, so each job is sized like a large hosted runner instead of taking the whole box:
+      # with every core to itself, Vitest started ~31 workers beside five cargo builds and three web tests hit their
+      # 5 s timeout (CI run 47243291419).
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo VITEST_MAX_WORKERS=6
+            echo GOMAXPROCS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      # Reads packageManager ("pnpm@12.14.0") from root package.json.
+      - uses: pnpm/action-setup@v4
+
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26.12.1"
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # --no-bail: one failing suite does not hide the others; pnpm still exits non-zero when any suite fails.
+      - name: Test packages/v1
+        run: pnpm -r --no-bail --workspace-concurrency 2 --filter "./packages/v1/*" run test

@@ -15,7 +15,7 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = goat2_host_testkit::git()
         .current_dir(repo)
         .args(args)
         .status()
@@ -108,6 +108,7 @@ fn revert_frame(
     undo: Option<bool>,
 ) -> ClientFrame {
     ClientFrame::RevertCheckpoint {
+        machine: None,
         req_id: format!("req-{key}"),
         client_request_id: key.to_owned(),
         thread_id: thread_id.clone(),

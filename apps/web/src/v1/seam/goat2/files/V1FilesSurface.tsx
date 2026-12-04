@@ -34,7 +34,7 @@ import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
-import { RemoteSurfaceNotice, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
+import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
@@ -147,12 +147,7 @@ function hasExternalBlockingDialog(root: HTMLElement): boolean {
   return false;
 }
 
-export function V1FilesSurface(props: Parameters<typeof LocalFilesSurface>[0]) {
-  const machine = useRemoteThreadMachine(props.threadRef.threadId);
-  return machine ? <RemoteSurfaceNotice surface="Files" machine={machine} /> : <LocalFilesSurface {...props} />;
-}
-
-function LocalFilesSurface({
+export function V1FilesSurface({
   cwd,
   surfaceId,
   threadRef,
@@ -171,9 +166,12 @@ function LocalFilesSurface({
   readonly initialRevealId?: number | undefined;
 }) {
   const client = useClient();
+  const remoteMachine = useRemoteThreadMachine(threadRef.threadId);
+  const isRemote = remoteMachine !== null;
   const keybindings = useResolvedKeybindings();
-  const { editors: availableEditors } = useDesktopAvailableEditors();
-  const canDragFile = hasDesktopFileDrag();
+  const { editors: desktopAvailableEditors } = useDesktopAvailableEditors();
+  const availableEditors = isRemote ? [] : desktopAvailableEditors;
+  const canDragFile = !isRemote && hasDesktopFileDrag();
   // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
   // seam/assets/assetUrls.ts). Installed while rendering: v1's file atoms start the first read while the viewer (a
   // child) renders, before any effect of this component, insertion effects included (tried: the file-link browser
@@ -293,21 +291,30 @@ function LocalFilesSurface({
     const cut = selectedPath.lastIndexOf("/");
     const folder = cut < 0 ? "" : selectedPath.slice(0, cut);
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const watch = client.watchWorkspace(cwd, [folder], (frame) => {
-      if (frame.type !== "workspace_changed") return;
-      if (!frame.overflow && !frame.directories.includes(folder)) return;
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        setDiskRevision((value) => value + 1);
-      }, 150);
-    });
+    const watch = client.watchWorkspace(
+      cwd,
+      [folder],
+      (frame) => {
+        if (frame.type !== "workspace_changed") return;
+        if (!frame.overflow && !frame.directories.includes(folder)) return;
+        if (timer !== null) return;
+        timer = setTimeout(() => {
+          timer = null;
+          setDiskRevision((value) => value + 1);
+        }, 150);
+      },
+      { threadId: threadRef.threadId },
+    );
     return () => {
       if (timer !== null) clearTimeout(timer);
       watch.close();
     };
-  }, [client, cwd, selectedPath]);
-  const workspaceMutationRevision = useWorkspaceMutationRevision(null, cwd);
+  }, [client, cwd, selectedPath, threadRef.threadId]);
+  const workspaceMutationRevision = useWorkspaceMutationRevision(
+    null,
+    cwd,
+    remoteMachine ? { threadId: threadRef.threadId, machine: remoteMachine } : null,
+  );
   const viewerMutationId = diskRevision === 0 ? null : "disk-" + diskRevision;
   const treeMutationId =
     workspaceMutationRevision > 0 || diskRevision > 0
@@ -325,9 +332,9 @@ function LocalFilesSurface({
   // listener runs, so taking over with OS native startFileDrag never wedges dragMention.isDragInProgress().
   useEffect(() => {
     const aside = treeAsideRef.current;
-    if (!aside || !treeOpen) return;
+    if (!aside || !treeOpen || isRemote) return;
     const onNativeTreeDragStart = (event: DragEvent) => {
-      if (!hasDesktopFileDrag()) return;
+      if (isRemote || !hasDesktopFileDrag()) return;
       const rawItemPath = extractDraggedTreeItemPath(event);
       if (!rawItemPath) return;
       const absPath = resolveContainedWorkspaceFilePath(cwd, rawItemPath);
@@ -339,11 +346,11 @@ function LocalFilesSurface({
     };
     aside.addEventListener("dragstart", onNativeTreeDragStart, true);
     return () => aside.removeEventListener("dragstart", onNativeTreeDragStart, true);
-  }, [cwd, treeOpen]);
+  }, [cwd, isRemote, treeOpen]);
 
-  const selectedDragPath = selected ? resolveContainedWorkspaceFilePath(cwd, selected.path) : null;
+  const selectedDragPath = !isRemote && selected ? resolveContainedWorkspaceFilePath(cwd, selected.path) : null;
   const handleSelectedFileDragStart = (event: ReactDragEvent<HTMLElement>) => {
-    if (!selectedDragPath || !hasDesktopFileDrag()) return;
+    if (isRemote || !selectedDragPath || !hasDesktopFileDrag()) return;
     event.preventDefault();
     event.stopPropagation();
     void startDesktopFileDrag(selectedDragPath);

@@ -1,0 +1,2160 @@
+[
+  {
+    "path": "surface.describe",
+    "listing": "core",
+    "name": "goat_describe",
+    "summary": "Find GOAT capabilities and whether this caller can use them",
+    "description": "Find GOAT capabilities and how to call them. query takes words or a tool name: exact names first, then paths with every word, then paths sharing some. total, truncated and nextCursor say what else matched; a short result never means nothing else exists. path takes a resource or a path or tool name for its arguments; Example: goat_describe {query:\"send a message to a thread\"}",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "verb": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "query": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string",
+          "enum": ["names", "summary", "full"]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Example",
+        "args": {}
+      }
+    ],
+    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. A path that names no path or resource is searched as a query. With query, path must be a resource name and narrows the search to it. detail is names, summary or full; path and paths default to summary in a GOAT thread and to full for an outside client. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "surface.call",
+    "listing": "core",
+    "name": "goat_call",
+    "summary": "Call any GOAT capability by path and get one result shape",
+    "description": "Call one GOAT capability by path or tool name, with args exactly as that tool takes them; it runs the same checks as a direct call and adds no permission. Returns status ok with value, error with code, reason and retryable, or needs_human with a handoff a person must finish, so do not retry. Example: goat_call {path:\"thread.read\", args:{threadId:\"t1\"}}",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Runs target tools through their existing checks; the dispatcher has no separate profile capability.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Example",
+        "args": {
+          "path": "thread.list"
+        }
+      }
+    ],
+    "guide": "Find paths with goat_describe. Accepts {path, args} as well as aliases {name, arguments}, {tool, input}, and {resource, verb}; conflicting aliases are refused. An invalid_request for an argument the path does not take, or one that does not decode, carries details.expectedSignature, the path's arguments on one line.",
+    "idempotencyReason": "Dispatches through the target tool's own authorization and idempotency admission; args.clientRequestId belongs to that target. Caching the dispatcher would bypass target replay checks and freeze call-again flows.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "thread.start",
+    "name": "goat_thread_start",
+    "summary": "Delegate a child task",
+    "description": "Delegate a child task; it stays this thread's subagent. Completion wakes this thread; don't poll. A worker cannot start children; a parent may run at most four.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "providerInstanceId": {
+              "type": "string"
+            },
+            "instanceId": {
+              "type": "string",
+              "description": "Alias of providerInstanceId (the thread.launch modelSelection spelling); if both are sent they must match."
+            },
+            "model": {
+              "type": "string"
+            },
+            "options": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "boolean"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "runtimeMode": {
+          "type": "string",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "research",
+            "review",
+            "design",
+            "test",
+            "general"
+          ]
+        },
+        "continueFrom": {
+          "type": "string"
+        },
+        "isolation": {
+          "type": "string",
+          "enum": [
+            "shared",
+            "worktree"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "async",
+            "wait"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "nodeId",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Start a review round on another model",
+        "args": {
+          "task": "Review the diff on branch fix/flaky-checkout against dev. Report findings with path:line.",
+          "target": {
+            "providerInstanceId": "codex",
+            "model": "gpt-6.1-sol",
+            "options": {
+              "reasoningEffort": "high"
+            }
+          },
+          "clientRequestId": "checkout-review-1"
+        }
+      },
+      {
+        "title": "Start a child on another installed provider",
+        "args": {
+          "task": "Summarize the failing test output in tmp/ci.log.",
+          "target": {
+            "providerInstanceId": "antigravity"
+          },
+          "clientRequestId": "ci-summary-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "reconcile": "thread.list",
+    "guide": "Delegate a research lane, review round, or implementation slice from an active agent run in this GOAT thread. The child receives the supplied task prompt without parent conversation history. Use it for cross-provider work, a model your native subagent tool lacks, or an explicitly GOAT-owned child with its own live transcript; a native subagent only suits same-provider work when no model options are requested or inherited.\n\nName a provider and model as target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}; target.instanceId is accepted as an alias of providerInstanceId. Provider/model and modes inherit unless overridden. Options inherit only for the same provider instance and model. Explicit options override individual inherited values; [] or {} clears them. Set target.options with the model's advertised IDs and values, e.g. Codex {reasoningEffort: 'high'} or Claude {effort: 'max'}. The result's started names the child's providerInstanceId, model and options.\n\nAn explicit runtimeMode may not be above this thread's; an inherited one is this thread's. Leave runtimeMode unset unless the user asks for a supervised child; approval-required and auto-accept-edits can make it wait for a person on actions that need approval.\n\nPrefer mode='async' for long work. timeoutMs in mode='wait' limits the parent's wait and does not cancel the child. Async completion notifies and wakes this thread. Reuse clientRequestId for retries.",
+    "annotations": {
+      "title": "Delegate a child task",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "task": "The child's whole brief, up to 64 KB.",
+      "title": "The child thread's title in the sidebar.",
+      "target": "Where the child runs: {providerInstanceId, model, options}, e.g. {providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}; instance ids as in Settings > Providers. target.instanceId is accepted as an alias of providerInstanceId (both at once must match). Omitted fields inherit from this thread.",
+      "target.model": "A model id that instance lists.",
+      "model": "Older spelling of target.model; name the model once.",
+      "runtimeMode": "The child's runtime mode; omit to inherit. Never above this thread's.",
+      "timeoutMs": "For mode wait: how long this call blocks; waits above 60000 ms are clamped to 60000."
+    }
+  },
+  {
+    "path": "thread.fork",
+    "name": "goat_thread_fork",
+    "summary": "Fork a thread from a stable run using the existing fork command.",
+    "description": "Create a local fork from a stable run as your child. The source must be this thread or its direct child. Worker callers cannot fork. The child counts against the caller’s concurrent child budget and its runtime mode cannot exceed either source or caller.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "sourcePoint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "latest_stable"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "run"
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "runId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "checkpointId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "checkpointId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "current"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "worktree"
+                },
+                "includeUncommitted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "sourcePoint",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "args": {
+          "threadId": "child",
+          "sourcePoint": {
+            "type": "run",
+            "runId": "run"
+          },
+          "title": "Fork",
+          "workspace": {
+            "type": "worktree",
+            "includeUncommitted": true
+          },
+          "clientRequestId": "fork-1"
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to fork this thread. Choose latest_stable, a run, or a checkpoint as sourcePoint; checkpoint forks are not available yet. workspace {type:'worktree'} starts the fork on a new branch in a new GOAT-managed worktree at the source checkout's current HEAD and carries its uncommitted changes, except ignored files, unless includeUncommitted is false. Reuse clientRequestId for retries; the created thread retains the fork receipt while it exists. Acceptance does not mean a provider turn has completed.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "idempotencyReason": "P5-K fork receipts retain the caller-namespaced request key and reconcile retries."
+  },
+  {
+    "path": "thread.merge_back",
+    "name": "goat_thread_merge_back",
+    "summary": "Merge context from a thread back to a related thread in the same project.",
+    "description": "Merge context from a GOAT fork back to its parent, adding a followup to the target. Retry with the same clientRequestId to avoid a second transfer.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "targetThreadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "sourceThreadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "sourcePoint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "latest_stable"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "run"
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "runId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "checkpointId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "checkpointId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "targetThreadId",
+        "clientRequestId",
+        "sourcePoint"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "args": {
+          "sourceThreadId": "child",
+          "targetThreadId": "parent",
+          "sourcePoint": {
+            "type": "run",
+            "runId": "run"
+          },
+          "clientRequestId": "merge-1"
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "idempotencyReason": "P5-K's merge_back receipts retain settled results for 7 days, replaying the same accepted input after restart; uncertain outcomes remain unknown.",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit sourceThreadId to merge from this thread. The source must be a direct fork of targetThreadId with a matching origin epoch. Select a completed source run or latest_stable with sourcePoint. Checkpoints are not available yet.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "thread.organize",
+    "name": "goat_thread_organize",
+    "summary": "Organize a thread",
+    "description": "Pin, snooze, settle or archive a thread; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "pin",
+            "unpin",
+            "snooze",
+            "unsnooze",
+            "settle",
+            "unsettle",
+            "archive",
+            "unarchive",
+            "mark_unread"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "snoozedUntil": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "clientRequestId"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "snooze"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "snoozedUntil"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "snoozedUntil"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "examples": [
+      {
+        "title": "Snooze a child thread",
+        "args": {
+          "action": "snooze",
+          "threadId": "child",
+          "snoozedUntil": "2030-01-01T00:00:00Z",
+          "clientRequestId": "snooze-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "annotations": {
+      "title": "Organize a thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "thread.send",
+    "name": "goat_thread_send",
+    "summary": "Send to a GOAT thread",
+    "description": "Send a message to a thread on this machine, your child or any other, starting or steering a turn. mode interrupt stops the running turn and then starts a new turn with this message; to only stop a thread, use goat_thread_stop or goat_thread_interrupt.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "followup",
+            "collect",
+            "interrupt"
+          ]
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Send a follow-up that a retry cannot duplicate",
+        "args": {
+          "threadId": "<threadId>",
+          "text": "Rebase on dev and rerun the failing test.",
+          "clientRequestId": "followup-rebase-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "reconcile": "thread.read",
+    "guide": "Use clientRequestId for idempotent retries. Any thread on this machine can be messaged: your children and launches as their parent, any other thread when its runtime mode is not above yours (runtime_mode_escalation_denied otherwise). The message shows your thread as its sender. Archived threads, threads a person stopped (until their owner or the person resumes them) and your own thread are refused, and a thread in Plan mode cannot send. Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you.",
+    "annotations": {
+      "title": "Send to a GOAT thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread to message. With host, the id that host returned.",
+      "text": "The message, up to 64 KB. message is accepted as its alias.",
+      "mode": "steer adds it to the running turn, followup and collect queue it for the next turn, interrupt stops the running turn and starts a new one with this message (it never only stops)."
+    }
+  },
+  {
+    "path": "thread.turn_diff",
+    "name": "goat_thread_turn_diff",
+    "summary": "Read the code changes between two turns of a thread",
+    "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. The caller's result budget can cut the diff; truncated says when.",
+    "effect": "read",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "fromTurnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toTurnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ignoreWhitespace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "fromTurnCount",
+        "toTurnCount"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read what a thread's third turn changed",
+        "args": {
+          "threadId": "<threadId>",
+          "fromTurnCount": 2,
+          "toTurnCount": 3
+        }
+      }
+    ],
+    "guide": "Turn counts number completed turns: fromTurnCount 2, toTurnCount 3 is what the third turn changed. Read a narrower range when truncated is true. Only threads on this machine; the same caller check as goat_thread_read applies.",
+    "annotations": {
+      "title": "Read thread turn diff",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "threadId": "The thread whose checkpoints to compare; a thread on this machine.",
+      "ignoreWhitespace": "Leave out changes that only touch whitespace.",
+      "fromTurnCount": "Checkpoint to compare from: the number of turns completed before it.",
+      "toTurnCount": "Checkpoint to compare to; at least fromTurnCount."
+    }
+  },
+  {
+    "path": "thread.read",
+    "name": "goat_thread_read",
+    "summary": "Read a GOAT thread",
+    "description": "Read any thread's durable state and paginated messages: on this machine any thread, on another host what it allows.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "before": {
+          "type": "integer",
+          "description": "Items before this sequence number (beforePosition is accepted as its alias)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "afterPosition": {
+          "type": "integer",
+          "description": "Only items after this sequence number."
+        },
+        "tail": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The newest items; same as limit."
+        },
+        "view": {
+          "type": "string",
+          "enum": ["messages", "activity", "summary"]
+        },
+        "runLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Keep items of at most this many runs, newest first (at most 50)."
+        },
+        "maxCharsPerItem": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Cut each item's text to this many characters (at most 20000)."
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read a thread",
+        "args": {
+          "threadId": "<threadId>"
+        }
+      }
+    ],
+    "guide": "Pass before to read a page before a sequence number, afterPosition for items after one. limit (or tail) takes the newest items, 20 by default and at most 100. view messages keeps the conversation, activity the tool work, summary returns the thread's status, open questions and result without lines. Any thread on this machine can be read, not only your children; writes such as thread.send and thread.interrupt stay with the thread's parent or launcher.",
+    "annotations": {
+      "title": "Read a GOAT thread",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread to read. With host, the id that host returned."
+    }
+  },
+  {
+    "path": "thread.list",
+    "name": "goat_thread_list",
+    "summary": "List GOAT threads with scope metadata and budget-aware pagination",
+    "description": "List threads with explicit scope metadata (scope, total, totalAllProjects, hint) and budget-aware pagination. Bot and unbound threads default to allProjects: true; repo-bound threads default to own launched/child threads unless filters or allProjects: true are passed. Use thread.list to browse or filter; use thread.search for keyword search.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allProjects": {
+          "type": "boolean",
+          "description": "When true, list visible threads across all projects. Defaults to true for Bot and unbound/scratch threads when projectId is omitted; cannot be combined with projectId."
+        },
+        "allHosts": {
+          "type": "boolean",
+          "description": "List threads across bound mesh hosts, including unavailable host reports."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Restrict listing to one projectId. Cannot be combined with allProjects: true."
+        },
+        "status": {
+          "type": "string",
+          "description": "Single status filter shorthand (e.g. \"running\", \"idle\", \"needs_you\", \"completed\", \"failed\", \"cancelled\"). Merged with statuses if both are provided."
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Filter threads matching any listed status (\"running\", \"idle\", \"needs_you\", \"completed\", \"failed\", \"cancelled\")."
+        },
+        "includeFinished": {
+          "type": "boolean",
+          "description": "Include finished/idle threads (default true). Pass false to return only currently running/busy threads."
+        },
+        "detail": {
+          "type": "string",
+          "enum": ["summary", "full"],
+          "description": "Item detail level: \"summary\" (default) returns compact high-signal fields (threadId, title, projectId, status, foldState, model, branch, updatedAt, lastAnsweredLine<=160 chars); \"full\" returns complete thread cards on smaller pages."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum threads to return on this page (default 20, max 100). Pages may return fewer items with truncatedByBudget: true and nextCursor to stay cleanly under the 8 KB MCP reply limit."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous thread.list page."
+        },
+        "titleContains": {
+          "type": "string",
+          "description": "Case-insensitive substring filter on thread title."
+        },
+        "settled": {
+          "type": "boolean",
+          "description": "Filter by settled state (true = settled only, false = unsettled only)."
+        },
+        "snoozed": {
+          "type": "boolean",
+          "description": "Filter by snoozed state (true = snoozed only, false = unsnoozed only)."
+        },
+        "includeSubagents": {
+          "type": "boolean",
+          "description": "Include worker subagent threads in workspace/project scopes (default false, except the caller's own children in smart default mode)."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List threads across all projects (summary)",
+        "args": {
+          "allProjects": true,
+          "includeFinished": true,
+          "detail": "summary",
+          "limit": 20
+        }
+      },
+      {
+        "title": "Check on threads launched by the current repo-bound thread",
+        "args": {}
+      }
+    ],
+    "guide": "Use thread.list to browse or filter threads by scope, status, settled/snoozed state, or recency (use thread.search instead for full-text keyword search across titles and messages). Every response reports scope (\"all_projects\" | \"project\" | \"launched_by_self\"), total, totalAllProjects, returned, hasMore, truncatedByBudget, nextCursor, and an actionable hint whenever a narrower scope hides threads in other projects. Bot and scratch/unbound threads default to allProjects: true. Pages default to compact detail:\"summary\" and pack items cleanly under the 8 KB MCP reply budget; pass nextCursor until hasMore is false.",
+    "annotations": {
+      "title": "List GOAT threads",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "thread.wait",
+    "name": "goat_thread_wait",
+    "summary": "Wait for a GOAT thread",
+    "description": "Wait for a thread's run to end, a child's or any other thread's on this machine. This only reads state: timeout leaves work running.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "maximum": 60000
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Wait for a thread’s run to end",
+        "args": {
+          "threadId": "<threadId>",
+          "timeoutMs": 60000
+        }
+      }
+    ],
+    "guide": "Timeout does not interrupt work. A child's completion wakes this thread; do not poll. Waiting on a thread that is not your child only watches it: its own parent still gets the result, and no completion wakes you. Waits are limited to 60000 milliseconds.",
+    "annotations": {
+      "title": "Wait for a GOAT thread",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread to wait on. With host, the id that host returned.",
+      "timeoutMs": "How long to wait, at most 60000 milliseconds. A timeout leaves the run going."
+    }
+  },
+  {
+    "path": "queued_run.start",
+    "name": "goat_queued_run_start",
+    "summary": "Send a selected queued user message now.",
+    "description": "Start a selected queued user message while stopped. Stale selections are refused. Acceptance is not execution. Retry with the same clientRequestId within 24 hours.",
+    "guide": "Pass the queued input ID as queuedRunId. The target must be a direct child on this machine, and the input must still be queued while the thread is stopped. Refusals include restart_required, thread_running, not_queued, resend_held, not_allowed, not_available, thread_not_found, not_your_child, and no_active_run. Retry an identical request with the same key: only an identical retained key and arguments are deduplicated, for 24 hours after the first outcome; after that the key is free again. Use thread.read to inspect the thread after an uncertain response; never infer non-execution from a missing receipt, which may have expired.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "queuedRunId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
+      },
+      "required": ["threadId", "queuedRunId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [{ "title": "Start a selected queued user run", "args": { "threadId": "<threadId>", "queuedRunId": "<queuedRunId>", "clientRequestId": "start-1" } }],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": { "title": "Start a selected queued user run", "idempotentHint": false, "openWorldHint": true },
+    "parameters": {
+      "threadId": "The direct child thread whose queue contains the input.",
+      "queuedRunId": "The queued input ID.",
+      "clientRequestId": "Required key for idempotent retries."
+    }
+  },
+  {
+    "path": "thread.interrupt",
+    "name": "goat_thread_interrupt",
+    "summary": "Interrupt a GOAT thread",
+    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on. runId is required: read the child's active run with goat_thread_read or goat_thread_status first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
+    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread, or with host a thread this thread launched on that machine. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "host": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "stopCascade": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "threadId",
+        "runId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Interrupt a launched thread",
+        "args": {
+          "threadId": "thread-1",
+          "runId": "run-1",
+          "reason": "Launched with the wrong model",
+          "stopCascade": false,
+          "clientRequestId": "interrupt-1"
+        }
+      },
+      {
+        "title": "Interrupt a thread launched on another machine",
+        "args": {
+          "threadId": "thread-2",
+          "host": "studio",
+          "runId": "run-2",
+          "reason": "Wrong branch",
+          "stopCascade": false,
+          "clientRequestId": "interrupt-remote-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": {
+      "title": "Interrupt a GOAT thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread whose turn to interrupt.",
+      "runId": "The run to interrupt (required; read it with goat_thread_read).",
+      "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine.",
+      "reason": "Why it stops, recorded with the interruption.",
+      "stopCascade": "Not available yet.",
+      "clientRequestId": "Required key for idempotent retries."
+    }
+  },
+  {
+    "path": "thread.stop",
+    "name": "goat_thread_stop",
+    "summary": "Interrupt a GOAT thread",
+    "description": "Stop a child thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop a launched thread",
+        "args": {
+          "threadId": "thread-1"
+        }
+      },
+      {
+        "title": "Stop a thread launched on another machine",
+        "args": {
+          "threadId": "thread-2",
+          "host": "studio"
+        }
+      }
+    ],
+    "idempotencyReason": "Each call stops the current run; a repeat can stop a later run.",
+    "guide": "The target must be a child of the calling thread, or with host a thread this thread launched on that machine. Its queue is not held and no message is sent. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
+    "annotations": {
+      "title": "Interrupt a GOAT thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "threadId": "The thread whose turn to interrupt.",
+      "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine."
+    }
+  },
+  {
+    "path": "thread.report_result",
+    "name": "goat_thread_report_result",
+    "summary": "Report this thread's result",
+    "description": "Record or replace the structured result of this worker thread’s current run for its parent. Recording a result does not end the run.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Reports this thread's own result.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "blocked",
+            "cancelled"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Report that work is blocked",
+        "args": {
+          "outcome": "blocked",
+          "summary": "Needs a GitHub token with repo scope to push."
+        }
+      }
+    ],
+    "idempotencyReason": "A new report replaces the current run’s previous report.",
+    "guide": "Call once you finish a dispatched task, and call again to replace the report if the result changes. Set outcome to succeeded, failed, blocked when you need something you cannot get, or cancelled. Report only checked facts.",
+    "annotations": {
+      "title": "Report this thread's result",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "outcome": "succeeded, failed, blocked when you need something you cannot get, or cancelled.",
+      "summary": "What happened, up to 4000 characters."
+    }
+  },
+  {
+    "path": "user.send",
+    "name": "goat_send_to_user",
+    "summary": "user send",
+    "description": "Send a user notification once per run per kind.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Sends a message from the current run to its user; no profile capability covers this GOAT 2 path.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ack",
+            "result"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Example",
+        "args": {
+          "kind": "ack",
+          "text": "Working"
+        }
+      }
+    ],
+    "idempotencyReason": "The host accepts each kind at most once per run.",
+    "guide": "Send a notification; the host enforces once per run per kind."
+  },
+  {
+    "path": "request.ask",
+    "name": "goat_ask",
+    "summary": "Request a durable decision",
+    "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "question",
+            "approval",
+            "decision"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "consequence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label"
+            ]
+          }
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "recommended": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "description"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "allowCustomAnswer": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "header",
+              "question",
+              "options"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Ask whether to merge with a known failing check",
+        "args": {
+          "kind": "decision",
+          "summary": "Merge with the flaky e2e check failing?",
+          "detail": "The same e2e test fails on dev; the change itself passes its own tests.",
+          "options": [
+            {
+              "id": "merge",
+              "label": "Merge now",
+              "consequence": "Lands the fix; dev stays red on that test."
+            },
+            {
+              "id": "wait",
+              "label": "Wait for the e2e fix",
+              "consequence": "Holds the fix until the test is repaired."
+            }
+          ],
+          "clientRequestId": "merge-decision-1"
+        }
+      },
+      {
+        "title": "Ask the person to choose, two questions on one card",
+        "args": {
+          "kind": "question",
+          "summary": "How should I fix the failing tests?",
+          "questions": [
+            {
+              "id": "scope",
+              "header": "Scope",
+              "question": "Which tests should I fix first?",
+              "options": [
+                {
+                  "label": "Unit tests (Recommended)",
+                  "description": "Fast, isolated failures"
+                },
+                {
+                  "label": "E2E tests",
+                  "description": "Slower, need the dev server"
+                }
+              ]
+            },
+            {
+              "id": "pr",
+              "header": "Delivery",
+              "question": "How should I deliver the fix?",
+              "options": [
+                {
+                  "label": "One PR (Recommended)",
+                  "description": "Single review"
+                },
+                {
+                  "label": "Separate PRs",
+                  "description": "One per area"
+                }
+              ]
+            }
+          ],
+          "clientRequestId": "fix-tests-plan-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "reconcile": "thread.read",
+    "guide": "A decision requires at least two options; recommended names one of their ids. For choices, ask kind question with questions[{id, header, question, options[{label, description}]}]; put the option you recommend first and end its label with \" (Recommended)\". End your turn after asking: the person's answer arrives as a new message. The host returns a needs_human handoff.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "summary": "The decision, as one short question.",
+      "detail": "What the person needs to know to decide.",
+      "options": "Choices as {id, label, consequence}; a decision needs at least two.",
+      "questions": "1 to 4 questions shown in turn on one card, each {id, header (12 characters or fewer), question, options: 2 to 4 {label, description}}.",
+      "recommended": "decision: the option id you recommend.",
+      "expiresAt": "RFC 3339 time when the request closes unanswered. Expiry never approves: you are told it expired, which means no."
+    }
+  },
+  {
+    "path": "html.list",
+    "name": "goat_html_list",
+    "summary": "List saved HTML pages",
+    "description": "List this thread's saved HTML pages with attachment ids, environment-local paths, sizes and modification times. Use this to reconcile an html.render whose response was lost, even before its tool result appears in thread activity.",
+    "guide": "Inspect the returned environment-local files to identify the page before deciding to publish again. This lists saved files, not only pages the provider reported. Pages are ordered by attachment id; continue with nextCursor until null. The list reflects live files, so pages may disappear between reads.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {"type": "object", "properties": {"cursor": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": false},
+    "examples": [{"title": "List saved pages", "args": {"limit": 20}}],
+    "annotations": {"idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "path": "html.render",
+    "name": "html_render",
+    "summary": "Render HTML",
+    "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Preview it with goat_html_preview first. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Renders into the calling thread only.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512000
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "height": {
+          "type": "integer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Show a small chart above the reply",
+        "args": {
+          "html": "<!doctype html><html><head><style>.bar{height:12px;background:var(--chart-1);border-radius:var(--radius)}</style></head><body><div class='bar' style='width:60%'></div></body></html>",
+          "title": "Build times",
+          "height": 120,
+          "clientRequestId": "build-times-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "reconcile": "html.list",
+    "guide": "The reader already sees the page, so the reply adds only what the page doesn't say. GOAT fits the frame to the page's height at each reader's width. On mobile, a height below the page's contentHeight caps the frame there, and the rest scrolls inside it; web and desktop fit the whole page, up to 20000px. Write one self-contained document with inline <style> and <script>. Local images written as absolute file paths (src=\"/abs/shot.png\", CSS url(/abs/bg.webp), or a JS string) are inlined automatically; remote http(s) URLs, such as a CDN chart library, load as-is. A page already on disk can be passed as `path` to an absolute .html file instead of being retyped; only a full-access thread may pass a path. Frame width is reply width (728px desktop, about 360px phones), on the thread background. Leave html, body, and the outer element with no background color, no outer card, border, banner title, or side padding. This wins over any rule that sets a page background. A box that needs its own background gets 16px padding and var(--radius) corners. Give charts fixed pixel heights. Let content set the height. Do not use vh units or height:100% on html or body. Both are rejected or loop. Use theme CSS variables on :root, not fixed colors: --background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive, and warning also have -surface), --chart-1 to --chart-6, --radius, --font-sans, --font-mono. The base sheet sets background, text, and font.",
+    "annotations": {
+      "title": "Render HTML",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "path": "Absolute .html file path.",
+      "html": "Inline HTML.",
+      "title": "Short name for the page.",
+      "height": "The frame height in CSS pixels, 80-2000: the height the page needs at 728px wide. A lower height makes long content scroll inside the frame on mobile only."
+    }
+  },
+  {
+    "path": "bot.notes_read",
+    "name": "goat_bot_notes_read",
+    "summary": "Read your bot notes",
+    "description": "From a bot session, read the bot's standing notes: the newest ones, plus older notes that match query.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Find an older note",
+        "args": {
+          "query": "deploy key"
+        }
+      }
+    ],
+    "guide": "Your session already started with your newest notes; read again to find older notes about something specific.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "query": "Words to match older notes against."
+    }
+  },
+  {
+    "path": "bot.notes_change",
+    "name": "goat_bot_notes_change",
+    "summary": "Change your bot notes",
+    "description": "From a bot session, save a note a person's message asked for, or correct an earlier one with replaces. Retry with the same clientRequestId to save it once.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Changes only the notes of the bot behind the calling thread.",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "replaces": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Remember a rule",
+        "args": {
+          "note": "Open PRs as drafts",
+          "clientRequestId": "note-1"
+        }
+      },
+      {
+        "title": "Correct a rule",
+        "args": {
+          "note": "Open PRs ready for review",
+          "replaces": "Open PRs as drafts",
+          "clientRequestId": "note-2"
+        }
+      }
+    ],
+    "guide": "Save a note only when the person asked you to remember or change something; quote their rule in your own words in one line. To correct a note, pass its old text as replaces: the new line replaces it. A saved note reaches your session from its next start.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "note": "The note, one line, at most 500 characters.",
+      "replaces": "The text of the earlier note this one replaces.",
+      "clientRequestId": "Saves the note once across retries."
+    },
+    "idempotency": "key",
+    "reconcile": "bot.notes_read"
+  },
+  {
+    "path": "handoff.create",
+    "name": "request_secret",
+    "aliases": [
+      "goat_handoff_create"
+    ],
+    "summary": "Request a secret from the user",
+    "description": "Ask for one standalone secret per private card; never combine separate secrets. Use kind login or card for those structured handoffs. Returns a one-use secretRef. With wait:false, collect the answer using the same clientRequestId before the turn ends. Keep secrets out of chat and never invent them.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "login",
+            "card",
+            "code",
+            "secret"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "placeholder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "secretRef",
+            "file"
+          ]
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "wait": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "label",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Ask the user for a webhook signing secret",
+        "args": {
+          "label": "GitHub webhook secret",
+          "reason": "Signs GitHub's webhook deliveries. Copy it from the repository's Settings → Webhooks."
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "idempotencyReason": "clientRequestId names the request's card, so a repeat collects the same request's answer instead of asking again.",
+    "guide": "The card accepts tokens, API keys, signing secrets and passwords. By default the call waits for an answer; wait:false normally returns a pending needs_human handoff immediately, but falls back to waiting if the card has no handoff. An active run owned by this MCP provider session is required. A saved value stays in the server secret store and never appears in the tool result or transcript. Pass the reference to a tool that consumes it, such as goat_schedule_create’s signature.secretRef. For a sign-in page, set origin and pass a single-secret ref to goat_preview_fill_secret. For a username and password, request kind login and pass its ref to goat_preview_fill_login; login refs are bound to the requesting thread and origin. For a payment card, request kind card with origin and pass its ref to goat_preview_fill_card. Successful consumption deletes the saved value; unused references expire after 24 hours. A person cannot answer a pending request once its run has ended.",
+    "annotations": {
+      "title": "Request a secret from the user",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "parameters": {
+      "placeholder": "Hint shown in the empty field, such as whsec_..."
+    },
+    "capability": "none",
+    "capabilityReason": "Asks a person for a secret; the person decides."
+  },
+  {
+    "path": "handoff.withdraw",
+    "name": "goat_handoff_withdraw",
+    "summary": "Withdraw an open approval this thread asked for",
+    "description": "Withdraw an approval this thread asked for that a person has not answered yet. A thread holds one open approval at a time: while one is open, asking for another is refused with the open one's handoffId. Withdraw it to ask for something else, or end the turn and wait for the answer.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handoffId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handoffId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Withdraw an open handoff",
+        "args": {
+          "handoffId": "sec_example"
+        }
+      }
+    ],
+    "idempotencyReason": "Withdrawing ends the card once; a repeat finds it already ended and changes nothing.",
+    "guide": "Only the asking thread can withdraw its approval, and only while it is pending or opened. The card ends as cancelled by the agent, so the thread gets no wake for it and the person can no longer approve it. Computer use and browser tab requests keep their own flows and cannot be withdrawn here. An approval a person already answered stays as it is: an approved one remains usable for its change until that change succeeds once or the approval expires.",
+    "annotations": {
+      "title": "Withdraw an approval",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "capability": "none",
+    "capabilityReason": "Ends only a request this thread made; it grants nothing."
+  },
+  {
+    "path": "decision.list",
+    "name": "goat_decision_list",
+    "summary": "List open decisions and questions of this thread and its workers.",
+    "description": "List the decisions and questions asked in this thread and in the worker threads it started, as inbox items with their asking thread (from.threadId) and parent (from.parentThreadId): open ones by default, or history with status answered, expired or withdrawn. Example: goat_decision_list {status: \"open\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "answered",
+            "expired",
+            "withdrawn"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Open items",
+        "args": {
+          "status": "open"
+        }
+      }
+    ],
+    "guide": "Listing does not answer an item. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "status": "Only open items are listed."
+    }
+  },
+  {
+    "path": "decision.read",
+    "name": "goat_decision_get",
+    "summary": "Read one open decision or question by id.",
+    "description": "Read one open durable decision or projected pending question by id, with its asking thread and parent. Example: goat_decision_get {id: \"pending:thr_…:ask_…\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read an item",
+        "args": {
+          "id": "pending:thr_1:ask_2"
+        }
+      }
+    ],
+    "guide": "Use the id from goat_decision_list: decision:<threadId>:<requestId> or pending:<threadId>:<requestId>.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id."
+    }
+  },
+  {
+    "path": "decision.answer",
+    "name": "goat_decision_answer",
+    "summary": "Answer a worker's open decision with optionId, or its question with answers, plus reason.",
+    "description": "Answer an open decision or question asked by a worker thread you started. Example: goat_decision_answer {id: \"decision:thr_…:ask_…\", optionId: \"sqlite\", reason: \"The task says no new servers\"}.",
+    "effect": "destructive",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "optionId": {
+          "type": "string"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "decline"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pick an option",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "optionId": "sqlite",
+          "reason": "The task says no new servers"
+        }
+      }
+    ],
+    "guide": "Use optionId for a durable decision; for a projected question send answers {questionId: label}. A reason is required. Approvals and sign-ins need the person and are refused here. Silence never approves. The answer goes to the asking thread as a new message.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "optionId": "A decision's chosen option id.",
+      "answers": "A question's answers by question id.",
+      "decision": "Not accepted from agents (approvals need the person).",
+      "reason": "Why, 1 to 2000 characters."
+    },
+    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found.",
+    "capability": "none",
+    "capabilityReason": "Only a thread that started the asking worker answers; approvals and sign-ins need the person."
+  },
+  {
+    "path": "decision.escalate",
+    "name": "goat_decision_escalate",
+    "summary": "Hand an open decision or question from a thread you started to the person, with a reason.",
+    "description": "Hand an open decision or question from a worker thread you started to the person when you cannot or should not answer it. Records who escalated, when and why; it reaches the person's inbox right away and stays open until someone answers. Example: goat_decision_escalate {id: \"decision:thr_…:ask_…\", reason: \"Needs the user's approval to deploy\"}.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Hand a decision to the person",
+        "args": {
+          "id": "decision:thr_1:ask_2",
+          "reason": "Needs the user's approval to deploy"
+        }
+      }
+    ],
+    "guide": "Only the parent the item was routed to may escalate, and only while the item is open. Use the id from the wake message or goat_decision_list. The first escalation is kept; repeating it returns the item unchanged. Escalating never answers or approves anything.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "id": "The item id.",
+      "reason": "Why the person must decide, 1 to 2000 characters."
+    },
+    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing.",
+    "capability": "none",
+    "capabilityReason": "Restricted to the asking thread's local parent agent; it records a hand-off and grants nothing."
+  },
+  {
+    "path": "screen.run",
+    "listing": "screen",
+    "name": "goat_screen_run",
+    "summary": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps",
+    "description": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps. Input: code, an optional one-line title for the timeline row, optional reset and lowering-only limits. Returns receipts and availability; images are separate content blocks.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Runs a cell only against the calling thread's own screen targets, behind the engine capability gate and per-target admission.",
+    "requires": "thread",
+    "examples": [
+      {
+        "title": "A screen cell",
+        "args": {"code":"return 1"}
+      }
+    ],
+    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
+    "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
+    "annotations": {"idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "path": "remote_update.status",
+    "name": "goat_remote_update_status",
+    "summary": "Read remote update status for one machine or the fleet snapshot",
+    "description": "Read the non-blocking remote update status for a target machine or return the full tracked fleet snapshot.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read remote update snapshot",
+        "args": {}
+      }
+    ],
+    "guide": "Call with target (device id, node id, or alias) to inspect one machine, or omit target for the full snapshot.",
+    "annotations": {
+      "title": "Read remote update status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "remote_update.pre_stage",
+    "name": "goat_remote_update_pre_stage",
+    "summary": "Pre-stage a verified release artifact on a registered remote machine",
+    "description": "Stage a verified release artifact on a registered remote machine without restarting it. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transferMode": {
+          "type": "string",
+          "enum": ["host_push", "remote_self_download"]
+        },
+        "stagedPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checksumSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "version", "transferMode", "stagedPath", "checksumSha256", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pre-stage a remote release",
+        "args": {
+          "target": "dev-linux-1",
+          "version": "1.2.0",
+          "transferMode": "remote_self_download",
+          "stagedPath": "/opt/goat2/versions/1.2.0",
+          "checksumSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "clientRequestId": "ru-stage-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only; child and worker threads are refused. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Pre-stage remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "remote_update.apply_staged_restart",
+    "name": "goat_remote_update_apply_staged_restart",
+    "summary": "Apply a pre-staged release with an atomic rollback guard",
+    "description": "Apply a matching pre-staged release with verification and atomic rollback on failure. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "expectedVersion", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Apply pre-staged release",
+        "args": {
+          "target": "dev-linux-1",
+          "expectedVersion": "1.2.0",
+          "clientRequestId": "ru-apply-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only. Fails closed and atomically rolls back if restart or verification fails. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Apply staged remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "remote_update.rollback",
+    "name": "goat_remote_update_rollback",
+    "summary": "Atomically roll back a remote machine to its previous version",
+    "description": "Roll back a remote machine to its recorded previous version under the single-flight lock. Top-level owner threads only; requires a configured remote update transport executor (returns unavailable otherwise).",
+    "effect": "write",
+    "capability": "hub.manage",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "remote_update.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["target", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Roll back remote machine",
+        "args": {
+          "target": "dev-linux-1",
+          "reason": "operator rollback",
+          "clientRequestId": "ru-rollback-1"
+        }
+      }
+    ],
+    "guide": "Top-level owner threads only. Refuses unknown targets and concurrent in-flight operations. Reconcile with remote_update.status.",
+    "annotations": {
+      "title": "Roll back remote update",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "code.run",
+    "listing": "code_mode",
+    "name": "goat_run",
+    "summary": "Run a sandboxed JavaScript cell chaining GOAT tools",
+    "description": "Run a sandboxed JS cell chaining GOAT tools: goat.call(path,args), goat.describe(q), goat.parallel([...]) (read-only), goat.task(args) (async). Example: const t=await goat.call('thread.list',{limit:5}); const r=await goat.call('thread.read',{threadId:t.threads[0].id}); return await goat.call('memory.search',{query:r.title});",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Routes every inner goat.call through the calling thread's normal MCP capability, approval, and idempotency checks; adds no permission.",
+    "requires": "thread",
+    "examples": [
+      {
+        "title": "Chain calls",
+        "args": {"code": "return 1"}
+      }
+    ],
+    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 32 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
+    "idempotencyReason": "Multi-step cell with host-authoritative lineageId journal and deterministic step replay on resume.",
+    "annotations": {"idempotentHint": false, "openWorldHint": true}
+  }
+]
