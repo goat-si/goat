@@ -15,8 +15,16 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 fn thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
     nonempty(d).map(ThreadId)
 }
-fn project_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ProjectId, D::Error> {
-    nonempty(d).map(ProjectId)
+fn nullable_project_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProjectId>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    match value {
+        Some(s) if s.is_empty() || s.trim() != s => {
+            Err(serde::de::Error::custom("invalid project id"))
+        }
+        value => Ok(value.map(ProjectId)),
+    }
 }
 fn optional_nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     nonempty(d).map(Some)
@@ -35,6 +43,9 @@ fn nullable_nonempty_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sche
 }
 fn nullable_string_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["string", "null"]})
+}
+fn nullable_project_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["string", "null"], "minLength": 1})
 }
 fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let values = Vec::<String>::deserialize(d)?;
@@ -530,9 +541,9 @@ pub struct PullRequestLinkedThread {
     #[serde(deserialize_with = "thread_id")]
     #[schemars(with = "String", length(min = 1))]
     pub id: ThreadId,
-    #[serde(deserialize_with = "project_id")]
-    #[schemars(with = "String", length(min = 1))]
-    pub project_id: ProjectId,
+    #[serde(deserialize_with = "nullable_project_id")]
+    #[schemars(schema_with = "nullable_project_id_schema", required)]
+    pub project_id: Option<ProjectId>,
     pub title: String,
     #[serde(deserialize_with = "Option::<String>::deserialize")]
     #[schemars(schema_with = "nullable_string_schema", required)]

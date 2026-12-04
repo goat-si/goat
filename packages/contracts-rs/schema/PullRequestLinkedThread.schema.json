@@ -14,7 +14,10 @@
     },
     "projectId": {
       "minLength": 1,
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "settled": {
       "type": "boolean"

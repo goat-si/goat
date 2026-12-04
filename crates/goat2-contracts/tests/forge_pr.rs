@@ -64,3 +64,14 @@ fn linked_threads_carry_thread_metadata() {
         serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(result).unwrap(), value);
 }
+
+#[test]
+fn linked_thread_allows_null_project_id_but_requires_the_field() {
+    let value =
+        json!({"threads":[{"id":"t1","projectId":null,"title":"Thread","archivedAt":null}]});
+    let parsed: goat2_contracts::PullRequestLinkedThreads =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let missing = json!({"threads":[{"id":"t1","title":"Thread","archivedAt":null}]});
+    assert!(serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(missing).is_err());
+}

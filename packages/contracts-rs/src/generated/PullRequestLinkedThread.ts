@@ -2,4 +2,4 @@
 import type { ProjectId } from "./ProjectId.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
-export type PullRequestLinkedThread = { id: ThreadId, projectId: ProjectId, title: string, archivedAt: string | null, settled?: boolean, };
+export type PullRequestLinkedThread = { id: ThreadId, projectId: ProjectId | null, title: string, archivedAt: string | null, settled?: boolean, };

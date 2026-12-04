@@ -978,6 +978,48 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
         reply["value"]["pullRequestLinkedThreads"]["threads"],
         json!([{"id":thread_id,"projectId":project,"title":"Linked thread","archivedAt":null,"settled":true}])
     );
+    let projectless = goat2_contracts::ThreadId::new(
+        start_thread_keyed(&host, "projectless", workspace.path()).await,
+    );
+    host.forge().link_thread_pr(
+        projectless.clone(),
+        workspace.path().to_path_buf(),
+        sample_detail(PullRequestChecksState::Passing, "success").summary,
+    );
+    let newest = std::cmp::max(thread_id.clone(), projectless.clone());
+    host.store()
+        .append(
+            &newest,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    title: Some("Newest".into()),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let older = if newest == thread_id {
+        &projectless
+    } else {
+        &thread_id
+    };
+    assert!(
+        host.store().card(&newest).unwrap().updated_at
+            > host.store().card(older).unwrap().updated_at
+    );
+    send_json(&mut ws, json!({"type":"pull_request_linked_threads","reqId":"links-order","clientRequestId":"links-order","cwd":workspace.path(),"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}})).await;
+    let ordered = recv_until(&mut ws, |v| v["reqId"] == "links-order").await;
+    let rows = ordered["value"]["pullRequestLinkedThreads"]["threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{ordered}");
+    assert_eq!(rows[0]["id"], newest.as_str());
+    assert_eq!(
+        rows.iter()
+            .find(|row| row["id"] == projectless.as_str())
+            .unwrap()["projectId"],
+        Value::Null
+    );
     host.shutdown().await;
     server.abort();
 }

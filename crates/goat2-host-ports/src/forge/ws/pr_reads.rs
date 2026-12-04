@@ -137,30 +137,35 @@ pub async fn execute(
             ))
         }
         PrRead::LinkedThreads(reference) => {
-            let threads = forge
+            let mut threads: Vec<_> = forge
                 .pull_request_linked_threads(&reference)
                 .into_iter()
                 .filter(|id| visible_thread.is_none_or(|visible| visible == id))
                 .filter_map(|id| {
                     let card = host.store().card(&id)?;
-                    let project_id = card.project_id?;
-                    Some(goat2_contracts::PullRequestLinkedThread {
-                        id,
-                        project_id,
-                        title: card.title,
-                        archived_at: card.archived_at,
-                        // v1 apps/server/src/pullRequest/linkedThreads.ts:40-41.
-                        settled: Some(
-                            card.settled_at.is_some()
-                                || card.settled_override
-                                    == Some(goat2_contracts::SettledOverride::Settled),
-                        ),
-                    })
+                    let updated_at = card.updated_at.clone();
+                    Some((
+                        updated_at,
+                        goat2_contracts::PullRequestLinkedThread {
+                            id,
+                            project_id: card.project_id,
+                            title: card.title,
+                            archived_at: card.archived_at,
+                            // v1 apps/server/src/pullRequest/linkedThreads.ts:40-41.
+                            settled: Some(
+                                card.settled_at.is_some()
+                                    || card.settled_override
+                                        == Some(goat2_contracts::SettledOverride::Settled),
+                            ),
+                        },
+                    ))
                 })
                 .collect();
+            // v1 linkedThreads.ts:47-56 sorts newest first; the host's id ordering breaks ties.
+            threads.sort_by(|a, b| b.0.cmp(&a.0));
             result.pull_request_linked_threads =
                 Some(Box::new(goat2_contracts::PullRequestLinkedThreads {
-                    threads,
+                    threads: threads.into_iter().map(|(_, thread)| thread).collect(),
                 }));
         }
     }
