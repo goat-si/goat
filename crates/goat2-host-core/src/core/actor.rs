@@ -57,6 +57,76 @@ pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
+/// True when the queued text is its author's own words, so a `$name` in it may run a provider's
+/// native skill: a local person's message, or one a local GOAT agent sent naming its own thread.
+/// A peer's launch or send and an outside MCP client's message name no local sender thread, and
+/// a peer's text carries host-added notes (the reporting note, the sender note), so their
+/// mentions never dispatch natively; the host still injects its own skills for them.
+pub(super) fn is_native_skill_author(q: &QueuedInput) -> bool {
+    match q.created_by {
+        Some(goat2_contracts::Actor::Agent) => q.sender_thread_id.is_some(),
+        _ => matches!(q.source, InputSource::User),
+    }
+}
+
+#[cfg(test)]
+mod native_skill_author_tests {
+    use super::*;
+
+    fn queued(
+        source: InputSource,
+        created_by: Option<goat2_contracts::Actor>,
+        sender: Option<&str>,
+    ) -> QueuedInput {
+        QueuedInput {
+            input_id: InputId::new("input"),
+            text: "check with $review".into(),
+            mode: InputMode::Followup,
+            source,
+            attachments: vec![],
+            context_records: vec![],
+            created_by,
+            sender_thread_id: sender.map(ThreadId::from),
+            creation_source: None,
+        }
+    }
+
+    #[test]
+    fn only_local_people_and_local_agents_author_native_skill_mentions() {
+        use goat2_contracts::Actor;
+        let authored = |q: &QueuedInput| {
+            super::super::side_chat::queued_engine_input(q, "")
+                .authored_text
+                .is_some()
+        };
+        // A person typing in this host's composer.
+        assert!(authored(&queued(InputSource::User, None, None)));
+        // A local agent's thread.start / thread.send names its own thread.
+        assert!(authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        assert!(authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            Some("thr_local")
+        )));
+        // A peer's remote launch (remote_dispatch.rs: User + Agent, no local sender) and a
+        // peer's remote send (System + Agent, no local sender, sender note in the text).
+        assert!(!authored(&queued(
+            InputSource::User,
+            Some(Actor::Agent),
+            None
+        )));
+        assert!(!authored(&queued(
+            InputSource::System,
+            Some(Actor::Agent),
+            None
+        )));
+    }
+}
+
 fn prepare_turn_source(
     input: &mut crate::engine::EngineInput,
     original: &str,
