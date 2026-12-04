@@ -131,7 +131,6 @@ import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
-import { SideChatParentRow } from "./SideChatParentRow";
 import { ThreadCreationFailedSlot } from "./ThreadCreationFailedSlot";
 import { CompactBeforeSendNotice } from "./CompactBeforeSendNotice";
 import {
@@ -1562,7 +1561,6 @@ function ThreadDetailBody(
                     if (Platform.OS === "ios") userInputPanelsTop.set(height);
                   }}
                 >
-                  <SideChatParentRow thread={props.selectedThread} />
                   {!props.draftMode &&
                   props.serverConfig?.environment.capabilities.worktreeRestore === true ? (
                     <LiveThreadWorkspaceBanner

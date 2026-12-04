@@ -48,11 +48,12 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE,
-    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
-    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
-    Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
+    MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS,
+    MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD,
+    MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
 };
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
@@ -292,6 +293,12 @@ pub struct LocalLaunchBinding {
     #[serde(default)]
     pub report_receipts: HashMap<String, OriginReportReceipt>,
     pub created_at: String,
+    /// Log seq of the launched thread through which every `RunFinished` has been handled (its
+    /// wake appended to the launcher, or the launcher gone). A restart resumes the watcher here,
+    /// as [RemoteOriginBinding::completion_seq] does, so a run that ended while this host was
+    /// stopping (or that the restart settled) still wakes the launcher once.
+    #[serde(default)]
+    pub completion_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -640,6 +647,10 @@ impl RemoteDispatchService {
                 }
             }
             if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
+                let mut binding = binding;
+                if binding.completion_seq.is_none() {
+                    binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
+                }
                 spawn_remote_completion_watcher(host.clone(), binding);
             }
         }
@@ -680,11 +691,15 @@ impl RemoteDispatchService {
                 && binding.report_delivery == ReportDeliveryMode::Wake
                 && launcher_card.is_some()
             {
+                let resume = binding
+                    .completion_seq
+                    .or_else(|| legacy_resume_seq(host, &binding.thread_id));
                 spawn_local_completion_watcher(
                     host.clone(),
                     binding.thread_id,
                     binding.launcher_thread_id,
                     binding.correlation_id,
+                    resume,
                 );
             }
         }
@@ -698,16 +713,22 @@ impl RemoteDispatchService {
         }
     }
 
-    /// Records that question and run-end wakes through `seq` have been handled.
+    /// Records that question and run-end wakes through `seq` have been handled, for a thread
+    /// launched from another machine or from a thread on this one.
     fn record_completion_handled(&self, thread_id: &ThreadId, seq: u64) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(binding) = guard.persisted.origin_bindings.get_mut(thread_id.as_str()) else {
+        let persisted = &mut guard.persisted;
+        let done = if let Some(binding) = persisted.origin_bindings.get_mut(thread_id.as_str()) {
+            &mut binding.completion_seq
+        } else if let Some(binding) = persisted.local_launches.get_mut(thread_id.as_str()) {
+            &mut binding.completion_seq
+        } else {
             return;
         };
-        if binding.completion_seq.is_some_and(|done| done >= seq) {
+        if done.is_some_and(|done| done >= seq) {
             return;
         }
-        binding.completion_seq = Some(seq);
+        *done = Some(seq);
         self.persist_locked(&guard.persisted);
     }
 
@@ -777,17 +798,22 @@ pub(crate) struct PeerRpcClient {
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
+    supports_interaction_mode: bool,
     supports_send_mode: bool,
     supports_remote_stop: bool,
     supports_ui_start: bool,
+    supports_ui_start_interaction: bool,
     supports_ui_new_thread_options: bool,
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
     supports_ui_thread_commands: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION].
+    supports_ui_thread_interaction: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_DELETE_ARCHIVE].
     supports_ui_delete_archive: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
@@ -929,6 +955,11 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_UI_REMOTE_PANELS);
+    let supports_ui_remote_settings = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_UI_REMOTE_SETTINGS);
     let supports_ui_mark_read = hello
         .hello
         .capabilities
@@ -957,6 +988,11 @@ async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
+        supports_interaction_mode: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_INTERACTION),
         supports_send_mode: hello
             .hello
             .capabilities
@@ -968,13 +1004,24 @@ async fn open_and_handshake_peer_rpc(
             .iter()
             .any(|c| c == MESH_CAP_REMOTE_STOP),
         supports_ui_start,
+        supports_ui_start_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_START_INTERACTION),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_settings,
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
+        supports_ui_thread_interaction: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION),
         supports_ui_delete_archive: hello
             .hello
             .capabilities
@@ -1450,6 +1497,22 @@ pub(crate) async fn ui_start_remote(
             ),
         ));
     }
+    if (request.interaction_mode.is_some()
+        || selects_plan(
+            None,
+            request.runtime_mode.as_ref(),
+            Some(&request.model_selection),
+        ))
+        && !client.supports_ui_start_interaction
+    {
+        return Err(Refused::passing(
+            Reason::NotAllowed,
+            format!(
+                "{} cannot preserve the requested interaction mode; update it from Fleet",
+                client.peer_name
+            ),
+        ));
+    }
     let peer_name = client.peer_name.clone();
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiStartThread { request })
         .await
@@ -1629,6 +1692,14 @@ fn resolve_outside_client_model_selection(
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_thread_launch(caller, &args) {
         return err;
     }
@@ -1683,7 +1754,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 false,
             );
         }
-        let is_plan = crate::core::is_plan_mode_card(&card);
+        let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         if is_plan
             && matches!(
                 args.workspace_strategy,
@@ -1697,24 +1768,29 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     let effective_runtime_mode =
         start_runtime_mode(args.runtime_mode.clone(), Some(&caller_runtime_mode));
-    let mut forwarded_model_selection = args.model_selection;
-    if caller_is_plan && let Some(ref card) = caller_card {
-        match &forwarded_model_selection {
-            Some(sel) => {
-                if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
+    let child_interaction_mode = match crate::core::child_interaction_mode(
+        caller_is_plan,
+        args.interaction_mode.map(|mode| match mode {
+            goat2_contracts::LaunchInteractionMode::Default => {
+                goat2_contracts::ChildInteractionMode::Default
             }
-            None => {
-                if !crate::core::is_plan_mode_selection(
-                    &effective_runtime_mode,
-                    &card.engine.model_selection,
-                ) {
-                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
-                }
-                forwarded_model_selection = Some(card.engine.model_selection.clone());
+            goat2_contracts::LaunchInteractionMode::Plan => {
+                goat2_contracts::ChildInteractionMode::Plan
             }
-        }
+        }),
+        "thread.launch",
+    ) {
+        Ok(mode) => mode,
+        Err(error) => return *error,
+    };
+    let forwarded_model_selection = args.model_selection;
+    if caller_is_plan
+        && forwarded_model_selection
+            .as_ref()
+            .and_then(|s| s.options.as_ref())
+            .is_some_and(|options| crate::core::options_drop_plan_mode(options))
+    {
+        return crate::core::interaction_mode_escalation_denied_error("thread.launch");
     }
     let remote_host = match resolve_target_host(host, args.host.as_deref()) {
         Ok(h) => h,
@@ -1732,6 +1808,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
+        // nothing remote; the caller's runtime mode travels as the peer's ceiling.
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A thread in Plan mode cannot launch work on another machine.",
+                false,
+            );
+        }
         let forwarded_runtime_mode = if caller_is_plan {
             Some(effective_runtime_mode.clone())
         } else {
@@ -1750,6 +1836,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.scratch,
             forwarded_model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             args.workspace_strategy,
             args.message,
             notify_on_completion,
@@ -1759,11 +1846,41 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .await;
     }
 
+    // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
+    let prewarm = forwarded_model_selection.as_ref().or(caller_card
+        .as_ref()
+        .map(|card| &card.engine.model_selection));
+    if let Some(selection) = prewarm {
+        let _ =
+            crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
+    }
+    let prewarmed = prewarm.is_some();
+
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
     let _fenced = match fence_caller(host, caller).await {
         Ok(g) => g,
         Err(e) => return e,
     };
+    if let Some(ref caller_card) = caller_card {
+        let Some(current_caller) = host.inner.store.card(&caller.thread_id) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            );
+        };
+        if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
+            || current_caller.engine != caller_card.engine
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during launch; retry the request.",
+                false,
+            );
+        }
+    }
     if outside_client.is_some()
         && args.project_id.is_none()
         && args.cwd.is_none()
@@ -1844,6 +1961,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             },
         },
     };
+    let plan_support = if prewarmed {
+        crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)
+    } else {
+        // An outside client's default model is known only here; the probe wait is bounded.
+        crate::core::check_child_plan_support(host, &selection, &child_interaction_mode).await
+    };
+    if let Err(error) = plan_support {
+        return *error;
+    }
     let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
@@ -1874,7 +2000,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode: Some(child_interaction_mode),
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode,
@@ -1916,6 +2042,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     next_report_seq: 0,
                     report_receipts: HashMap::new(),
                     created_at: now_rfc3339(),
+                    completion_seq: None,
                 },
             );
             host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -1937,6 +2064,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 card.id.clone(),
                 caller.thread_id.clone(),
                 correlation_id.clone(),
+                None,
             );
         }
     }
@@ -2017,6 +2145,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
 /// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+    if args.interaction_mode.is_some() && !host.inner.opts.plan_mode_enabled {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "interaction mode is not enabled",
+            false,
+        );
+    }
     if let Err(err) = precheck_task_create(caller, &args) {
         return err;
     }
@@ -2100,9 +2236,25 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             .as_ref()
             .and_then(|t| t.options.as_ref())
             .map(options_to_vec);
-        let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+        let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
+        let child_interaction_mode = match crate::core::child_interaction_mode(
+            caller_is_plan,
+            args.interaction_mode,
+            "Remote task",
+        ) {
+            Ok(mode) => mode,
+            Err(error) => return *error,
+        };
         if caller_is_plan && args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
+        }
+        if caller_is_plan {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A thread in Plan mode cannot delegate work to another machine.",
+                false,
+            );
         }
         if caller_is_plan
             && requested_options
@@ -2190,6 +2342,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             None,
             model_selection,
             forwarded_runtime_mode,
+            child_interaction_mode,
             workspace_strategy,
             Some(remote_task),
             true,
@@ -2207,6 +2360,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     });
     let role = args.role;
     let input = ThreadStartMcpInput {
+        interaction_mode: args.interaction_mode,
         task: args.task,
         title: args.title,
         cwd: args.cwd,
@@ -2400,6 +2554,7 @@ async fn launch_on_remote_peer(
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: goat2_contracts::ProviderInteractionMode,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -2447,6 +2602,70 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if matches!(
+        interaction_mode,
+        goat2_contracts::ProviderInteractionMode::Plan
+    ) && !client.supports_interaction_mode
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' does not support enforcing Plan mode."),
+            false,
+        );
+    }
+    if !client.supports_interaction_mode
+        && model_selection
+            .as_ref()
+            .or(caller_card.map(|card| &card.engine.model_selection))
+            .is_some_and(|selection| {
+                crate::core::is_plan_mode_selection(
+                    &start_runtime_mode(runtime_mode.clone(), Some(&caller_runtime_mode)),
+                    selection,
+                )
+            })
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("Peer '{peer_host}' cannot preserve the requested interaction mode."),
+            false,
+        );
+    }
+    {
+        let _fenced = match fence_caller(host, caller).await {
+            Ok(guard) => guard,
+            Err(error) => return error,
+        };
+        // An outside MCP client has no calling thread whose modes could change.
+        let current = match caller_card {
+            Some(_) => match host.inner.store.card(&caller.thread_id) {
+                Some(card) => Some(card),
+                None => {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "calling thread not found",
+                        false,
+                    );
+                }
+            },
+            None => None,
+        };
+        if current.is_some_and(|current| {
+            host.is_thread_in_plan_mode(&caller.thread_id)
+                || current.engine.runtime_mode != caller_runtime_mode
+        }) {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "The calling thread's modes changed during remote launch; retry the request.",
+                false,
+            );
+        }
+    }
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
@@ -2537,6 +2756,7 @@ async fn launch_on_remote_peer(
         model_selection,
         fallback_model_selection,
         runtime_mode,
+        interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
         workspace_strategy,
         message,
         notify_on_completion,
@@ -2655,6 +2875,13 @@ pub async fn thread_send_remote(
 ) -> SurfaceResult {
     if let Err(err) = precheck_thread_send(&args) {
         return err;
+    }
+    // The peer cannot see the sender's interaction mode, so a thread in Plan mode sends nothing
+    // remote (the router's Plan fence refuses thread.send too; this covers a mode change since).
+    if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        && host.is_thread_in_plan_mode(&caller.thread_id)
+    {
+        return crate::core::plan_mode_read_only_error("thread.send");
     }
     // Check caller run liveness and drop fence_lock BEFORE network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3820,6 +4047,39 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
     handle_peer_rpc_with_access(host, peer, req, None).await
 }
 
+#[inline(never)]
+async fn handle_peer_rpc_ui_settings(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
+        host, frame,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The settings result could not be encoded",
+            true,
+        ),
+    }
+}
+
 pub async fn handle_peer_rpc_with_access(
     host: &Host,
     peer: &Peer,
@@ -4086,7 +4346,7 @@ pub async fn handle_peer_rpc_with_access(
                     false,
                 );
             }
-            let reply = WsHost::command(host, frame).await;
+            let reply = Box::pin(WsHost::command(host, frame)).await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
                 Err(_) => PeerRpcResponse::err(
@@ -4131,6 +4391,48 @@ pub async fn handle_peer_rpc_with_access(
                 ),
             };
         }
+        PeerRpcBody::UiSettings { frame } => {
+            return Box::pin(handle_peer_rpc_ui_settings(
+                host, peer, access, req_id, frame,
+            ))
+            .await;
+        }
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        } => {
+            if access.is_some_and(|a| !a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to manage settings on this machine",
+                    false,
+                );
+            }
+            let reply = Box::pin(
+                crate::ws::remote_settings::execute_peer_patch_provider_instance(
+                    host,
+                    client_request_id,
+                    instance_id,
+                    enabled,
+                    code_mode,
+                ),
+            )
+            .await;
+            return match serde_json::to_value(reply) {
+                Ok(value) => PeerRpcResponse::ok(req_id, value),
+                Err(_) => PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "The provider patch result could not be encoded",
+                    true,
+                ),
+            };
+        }
         PeerRpcBody::LaunchThread {
             caller_thread_id,
             caller_runtime_mode,
@@ -4143,6 +4445,7 @@ pub async fn handle_peer_rpc_with_access(
             model_selection,
             fallback_model_selection,
             runtime_mode,
+            interaction_mode,
             workspace_strategy,
             message,
             notify_on_completion,
@@ -4165,6 +4468,7 @@ pub async fn handle_peer_rpc_with_access(
                 model_selection,
                 fallback_model_selection,
                 runtime_mode,
+                interaction_mode,
                 workspace_strategy,
                 message,
                 notify_on_completion,
@@ -4412,7 +4716,7 @@ async fn handle_ui_start(host: &Host, peer: &Peer, request: UiStartRequest) -> S
         let key = key.clone();
         tokio::spawn(async move {
             let command = goat2_contracts::ClientFrame::StartThread {
-                interaction_mode: None,
+                interaction_mode: request.interaction_mode,
                 req_id: key.clone(),
                 client_request_id: key.clone(),
                 kind: ThreadKind::User,
@@ -4483,6 +4787,27 @@ fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
 
 /// Route a person's command to the device bound to its machine id. The peer's reply is the
 /// original local command reply, including its idempotency and refusal details.
+/// Whether a forwarded change or start turns Plan on by any route the host reads as Plan: an
+/// explicit interactionMode, a Plan option, or a legacy Plan runtime mode or option value
+/// (`is_plan_mode_selection`). Peers without Plan enforcement must not receive any of them.
+fn selects_plan(
+    interaction_mode: Option<&goat2_contracts::ProviderInteractionMode>,
+    runtime_mode: Option<&RuntimeMode>,
+    model_selection: Option<&ModelSelection>,
+) -> bool {
+    interaction_mode
+        .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
+        || runtime_mode.is_some_and(|mode| {
+            matches!(mode, RuntimeMode::Unknown(raw) if goat2_host_ports::core::mcp_ops::is_plan_mode_key(raw))
+        })
+        || model_selection.is_some_and(|selection| {
+            goat2_host_ports::core::is_plan_mode_selection(
+                runtime_mode.unwrap_or(&RuntimeMode::FullAccess),
+                selection,
+            )
+        })
+}
+
 pub(crate) async fn ui_thread_control(
     host: &Host,
     machine: &MachineRef,
@@ -4567,6 +4892,30 @@ pub(crate) async fn ui_thread_control(
                 "Unsupported remote command",
             ));
         }
+    }
+    // An owner without Plan enforcement on change would take a Plan change and keep running
+    // Default with writes: refuse it here, before anything is sent.
+    if let goat2_contracts::ClientFrame::ChangeThread {
+        interaction_mode,
+        runtime_mode,
+        model_selection,
+        ..
+    } = &frame
+        && selects_plan(
+            interaction_mode.as_ref(),
+            runtime_mode.as_ref(),
+            model_selection.as_ref(),
+        )
+        && !client.supports_ui_thread_interaction
+    {
+        return Err(outdated(&format!(
+            "Update GOAT 2 on {} to turn on Plan mode for its threads from another machine",
+            if machine.name.trim().is_empty() {
+                &machine.node_id
+            } else {
+                &machine.name
+            }
+        )));
     }
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
     // The person's files are this host's draft uploads: the thread's machine gets the bytes first, on
@@ -5056,6 +5405,160 @@ pub(crate) async fn ui_thread_panel(
     inner.map(|value| (value, actual_machine))
 }
 
+/// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
+/// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
+/// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
+pub(crate) async fn ui_remote_settings(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote settings request",
+        ));
+    }
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiSettings {
+            frame: Box::new(frame),
+        },
+        mutating,
+    )
+    .await
+}
+
+/// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
+/// peer so target-authoritative `driver`, `acpAgentId`, `displayName`, and secrets are preserved.
+pub(crate) async fn ui_remote_patch_provider_instance(
+    host: &Host,
+    machine: &MachineRef,
+    client_request_id: String,
+    instance_id: goat2_contracts::ProviderInstanceId,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_settings_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        },
+        true,
+    )
+    .await
+}
+
+async fn ui_remote_settings_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let surface_error = |result: SurfaceResult| match result {
+        SurfaceResult::Error { error } => {
+            let reason = if error.reason == "peer_unreachable" {
+                "remote_unreachable".to_owned()
+            } else {
+                error.reason
+            };
+            let message = if reason == "remote_unreachable" {
+                format!("{label} is offline or unreachable")
+            } else if reason == "remote_outdated" {
+                format!("{label} runs an older GOAT 2; update it to change its settings")
+            } else {
+                error.message
+            };
+            goat2_contracts::CommandError {
+                code: error.code,
+                reason,
+                message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+        }
+        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(surface_error)?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_remote_settings {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("{label} runs an older GOAT 2; update it to change its settings"),
+            retryable: false,
+            details: None,
+        });
+    }
+    let actual_machine = client.peer_machine.clone();
+    let (response, _, _) = Box::pin(send_peer_rpc(client, body))
+        .await
+        .map_err(|result| {
+            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
+                return surface_error(result);
+            }
+            if mutating {
+                let mut error = crate::api::command_error(
+                    crate::api::Reason::UnknownOutcome,
+                    "The remote machine may have applied this command; retry with the same request key",
+                );
+                error.retryable = true;
+                error
+            } else {
+                goat2_contracts::CommandError {
+                    code: ErrorCode::Unavailable,
+                    reason: "remote_unreachable".into(),
+                    message: format!("{label} is offline or unreachable"),
+                    retryable: true,
+                    details: None,
+                }
+            }
+        })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned no result"),
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned an invalid settings result"),
+            )
+        })?;
+    inner.map(|value| (value, actual_machine))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_remote_launch(
     host: &Host,
@@ -5071,6 +5574,7 @@ async fn handle_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -5141,6 +5645,20 @@ async fn handle_remote_launch(
             false,
         );
     }
+    if interaction_mode.as_ref().is_some_and(|mode| {
+        !matches!(
+            mode,
+            goat2_contracts::ProviderInteractionMode::Default
+                | goat2_contracts::ProviderInteractionMode::Plan
+        )
+    }) {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Unknown remote interaction mode",
+            false,
+        );
+    }
 
     let dedupe_key = client_request_id
         .as_deref()
@@ -5153,6 +5671,7 @@ async fn handle_remote_launch(
         &scratch,
         &model_selection,
         &runtime_mode,
+        &interaction_mode,
         &workspace_strategy,
         &message,
         notify_on_completion,
@@ -5290,6 +5809,7 @@ async fn handle_remote_launch(
                     model_selection,
                     fallback_model_selection,
                     runtime_mode,
+                    interaction_mode,
                     workspace_strategy,
                     message,
                     notify_on_completion,
@@ -5346,6 +5866,7 @@ async fn handle_remote_launch(
         model_selection,
         fallback_model_selection,
         runtime_mode,
+        interaction_mode,
         workspace_strategy,
         message,
         notify_on_completion,
@@ -5407,6 +5928,7 @@ async fn execute_remote_launch(
     model_selection: Option<ModelSelection>,
     fallback_model_selection: Option<ModelSelection>,
     runtime_mode: Option<RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     workspace_strategy: Option<WorkspaceStrategy>,
     message: Option<String>,
     notify_on_completion: bool,
@@ -5470,6 +5992,21 @@ async fn execute_remote_launch(
             options: None,
         });
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
+    if interaction_mode.is_none()
+        && crate::core::is_plan_mode_selection(&effective_runtime_mode, &selection)
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "A legacy peer cannot establish Plan enforcement for this launch.",
+            false,
+        );
+    }
+    if let Some(mode) = &interaction_mode
+        && let Err(error) = crate::core::check_child_plan_support(host, &selection, mode).await
+    {
+        return *error;
+    }
 
     // Remote `task.create` runs as `ThreadKind::Worker` so depth-1 recursion limit holds across
     // peers (P0-2). Top-level `thread.launch` creates `ThreadKind::User`.
@@ -5536,7 +6073,7 @@ async fn execute_remote_launch(
             parent: None,
             launched_by,
             engine: EngineConfig {
-                interaction_mode: None,
+                interaction_mode,
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
                 runtime_mode: effective_runtime_mode.clone(),
@@ -6441,6 +6978,28 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                         .await;
                         true
                     }
+                    // A failed workspace preparation ends no run (nothing reached the engine,
+                    // `worktree::wiring::prepared_events`), so it is reported by itself, once per
+                    // attempt. The watcher stays: a Retry that succeeds reports its run end after
+                    // it (GOAT 1 PR #4031, `preparationAttempt`).
+                    LogEvent::ItemCompleted(completed) => match &completed.item.body {
+                        TurnItemBody::WorkspacePreparation {
+                            error, can_retry, ..
+                        } => {
+                            deliver_remote_wake(
+                                &watched_host,
+                                &binding,
+                                Some(completed.run_id.clone()),
+                                OriginReportStatus::Failed,
+                                preparation_failure_summary(error, *can_retry),
+                                Some(format!("preparation:{}", completed.run_id)),
+                                None,
+                            )
+                            .await;
+                            true
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 };
                 if handled {
@@ -6463,11 +7022,16 @@ async fn deliver_remote_run_completion(
     binding: &RemoteOriginBinding,
     finished: &goat2_contracts::RunFinished,
 ) {
-    let status = match finished.outcome {
-        RunOutcome::Completed => OriginReportStatus::Completed,
-        _ => OriginReportStatus::Failed,
+    let (status, summary) = match reported_result(host, &binding.thread_id, finished).await {
+        Some(reported) => reported,
+        None => (
+            match finished.outcome {
+                RunOutcome::Completed => OriginReportStatus::Completed,
+                _ => OriginReportStatus::Failed,
+            },
+            completion_summary(host, &binding.thread_id, finished).await,
+        ),
     };
-    let summary = completion_summary(host, &binding.thread_id, finished).await;
     deliver_remote_wake(
         host,
         binding,
@@ -6478,6 +7042,85 @@ async fn deliver_remote_run_completion(
         None,
     )
     .await;
+}
+
+/// The result a worker recorded for `finished`'s run with `thread.report_result`, as the origin
+/// receives it: the report wins over the last answer and the run's own outcome, as it does for a
+/// local child (`actor::after_run`; GOAT 1 settles a remote run from the worker's report,
+/// `apps/server/src/remoteReports/RemoteReportService.ts:767-800` @ 916b5ccc1).
+async fn reported_result(
+    host: &Host,
+    thread_id: &ThreadId,
+    finished: &goat2_contracts::RunFinished,
+) -> Option<(OriginReportStatus, String)> {
+    use goat2_contracts::ThreadReportOutcome;
+    let store = host.inner.store.clone();
+    let tid = thread_id.clone();
+    let run_id = finished.run_id.clone();
+    // The run's own report from the log: when a restart or a lag replays an older run end, the
+    // fold already holds a later run's report (GOAT 1 keeps one per run,
+    // `apps/server/src/threadResults/ThreadResultService.ts:172-177`).
+    let report = tokio::task::spawn_blocking(move || {
+        store.read_after(&tid, 0).ok().and_then(|lines| {
+            lines.into_iter().rev().find_map(|line| match line.event {
+                LogEvent::ThreadChanged(changed) => match changed.report {
+                    Some(Some(report)) if report.run_id == run_id => Some(report),
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(match report.outcome {
+        ThreadReportOutcome::Succeeded => (OriginReportStatus::Completed, report.summary),
+        ThreadReportOutcome::Failed => (OriginReportStatus::Failed, report.summary),
+        ThreadReportOutcome::Blocked => (
+            OriginReportStatus::Failed,
+            format!("blocked: {}", report.summary),
+        ),
+        ThreadReportOutcome::Cancelled => (
+            OriginReportStatus::Failed,
+            format!("cancelled: {}", report.summary),
+        ),
+        ThreadReportOutcome::Unknown(_) => return None,
+    })
+}
+
+/// Where a watcher restored from a binding saved before `completionSeq` existed resumes: just
+/// before the thread's last run end or failed preparation, so the one this start settled (or an
+/// upgrade found unreported) is delivered; the receiver skips a wake it already has by its key.
+/// Older ones were handled by the previous process. None: nothing to report, start at the end.
+fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64> {
+    let lines = host.inner.store.read_after(thread_id, 0).ok()?;
+    lines.iter().rev().find_map(|line| {
+        let reportable = match &line.event {
+            LogEvent::RunFinished(_) => true,
+            LogEvent::ItemCompleted(completed) => {
+                matches!(
+                    completed.item.body,
+                    TurnItemBody::WorkspacePreparation { .. }
+                )
+            }
+            _ => false,
+        };
+        reportable.then_some(line.seq.saturating_sub(1))
+    })
+}
+
+/// What the origin reads when a delegated task's workspace preparation failed on this machine.
+fn preparation_failure_summary(error: &str, can_retry: bool) -> String {
+    if can_retry {
+        format!(
+            "Workspace preparation failed: {error}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+        )
+    } else {
+        format!(
+            "Workspace preparation failed: {error}\nNothing was sent to the agent, and this preparation cannot be retried."
+        )
+    }
 }
 
 async fn deliver_remote_wake(
@@ -6571,61 +7214,76 @@ fn spawn_local_completion_watcher(
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
     correlation_id: String,
+    completion_seq: Option<u64>,
 ) {
     let (mut rx, _) = host.watch_thread(&thread_id);
-    let initial_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
+    let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
+    // As for a remote origin: a new binding starts at the log's end, a restored one resumes where
+    // delivery last stood, so a run that ended while this host stopped still wakes the launcher.
+    let initial_seq = match completion_seq {
+        Some(done) => done.min(now_seq),
+        None => {
+            host.inner
+                .remote_dispatch
+                .record_completion_handled(&thread_id, now_seq);
+            now_seq
+        }
+    };
     let watched = thread_id.clone();
     let watched_host = host.clone();
     let handle = tokio::spawn(async move {
         let mut last_seq = initial_seq;
         let mut seen_runs: HashSet<RunId> = HashSet::new();
+        let mut catch_up = initial_seq < now_seq;
+        // Once a wake was not taken, the saved position stays before it for the rest of this
+        // process: later run ends are still delivered, and the next start replays from there
+        // (wakes the launcher already has are skipped by their key).
+        let mut position_held = false;
         loop {
-            match rx.recv().await {
-                Ok(ThreadLive::Line(line)) => {
-                    if line.seq > last_seq {
-                        last_seq = line.seq;
+            let lines = if catch_up {
+                catch_up = false;
+                let store = watched_host.inner.store.clone();
+                let tid = watched.clone();
+                let after = last_seq;
+                match tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await {
+                    Ok(Ok(lines)) => lines,
+                    _ => Vec::new(),
+                }
+            } else {
+                match rx.recv().await {
+                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        catch_up = true;
+                        continue;
                     }
-                    if let LogEvent::RunFinished(finished) = &line.event
-                        && seen_runs.insert(finished.run_id.clone())
-                    {
-                        deliver_local_run_completion(
-                            &watched_host,
-                            &watched,
-                            &launcher_thread_id,
-                            &correlation_id,
-                            finished,
-                        )
-                        .await;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            };
+            for line in lines {
+                if line.seq <= last_seq {
+                    continue;
+                }
+                last_seq = line.seq;
+                if let LogEvent::RunFinished(finished) = &line.event
+                    && seen_runs.insert(finished.run_id.clone())
+                {
+                    let delivered = deliver_local_run_completion(
+                        &watched_host,
+                        &watched,
+                        &launcher_thread_id,
+                        &correlation_id,
+                        finished,
+                    )
+                    .await;
+                    position_held |= !delivered;
+                    if !position_held {
+                        watched_host
+                            .inner
+                            .remote_dispatch
+                            .record_completion_handled(&watched, line.seq);
                     }
                 }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let store = watched_host.inner.store.clone();
-                    let tid = watched.clone();
-                    let after = last_seq;
-                    if let Ok(Ok(lines)) =
-                        tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await
-                    {
-                        for line in lines {
-                            if line.seq > last_seq {
-                                last_seq = line.seq;
-                            }
-                            if let LogEvent::RunFinished(finished) = &line.event
-                                && seen_runs.insert(finished.run_id.clone())
-                            {
-                                deliver_local_run_completion(
-                                    &watched_host,
-                                    &watched,
-                                    &launcher_thread_id,
-                                    &correlation_id,
-                                    finished,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     })
@@ -6635,13 +7293,16 @@ fn spawn_local_completion_watcher(
         .register_watcher(thread_id, handle);
 }
 
+/// Wakes the launcher with `finished`'s run end. True when that is settled: woken now or before,
+/// answered by a live `thread.wait`, or the launcher is gone. False when the wake was not taken
+/// (the host is stopping, the launcher refused): the position stays, so the next start retries.
 async fn deliver_local_run_completion(
     host: &Host,
     thread_id: &ThreadId,
     launcher_thread_id: &ThreadId,
     correlation_id: &str,
     finished: &goat2_contracts::RunFinished,
-) {
+) -> bool {
     // Owner rule (2026-11-28): if a live `thread.wait` already received this run's outcome,
     // skip emitting a duplicate completion wake input to the launcher.
     if host
@@ -6650,7 +7311,7 @@ async fn deliver_local_run_completion(
         .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
         .await
     {
-        return;
+        return true;
     }
     let status = match finished.outcome {
         RunOutcome::Completed => OriginReportStatus::Completed,
@@ -6660,6 +7321,23 @@ async fn deliver_local_run_completion(
     let local_label = crate::api::WsHost::this_machine(host)
         .map(|m| m.name)
         .unwrap_or_else(|| "local".to_owned());
+    let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
+    // A restart resumes delivery from the last handled seq; a wake the launcher already took
+    // before the process stopped is not appended twice.
+    let store = host.inner.store.clone();
+    let launcher = launcher_thread_id.clone();
+    let key = client_request_id.clone();
+    if let Ok(Ok(true)) = tokio::task::spawn_blocking(move || {
+        store.read_after(&launcher, 0).map(|lines| {
+            lines.iter().any(
+                |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key),
+            )
+        })
+    })
+    .await
+    {
+        return true;
+    }
     let framed = frame_remote_report_block(
         &local_label,
         correlation_id,
@@ -6685,9 +7363,22 @@ async fn deliver_local_run_completion(
         text: framed,
         attachments: Vec::new(),
         mode: None,
-        client_request_id: format!("local-complete:{correlation_id}:{}", finished.run_id),
+        client_request_id,
     };
-    let _ = ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await;
+    match ask(host, launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
+        Ok(_) => true,
+        Err(refusal) => {
+            let gone = host.inner.store.card(launcher_thread_id).is_none();
+            tracing::warn!(
+                thread = %thread_id,
+                launcher = %launcher_thread_id,
+                gone,
+                reason = %refusal.message,
+                "launcher did not take the run-end wake"
+            );
+            gone
+        }
+    }
 }
 
 async fn completion_summary(

@@ -186,18 +186,39 @@ impl GatePolicy {
                     ),
                 })
             }
-            _ => Ok(Self {
-                scope: SETTINGS_WRITE_SCOPE.to_owned(),
-                full_access_bypass: true,
-                allow_session: true,
-                summary: "Allow this agent to change GOAT settings?".to_owned(),
-                detail: format!(
-                    "The agent wants to run {path} to change host settings, providers, or machines."
-                ),
-                handoff_title: format!(
-                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
-                ),
-            }),
+            _ => {
+                if let Some((node_id, label)) = target
+                    .and_then(|t| t.strip_prefix("host:"))
+                    .and_then(|rest| rest.split_once(':'))
+                    .filter(|(id, lbl)| !id.is_empty() && !lbl.is_empty())
+                {
+                    Ok(Self {
+                        scope: format!("{SETTINGS_WRITE_SCOPE}:host:{node_id}"),
+                        full_access_bypass: true,
+                        allow_session: true,
+                        summary: format!("Allow this agent to change GOAT settings on {label}?"),
+                        detail: format!(
+                            "The agent wants to run {path} on remote machine '{label}' ({node_id}) to change host settings or providers."
+                        ),
+                        handoff_title: format!(
+                            "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path} on {label}. GOAT asked them on the needs-you card; call again once they answer."
+                        ),
+                    })
+                } else {
+                    Ok(Self {
+                        scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                        full_access_bypass: true,
+                        allow_session: true,
+                        summary: "Allow this agent to change GOAT settings?".to_owned(),
+                        detail: format!(
+                            "The agent wants to run {path} to change host settings, providers, or machines."
+                        ),
+                        handoff_title: format!(
+                            "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                        ),
+                    })
+                }
+            }
         }
     }
 }
@@ -641,7 +662,19 @@ impl Host {
         path: &str,
         target: Option<&str>,
     ) -> Result<(), SurfaceResult> {
-        fence_and_authorize_write(self, caller, path, target)
+        let resolved_remote = match target.and_then(|t| t.strip_prefix("mcp_host:")) {
+            Some(raw_host) => {
+                crate::control::remote_settings::resolve_target(self, Some(raw_host))?
+                    .map(|m| crate::control::remote_settings::gate_target(&m))
+            }
+            None => None,
+        };
+        let effective_target = if target.is_some_and(|t| t.starts_with("mcp_host:")) {
+            resolved_remote.as_deref()
+        } else {
+            target
+        };
+        fence_and_authorize_write(self, caller, path, effective_target)
             .await
             .map(|_fenced| ())
     }

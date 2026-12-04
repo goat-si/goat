@@ -396,6 +396,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
         .command(ClientFrame::UpdateSettings {
             req_id: "cfg".into(),
             client_request_id: "cfg".into(),
+            machine: None,
             goat_bot_alerts: None,
             new_worktrees_start_from_origin: None,
             text_generation_model_selection: None,
@@ -418,6 +419,8 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
+            automatic_runtime_updates: None,
+            automatic_server_updates: None,
             computer_use_enabled: None,
             show_agent_cursor: None,
             cursor_name_label: None,
@@ -659,6 +662,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
         .command(ClientFrame::UpdateSettings {
             req_id: "cfg2".into(),
             client_request_id: "cfg2".into(),
+            machine: None,
             goat_bot_alerts: None,
             new_worktrees_start_from_origin: None,
             text_generation_model_selection: None,
@@ -681,6 +685,8 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             snooze_limited_threads: None,
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
+            automatic_runtime_updates: None,
+            automatic_server_updates: None,
             computer_use_enabled: None,
             show_agent_cursor: None,
             cursor_name_label: None,

@@ -1669,3 +1669,40 @@ fn an_explicit_project_must_hold_the_cwd() {
     assert!(unheld.contains("no registered project"), "{unheld}");
     assert!(place(Some("app"), Some(&env.repos.join("missing"))).is_err());
 }
+/// Review R1 P2: moving a project's root drops the identity read for the old root.
+#[test]
+fn a_root_move_clears_the_repository_identity() {
+    let env = env();
+    let projects = env.open();
+    let first = env.repo("first");
+    let second = env.repo("second");
+    projects.create(create("p", &first)).unwrap();
+    let identity = goat2_contracts::RepositoryIdentity {
+        canonical_key: text("github.com/o/r"),
+        locator: goat2_contracts::RepositoryIdentityLocator {
+            source: goat2_contracts::RepositoryLocatorSourceKnown::GitRemote.into(),
+            remote_name: text("origin"),
+            remote_url: text("https://github.com/o/r.git"),
+        },
+        web_url: None,
+        root_path: None,
+        display_name: None,
+        provider: None,
+        owner: None,
+        name: None,
+        origin: None,
+    };
+    let root = projects.get(&pid("p"), false).unwrap().workspace_root;
+    assert!(
+        projects
+            .set_repository_identity(&pid("p"), root.as_str(), Some(identity))
+            .unwrap()
+    );
+    let mut patch = ProjectPatch::new(pid("p"));
+    patch.workspace_root = Some(second.display().to_string());
+    let moved = projects.update(patch).unwrap();
+    assert!(
+        moved.repository_identity.is_none(),
+        "identity of the old root kept"
+    );
+}

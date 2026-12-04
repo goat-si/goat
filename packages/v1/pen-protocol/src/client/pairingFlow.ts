@@ -27,6 +27,8 @@ export interface ServerPin {
   readonly nodeId: string;
   readonly noisePub: string;
   readonly relays: ReadonlyArray<string>;
+  /** The direct addresses of a pairing QR v2 (CONTRACT v1.7), canonical ip:port; absent for a v1 QR. */
+  readonly direct?: ReadonlyArray<string>;
 }
 
 export interface Pairing {
@@ -270,6 +272,7 @@ export async function runPairing(deps: PairingDeps, qr: PairQr): Promise<Pairing
     nodeId: qr.nodeId,
     noisePub: toBase64Url(qr.serverNoisePub),
     relays: [...qr.relays],
+    ...(qr.direct.length > 0 ? { direct: [...qr.direct] } : {}),
   };
   // The decision to start and the pending key's save are one serialized step on the latest record.
   type Start =

@@ -498,6 +498,73 @@
         }
       ]
     },
+    "ProviderGoal": {
+      "description": "A provider's native thread goal, projected from the thread log.",
+      "properties": {
+        "checks": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastCheck": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProviderGoalStatus"
+        },
+        "timeUsedSeconds": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokenBudget": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tokensUsed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "objective",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ProviderGoalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "paused",
+            "blocked",
+            "usage_limited",
+            "budget_limited",
+            "complete"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
@@ -820,6 +887,17 @@
               "type": "null"
             }
           ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest provider goal, absent after it is cleared."
         },
         "handoffPending": {
           "$ref": "#/$defs/HandoffPending",

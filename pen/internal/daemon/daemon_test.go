@@ -77,12 +77,22 @@ func start(t *testing.T, ctx context.Context, rs *relaytest.Server, st *state.St
 
 func startWith(t *testing.T, ctx context.Context, rs *relaytest.Server, st *state.Store, set func(*Options)) *node {
 	t.Helper()
+	return startWithDaemon(t, ctx, rs, st, set, nil)
+}
+
+// startWithDaemon is startWith that hands the daemon to before ahead of Run, for test seams that must be in place
+// before any goroutine reads them (pushFunc).
+func startWithDaemon(t *testing.T, ctx context.Context, rs *relaytest.Server, st *state.Store, set func(*Options), before func(*Daemon)) *node {
+	t.Helper()
 	ready := make(chan struct{})
 	opt := Options{Store: st, HostKeyGlob: "none", KnownHosts: "none", MDNSDisabled: true, Ready: func() { close(ready) }, Logf: t.Logf}
 	set(&opt)
 	d, err := New(opt)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if before != nil {
+		before(d)
 	}
 	n := &node{st: st, id: d.id, d: d, done: make(chan error, 1)}
 	go func() { n.done <- d.Run(ctx) }()

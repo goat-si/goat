@@ -49,6 +49,7 @@ pub enum Notification {
     GoalUpdated {
         thread_id: String,
         status: String,
+        goal: Value,
     },
     /// The thread goal was removed (`thread/goal/cleared`, v1 CodexAdapterV2.ts:4113-4118).
     GoalCleared {
@@ -245,11 +246,16 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             #[serde(rename_all = "camelCase")]
             struct Updated {
                 thread_id: String,
-                goal: Goal,
+                goal: Value,
             }
-            decode::<Updated>(params).map(|u| Notification::GoalUpdated {
-                thread_id: u.thread_id,
-                status: u.goal.status,
+            decode::<Updated>(params).and_then(|u| {
+                let parsed: Goal =
+                    serde_json::from_value(u.goal.clone()).map_err(|e| e.to_string())?;
+                Ok(Notification::GoalUpdated {
+                    thread_id: u.thread_id,
+                    status: parsed.status,
+                    goal: u.goal,
+                })
             })
         }
         methods::THREAD_GOAL_CLEARED => {

@@ -488,7 +488,9 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
 
     // Explicit None ceiling denies even reads.
     host.memory()
-        .set_thread_ceiling(worker_caller.thread_id.clone(), MemoryAccessCeiling::None);
+        .set_thread_ceiling(worker_caller.thread_id.clone(), MemoryAccessCeiling::None)
+        .await
+        .unwrap();
     let SurfaceResult::Error { error: none_read } = host
         .memory_status(&worker_caller, MemoryStatusArgs {})
         .await

@@ -75,6 +75,7 @@ pub use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpOptions, ThreadStar
 /// A `thread.start` input with only the task set.
 pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
     ThreadStartMcpInput {
+        interaction_mode: None,
         task: task.into(),
         title: None,
         cwd: None,
@@ -202,6 +203,12 @@ pub struct ThreadLaunchArgs {
     pub model_selection: Option<goat2_contracts::ModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub interaction_mode: Option<goat2_contracts::LaunchInteractionMode>,
     #[serde(default)]
     pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
     #[serde(default)]
@@ -231,6 +238,12 @@ pub struct TaskCreateArgs {
     pub target: Option<TaskCreateTarget>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "goat2_contracts::serde_util::present_nonnull"
+    )]
+    pub interaction_mode: Option<goat2_contracts::ChildInteractionMode>,
     #[serde(default)]
     pub role: Option<goat2_contracts::ThreadStartMcpRole>,
     #[serde(default)]
@@ -807,6 +820,8 @@ pub struct ThreadSendAttachmentsArgs {
 pub struct EnvironmentSettingsReadArgs {
     #[serde(default)]
     pub keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `environment.usage` (`goat_environment_usage`) arguments.
@@ -829,6 +844,8 @@ pub struct EnvironmentUsageArgs {
 pub struct EnvironmentSettingsUpdateArgs {
     pub patch: serde_json::Map<String, serde_json::Value>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.set_enabled` (`goat_provider_set_enabled`) arguments.
@@ -838,6 +855,8 @@ pub struct ProviderSetEnabledArgs {
     pub instance_id: String,
     pub enabled: bool,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.update` (`goat_provider_update`) arguments.
@@ -850,6 +869,8 @@ pub struct ProviderUpdateArgs {
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.set_default` (`goat_provider_set_default`) arguments.
@@ -860,6 +881,8 @@ pub struct ProviderSetDefaultArgs {
     #[serde(default)]
     pub model: Option<String>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `provider.check` (`goat_provider_check`) arguments.
@@ -871,6 +894,8 @@ pub struct ProviderCheckArgs {
     #[serde(default)]
     pub refresh_models: Option<bool>,
     pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// `machine.status` (`goat_machine_status`) arguments.

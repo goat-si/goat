@@ -36,6 +36,9 @@ export type RunStorageCleanupOutcome =
 
 export interface HostStorageSettingsState {
   readonly status: HostSettingsFeedStatus;
+  readonly unavailableReason: string | null;
+  readonly isRemoteScope: boolean;
+  readonly targetLabel: string;
   readonly hasRules: boolean;
   readonly cleanupFeed: StorageCleanupFeed;
   readonly runUnavailable: boolean;
@@ -50,13 +53,14 @@ export function useHostStorageSettings(): HostStorageSettingsState {
   const [runPending, setRunPending] = useState(false);
   const runInFlightRef = useRef(false);
 
-  const { client, liveSettings, status } = useHostSettingsFeed({
-    onReset: () => {
-      runInFlightRef.current = false;
-      setRunUnavailable(false);
-      setRunPending(false);
-    },
-  });
+  const { client, liveSettings, status, unavailableReason, isRemoteScope, targetLabel } =
+    useHostSettingsFeed({
+      onReset: () => {
+        runInFlightRef.current = false;
+        setRunUnavailable(false);
+        setRunPending(false);
+      },
+    });
 
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
@@ -129,6 +133,9 @@ export function useHostStorageSettings(): HostStorageSettingsState {
 
   return {
     status,
+    unavailableReason,
+    isRemoteScope,
+    targetLabel,
     hasRules: liveSettings !== null && hasActiveWorktreeCleanupRules(liveSettings.storageCleanup),
     cleanupFeed,
     runUnavailable,

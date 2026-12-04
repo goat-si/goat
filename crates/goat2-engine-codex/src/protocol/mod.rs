@@ -175,6 +175,7 @@ pub mod methods {
     /// Sets a thread goal's status (GOAT sends only `{"status": "paused"}`, v1
     /// CodexAdapterV2.ts:4081,5606,6403).
     pub const THREAD_GOAL_SET: &str = "thread/goal/set";
+    pub const THREAD_GOAL_GET: &str = "thread/goal/get";
     pub const ACCOUNT_READ: &str = "account/read";
     pub const ACCOUNT_LOGIN_START: &str = "account/login/start";
     pub const ACCOUNT_LOGOUT: &str = "account/logout";

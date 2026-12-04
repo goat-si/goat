@@ -266,6 +266,8 @@ pub fn plan(
             }
             if let Some(root) = new_root {
                 next.workspace_root = root_text(root)?;
+                // The identity was read for the old root; the host reads the new one (P1:281).
+                next.repository_identity = None;
             }
             if let Some(selection) = &patch.default_model_selection {
                 next.default_model_selection = selection.clone();

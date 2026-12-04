@@ -164,18 +164,24 @@ func parseLines(raw string) []string {
 	return out
 }
 
-// NodeFromHints describes a node with its relays (newline-separated, at least one, as NewNode) and
-// newline-separated direct candidates that are hints, such as addresses the phone found by LAN discovery: a hint
-// that is not a dialable LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a
-// bad hint never costs the relays. Every candidate still has to complete the Noise handshake with noisePub.
+// NodeFromHints describes a node with its relays (newline-separated) and newline-separated direct candidates that are
+// hints, such as addresses the phone found by LAN discovery or read from a pairing QR: a hint that is not a dialable
+// LAN/overlay endpoint (see NewNodeWithDirect) is dropped instead of failing the node, so a bad hint never costs the
+// relays. The node needs a relay or at least one usable hint: a machine paired from a pairing QR version 2 without a
+// relay (CONTRACT v1.7 "Pairing QR") has only its addresses. Every candidate still has to complete the Noise handshake
+// with noisePub.
 //
 // It is not named NewNode...: gomobile binds a New<Type> function as a Java constructor of Type, and this one's
 // signature would collide with NewNodeWithDirect's.
 func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) {
-	n, err := NewNode(nodeID, noisePub, relays)
-	if err != nil {
-		return nil, err
+	if !ident.ValidNodeID(nodeID) {
+		return nil, fmt.Errorf("mobile: bad node id %q", nodeID)
 	}
+	key, err := ident.DecodeKey(noisePub)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: bad noise key: %v", err)
+	}
+	n := &Node{nodeID: nodeID, noisePub: key, relays: parseLines(relays)}
 	seen := map[string]bool{}
 	for _, line := range parseLines(directHints) {
 		canon, err := parseDirectCandidate(line)
@@ -184,6 +190,9 @@ func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) 
 		}
 		seen[canon] = true
 		n.direct = append(n.direct, canon)
+	}
+	if len(n.relays) == 0 && len(n.direct) == 0 {
+		return nil, errors.New("mobile: a node needs at least one relay or one dialable direct address")
 	}
 	return n, nil
 }
@@ -380,6 +389,9 @@ const (
 	CloseCodeNotAdmitted = int(wire.CodeNotAdmitted)
 	// CloseCodeOffline is relay close code 4404 (node is offline).
 	CloseCodeOffline = int(wire.CodeOffline)
+	// CloseCodeBusy is close code 4429 (busy, retryable): from a node v1.6 or later it includes a handshake that found
+	// none of this phone's session slots free (contract "Phone slots"). It never means the phone is no longer listed.
+	CloseCodeBusy = int(wire.CodeCaps)
 	// RelayCloseCodeOverCap is the relay close code (4430) returned when the account's monthly metered relay allowance is used up.
 	RelayCloseCodeOverCap = int(wire.CodeOverCap)
 	// CloseCodeOverCap is an alias for RelayCloseCodeOverCap (4430).
@@ -395,6 +407,8 @@ var (
 	ErrNotAdmitted = errors.New("mobile: node refused this phone (4401)")
 	// ErrNodeOffline marks a relay 4404 offline error during Pair or Dial.
 	ErrNodeOffline = errors.New("mobile: node is offline (4404)")
+	// ErrNodeBusy marks a 4429 during Pair or Dial: a relay or node cap, phone slots included; try again later.
+	ErrNodeBusy = errors.New("mobile: node is busy (4429)")
 	// ErrRelayOverCap marks a relay 4430 over-cap error during Pair or Dial.
 	ErrRelayOverCap = errors.New("mobile: account monthly metered relay cap reached (4430)")
 )
@@ -481,6 +495,13 @@ func explain(err error) error {
 			code:     CloseCodeOffline,
 			sentinel: ErrNodeOffline,
 			message:  "the node is offline (4404)",
+			cause:    err,
+		}
+	case wire.CodeCaps:
+		return &relayOpenError{
+			code:     CloseCodeBusy,
+			sentinel: ErrNodeBusy,
+			message:  "the node is busy (4429): a relay or node cap, such as this phone's session slots, is full; try again",
 			cause:    err,
 		}
 	case wire.CodeOverCap:

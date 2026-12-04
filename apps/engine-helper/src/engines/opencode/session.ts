@@ -611,6 +611,7 @@ export class OpenCodeSession implements EngineSession {
     return { id: `${this.engineRef}:attempt:${randomUUID()}`, settings, interrupted: false, stopPending: false, stopIdle: false, steers: new Map(), promptIds: new Set([promptId]), usageOwners: new Map(), usagePending: new Map(), usagePartIds: new Set(), usageOrder: 0, controller: new AbortController(), admission: { id: promptId, accepted: false, observed: false, idle: false, pending: true }, parts: new Map(), roles: new Map(), emitted: new Set(), sentText: new Map(), earlyDeltas: new Map(), earlyDeltaBytes: 0, reconciling: false, admitted: false, draining: true, queued: [], queuedBytes: 0 };
   }
   async startContinuation(key: string, inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
+    if (settings.interactionMode === "plan") return { status: "declined" as const, reason: "OpenCode 1.x does not support Plan mode" };
     const background = this.background;
     if (this.closed || this.uncertain || this.active || this.starting || !background?.offered || background.key !== key) return { status: "declined" as const, reason: "OpenCode continuation is no longer available" };
     if (settings.runtimeMode !== this.config.runtimeMode) return { status: "declined" as const, reason: "OpenCode cannot switch runtime mode in a session" };
@@ -642,6 +643,7 @@ export class OpenCodeSession implements EngineSession {
     await this.admission(turn, "accepted");
   }
   async startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
+    if (settings.interactionMode === "plan") return { status: "declined" as const, reason: "OpenCode 1.x does not support Plan mode" };
     if (this.closed) return { status: "declined" as const, reason: "OpenCode session is closed" };
     if (this.uncertain) return { status: "declined" as const, reason: "OpenCode admission requires session recovery" };
     if (this.active || this.starting) return { status: "declined" as const, reason: "a turn is already running" };
