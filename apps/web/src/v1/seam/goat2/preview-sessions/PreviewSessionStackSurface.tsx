@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeResize } from "../../../lib/observeResize.ts";
 import { layoutAgentScreen } from "./agentCardsPlacement.ts";
 
-export function PreviewSessionStackSurface({ children, anchorKey }: { readonly children: ReactNode; readonly anchorKey?: string | undefined }) {
+export function PreviewSessionStackSurface({ children, anchorKey, dockedHidden = false }: { readonly children: ReactNode; readonly anchorKey?: string | undefined; readonly dockedHidden?: boolean }) {
   const probe = useRef<HTMLSpanElement | null>(null);
   const [position, setPosition] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
   // ratchet-allow react-effect-hooks -- Observe the header control and viewport to anchor a floating surface.
@@ -46,5 +46,5 @@ export function PreviewSessionStackSurface({ children, anchorKey }: { readonly c
     window.addEventListener("scroll", measure, true);
     return () => { changes.disconnect(); moves.disconnect(); stopObserving(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
   }, [anchorKey]);
-  return <><span ref={probe} style={{ display: "contents" }} />{position && <div data-agent-screen-stack-position="" style={{ position: "fixed", top: position.top, right: position.right, maxHeight: position.maxHeight, display: "flex", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}>{children}</div>}</>;
+  return <><span ref={probe} style={{ display: "contents" }} /><div data-agent-screen-stack-position="" hidden={!position || dockedHidden} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, display: position && !dockedHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}>{children}</div></>;
 }

@@ -1126,6 +1126,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::SubscribeWorkspace { .. }
                                 | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
+                                | ClientFrame::VcsDiffFileContents { .. }
                                 | ClientFrame::GitStatus { .. }
                                 | ClientFrame::ThreadPullRequest { .. }
                                 | ClientFrame::SubscribePullRequest { .. }
@@ -1166,7 +1167,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     continue;
                                 }
                             }
-                            if matches!(frame, ClientFrame::VcsDiff { .. } | ClientFrame::VcsPatch { .. }) {
+                            if matches!(
+                                frame,
+                                ClientFrame::VcsDiff { .. }
+                                    | ClientFrame::VcsPatch { .. }
+                                    | ClientFrame::VcsDiffFileContents { .. }
+                            ) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
                             } else if let ClientFrame::SubscribePullRequest { sub_id, .. }
                                 | ClientFrame::SubscribeWorkspace { sub_id, .. }
@@ -1328,6 +1334,16 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     let answer = crate::checkpoint::serve_patch(store.as_ref(),&svc,&thread_id,&from,&to,&paths,ignore_whitespace.unwrap_or(true)).await;
                                     tx.wait_drained().await;
                                     match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch { machine: None,req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsDiffFileContents { req_id, thread_id, from, to, old_path, new_path, change_type, .. } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_diff_file_contents(store.as_ref(),&svc,&thread_id,&from,&to,&old_path,&new_path,change_type).await;
+                                    tx.wait_drained().await;
+                                    match answer { Ok(contents) => send(&tx,HostFrame::VcsDiffFileContents { machine: None,req_id,thread_id,contents}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }
@@ -2449,6 +2465,7 @@ async fn host_status(
                         remote_delete_archive: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
+                        remote_secret_answers: true,
                         // v1 KeepAwake.ts:27: capability depends on the host platform.
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,

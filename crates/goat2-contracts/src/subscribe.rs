@@ -1392,6 +1392,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        /// The thread's machine when it runs on another one: this host sends the answer to that
+        /// machine only, over the direct peer link, before any cache (host status
+        /// `remoteSecretAnswers`). A host before it refuses the field.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         request_id: crate::ids::RequestId,
         answer: crate::secret::SecretRequestAnswer,
     },
@@ -2057,6 +2068,35 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ignore_whitespace: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    /// Full old and new file contents between two commits a `vcs_diff` answer named (`from`, `to`)
+    /// so DiffPanel can expand unchanged context lines (v1 `review.getDiffFileContents`,
+    /// `packages/contracts/src/review.ts:79-94` @ 064e2b2814d). Answer: `vcs_diff_file_contents`
+    /// with the same `reqId`, or `error` naming it.
+    #[serde(deserialize_with = "closed_vcs_diff_file_contents")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsDiffFileContents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[schemars(length(min = 1, max = 128))]
+        from: String,
+        #[schemars(length(min = 1, max = 128))]
+        to: String,
+        #[schemars(length(min = 1, max = 4096))]
+        old_path: String,
+        #[schemars(length(min = 1, max = 4096))]
+        new_path: String,
+        change_type: crate::vcs::DiffFileChangeType,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -6481,6 +6521,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_settings: bool,
+        /// This host sends a person's answer to a secret request of a thread on another machine
+        /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
+        /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
+        /// when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_secret_answers: bool,
         /// True when this host can keep the machine awake while agents work (C5-35; v1 environment
         /// capability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and
         /// Windows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when
@@ -6558,7 +6605,7 @@ pub enum HostFrame {
             deserialize_with = "crate::phone::read_phones",
             serialize_with = "crate::phone::write_phones"
         )]
-        #[schemars(length(max = 8))]
+        #[schemars(length(max = 8), extend("uniqueItems" = true))]
         phones: Vec<crate::PhoneRow>,
     },
     /// A phone that scanned this machine's QR waits for the person (R-D): show `code` and ask them to compare it
@@ -6917,7 +6964,7 @@ pub enum HostFrame {
             serialize_with = "crate::phone::write_opt_scopes"
         )]
         #[ts(optional)]
-        #[schemars(with = "Vec<String>")]
+        #[schemars(schema_with = "crate::phone::scopes_schema")]
         scopes: Option<Vec<String>>,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
@@ -7213,6 +7260,21 @@ pub enum HostFrame {
         req_id: String,
         thread_id: ThreadId,
         patch: crate::vcs::DiffPatch,
+    },
+    /// Answer to [ClientFrame::VcsDiffFileContents].
+    VcsDiffFileContents {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        thread_id: ThreadId,
+        contents: crate::vcs::DiffFileContents,
     },
     /// A refusal or failure tied to a subscription (`subId`) or a request (`reqId`). Codes include
     /// `payload_too_large` (C5-28): the frame for that subscription would have been over
@@ -8339,6 +8401,60 @@ fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim());
     valid_host && valid_repo
+}
+
+#[allow(clippy::type_complexity)]
+type VcsDiffFileContentsFields = (
+    String,
+    ThreadId,
+    String,
+    String,
+    String,
+    String,
+    crate::vcs::DiffFileChangeType,
+    Option<crate::MachineRef>,
+);
+fn closed_vcs_diff_file_contents<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsDiffFileContentsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        from: String,
+        to: String,
+        old_path: String,
+        new_path: String,
+        change_type: crate::vcs::DiffFileChangeType,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if r.from.is_empty()
+        || r.from.len() > 128
+        || r.to.is_empty()
+        || r.to.len() > 128
+        || r.old_path.is_empty()
+        || r.old_path.len() > 4096
+        || r.new_path.is_empty()
+        || r.new_path.len() > 4096
+        || r.old_path.contains('\0')
+        || r.new_path.contains('\0')
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.thread_id,
+        r.from,
+        r.to,
+        r.old_path,
+        r.new_path,
+        r.change_type,
+        r.machine,
+    ))
 }
 
 type GitStatusFields = (

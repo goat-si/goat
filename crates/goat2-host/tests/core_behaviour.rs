@@ -84,6 +84,7 @@ async fn unknown_secret_answer_is_refused_without_echoing_value() {
             req_id: "request".into(),
             client_request_id: "p3v-answer".into(),
             thread_id: id.clone(),
+            machine: None,
             request_id: "p3v-secret".into(),
             answer: goat2_contracts::SecretRequestAnswer::Save {
                 secret: "P3V_SECRET_CANARY".into(),

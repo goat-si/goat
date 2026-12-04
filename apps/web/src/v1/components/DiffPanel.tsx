@@ -4,7 +4,7 @@
 // route or thread shell); every scope reads the host's list first and each file's patch when it is shown or opened
 // (v1's patchesDeferred path, now for turns too: PRD diff.md section 5); the scopes are This turn (the default, following
 // the newest turn), a chosen turn, Thread, Uncommitted, Staged, Unstaged and Branch vs base;
-// full-file context loading is not available yet.
+// full-file context loading reads blobs from the host's issued (from, to) commits via vcs_diff_file_contents.
 import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
@@ -100,6 +100,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { useAtomCommand } from "../state/use-atom-command";
 import {
   goat2DiffPreviewInput,
   reviewEnvironment,
@@ -108,6 +109,7 @@ import {
   useGoat2DiffList,
 } from "../state/review";
 import { buildBaseRefChoices, filterBaseRefChoices } from "../lib/baseRefChoices";
+import { createGitDiffFileContentsLoader } from "../lib/diffFileContents";
 
 import { getCachedFileEntry } from "./diffs/cachedFileEntry";
 import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
@@ -377,10 +379,37 @@ export default function DiffPanel({
           { additions: 0, deletions: 0 },
         )
       : null;
-  // GOAT 2: no full-file contents for context expansion yet (v1 createGitDiffFileContentsLoader).
-  const currentLoadDiffFiles: FileDiffContentsLoader | undefined = undefined;
-  const loadDiffFiles: FileDiffContentsLoader = useStableCallback(async () => {
-    throw new Error("Diff file contents are unavailable for this selection.");
+  // GOAT 2: full-file context expansion via vcs_diff_file_contents over the host's issued (from, to) commits (v1 createGitDiffFileContentsLoader).
+  const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents, {
+    reportFailure: false,
+  });
+  const currentLoadDiffFiles: FileDiffContentsLoader | undefined =
+    isGitSelection &&
+    activeThread &&
+    activeThreadId &&
+    preview &&
+    selectedGitSource &&
+    hostList?.from &&
+    hostList?.to
+      ? createGitDiffFileContentsLoader(getDiffFileContents, {
+          environmentId: activeThread.environmentId,
+          cwd: preview.cwd,
+          sourceKind: selectedGitSource.kind,
+          baseRef: selectedGitSource.baseRef,
+          headRef: selectedGitSource.headRef,
+          cacheKey: selectedGitSource.diffHash,
+          goat2: {
+            threadId: activeThreadId,
+            from: hostList.from,
+            to: hostList.to,
+          },
+        })
+      : undefined;
+  const loadDiffFiles: FileDiffContentsLoader = useStableCallback(async (fileDiff) => {
+    if (!currentLoadDiffFiles) {
+      throw new Error("Diff file contents are unavailable for this selection.");
+    }
+    return currentLoadDiffFiles(fileDiff);
   });
   // GOAT 2: the branch base picker reads the folder's branches through the host's list_refs (v1 vcsEnvironment.listRefs).
   const canSelectBranchBase = hostScope === "branch" && isGitRepo;

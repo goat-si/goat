@@ -85,6 +85,7 @@ function FleetContent() {
   );
   const { totals } = snapshot;
   const notConnected = snapshot.machines.filter((machine) => !machine.answering).length;
+  const answeringMachines = snapshot.machines.length - notConnected;
   const hubs = [...presentations].filter(
     ([, presentation]) =>
       presentation.connection.phase === "connected" &&
@@ -155,7 +156,7 @@ function FleetContent() {
         />
       ))}
 
-      {totals.machines === 0 ? (
+      {totals.machines === 0 || (selected === null && busy.length === 0 && answeringMachines === 0) ? (
         <EmptyState
           title="No machine connected"
           detail="Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections."
@@ -165,7 +166,7 @@ function FleetContent() {
       ) : selected === null && busy.length === 0 ? (
         <EmptyState
           title="Nothing running"
-          detail={"No thread is running on your " + plural(totals.machines, "machine") + "."}
+          detail={"No thread is running on your " + plural(answeringMachines, "machine") + "."}
           actionLabel="New thread"
           onAction={startNewTask}
         />
@@ -218,7 +219,9 @@ function FleetContent() {
         <ListSection
           title={
             selected !== null
-              ? "Nothing running"
+              ? selected.answering
+                ? "Nothing running"
+                : "Not connected"
               : busy.length === 0
                 ? "Machines"
                 : "Other machines"

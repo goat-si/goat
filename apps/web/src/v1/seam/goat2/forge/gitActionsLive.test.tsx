@@ -121,6 +121,24 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     if (draft) expect(action.mock.calls[0]?.[0].threadId).toBeUndefined();
   });
 
+  it("keeps a delayed commit busy and refreshes its status after success", async () => {
+    const read = vi.fn<ForgePort["getGitStatus"]>(async () => ({ ...baseGitStatus(), behindCount: 1 }));
+    const base = makePort(read);
+    let finish!: (value: Awaited<ReturnType<ForgePort["runGitAction"]>>) => void;
+    const action = vi.fn<ForgePort["runGitAction"]>(() => new Promise((resolve) => { finish = resolve; }));
+    installForgePort({ ...base, runGitAction: action });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="panel" /></V1Boundary>));
+    await flush();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); button!.click(); });
+    expect(action).toHaveBeenCalledTimes(1);
+    const initialReads = read.mock.calls.length;
+    await act(async () => { finish(await base.runGitAction({ cwd: "/repo", action: "commit", threadId: "t1" })); });
+    await flush();
+    expect(read.mock.calls.length).toBeGreaterThan(initialReads);
+  });
+
   it("blocks new worktree draft writes and explains why", async () => {
     setNewThreadWorkspace({ envMode: "worktree", worktreePath: null });
     const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
